@@ -1,0 +1,41 @@
+# Suar deployment. Works with both:
+#   podman compose up -d
+#   docker compose up -d
+#
+# By default the UI/API is bound to 127.0.0.1 only; put a TLS reverse proxy
+# (Caddy, Traefik, Nginx) in front for remote access. See docs/DEPLOYMENT.md.
+name: suar
+
+services:
+  suar:
+    image: localhost/suar:${SUAR_IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        COMMIT: ${SUAR_COMMIT:-unknown}
+        BUILD_DATE: ${SUAR_BUILD_DATE:-unknown}
+    ports:
+      - "${SUAR_BIND:-127.0.0.1}:${SUAR_PORT:-8080}:8080"
+    environment:
+      SUAR_ENV: ${SUAR_ENV:-production}
+      SUAR_LOG_LEVEL: ${SUAR_LOG_LEVEL:-info}
+    volumes:
+      - suar-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/suar", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  suar-data:

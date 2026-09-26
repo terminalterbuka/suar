@@ -1,0 +1,17 @@
+# Runtime data / secrets
+data/
+backend/data/
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.*
+!.env.example
+
+# Build output
+/bin/
+backend/suar
+
+# Editors / OS
+.idea/
+.DS_Store
