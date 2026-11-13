@@ -6,6 +6,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"suar/internal/health"
 	"suar/internal/version"
@@ -20,6 +21,14 @@ type HealthChecker interface {
 type Deps struct {
 	Log    *slog.Logger
 	Health HealthChecker
+	// Auth, if non-nil, enables the authentication endpoints and middleware.
+	Auth AuthService
+	// SessionTTL is the lifetime of issued session cookies; it must match
+	// the session expiry the auth service applies.
+	SessionTTL time.Duration
+	// CookieSecure sets the Secure flag on session cookies (true in
+	// production HTTPS deployments, false for plain-HTTP development).
+	CookieSecure bool
 	// WebDir, if non-empty, is served as the single-page frontend.
 	WebDir string
 }
@@ -30,6 +39,11 @@ func NewHandler(d Deps) http.Handler {
 
 	mux.HandleFunc("GET /api/v1/health", handleHealth(d.Health))
 	mux.HandleFunc("GET /api/v1/version", handleVersion)
+	if d.Auth != nil {
+		mux.HandleFunc("POST /api/v1/auth/login", handleLogin(d))
+		mux.HandleFunc("POST /api/v1/auth/logout", requireAuth(d.Auth, handleLogout(d.Auth)))
+		mux.HandleFunc("GET /api/v1/auth/me", requireAuth(d.Auth, handleMe()))
+	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")
 	})
@@ -43,6 +57,9 @@ func NewHandler(d Deps) http.Handler {
 	}
 
 	var h http.Handler = mux
+	if d.Auth != nil {
+		h = checkOrigin(h)
+	}
 	h = securityHeaders(h)
 	h = logRequests(d.Log, h)
 	h = recoverPanics(d.Log, h)

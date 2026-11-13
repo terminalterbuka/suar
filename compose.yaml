@@ -20,6 +20,13 @@ services:
     environment:
       SUAR_ENV: ${SUAR_ENV:-production}
       SUAR_LOG_LEVEL: ${SUAR_LOG_LEVEL:-info}
+      # First-run administrator. Leave empty to be prompted by startup failure
+      # on an empty database; once users exist these are ignored.
+      SUAR_BOOTSTRAP_ADMIN_USERNAME: ${SUAR_BOOTSTRAP_ADMIN_USERNAME:-}
+      SUAR_BOOTSTRAP_ADMIN_PASSWORD: ${SUAR_BOOTSTRAP_ADMIN_PASSWORD:-}
+      # Session cookie Secure flag: auto = true in production, false in
+      # development. Set false only for plain-HTTP deployments.
+      SUAR_COOKIE_SECURE: ${SUAR_COOKIE_SECURE:-}
     volumes:
       - suar-data:/data
     read_only: true

@@ -1,0 +1,86 @@
+package auth
+
+import (
+	"context"
+	"fmt"
+	"strings"
+)
+
+// Bootstrap environment variables. Documented in docs/DEPLOYMENT.md; they
+// are the only supported way to create the first administrator.
+const (
+	EnvBootstrapUsername = "SUAR_BOOTSTRAP_ADMIN_USERNAME"
+	EnvBootstrapPassword = "SUAR_BOOTSTRAP_ADMIN_PASSWORD"
+)
+
+// Bootstrap errors are startup errors and must name the offending variable
+// so operators get an actionable message.
+var (
+	ErrBootstrapMissing = fmt.Errorf(
+		"first-run administrator required: set %s and %s (protect them like secrets; see docs/DEPLOYMENT.md)",
+		EnvBootstrapUsername, EnvBootstrapPassword)
+	ErrBootstrapPartial = fmt.Errorf(
+		"%s and %s must be set together", EnvBootstrapUsername, EnvBootstrapPassword)
+)
+
+// Bootstrap creates the initial administrator on first run.
+//
+//   - No users and no credentials configured: ErrBootstrapMissing (the
+//     instance would otherwise start with no way to log in).
+//   - No users and valid credentials: the admin user is created with the
+//     admin role.
+//   - Any users already present: a no-op. Existing credentials are never
+//     overwritten when the variables change later.
+//
+// The check-then-insert runs inside one transaction and re-checks the user
+// count inside it, so repeated startups and concurrent initializers cannot
+// create duplicate administrators. The SQLite handle is opened with
+// _txlock=immediate (database.Open), which makes the transaction grab the
+// write lock up front; on PostgreSQL this maps to a normal serialized
+// write transaction.
+func (s *Service) Bootstrap(ctx context.Context, username, password string) error {
+	tx, err := s.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("bootstrap begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var users int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&users); err != nil {
+		return fmt.Errorf("bootstrap count users: %w", err)
+	}
+	if users > 0 {
+		s.log.Debug("bootstrap skipped: users already exist")
+		return nil
+	}
+
+	if strings.TrimSpace(username) == "" && password == "" {
+		return ErrBootstrapMissing
+	}
+	if strings.TrimSpace(username) == "" || password == "" {
+		return ErrBootstrapPartial
+	}
+	if !ValidUsername(username) {
+		return fmt.Errorf("%s: username must be 3-64 characters of letters, digits, '.', '_' or '-'", EnvBootstrapUsername)
+	}
+	if !ValidPassword(password) {
+		return fmt.Errorf("%s: password must be at least %d characters and contain no leading or trailing whitespace", EnvBootstrapPassword, MinPasswordLength)
+	}
+
+	hash, err := HashPassword(password)
+	if err != nil {
+		return fmt.Errorf("bootstrap hash password: %w", err)
+	}
+	now := s.now()
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO users (username, password_hash, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		username, hash, string(RoleAdmin), fromTime(now), fromTime(now),
+	); err != nil {
+		return fmt.Errorf("bootstrap create admin: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("bootstrap commit: %w", err)
+	}
+	s.log.InfoContext(ctx, "initial administrator created")
+	return nil
+}

@@ -19,6 +19,24 @@ export interface VersionInfo {
 	goVersion: string;
 }
 
+/** The authenticated identity the backend returns; never a password hash. */
+export interface CurrentUser {
+	id: number;
+	username: string;
+	role: 'admin' | 'operator' | 'viewer';
+	createdAt: string;
+}
+
+/**
+ * Identity plus the effective permissions the backend computes from the
+ * current role on every /auth/me request. The list is display state for
+ * the session only: it is never written to browser storage and never sent
+ * back to the API, which re-derives authorization server-side.
+ */
+export interface CurrentUserWithPermissions extends CurrentUser {
+	permissions: string[];
+}
+
 /** Error raised for non-2xx responses, carrying the backend's stable error code. */
 export class ApiError extends Error {
 	constructor(
@@ -65,4 +83,34 @@ export function getHealth(fetchFn: Fetch = fetch): Promise<HealthReport> {
 
 export function getVersion(fetchFn: Fetch = fetch): Promise<VersionInfo> {
 	return request<VersionInfo>('/version', fetchFn);
+}
+
+/** Authenticates and establishes the HttpOnly session cookie. */
+export function login(
+	username: string,
+	password: string,
+	fetchFn: Fetch = fetch
+): Promise<CurrentUser> {
+	return request<CurrentUser>('/auth/login', fetchFn, {
+		init: {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ username, password })
+		}
+	});
+}
+
+/** Invalidates the server-side session. */
+export function logout(fetchFn: Fetch = fetch): Promise<void> {
+	return request<{ ok: boolean }>('/auth/logout', fetchFn, { init: { method: 'POST' } }).then(
+		() => undefined
+	);
+}
+
+/**
+ * Returns the current identity with its effective permissions; rejects with
+ * ApiError 401 when unauthenticated.
+ */
+export function getCurrentUser(fetchFn: Fetch = fetch): Promise<CurrentUserWithPermissions> {
+	return request<CurrentUserWithPermissions>('/auth/me', fetchFn);
 }

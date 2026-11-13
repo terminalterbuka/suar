@@ -24,9 +24,18 @@ go build ./...
 Run locally (API only, database in `backend/data/`):
 ```bash
 cd backend
-SUAR_ENV=development go run ./cmd/suar
+SUAR_ENV=development \
+SUAR_BOOTSTRAP_ADMIN_USERNAME=admin \
+SUAR_BOOTSTRAP_ADMIN_PASSWORD=dev-password-123 \
+go run ./cmd/suar
 ```
 To serve a built frontend as well, set `SUAR_WEB_DIR=../frontend/build`.
+
+Development defaults make plain HTTP explicit: `SUAR_ENV=development` sets the
+session cookie `Secure` flag to false. In production the default is true
+(HTTPS assumed). Authentication state lives in an HttpOnly cookie; nothing is
+stored in browser storage. The first administrator is created on the first
+start against an empty database and is not recreated later.
 
 ## Frontend checks
 ```bash
@@ -51,12 +60,15 @@ podman run --rm -it --network host -v "$PWD/frontend":/w:Z -w /w \
 backend/cmd/suar        entrypoint: serve | healthcheck | version
 backend/internal/config      environment configuration + validation
 backend/internal/database    SQLite connection, embedded versioned migrations
+backend/internal/auth        passwords (Argon2id), users, sessions, bootstrap, rate limiting
+backend/internal/authz       permission catalog + role-to-permission matrix (deny-by-default)
 backend/internal/health      health-check application service
-backend/internal/httpapi     HTTP transport (thin handlers, middleware, SPA serving)
+backend/internal/httpapi     HTTP transport (thin handlers, auth/authz middleware, SPA serving)
 backend/internal/version     build metadata (injected via -ldflags)
 frontend/src/lib/api         typed REST client (no business logic)
+frontend/src/lib/auth        permission-check helper (fail-closed, display only)
 frontend/src/lib/components  shadcn-svelte UI components
-frontend/src/routes          application shell and pages
+frontend/src/routes          login page and (app) shell
 ```
 
 ## Migrations
@@ -65,6 +77,49 @@ in the binary and applied at startup in order, each in its own transaction, reco
 `schema_migrations`. They are forward-only: never edit an applied migration — add a new one.
 The binary refuses to start against a database with a newer schema than it knows. Keep SQL
 portable where practical (ADR-005). Document destructive migrations in the CHANGELOG.
+
+## Authorization (RBAC)
+
+Roles map to permissions centrally in `backend/internal/authz`; the matrix there is the
+current product policy and the only place role/permission relationships live.
+
+### Adding a permission-protected endpoint
+
+1. Pick the permission from the existing catalog (`authz.Permissions`); do not invent a
+   role comparison in the handler.
+2. Register the route with the gate, composing authentication and authorization:
+
+   ```go
+   mux.HandleFunc("POST /api/v1/servers", requirePermission(authz.ServersCreate, d.Auth, handleCreateServer(d)))
+   ```
+
+   The handler stays thin: it reads the identity via `httpapi.IdentityFrom(r.Context())`
+   and never re-checks roles or permissions itself.
+3. Deny-by-default is automatic: a route registered with a permission rejects `401`
+   (no/invalid session) and `403 forbidden` ("insufficient permissions") for roles the
+   matrix does not grant. Add middleware tests for the new route following
+   `backend/internal/httpapi/authz_test.go` (granted, denied, unauthenticated).
+
+### Adding a new permission
+
+1. Add the identifier to `authz` (the `<resource>.<action>` scheme is part of the API
+   contract, it appears in `/auth/me`) and to the `Permissions` catalog.
+2. Grant it to roles in `rolePermissions` — the single policy location. Nothing outside
+   `authz` may encode the matrix.
+3. Extend the matrix tests in `backend/internal/authz/authz_test.go`; they assert the
+   exact catalog and every role's permission set, so an accidental grant fails CI.
+4. If the permission is user-visible, surface it through the role matrix documentation in
+   docs/SECURITY.md and the permissions table in docs/API.md.
+
+Never accept role or permission values from request bodies, query strings or headers;
+authorization reads the authenticated identity only.
+
+### Testing roles locally
+
+Bootstrap creates the `admin` account. To exercise `operator` or `viewer`, insert a user
+directly (no role API exists by design) or temporarily bootstrap an empty database and
+update `users.role` in the SQLite file. Roles take effect on the next request; no cache
+exists.
 
 ## Testing
 Prefer unit tests for domain/application logic, integration tests for SSH/database behavior, frontend component tests for important UI behavior, and end-to-end tests for critical workflows.

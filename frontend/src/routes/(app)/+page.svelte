@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import { RefreshCw } from '@lucide/svelte';
 	import * as Card from '$lib/components/ui/card';
@@ -18,6 +19,12 @@
 			[health, version] = await Promise.all([getHealth(), getVersion()]);
 		} catch (e) {
 			health = null;
+			version = null;
+			// An expired session is the backend's decision; hand over to login.
+			if (e instanceof ApiError && e.status === 401) {
+				await goto('/login?reason=expired');
+				return;
+			}
 			error = e instanceof ApiError ? e.message : 'Unexpected error';
 		} finally {
 			loading = false;
@@ -34,7 +41,7 @@
 			<p class="text-sm text-muted-foreground">Suar service status.</p>
 		</div>
 		<Button variant="outline" size="sm" onclick={refresh} disabled={loading}>
-			<RefreshCw class={loading ? 'animate-spin' : ''} />
+			<RefreshCw class={loading ? 'animate-spin' : ''} aria-hidden="true" />
 			Refresh
 		</Button>
 	</div>

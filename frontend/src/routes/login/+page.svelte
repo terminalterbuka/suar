@@ -1,0 +1,133 @@
+<script lang="ts">
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import { Loader2, RadioTower } from '@lucide/svelte';
+	import * as Card from '$lib/components/ui/card';
+	import { Button } from '$lib/components/ui/button';
+	import { ApiError, login } from '$lib/api/client';
+
+	let username = $state('');
+	let password = $state('');
+	let submitting = $state(false);
+	let usernameError = $state<string | null>(null);
+	let passwordError = $state<string | null>(null);
+	let formError = $state<string | null>(null);
+
+	// Set when the (app) layout bounce arrives with ?reason=expired.
+	const sessionExpired = $derived(page.url.searchParams.get('reason') === 'expired');
+
+	function validate(): boolean {
+		usernameError = username.trim() ? null : 'Enter your username.';
+		passwordError = password ? null : 'Enter your password.';
+		return !usernameError && !passwordError;
+	}
+
+	async function submit(event: SubmitEvent) {
+		event.preventDefault();
+		formError = null;
+		if (!validate()) {
+			return;
+		}
+		submitting = true;
+		try {
+			await login(username.trim(), password);
+			await goto('/', { replaceState: true });
+		} catch (e) {
+			if (e instanceof ApiError) {
+				// Backend messages are already generic; keep them that way.
+				formError = e.status === 429 ? 'Too many attempts. Try again in a moment.' : e.message;
+			} else {
+				formError = 'Sign-in failed. Try again.';
+			}
+		} finally {
+			submitting = false;
+		}
+	}
+</script>
+
+<svelte:head>
+	<title>Sign in · Suar</title>
+</svelte:head>
+
+<main class="flex min-h-svh items-center justify-center bg-muted/30 px-4">
+	<div class="w-full max-w-sm space-y-6">
+		<div class="flex flex-col items-center gap-1 text-center">
+			<RadioTower class="size-8 text-primary" aria-hidden="true" />
+			<h1 class="text-2xl font-semibold tracking-tight">Suar</h1>
+			<p class="text-sm text-muted-foreground">Observe. Access. Operate.</p>
+		</div>
+
+		<Card.Root>
+			<Card.Header>
+				<Card.Title>Sign in</Card.Title>
+				<Card.Description>Use your Suar account.</Card.Description>
+			</Card.Header>
+			<Card.Content>
+				{#if sessionExpired}
+					<p role="status" class="mb-4 rounded-md border px-3 py-2 text-sm text-muted-foreground">
+						Your session has ended. Sign in again to continue.
+					</p>
+				{/if}
+
+				<form onsubmit={submit} novalidate aria-busy={submitting}>
+					<div class="space-y-4">
+						<div class="space-y-2">
+							<label for="username" class="text-sm font-medium leading-none">Username</label>
+							<input
+								id="username"
+								name="username"
+								type="text"
+								autocomplete="username"
+								spellcheck="false"
+								required
+								aria-invalid={usernameError ? 'true' : undefined}
+								aria-describedby={usernameError ? 'username-error' : undefined}
+								bind:value={username}
+								oninput={() => (usernameError = null)}
+								disabled={submitting}
+								class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
+							/>
+							{#if usernameError}
+								<p id="username-error" class="text-xs text-destructive">{usernameError}</p>
+							{/if}
+						</div>
+
+						<div class="space-y-2">
+							<label for="password" class="text-sm font-medium leading-none">Password</label>
+							<input
+								id="password"
+								name="password"
+								type="password"
+								autocomplete="current-password"
+								required
+								aria-invalid={passwordError ? 'true' : undefined}
+								aria-describedby={passwordError ? 'password-error' : undefined}
+								bind:value={password}
+								oninput={() => (passwordError = null)}
+								disabled={submitting}
+								class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
+							/>
+							{#if passwordError}
+								<p id="password-error" class="text-xs text-destructive">{passwordError}</p>
+							{/if}
+						</div>
+
+						{#if formError}
+							<div role="alert" data-testid="login-error"
+								class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+								{formError}
+							</div>
+						{/if}
+
+						<Button type="submit" class="w-full" disabled={submitting}>
+							{#if submitting}
+								<Loader2 class="animate-spin" aria-hidden="true" />
+							{/if}
+							{submitting ? 'Signing in' : 'Sign in'}
+						</Button>
+					</div>
+				</form>
+			</Card.Content>
+		</Card.Root>
+	</div>
+</main>

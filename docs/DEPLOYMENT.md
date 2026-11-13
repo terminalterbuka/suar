@@ -43,11 +43,35 @@ All settings are environment variables:
 | `SUAR_WEB_DIR` | `/app/web` | Built frontend directory; empty = API only |
 | `SUAR_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `SUAR_SHUTDOWN_TIMEOUT` | `15s` | Graceful shutdown limit |
+| `SUAR_SESSION_TTL` | `24h` | Absolute session lifetime (max 720h) |
+| `SUAR_COOKIE_SECURE` | `auto` | `auto` (true in production, false in development), `true`, `false` |
+| `SUAR_BOOTSTRAP_ADMIN_USERNAME` | unset | First-run administrator username |
+| `SUAR_BOOTSTRAP_ADMIN_PASSWORD` | unset | First-run administrator password |
 
 Invalid values stop startup with an error naming every offending variable.
 
-Compose-only variables: `SUAR_BIND` (`127.0.0.1`), `SUAR_PORT` (`8080`),
-`SUAR_IMAGE_TAG` (`latest`).
+### First-run administrator
+On the first start against an empty database Suar requires
+`SUAR_BOOTSTRAP_ADMIN_USERNAME` and `SUAR_BOOTSTRAP_ADMIN_PASSWORD` (3-64
+characters `[A-Za-z0-9._-]`; password at least 8 characters). It creates a
+single `admin` user and never touches existing users afterwards, so changing
+the variables on an initialized database has no effect. There is no default
+combination.
+
+Protect the bootstrap credentials:
+- They are read from the environment at startup and never logged.
+- Do not put them in shell history (use a compose `.env` file or container
+  secrets, which compose reads automatically) and keep `.env` out of Git.
+- Prefer deployment-managed secrets over inline `-e` flags on shared hosts;
+  process listings can expose inline environment values.
+- Set only what the first run needs; remove them afterwards if your secret
+  store allows rotation.
+
+### Session cookies
+`suar_session` is `HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` when
+`SUAR_COOKIE_SECURE` resolves to true (production default). Deployments
+serving plain HTTP outside development must set `SUAR_COOKIE_SECURE=false`
+explicitly; behind a TLS reverse proxy the default is correct.
 
 ## Health
 `GET /api/v1/health` returns `200` when all checks pass and `503` otherwise; suitable for

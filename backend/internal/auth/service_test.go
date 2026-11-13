@@ -1,0 +1,327 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"suar/internal/database"
+)
+
+// newService builds a service over a migrated test database with a
+// controllable clock.
+func newService(t *testing.T) (*Service, *fakeClock) {
+	t.Helper()
+	db, err := database.Open(context.Background(), filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := database.Migrate(context.Background(), db, database.Migrations()); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(NewStore(db), time.Hour, discardLogger())
+	clock := &fakeClock{now: time.Now().Truncate(time.Second)}
+	svc.SetClock(clock.Now)
+	return svc, clock
+}
+
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+func TestLoginCreatesSessionAndIdentityResolves(t *testing.T) {
+	svc, clock := newService(t)
+	ctx := context.Background()
+	if err := svc.Bootstrap(ctx, "admin", "boot-password"); err != nil {
+		t.Fatalf("Bootstrap: %v", err)
+	}
+
+	user, token, err := svc.Login(ctx, "10.0.0.1", "admin", "boot-password")
+	if err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	if user.Username != "admin" || user.Role != RoleAdmin {
+		t.Fatalf("login identity = %+v", user)
+	}
+	if token == "" || len(token) < 40 {
+		t.Fatalf("token too weak: %q", token)
+	}
+	// The stored session hash must not be the token itself.
+	_ = svc
+	if HashToken(token) == token {
+		t.Fatal("token hash is reversible")
+	}
+
+	id, err := svc.Identity(ctx, token)
+	if err != nil {
+		t.Fatalf("Identity: %v", err)
+	}
+	if id.Username != "admin" || id.Role != RoleAdmin {
+		t.Fatalf("identity = %+v", id)
+	}
+
+	clock.Advance(59 * time.Minute)
+	if _, err := svc.Identity(ctx, token); err != nil {
+		t.Fatalf("identity within ttl: %v", err)
+	}
+
+	// Logout invalidates server-side.
+	if err := svc.Logout(ctx, token); err != nil {
+		t.Fatalf("Logout: %v", err)
+	}
+	if _, err := svc.Identity(ctx, token); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("identity after logout: %v", err)
+	}
+}
+
+func TestExpiredSessionIsRejected(t *testing.T) {
+	svc, clock := newService(t)
+	ctx := context.Background()
+	if err := svc.Bootstrap(ctx, "admin", "boot-password"); err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := svc.Login(ctx, "ip", "admin", "boot-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clock.Advance(time.Hour + time.Second)
+	if _, err := svc.Identity(ctx, token); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("expired identity: %v", err)
+	}
+
+	deleted, err := svc.CleanupExpired(ctx)
+	if err != nil || deleted != 1 {
+		t.Fatalf("cleanup = %d, %v", deleted, err)
+	}
+}
+
+func TestLoginRejectsBadCredentialsGenerically(t *testing.T) {
+	svc, _ := newService(t)
+	ctx := context.Background()
+	if err := svc.Bootstrap(ctx, "admin", "boot-password"); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct{ name, user, pass string }{
+		{"unknown user", "nobody", "whatever-pass"},
+		{"wrong password", "admin", "wrong-password"},
+	}
+	for _, tc := range cases {
+		_, _, err := svc.Login(ctx, "ip", tc.user, tc.pass)
+		if !errors.Is(err, ErrInvalidCredentials) {
+			t.Errorf("%s: err = %v, want ErrInvalidCredentials", tc.name, err)
+		}
+	}
+}
+
+func TestUnknownUsernameFailureIsNotFaster(t *testing.T) {
+	svc, _ := newService(t)
+	ctx := context.Background()
+	if err := svc.Bootstrap(ctx, "admin", "boot-password"); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	if _, _, err := svc.Login(ctx, "ip", "nobody", "whatever-pass"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatal(err)
+	}
+	unknown := time.Since(start)
+
+	start = time.Now()
+	if _, _, err := svc.Login(ctx, "ip", "admin", "wrong-password"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatal(err)
+	}
+	known := time.Since(start)
+
+	// Both failure paths must burn one Argon2id hash so latency cannot be
+	// used to enumerate usernames. A generous 2x floor keeps this robust on
+	// loaded CI machines.
+	if unknown < known/2 {
+		t.Fatalf("unknown-user failure too fast: unknown=%v known=%v", unknown, known)
+	}
+}
+
+func TestRateLimitBlocksRepeatedFailures(t *testing.T) {
+	svc, clock := newService(t)
+	ctx := context.Background()
+	if err := svc.Bootstrap(ctx, "admin", "boot-password"); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < DefaultLoginLimit; i++ {
+		_, _, err := svc.Login(ctx, "1.2.3.4", "admin", "wrong-password")
+		if !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("attempt %d: %v", i, err)
+		}
+	}
+	_, _, err := svc.Login(ctx, "1.2.3.4", "admin", "boot-password")
+	if !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("attempt beyond limit: %v, want ErrRateLimited", err)
+	}
+
+	// A different client is unaffected (and the throttled response does not
+	// count as a failure for it).
+	_, _, err = svc.Login(ctx, "5.6.7.8", "admin", "boot-password")
+	if err != nil {
+		t.Fatalf("second client blocked: %v", err)
+	}
+
+	// The window resets.
+	clock.Advance(DefaultLoginWindow + time.Second)
+	if _, _, err := svc.Login(ctx, "1.2.3.4", "admin", "boot-password"); err != nil {
+		t.Fatalf("login after window: %v", err)
+	}
+}
+
+func TestSuccessfulLoginResetsRateLimit(t *testing.T) {
+	svc, _ := newService(t)
+	ctx := context.Background()
+	if err := svc.Bootstrap(ctx, "admin", "boot-password"); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < DefaultLoginLimit; i++ {
+		if _, _, err := svc.Login(ctx, "ip", "admin", "wrong-password"); err == nil {
+			t.Fatal("expected failure")
+		}
+	}
+	_, _, err := svc.Login(ctx, "ip", "admin", "boot-password")
+	if !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("pre-reset state wrong: %v", err)
+	}
+
+	svc.limiter.Reset("ip")
+	if _, _, err := svc.Login(ctx, "ip", "admin", "boot-password"); err != nil {
+		t.Fatalf("login after reset: %v", err)
+	}
+}
+
+func TestTokenHashing(t *testing.T) {
+	if got := HashToken("abc"); got != HashToken("abc") || got == HashToken("abd") {
+		t.Fatal("token hash not deterministic per token")
+	}
+	token, hash, err := generateToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if HashToken(token) != hash {
+		t.Fatal("generateToken hash mismatch")
+	}
+	if token2, hash2, _ := generateToken(); token == token2 || hash == hash2 {
+		t.Fatal("generated tokens are not unique")
+	}
+}
+
+func TestBootstrapCreatesAdminOnce(t *testing.T) {
+	svc, _ := newService(t)
+	ctx := context.Background()
+
+	if err := svc.Bootstrap(ctx, "admin", "boot-password"); err != nil {
+		t.Fatalf("Bootstrap: %v", err)
+	}
+	// Repeated bootstrap must not overwrite or duplicate.
+	if err := svc.Bootstrap(ctx, "admin", "changed-password"); err != nil {
+		t.Fatalf("repeated Bootstrap: %v", err)
+	}
+	if err := svc.Bootstrap(ctx, "", ""); err != nil {
+		t.Fatalf("bootstrap without creds after first run: %v", err)
+	}
+
+	user, token, err := svc.Login(ctx, "ip", "admin", "boot-password")
+	if err != nil {
+		t.Fatalf("original password no longer valid: %v", err)
+	}
+	if user.Role != RoleAdmin || user.Username != "admin" {
+		t.Fatalf("bootstrap user = %+v", user)
+	}
+	if _, err := svc.Identity(ctx, token); err != nil {
+		t.Fatalf("identity: %v", err)
+	}
+}
+
+func TestBootstrapErrors(t *testing.T) {
+	t.Run("missing", func(t *testing.T) {
+		svc, _ := newService(t)
+		err := svc.Bootstrap(context.Background(), "", "")
+		if !errors.Is(err, ErrBootstrapMissing) {
+			t.Fatalf("err = %v, want ErrBootstrapMissing", err)
+		}
+		if !strings.Contains(err.Error(), "SUAR_BOOTSTRAP_ADMIN_USERNAME") {
+			t.Fatalf("error not actionable: %v", err)
+		}
+	})
+	t.Run("partial", func(t *testing.T) {
+		svc, _ := newService(t)
+		err := svc.Bootstrap(context.Background(), "admin", "")
+		if !errors.Is(err, ErrBootstrapPartial) {
+			t.Fatalf("err = %v, want ErrBootstrapPartial", err)
+		}
+	})
+	t.Run("invalid username", func(t *testing.T) {
+		svc, _ := newService(t)
+		err := svc.Bootstrap(context.Background(), "no", "good-password")
+		if err == nil || !strings.Contains(err.Error(), "SUAR_BOOTSTRAP_ADMIN_USERNAME") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("invalid password", func(t *testing.T) {
+		svc, _ := newService(t)
+		err := svc.Bootstrap(context.Background(), "admin", "short")
+		if err == nil || !strings.Contains(err.Error(), "SUAR_BOOTSTRAP_ADMIN_PASSWORD") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestBootstrapIsSafeUnderConcurrency(t *testing.T) {
+	db, err := database.Open(context.Background(), filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := database.Migrate(context.Background(), db, database.Migrations()); err != nil {
+		t.Fatal(err)
+	}
+
+	const n = 8
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			svc := NewService(NewStore(db), time.Hour, discardLogger())
+			errs[i] = svc.Bootstrap(context.Background(), "admin", "boot-password")
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent bootstrap %d: %v", i, err)
+		}
+	}
+
+	users, err := NewStore(db).CountUsers(context.Background())
+	if err != nil || users != 1 {
+		t.Fatalf("users after concurrent bootstrap = %d, %v; duplicates created", users, err)
+	}
+}

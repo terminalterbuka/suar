@@ -18,6 +18,13 @@ const (
 	EnvProduction  = "production"
 )
 
+// Cookie security modes for SUAR_COOKIE_SECURE.
+const (
+	CookieSecureAuto  = "auto"
+	CookieSecureTrue  = "true"
+	CookieSecureFalse = "false"
+)
+
 // Config holds all runtime settings. It must never contain secrets that are
 // logged; String/LogValue only expose non-sensitive fields.
 type Config struct {
@@ -34,6 +41,11 @@ type Config struct {
 	LogLevel slog.Level
 	// ShutdownTimeout bounds graceful shutdown.
 	ShutdownTimeout time.Duration
+	// SessionTTL is the absolute lifetime of login sessions and their cookie.
+	SessionTTL time.Duration
+	// CookieSecure sets the Secure flag on the session cookie. Production
+	// defaults to true; development (plain HTTP) defaults to false.
+	CookieSecure bool
 }
 
 // Load reads configuration from the process environment.
@@ -82,6 +94,32 @@ func FromLookup(lookup func(string) (string, bool)) (Config, error) {
 		errs = append(errs, errors.New("SUAR_SHUTDOWN_TIMEOUT: must be positive"))
 	}
 	cfg.ShutdownTimeout = timeout
+
+	ttl, err := time.ParseDuration(get("SUAR_SESSION_TTL", "24h"))
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("SUAR_SESSION_TTL: %w", err))
+	case ttl <= 0:
+		errs = append(errs, errors.New("SUAR_SESSION_TTL: must be positive"))
+	case ttl > 30*24*time.Hour:
+		errs = append(errs, errors.New("SUAR_SESSION_TTL: must not exceed 720h (30 days)"))
+	}
+	cfg.SessionTTL = ttl
+
+	secureMode := get("SUAR_COOKIE_SECURE", CookieSecureAuto)
+	switch secureMode {
+	case CookieSecureTrue:
+		cfg.CookieSecure = true
+	case CookieSecureFalse:
+		cfg.CookieSecure = false
+	case CookieSecureAuto:
+		// Production is assumed to be HTTPS (see docs/DEPLOYMENT.md);
+		// development is plain HTTP by definition.
+		cfg.CookieSecure = cfg.Env != EnvDevelopment
+	default:
+		errs = append(errs, fmt.Errorf("SUAR_COOKIE_SECURE: must be one of %q, %q, %q, got %q",
+			CookieSecureAuto, CookieSecureTrue, CookieSecureFalse, secureMode))
+	}
 
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)

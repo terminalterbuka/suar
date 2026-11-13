@@ -33,6 +33,20 @@ export default defineConfig({
 					include: ['src/**/*.{test,spec}.{js,ts}'],
 					exclude: ['src/**/*.svelte.{test,spec}.{js,ts}']
 				}
+			},
+			{
+				extends: './vite.config.ts',
+				resolve: {
+					// Compile components for the browser even under vitest.
+					conditions: ['browser']
+				},
+				test: {
+					name: 'client',
+					globals: true, // lets @testing-library/svelte auto-cleanup after each test
+					environment: 'jsdom',
+					include: ['src/**/*.svelte.{test,spec}.{js,ts}'],
+					setupFiles: ['src/test-setup.ts']
+				}
 			}
 		]
 	}

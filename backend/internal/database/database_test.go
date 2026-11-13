@@ -86,6 +86,48 @@ func TestMigrateAppliesInOrderAndRollsBackFailures(t *testing.T) {
 	}
 }
 
+func TestUpgradeFromV012Database(t *testing.T) {
+	// A v0.1.2 database has the baseline applied and nothing else. The
+	// upgrade must apply 0002 without touching the baseline.
+	ctx := context.Background()
+	db, err := Open(ctx, filepath.Join(t.TempDir(), "ops.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	if _, err := db.Exec(`
+		CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+		INSERT INTO schema_migrations (version, name, applied_at) VALUES (1, 'baseline', '2026-09-26T00:00:00Z');
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	applied, err := Migrate(ctx, db, Migrations())
+	if err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	if len(applied) != 1 || applied[0] != 2 {
+		t.Fatalf("applied = %v, want [2]", applied)
+	}
+
+	// Authentication tables are usable and the baseline table is untouched.
+	if _, err := db.Exec(`INSERT INTO users (username, password_hash, role, created_at, updated_at)
+		VALUES ('admin', '$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA', 'admin', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("users table missing after upgrade: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO app_settings (key, value, updated_at) VALUES ('k', 'v', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("baseline table broken after upgrade: %v", err)
+	}
+
+	// Role values outside the supported set are rejected by the schema.
+	if _, err := db.Exec(`INSERT INTO users (username, password_hash, role, created_at, updated_at)
+		VALUES ('bad', 'x', 'superuser', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err == nil {
+		t.Fatal("invalid role accepted by users.role CHECK")
+	}
+}
+
 func TestMigrateRejectsNewerDatabase(t *testing.T) {
 	ctx := context.Background()
 	db, err := Open(ctx, filepath.Join(t.TempDir(), "ops.db"))

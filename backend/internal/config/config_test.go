@@ -78,3 +78,59 @@ func TestInvalidValuesAreReportedTogether(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionTTL(t *testing.T) {
+	cfg, err := FromLookup(lookupFrom(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SessionTTL != 24*time.Hour {
+		t.Errorf("default SessionTTL = %v, want 24h", cfg.SessionTTL)
+	}
+
+	cfg, err = FromLookup(lookupFrom(map[string]string{"SUAR_SESSION_TTL": "2h"}))
+	if err != nil || cfg.SessionTTL != 2*time.Hour {
+		t.Fatalf("SessionTTL = %v, %v", cfg.SessionTTL, err)
+	}
+
+	for _, tc := range []struct{ name, value string }{
+		{"negative", "-1h"}, {"zero", "0s"}, {"garbage", "soon"}, {"too long", "1000h"},
+	} {
+		if _, err := FromLookup(lookupFrom(map[string]string{"SUAR_SESSION_TTL": tc.value})); err == nil {
+			t.Errorf("%s: expected error", tc.name)
+		}
+	}
+}
+
+func TestCookieSecure(t *testing.T) {
+	cases := []struct {
+		env   string
+		value string
+		want  bool
+	}{
+		{"production", "", true},   // auto: production assumes HTTPS
+		{"development", "", false}, // auto: development is plain HTTP
+		{"production", "false", false},
+		{"development", "true", true},
+		{"production", "bogus", true}, // parse error checked below
+	}
+	for _, tc := range cases {
+		lookup := lookupFrom(map[string]string{
+			"SUAR_ENV":           tc.env,
+			"SUAR_COOKIE_SECURE": tc.value,
+		})
+		cfg, err := FromLookup(lookup)
+		if tc.value == "bogus" {
+			if err == nil || !strings.Contains(err.Error(), "SUAR_COOKIE_SECURE") {
+				t.Errorf("bogus: err = %v", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s/%q: %v", tc.env, tc.value, err)
+		}
+		if cfg.CookieSecure != tc.want {
+			t.Errorf("%s/%q: CookieSecure = %v, want %v", tc.env, tc.value, cfg.CookieSecure, tc.want)
+		}
+	}
+}

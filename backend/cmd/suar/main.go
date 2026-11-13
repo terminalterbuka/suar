@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"suar/internal/auth"
 	"suar/internal/config"
 	"suar/internal/database"
 	"suar/internal/health"
@@ -76,10 +77,26 @@ func serve() error {
 	schema, _ := database.CurrentVersion(ctx, db)
 	log.Info("database ready", "schema_version", schema, "applied", applied)
 
+	authSvc := auth.NewService(auth.NewStore(db), cfg.SessionTTL, log)
+	// Bootstrap credentials come straight from the environment; they are
+	// never logged, and repeated startups against an initialized database
+	// are a no-op.
+	if err := authSvc.Bootstrap(ctx, os.Getenv(auth.EnvBootstrapUsername), os.Getenv(auth.EnvBootstrapPassword)); err != nil {
+		return fmt.Errorf("bootstrap administrator: %w", err)
+	}
+
+	// Periodically purge expired sessions so they do not accumulate.
+	cleanupCtx, cancelCleanup := context.WithCancel(ctx)
+	defer cancelCleanup()
+	go cleanupExpiredSessions(cleanupCtx, log, authSvc)
+
 	handler := httpapi.NewHandler(httpapi.Deps{
-		Log:    log,
-		Health: health.NewService(log, map[string]health.Pinger{"database": db}),
-		WebDir: cfg.WebDir,
+		Log:          log,
+		Health:       health.NewService(log, map[string]health.Pinger{"database": db}),
+		Auth:         authSvc,
+		SessionTTL:   cfg.SessionTTL,
+		CookieSecure: cfg.CookieSecure,
+		WebDir:       cfg.WebDir,
 	})
 
 	srv := &http.Server{
@@ -120,6 +137,28 @@ func newLogger(cfg config.Config) *slog.Logger {
 		return slog.New(slog.NewTextHandler(os.Stderr, opts))
 	}
 	return slog.New(slog.NewJSONHandler(os.Stderr, opts))
+}
+
+// cleanupExpiredSessions deletes expired sessions on an hourly timer until
+// the context is cancelled.
+func cleanupExpiredSessions(ctx context.Context, log *slog.Logger, svc *auth.Service) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			deleted, err := svc.CleanupExpired(ctx)
+			if err != nil {
+				log.WarnContext(ctx, "expired session cleanup failed", "error", err)
+				continue
+			}
+			if deleted > 0 {
+				log.InfoContext(ctx, "expired sessions purged", "count", deleted)
+			}
+		}
+	}
 }
 
 // healthcheck probes the local server. It exists because the runtime image
