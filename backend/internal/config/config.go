@@ -46,6 +46,13 @@ type Config struct {
 	// CookieSecure sets the Secure flag on the session cookie. Production
 	// defaults to true; development (plain HTTP) defaults to false.
 	CookieSecure bool
+	// SSHConnectTimeout is the single overall budget for one SSH
+	// connection attempt: TCP dial, protocol handshake and
+	// authentication together (they run as one process in
+	// crypto/ssh.NewClientConn).
+	SSHConnectTimeout time.Duration
+	// SSHCommandTimeout bounds each remote command execution.
+	SSHCommandTimeout time.Duration
 }
 
 // Load reads configuration from the process environment.
@@ -121,10 +128,45 @@ func FromLookup(lookup func(string) (string, bool)) (Config, error) {
 			CookieSecureAuto, CookieSecureTrue, CookieSecureFalse, secureMode))
 	}
 
+	// SSH timeouts: one overall connect budget (dial + handshake + auth
+	// are one process) and one per-command budget. Both are bounded so a
+	// misconfiguration cannot pin resources indefinitely.
+	connect, err := parseBoundedDuration(get("SUAR_SSH_CONNECT_TIMEOUT", "10s"), 60*time.Second)
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("SUAR_SSH_CONNECT_TIMEOUT: %w", err))
+	case connect <= 0:
+		errs = append(errs, errors.New("SUAR_SSH_CONNECT_TIMEOUT: must be positive"))
+	}
+	cfg.SSHConnectTimeout = connect
+
+	command, err := parseBoundedDuration(get("SUAR_SSH_COMMAND_TIMEOUT", "5s"), 30*time.Second)
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("SUAR_SSH_COMMAND_TIMEOUT: %w", err))
+	case command <= 0:
+		errs = append(errs, errors.New("SUAR_SSH_COMMAND_TIMEOUT: must be positive"))
+	}
+	cfg.SSHCommandTimeout = command
+
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
 	}
 	return cfg, nil
+}
+
+// parseBoundedDuration parses a duration that must stay under max.
+func parseBoundedDuration(raw string, max time.Duration) (time.Duration, error) {
+	d, err := time.ParseDuration(raw)
+	switch {
+	case err != nil:
+		return 0, err
+	case d <= 0:
+		return 0, errors.New("must be positive")
+	case d > max:
+		return 0, fmt.Errorf("must not exceed %s", max)
+	}
+	return d, nil
 }
 
 // IsDevelopment reports whether the app runs in development mode.
@@ -138,5 +180,7 @@ func (c Config) LogValue() slog.Value {
 		slog.String("database_path", c.DatabasePath),
 		slog.String("web_dir", c.WebDir),
 		slog.String("log_level", c.LogLevel.String()),
+		slog.Duration("ssh_connect_timeout", c.SSHConnectTimeout),
+		slog.Duration("ssh_command_timeout", c.SSHCommandTimeout),
 	)
 }

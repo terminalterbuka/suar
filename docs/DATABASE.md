@@ -19,20 +19,44 @@ token_hash, user_id, created_at, expires_at
 - `user_id` references `users(id)` with `ON DELETE CASCADE`.
 - Indexes on `user_id` and `expires_at` (expiry purge and lookups).
 
-### servers
-id, name, hostname, port, username, credential_id, host_key, os, architecture, status, created_at, updated_at
+### servers (v0.3.0, migration `0003_servers`)
+id, name, hostname, port, username, auth_method, credential_ciphertext,
+host_key, host_key_added_at, os, kernel, architecture, remote_hostname,
+status, last_tested_at, created_at, updated_at
 
-### credentials
-id, type, encrypted_secret, metadata, created_at, updated_at
+- `name` is unique case-insensitively (unique index on `LOWER(name)`).
+- `(hostname, port)` is unique (unique index on `LOWER(hostname), port`).
+- `hostname` is stored normalized (lowercase, canonical IP literals).
+- `auth_method` is constrained by a CHECK to `password` or `ssh_key` and is
+  not nullable; `credential_ciphertext` is nullable and holds the
+  AES-256-GCM vault ciphertext (AAD bound to the row ID — see
+  docs/SECURITY.md), never plaintext.
+- `host_key` is nullable; it is only ever written from a wire-received key
+  through the explicit trust flow, never from client input.
+- `status` is constrained by a CHECK to `unknown`, `reachable` or
+  `unreachable`.
+- System metadata (`os`, `kernel`, `architecture`, `remote_hostname`) and
+  `last_tested_at` are populated by successful connectivity tests only.
 
-### groups
+### credentials (initial entity, superseded)
+The separate `credentials` table from the initial model was not created:
+v0.3.0 stores each server's credential directly (encrypted) on its `servers`
+row, which matches the one-certificate-per-server reality and lets the vault's
+AAD bind to the server ID. The entity is retired from this model.
+
+### groups (initial entity, not yet created)
 id, name, description, created_at, updated_at
 
-### server_groups
+### server_groups (initial entity, not yet created)
 server_id, group_id
 
-### capabilities
-server_id, capability, available, detected_at
+### capabilities (v0.3.0, migration `0003_servers`)
+server_id, capability, available, version, detected_at
+
+- Primary key `(server_id, capability)`; `server_id` references
+  `servers(id)` with `ON DELETE CASCADE`.
+- `capability` is a fixed read-only detection name (`systemctl`, `docker`,
+  `podman`, `journalctl`, `sftp`, `rpm-ostree`); `version` is nullable.
 
 ### audit_events
 id, user_id, action, resource_type, resource_id, outcome, metadata, created_at
@@ -45,7 +69,7 @@ Do not implement deferred entities merely because they appear here.
 ## Rules
 IDs stable, timestamps consistent, secrets encrypted, migrations versioned, destructive migrations documented.
 
-## Migrations (v0.2.0)
+## Migrations (v0.3.0)
 - `0001_baseline`: `app_settings` key/value table.
 - `0002_authentication`: `users` and `sessions` with the indexes described
   above. Applied transactionally by the embedded runner; a v0.1.2 database
@@ -55,3 +79,7 @@ IDs stable, timestamps consistent, secrets encrypted, migrations versioned, dest
 - v0.2.1 (RBAC enforcement) required **no migration**: permissions are
   application policy in `backend/internal/authz` resolved from the existing
   `users.role` column, deliberately not stored per user.
+- `0003_servers` (v0.3.0): `servers` and `capabilities` tables with the
+  columns, CHECK constraints and unique indexes described above. v0.1.2 →
+  `[1 2 3]` and v0.2.1 → `[2 3]` upgrade paths are covered by tests. No
+  destructive migration has been applied so far.

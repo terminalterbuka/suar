@@ -1,0 +1,66 @@
+package server
+
+import (
+	"time"
+)
+
+// Status values for a server's last connectivity result.
+const (
+	StatusUnknown     = "unknown"
+	StatusReachable   = "reachable"
+	StatusUnreachable = "unreachable"
+)
+
+// Credential status as reported to clients: never material, only state.
+const (
+	// CredentialUnset: the server has no stored credential yet.
+	CredentialUnset = "unset"
+	// CredentialOK: a credential is stored and decryptable.
+	CredentialOK = "ok"
+	// CredentialUnavailable: ciphertext exists but the vault cannot
+	// decrypt it (key missing or changed).
+	CredentialUnavailable = "unavailable"
+)
+
+// Host-key trust states shown to clients.
+const (
+	HostKeyUntrusted = "untrusted"
+	HostKeyTrusted   = "trusted"
+	HostKeyChanged   = "changed"
+)
+
+// Server is an inventory entry. Credential material never appears here:
+// only ciphertext presence/decryptability (via CredentialStatus).
+type Server struct {
+	ID             int64
+	Name           string
+	Hostname       string
+	Port           int
+	Username       string
+	AuthMethod     string
+	Credential     string // ciphertext stored in the vault format; never sent to clients
+	HostKey        string // approved OpenSSH public key; empty when untrusted
+	HostKeyAdded   time.Time
+	OS             string
+	Kernel         string
+	Architecture   string
+	RemoteHostname string
+	Status         string
+	LastTested     time.Time
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+// HasCredential reports whether credential ciphertext is stored.
+func (s Server) HasCredential() bool { return s.Credential != "" }
+
+// IsTrusted reports whether a host key has been approved.
+func (s Server) IsTrusted() bool { return s.HostKey != "" }
+
+// Capability is one detected capability of a server.
+type Capability struct {
+	Capability string
+	Available  bool
+	Version    string
+	DetectedAt time.Time
+}

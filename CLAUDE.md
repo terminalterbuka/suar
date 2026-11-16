@@ -11,7 +11,7 @@ The application manages Linux servers primarily through SSH/SFTP. It must be dep
 - Project: Suar
 - Binary/CLI: `suar` (`suar serve | healthcheck | version`)
 - Environment namespace: `SUAR_*`
-- Current version: v0.2.1
+- Current version: v0.3.0
 - Backend: Go
 - Frontend: SvelteKit + TypeScript
 - UI: Tailwind CSS + shadcn-svelte

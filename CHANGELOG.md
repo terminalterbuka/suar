@@ -1,5 +1,110 @@
 # Changelog
 
+## [v0.3.0] — Server Management Core
+
+Agentless server inventory on top of the v0.2.x authentication and RBAC
+foundation: registration, encrypted credential storage, strict host-key trust,
+connectivity testing with capability detection, and the matching frontend
+workflows. New migration `0003_servers`; permission enforcement moves from
+policy to production on every server endpoint.
+
+### Added
+- `servers` and `capabilities` tables via migration `0003_servers`: unique
+  case-insensitive names and `(hostname, port)` pairs enforced by `LOWER()`
+  expression indexes, `auth_method` restricted to `password`/`ssh_key`,
+  nullable credential ciphertext and host-key columns, and a `status` CHECK
+  (`unknown`/`reachable`/`unreachable`). Capability rows are per-server,
+  keyed `(server_id, capability)`, with a nullable `version`.
+- Credential vault (`backend/internal/vault`): AES-256-GCM encryption with
+  Additional Authenticated Data binding each ciphertext to its owning server
+  ID (`suar:server-credential:v1:server-id:<id>`), so a ciphertext moved
+  between rows fails to decrypt. Versioned ciphertext format
+  (`v1.<nonce>.<sealed>`), fresh random nonce per operation, bounded plaintext
+  and ciphertext sizes, and a `LoadKey` helper resolving
+  `SUAR_CREDENTIAL_KEY` (base64, inline) or `SUAR_CREDENTIAL_KEY_FILE`
+  (secret file; must be a regular file per `Lstat`, secret-mount modes 0400/
+  0444 accepted). Setting both sources is a startup error; setting neither
+  soft-fails: the inventory stays readable and manageable while credential
+  operations return `503 key_unavailable`. There is never a plaintext
+  fallback.
+- Server domain (`backend/internal/server`): versioned credential payloads
+  (password / OpenSSH-PEM private key with optional passphrase) with input
+  bounds (password 1024 B, private key 32 KiB, passphrase 1024 B); hostname
+  validation and normalization (RFC 1123 labels, canonical IPv4/IPv6,
+  bracketed IPv6, rejection of URLs, `host:port` mixtures and pseudo-IPs);
+  name/username/port validation. The service runs the transactional
+  create-with-credential flow (insert → encrypt with the assigned ID's AAD →
+  update → commit, so vault failure leaves no half-created row), PATCH rules
+  (an `auth_method` change requires a new matching credential; a credential
+  always carries its method, and an explicit contradicting method is a 400),
+  credential status (`unset`/`ok`/`unavailable` computed via a decrypt
+  attempt) and the host-key trust orchestration.
+- SSH connectivity (`backend/internal/ssh`, no new dependencies):
+  `SUAR_SSH_CONNECT_TIMEOUT` (default 10 s, max 60 s) is one overall budget
+  for TCP dial, SSH handshake and authentication — one context deadline
+  before dial, the same absolute deadline on the connection for
+  `NewClientConn`, cleared once setup completes so it cannot disturb later
+  command sessions; `SUAR_SSH_COMMAND_TIMEOUT` (default 5 s, max 30 s)
+  bounds each remote command. Context cancellation frees blocked local
+  waits (handshake watcher closes the connection; command watcher closes the
+  session); goroutines exit on completion and remote process termination on
+  timeout is documented best-effort. Per-command stdout/stderr are capped at
+  64 KiB each; oversized output fails that command safely.
+- Host-key flow: `POST /servers/{id}/scan` captures a candidate key from a
+  handshake that never authenticates and never persists anything; `POST
+  /servers/{id}/host-key` stores the key received from the wire only after a
+  fresh scan matches the operator-confirmed fingerprint (409 `conflict` on
+  mismatch); `DELETE /servers/{id}/host-key` revokes. A connection whose
+  wire key differs from the stored one reports
+  `host_key_changed` with both SHA256 fingerprints and never authenticates;
+  no host key is ever trusted automatically.
+- Connectivity test `POST /servers/{id}/test` returns structured outcomes as
+  HTTP 200 data (`connected`, `auth_failed`, `credential_missing`,
+  `host_key_untrusted`, `host_key_changed`, `unreachable`, `timeout`,
+  `credential_rejected`) and, on success, detects system identity
+  (`uname`, `hostname`, `/etc/os-release`) and capabilities
+  (`systemctl`, `docker`, `podman`, `journalctl`, `sftp`, `rpm-ostree`;
+  versions for docker/podman) sequentially on one SSH connection, persisting
+  status, system metadata and capabilities on success only.
+- Server API under `/api/v1` (all behind `requirePermission`, first
+  production use of the v0.2.1 catalog): `GET/POST /servers`,
+  `GET/PATCH/DELETE /servers/{id}`, the scan/host-key/test routes and `GET
+  /servers/{id}/capabilities`. Response DTOs structurally omit credential
+  ciphertext and host-key material; `credentialStatus` and `hostKeyStatus`
+  carry state only. Error mapping: 400 invalid input / method-credential
+  mismatch, 404, 409 duplicates and fingerprint conflict, 503
+  `key_unavailable` / `scan_failed`, 200 for connectivity outcomes.
+- Frontend: Servers list (status/credential/host-key badges, connection test
+  inline), registration form (auth-method-driven credential fields,
+  optional credential), detail page (system identity, credential management
+  with replace flow, the full host-key scan → verify → trust → revoke
+  workflow with out-of-band fingerprint instructions, capability grid,
+  delete confirmation) and edit page; permission-gated controls through the
+  fail-closed `hasPermission` helper; Servers nav entry appears for
+  `servers.read` holders.
+- Tests: vault crypto/AAD/key loading, payload and hostname validation,
+  store and migration upgrades (v0.1.2 → v0.3.0, v0.2.1 → v0.3.0), service
+  flows with mocked SSH, HTTP RBAC matrix across every route and role,
+  secret-leak checks, an in-process fake SSH server driving scan, auth,
+  host-key, timeout, cancellation, output-cap and recovery scenarios (Go,
+  race-tested); API client and all four server pages (Vitest).
+- Docs: API, SECURITY, ARCHITECTURE, DATABASE, DEVELOPMENT, DEPLOYMENT,
+  ROADMAP updated; ADR-010 records the vault, host-key trust and SSH
+  lifecycle decisions.
+
+### Security
+- Credentials exist in plaintext only inside the request that submits them
+  and the memory of a single connect operation; they are never logged,
+  never returned by the API and never reach the frontend.
+- Credential ciphertext is AES-256-GCM with AAD bound to the server ID;
+  wrong key, wrong AAD and tampering are indistinguishable failures.
+- Host keys are trusted only through an explicit operator action backed by a
+  fresh matching scan; the stored key is always the wire-received key.
+- SSH command execution is limited to a fixed, read-only detection command
+  set; nothing from request input is ever executed remotely.
+- No host key or credential material is auto-trusted, logged or cached;
+  container hardening is unchanged.
+
 ## [v0.2.1] — RBAC Enforcement
 
 Centralized, backend-enforced role-based access control on top of the v0.2.0

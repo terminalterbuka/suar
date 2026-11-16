@@ -1,5 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ApiError, getCurrentUser, getHealth, getVersion, login, logout } from './client';
+import {
+	ApiError,
+	createServer,
+	deleteServer,
+	getCurrentUser,
+	getHealth,
+	getServer,
+	getServerCapabilities,
+	getVersion,
+	listServers,
+	login,
+	logout,
+	revokeHostKey,
+	scanHostKey,
+	testServer,
+	trustHostKey,
+	updateServer,
+	type ServerResponse
+} from './client';
 
 type Fetch = NonNullable<Parameters<typeof login>[2]>;
 
@@ -107,6 +125,111 @@ describe('api client', () => {
 			const init = (fetchFn.mock.calls.at(0) as unknown as [string, RequestInit] | undefined)?.[1];
 			if (!init) throw new Error('fetch was not called');
 			expect(init.method).toBe('POST');
+		});
+	});
+
+	describe('server inventory endpoints', () => {
+		const mockServer: ServerResponse = {
+			id: 42,
+			name: 'prod-01',
+			hostname: 'prod-01.internal',
+			port: 22,
+			username: 'ubuntu',
+			authMethod: 'ssh_key',
+			credentialStatus: 'ok',
+			hostKeyStatus: 'trusted',
+			hostKeyAddedAt: '2026-11-15T00:00:00Z',
+			os: 'Ubuntu 24.04',
+			kernel: '6.8.0',
+			architecture: 'x86_64',
+			remoteHostname: 'prod-01',
+			status: 'reachable',
+			lastTestedAt: '2026-11-15T00:00:00Z',
+			createdAt: '2026-11-15T00:00:00Z',
+			updatedAt: '2026-11-15T00:00:00Z'
+		};
+
+		it('listServers fetches /servers and returns servers array', async () => {
+			const fetchFn = vi.fn(async () => jsonResponse(200, { servers: [mockServer] }));
+			await expect(listServers(fetchFn)).resolves.toEqual([mockServer]);
+			expect(fetchFn).toHaveBeenCalledWith('/api/v1/servers', expect.anything());
+		});
+
+		it('getServer fetches /servers/:id', async () => {
+			const fetchFn = vi.fn(async () => jsonResponse(200, mockServer));
+			await expect(getServer(42, fetchFn)).resolves.toEqual(mockServer);
+			expect(fetchFn).toHaveBeenCalledWith('/api/v1/servers/42', expect.anything());
+		});
+
+		it('createServer posts to /servers', async () => {
+			const fetchFn = vi.fn(async () => jsonResponse(201, mockServer));
+			const input = {
+				name: 'prod-01',
+				hostname: 'prod-01.internal',
+				username: 'ubuntu',
+				authMethod: 'ssh_key' as const
+			};
+			await expect(createServer(input, fetchFn)).resolves.toEqual(mockServer);
+			expect(fetchFn).toHaveBeenCalledWith('/api/v1/servers', expect.objectContaining({
+				method: 'POST'
+			}));
+		});
+
+		it('updateServer patches /servers/:id', async () => {
+			const fetchFn = vi.fn(async () => jsonResponse(200, mockServer));
+			await expect(updateServer(42, { name: 'prod-02' }, fetchFn)).resolves.toEqual(mockServer);
+			expect(fetchFn).toHaveBeenCalledWith('/api/v1/servers/42', expect.objectContaining({
+				method: 'PATCH'
+			}));
+		});
+
+		it('deleteServer issues DELETE to /servers/:id', async () => {
+			const fetchFn = vi.fn(async () => jsonResponse(200, { ok: true }));
+			await expect(deleteServer(42, fetchFn)).resolves.toBeUndefined();
+			expect(fetchFn).toHaveBeenCalledWith('/api/v1/servers/42', expect.objectContaining({
+				method: 'DELETE'
+			}));
+		});
+
+		it('scanHostKey posts to /servers/:id/scan', async () => {
+			const scanResult = { algorithm: 'ssh-ed25519', sha256Fingerprint: 'SHA256:abc' };
+			const fetchFn = vi.fn(async () => jsonResponse(200, scanResult));
+			await expect(scanHostKey(42, fetchFn)).resolves.toEqual(scanResult);
+			expect(fetchFn).toHaveBeenCalledWith('/api/v1/servers/42/scan', expect.objectContaining({
+				method: 'POST'
+			}));
+		});
+
+		it('trustHostKey posts fingerprint to /servers/:id/host-key', async () => {
+			const fetchFn = vi.fn(async () => jsonResponse(200, mockServer));
+			await expect(trustHostKey(42, 'SHA256:abc', fetchFn)).resolves.toEqual(mockServer);
+			expect(fetchFn).toHaveBeenCalledWith('/api/v1/servers/42/host-key', expect.objectContaining({
+				method: 'POST'
+			}));
+		});
+
+		it('revokeHostKey deletes /servers/:id/host-key', async () => {
+			const fetchFn = vi.fn(async () => jsonResponse(200, mockServer));
+			await expect(revokeHostKey(42, fetchFn)).resolves.toEqual(mockServer);
+			expect(fetchFn).toHaveBeenCalledWith('/api/v1/servers/42/host-key', expect.objectContaining({
+				method: 'DELETE'
+			}));
+		});
+
+		it('testServer posts to /servers/:id/test', async () => {
+			const testResult = { reachable: true, reason: 'connected', latencyMs: 25 };
+			const fetchFn = vi.fn(async () => jsonResponse(200, testResult));
+			await expect(testServer(42, fetchFn)).resolves.toEqual(testResult);
+			expect(fetchFn).toHaveBeenCalledWith('/api/v1/servers/42/test', expect.objectContaining({
+				method: 'POST'
+			}));
+		});
+
+		it('getServerCapabilities fetches /servers/:id/capabilities', async () => {
+			const caps = [{ capability: 'systemctl', available: true, version: null }];
+			const fetchFn = vi.fn(async () => jsonResponse(200, { capabilities: caps }));
+			await expect(getServerCapabilities(42, fetchFn)).resolves.toEqual(caps);
+			expect(fetchFn).toHaveBeenCalledWith('/api/v1/servers/42/capabilities', expect.anything());
 		});
 	});
 });

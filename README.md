@@ -9,10 +9,10 @@ the host.
 *Suar* is the Indonesian word for a lighthouse or beacon (see
 [ADR-007](docs/decisions/ADR-007-project-name.md)).
 
-> Status: **v0.2.1 — RBAC enforcement.** The service skeleton, API boundary,
-> database migrations, UI shell and container deployment exist, and users can
-> sign in with server-side sessions while the backend enforces a centralized
-> admin/operator/viewer permission matrix. Server management arrives next
+> Status: **v0.3.0 — Server management core.** On top of the v0.2.x
+> authentication and RBAC core, operators can register servers, store
+> credentials in an AES-256-GCM vault, approve host keys through an explicit
+> trust flow and run connectivity tests with capability detection
 > (see [docs/ROADMAP.md](docs/ROADMAP.md)).
 
 ## Quick start

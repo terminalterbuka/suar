@@ -56,7 +56,7 @@ and burn one Argon2id evaluation even for unknown usernames, so responses
 and timing do not reveal whether a username exists. Rate-limit behaviour is
 keyed to the client, not the username.
 
-## Authorization (v0.2.1)
+## Authorization (v0.2.1, in production use since v0.3.0)
 
 Role-based access control is centralized in `backend/internal/authz` and enforced by
 the backend only; the frontend never decides authorization.
@@ -101,20 +101,68 @@ The current product policy, held in one place (`authz.rolePermissions`):
   treats it as display state: it lives in memory only, is never written to
   browser storage, and is never sent back to the API. Frontend checks merely
   hide controls; the API rejects unauthorized requests regardless.
-- No business endpoints carry a permission yet (Server Management arrives in
-  v0.3.0). `requirePermission` is the reusable gate those routes will register
-  with, and its behaviour is proven by route-fixture tests.
+- Every server endpoint registers with `requirePermission` (since v0.3.0):
+  list/get/capabilities → `servers.read`, registration → `servers.create`,
+  patch and host-key trust/revoke → `servers.update`, delete → `servers.delete`,
+  scan and connectivity test → `servers.connect`.
 
 ### User management
-There is no user administration API or role-editing endpoint in v0.2.1. Accounts
+There is no user administration API or role-editing endpoint. Accounts
 exist only through first-run bootstrap; role changes require direct database
 access by the operator (documented in docs/DEVELOPMENT.md as it applies).
 
-## Credentials
-Support SSH private keys and SSH passwords. Secrets must be encrypted at rest, never logged, never unnecessarily returned by APIs, and never committed to Git.
+## Server credentials (v0.3.0)
 
-## Host Keys
-Never silently disable SSH host key verification. Unknown keys require an explicit trust flow.
+SSH passwords and private keys are encrypted at rest with AES-256-GCM
+(`backend/internal/vault`) under a 32-byte master key supplied via
+`SUAR_CREDENTIAL_KEY` (base64) or `SUAR_CREDENTIAL_KEY_FILE` (secret file;
+`Lstat` must report a regular file, secret-mount modes 0400/0444 accepted).
+Setting both sources is a startup error. Setting neither soft-fails: Suar runs
+with the inventory readable while every credential operation returns
+`503 key_unavailable`. There is never a plaintext fallback.
+
+- Every ciphertext carries Additional Authenticated Data bound to its owning
+  server ID (`suar:server-credential:v1:server-id:<id>`), so a database row
+  copied or moved elsewhere cannot be decrypted. Hostname and port are
+  deliberately excluded from the AAD because both change legitimately.
+- Ciphertexts are versioned (`v1.<nonce>.<sealed>`), a fresh random nonce per
+  operation; wrong key, wrong AAD and tampering are indistinguishable failures.
+- Credential input bounds: password and passphrase 1024 B, private key 32 KiB.
+- Plaintext credentials exist only inside the request that submits them and the
+  memory of a single connect operation. They are never returned by the API
+  (response DTOs structurally omit credential material), never logged and
+  never sent to the frontend — the frontend stores nothing beyond what a
+  submit needs for the duration of one request.
+- `credentialStatus` (`unset`/`ok`/`unavailable`) is computed server-side from
+  a decrypt attempt; it carries state, never material.
+- A lost or rotated vault key makes stored credentials `unavailable`; the
+  remedy is re-entering credentials. Rotation invalidates nothing structurally.
+- Command execution over SSH is limited to a fixed, read-only detection
+  command set; nothing from request input is ever executed remotely. Per-
+  command stdout/stderr are capped at 64 KiB each.
+- Remote process termination after a command timeout is best-effort: closing
+  the session frees the local wait but does not guarantee the remote process
+  dies. All commands in v0.3.0 are read-only detection commands.
+
+## Host Keys (v0.3.0)
+
+Never silently disable SSH host key verification. Unknown keys require an
+explicit trust flow (TOFU with verification, see ADR-010):
+
+- A scan handshake captures the candidate key from the wire without
+  authenticating and without persisting anything.
+- The operator verifies the SHA256 fingerprint out-of-band (server console,
+  infrastructure records) before confirming.
+- Storing trust requires a fresh scan matching the confirmed fingerprint;
+  the stored key is always the wire-received key, never a client-supplied
+  value. Fingerprint mismatch is `409 conflict`; an unreachable fresh scan is
+  `503 scan_failed`.
+- Connections verify strictly: a differing wire key produces the
+  `host_key_changed` outcome with both fingerprints, never authenticates and
+  never mutates stored trust. Replacing a changed key is a deliberate operator
+  action: revoke, scan, verify, trust.
+- No host key is ever trusted automatically — not on first contact, not on
+  scan, not on test.
 
 ## Terminal
 Authorize the target server, bind sessions to the authenticated user, clean up on disconnect, enforce reasonable limits, and do not log terminal contents by default.
@@ -126,9 +174,10 @@ Reboot, shutdown, service stop/restart, container removal and file deletion shou
 Important actions record actor, action, target, timestamp and outcome. Never store secrets in audit metadata.
 
 ## Logging
-Never log passwords, private keys, session cookies or authentication tokens.
-The request log records method, path, status and duration only. Bootstrap
-credentials live outside `Config`'s log representation entirely.
+Never log passwords, private keys, passphrases, credential ciphertext, session
+cookies or authentication tokens. Secret file content never appears in errors
+(the path may). The request log records method, path, status and duration only.
+Bootstrap credentials live outside `Config`'s log representation entirely.
 
 ## Web
 Production must support HTTPS. WebSocket endpoints require authentication and authorization.

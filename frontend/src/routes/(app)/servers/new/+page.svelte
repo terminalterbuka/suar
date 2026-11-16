@@ -1,0 +1,331 @@
+<script lang="ts">
+	import { goto } from '$app/navigation';
+	import { ArrowLeft, Key, Loader2, Server, Shield } from '@lucide/svelte';
+	import * as Card from '$lib/components/ui/card';
+	import { Button } from '$lib/components/ui/button';
+	import {
+		ApiError,
+		createServer,
+		type AuthMethod,
+		type CreateServerInput
+	} from '$lib/api/client';
+
+	let name = $state('');
+	let hostname = $state('');
+	let port = $state(22);
+	let username = $state('');
+	let authMethod = $state<AuthMethod>('ssh_key');
+
+	let password = $state('');
+	let privateKeyPEM = $state('');
+	let passphrase = $state('');
+
+	let submitting = $state(false);
+	let formError = $state<string | null>(null);
+	let fieldErrors = $state<Record<string, string>>({});
+
+	function validate(): boolean {
+		const errors: Record<string, string> = {};
+
+		if (!name.trim()) {
+			errors.name = 'Server name is required.';
+		} else if (name.trim().length > 128) {
+			errors.name = 'Server name cannot exceed 128 characters.';
+		}
+
+		if (!hostname.trim()) {
+			errors.hostname = 'Hostname or IP address is required.';
+		} else if (hostname.trim().length > 253) {
+			errors.hostname = 'Hostname cannot exceed 253 characters.';
+		}
+
+		if (!port || port < 1 || port > 65535) {
+			errors.port = 'Port must be between 1 and 65535.';
+		}
+
+		if (!username.trim()) {
+			errors.username = 'Username is required.';
+		} else if (username.trim().length > 64) {
+			errors.username = 'Username cannot exceed 64 characters.';
+		}
+
+		// Credential validation if supplied
+		if (authMethod === 'password') {
+			if (password && password.length > 1024) {
+				errors.password = 'Password cannot exceed 1024 characters.';
+			}
+		} else if (authMethod === 'ssh_key') {
+			if (privateKeyPEM.trim()) {
+				if (privateKeyPEM.trim().length < 100) {
+					errors.privateKeyPEM = 'Private key is too short to be a valid PEM key.';
+				} else if (privateKeyPEM.length > 32768) {
+					errors.privateKeyPEM = 'Private key exceeds maximum allowed size (32 KiB).';
+				}
+				if (passphrase && passphrase.length > 1024) {
+					errors.passphrase = 'Passphrase cannot exceed 1024 characters.';
+				}
+			}
+		}
+
+		fieldErrors = errors;
+		return Object.keys(errors).length === 0;
+	}
+
+	async function handleSubmit(event: SubmitEvent) {
+		event.preventDefault();
+		formError = null;
+
+		if (!validate()) {
+			return;
+		}
+
+		submitting = true;
+
+		const payload: CreateServerInput = {
+			name: name.trim(),
+			hostname: hostname.trim(),
+			port,
+			username: username.trim(),
+			authMethod
+		};
+
+		if (authMethod === 'password' && password) {
+			payload.credential = { password };
+		} else if (authMethod === 'ssh_key' && privateKeyPEM.trim()) {
+			payload.credential = {
+				privateKeyPEM: privateKeyPEM.trim(),
+				passphrase: passphrase || undefined
+			};
+		}
+
+		try {
+			const created = await createServer(payload);
+			await goto(`/servers/${created.id}`);
+		} catch (e) {
+			if (e instanceof ApiError) {
+				if (e.status === 401) {
+					await goto('/login?reason=expired');
+					return;
+				}
+				formError = e.message;
+			} else {
+				formError = 'Failed to register server. Please verify your connection.';
+			}
+		} finally {
+			submitting = false;
+		}
+	}
+</script>
+
+<svelte:head>
+	<title>Register Server · Suar</title>
+</svelte:head>
+
+<div class="mx-auto max-w-2xl space-y-6">
+	<div class="flex items-center gap-3">
+		<Button variant="ghost" size="sm" onclick={() => goto('/servers')}>
+			<ArrowLeft class="size-4" aria-hidden="true" />
+			Back to servers
+		</Button>
+	</div>
+
+	<div>
+		<h1 class="text-2xl font-semibold tracking-tight">Register Server</h1>
+		<p class="text-sm text-muted-foreground">
+			Add a remote Linux server to the management inventory.
+		</p>
+	</div>
+
+	{#if formError}
+		<div
+			role="alert"
+			class="rounded-md border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+		>
+			{formError}
+		</div>
+	{/if}
+
+	<form onsubmit={handleSubmit} novalidate aria-busy={submitting} class="space-y-6">
+		<Card.Root>
+			<Card.Header>
+				<Card.Title>Server Information</Card.Title>
+				<Card.Description>Core network identity and connection details</Card.Description>
+			</Card.Header>
+			<Card.Content class="space-y-4">
+				<div class="space-y-2">
+					<label for="server-name" class="text-sm font-medium leading-none">
+						Server Name <span class="text-destructive">*</span>
+					</label>
+					<input
+						id="server-name"
+						type="text"
+						bind:value={name}
+						placeholder="e.g. web-production-01"
+						disabled={submitting}
+						class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+						aria-invalid={fieldErrors.name ? 'true' : undefined}
+					/>
+					{#if fieldErrors.name}
+						<p class="text-xs text-destructive">{fieldErrors.name}</p>
+					{/if}
+				</div>
+
+				<div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+					<div class="space-y-2 sm:col-span-2">
+						<label for="server-hostname" class="text-sm font-medium leading-none">
+							Hostname or IP <span class="text-destructive">*</span>
+						</label>
+						<input
+							id="server-hostname"
+							type="text"
+							bind:value={hostname}
+							placeholder="192.168.1.50 or srv.internal"
+							disabled={submitting}
+							class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+							aria-invalid={fieldErrors.hostname ? 'true' : undefined}
+						/>
+						{#if fieldErrors.hostname}
+							<p class="text-xs text-destructive">{fieldErrors.hostname}</p>
+						{/if}
+					</div>
+
+					<div class="space-y-2">
+						<label for="server-port" class="text-sm font-medium leading-none">
+							Port <span class="text-destructive">*</span>
+						</label>
+						<input
+							id="server-port"
+							type="number"
+							min="1"
+							max="65535"
+							bind:value={port}
+							disabled={submitting}
+							class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+							aria-invalid={fieldErrors.port ? 'true' : undefined}
+						/>
+						{#if fieldErrors.port}
+							<p class="text-xs text-destructive">{fieldErrors.port}</p>
+						{/if}
+					</div>
+				</div>
+
+				<div class="space-y-2">
+					<label for="server-username" class="text-sm font-medium leading-none">
+						SSH Username <span class="text-destructive">*</span>
+					</label>
+					<input
+						id="server-username"
+						type="text"
+						bind:value={username}
+						placeholder="root, ubuntu, deploy"
+						disabled={submitting}
+						class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+						aria-invalid={fieldErrors.username ? 'true' : undefined}
+					/>
+					{#if fieldErrors.username}
+						<p class="text-xs text-destructive">{fieldErrors.username}</p>
+					{/if}
+				</div>
+			</Card.Content>
+		</Card.Root>
+
+		<Card.Root>
+			<Card.Header>
+				<Card.Title>Authentication & Credentials</Card.Title>
+				<Card.Description>
+					Select the authentication method. Credentials can be provided now or configured later.
+				</Card.Description>
+			</Card.Header>
+			<Card.Content class="space-y-4">
+				<div class="space-y-2">
+					<label for="auth-method" class="text-sm font-medium leading-none">
+						Authentication Method <span class="text-destructive">*</span>
+					</label>
+					<select
+						id="auth-method"
+						bind:value={authMethod}
+						disabled={submitting}
+						class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+					>
+						<option value="ssh_key">SSH Private Key</option>
+						<option value="password">Password</option>
+					</select>
+				</div>
+
+				{#if authMethod === 'password'}
+					<div class="space-y-2 rounded-md border bg-muted/20 p-4">
+						<label for="password-input" class="text-sm font-medium leading-none">
+							Password <span class="text-xs font-normal text-muted-foreground">(optional for registration)</span>
+						</label>
+						<input
+							id="password-input"
+							type="password"
+							bind:value={password}
+							placeholder="Enter server password"
+							disabled={submitting}
+							class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+							aria-invalid={fieldErrors.password ? 'true' : undefined}
+						/>
+						{#if fieldErrors.password}
+							<p class="text-xs text-destructive">{fieldErrors.password}</p>
+						{/if}
+						<p class="text-xs text-muted-foreground">
+							Credentials are encrypted with AES-256-GCM before storage and never returned in plaintext.
+						</p>
+					</div>
+				{:else}
+					<div class="space-y-4 rounded-md border bg-muted/20 p-4">
+						<div class="space-y-2">
+							<label for="key-input" class="text-sm font-medium leading-none">
+								Private Key PEM <span class="text-xs font-normal text-muted-foreground">(optional for registration)</span>
+							</label>
+							<textarea
+								id="key-input"
+								bind:value={privateKeyPEM}
+								rows={5}
+								placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;...&#10;-----END OPENSSH PRIVATE KEY-----"
+								disabled={submitting}
+								class="flex min-h-[120px] w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-xs shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+								aria-invalid={fieldErrors.privateKeyPEM ? 'true' : undefined}
+							></textarea>
+							{#if fieldErrors.privateKeyPEM}
+								<p class="text-xs text-destructive">{fieldErrors.privateKeyPEM}</p>
+							{/if}
+						</div>
+
+						<div class="space-y-2">
+							<label for="passphrase-input" class="text-sm font-medium leading-none">
+								Key Passphrase <span class="text-xs font-normal text-muted-foreground">(if key is encrypted)</span>
+							</label>
+							<input
+								id="passphrase-input"
+								type="password"
+								bind:value={passphrase}
+								placeholder="Optional passphrase"
+								disabled={submitting}
+								class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+								aria-invalid={fieldErrors.passphrase ? 'true' : undefined}
+							/>
+							{#if fieldErrors.passphrase}
+								<p class="text-xs text-destructive">{fieldErrors.passphrase}</p>
+							{/if}
+						</div>
+					</div>
+				{/if}
+			</Card.Content>
+			<Card.Footer class="flex items-center justify-between border-t px-6 py-4">
+				<Button type="button" variant="outline" size="sm" onclick={() => goto('/servers')} disabled={submitting}>
+					Cancel
+				</Button>
+				<Button type="submit" size="sm" disabled={submitting}>
+					{#if submitting}
+						<Loader2 class="size-4 animate-spin" aria-hidden="true" />
+						<span>Registering...</span>
+					{:else}
+						<span>Register Server</span>
+					{/if}
+				</Button>
+			</Card.Footer>
+		</Card.Root>
+	</form>
+</div>

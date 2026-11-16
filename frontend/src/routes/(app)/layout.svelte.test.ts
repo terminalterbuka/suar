@@ -72,6 +72,17 @@ describe('authenticated application shell', () => {
 		expect(screen.getByTestId('shell-content')).toBeTruthy();
 	});
 
+	it('renders Servers nav link when user has servers.read permission', () => {
+		render(AppShell, { data: { user }, children });
+		expect(screen.getByRole('link', { name: /Servers/i })).toBeTruthy();
+	});
+
+	it('hides Servers nav link when user lacks servers.read permission', () => {
+		const viewerWithoutServers = { ...user, permissions: [] };
+		render(AppShell, { data: { user: viewerWithoutServers }, children });
+		expect(screen.queryByRole('link', { name: /Servers/i })).toBeNull();
+	});
+
 	it('shows the running version in the sidebar', async () => {
 		vi.mocked(getVersion).mockResolvedValue({ version: '9.9.9' } as VersionInfo);
 		render(AppShell, { data: { user }, children });

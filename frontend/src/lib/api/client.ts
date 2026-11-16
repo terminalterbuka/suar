@@ -114,3 +114,168 @@ export function logout(fetchFn: Fetch = fetch): Promise<void> {
 export function getCurrentUser(fetchFn: Fetch = fetch): Promise<CurrentUserWithPermissions> {
 	return request<CurrentUserWithPermissions>('/auth/me', fetchFn);
 }
+
+export type AuthMethod = 'password' | 'ssh_key';
+export type CredentialStatus = 'unset' | 'ok' | 'unavailable';
+export type HostKeyStatus = 'untrusted' | 'trusted' | 'changed';
+export type ServerStatus = 'unknown' | 'reachable' | 'unreachable';
+
+export interface ServerResponse {
+	id: number;
+	name: string;
+	hostname: string;
+	port: number;
+	username: string;
+	authMethod: AuthMethod;
+	credentialStatus: CredentialStatus;
+	hostKeyStatus: HostKeyStatus;
+	hostKeyAddedAt: string | null;
+	os: string | null;
+	kernel: string | null;
+	architecture: string | null;
+	remoteHostname: string | null;
+	status: ServerStatus;
+	lastTestedAt: string | null;
+	createdAt: string;
+	updatedAt: string;
+}
+
+export interface CredentialInput {
+	password?: string;
+	privateKeyPEM?: string;
+	passphrase?: string;
+}
+
+export interface CreateServerInput {
+	name: string;
+	hostname: string;
+	port?: number;
+	username: string;
+	authMethod: AuthMethod;
+	credential?: CredentialInput;
+}
+
+export interface UpdateServerInput {
+	name?: string;
+	hostname?: string;
+	port?: number;
+	username?: string;
+	authMethod?: AuthMethod;
+	credential?: CredentialInput;
+}
+
+export interface HostKeyScanResult {
+	reason?: string;
+	algorithm?: string;
+	sha256Fingerprint?: string;
+}
+
+export interface Capability {
+	capability: string;
+	available: boolean;
+	version: string | null;
+}
+
+export interface TestResultResponse {
+	reachable: boolean;
+	reason: string;
+	latencyMs: number;
+	system?: {
+		os: string;
+		kernel: string;
+		architecture: string;
+		hostname: string;
+	};
+	capabilities?: Capability[];
+	storedFingerprint?: string;
+	candidateFingerprint?: string;
+}
+
+/** Lists all servers in the inventory. */
+export async function listServers(fetchFn: Fetch = fetch): Promise<ServerResponse[]> {
+	const res = await request<{ servers: ServerResponse[] }>('/servers', fetchFn);
+	return res.servers;
+}
+
+/** Fetches one server by ID. */
+export function getServer(id: number, fetchFn: Fetch = fetch): Promise<ServerResponse> {
+	return request<ServerResponse>(`/servers/${id}`, fetchFn);
+}
+
+/** Registers a new server. */
+export function createServer(input: CreateServerInput, fetchFn: Fetch = fetch): Promise<ServerResponse> {
+	return request<ServerResponse>('/servers', fetchFn, {
+		init: {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(input)
+		}
+	});
+}
+
+/** Updates server metadata or credential. */
+export function updateServer(
+	id: number,
+	input: UpdateServerInput,
+	fetchFn: Fetch = fetch
+): Promise<ServerResponse> {
+	return request<ServerResponse>(`/servers/${id}`, fetchFn, {
+		init: {
+			method: 'PATCH',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(input)
+		}
+	});
+}
+
+/** Deletes a server from the inventory. */
+export async function deleteServer(id: number, fetchFn: Fetch = fetch): Promise<void> {
+	await request<{ ok: boolean }>(`/servers/${id}`, fetchFn, {
+		init: { method: 'DELETE' }
+	});
+}
+
+/** Scans the host key from the wire without storing it. */
+export function scanHostKey(id: number, fetchFn: Fetch = fetch): Promise<HostKeyScanResult> {
+	return request<HostKeyScanResult>(`/servers/${id}/scan`, fetchFn, {
+		init: { method: 'POST' }
+	});
+}
+
+/** Approves and trusts a host key with matching fingerprint. */
+export function trustHostKey(
+	id: number,
+	fingerprint: string,
+	fetchFn: Fetch = fetch
+): Promise<ServerResponse> {
+	return request<ServerResponse>(`/servers/${id}/host-key`, fetchFn, {
+		init: {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ fingerprint })
+		}
+	});
+}
+
+/** Revokes trust in a host key. */
+export function revokeHostKey(id: number, fetchFn: Fetch = fetch): Promise<ServerResponse> {
+	return request<ServerResponse>(`/servers/${id}/host-key`, fetchFn, {
+		init: { method: 'DELETE' }
+	});
+}
+
+/** Runs a connectivity test and capability detection. */
+export function testServer(id: number, fetchFn: Fetch = fetch): Promise<TestResultResponse> {
+	return request<TestResultResponse>(`/servers/${id}/test`, fetchFn, {
+		init: { method: 'POST' }
+	});
+}
+
+/** Fetches stored capability detection results for a server. */
+export async function getServerCapabilities(
+	id: number,
+	fetchFn: Fetch = fetch
+): Promise<Capability[]> {
+	const res = await request<{ capabilities: Capability[] }>(`/servers/${id}/capabilities`, fetchFn);
+	return res.capabilities ?? [];
+}

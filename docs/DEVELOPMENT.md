@@ -27,8 +27,11 @@ cd backend
 SUAR_ENV=development \
 SUAR_BOOTSTRAP_ADMIN_USERNAME=admin \
 SUAR_BOOTSTRAP_ADMIN_PASSWORD=dev-password-123 \
+SUAR_CREDENTIAL_KEY="$(openssl rand -base64 32)" \
 go run ./cmd/suar
 ```
+Omit `SUAR_CREDENTIAL_KEY` to exercise the vault-unavailable mode: the inventory
+works, credential operations return `503 key_unavailable`.
 To serve a built frontend as well, set `SUAR_WEB_DIR=../frontend/build`.
 
 Development defaults make plain HTTP explicit: `SUAR_ENV=development` sets the
@@ -63,12 +66,16 @@ backend/internal/database    SQLite connection, embedded versioned migrations
 backend/internal/auth        passwords (Argon2id), users, sessions, bootstrap, rate limiting
 backend/internal/authz       permission catalog + role-to-permission matrix (deny-by-default)
 backend/internal/health      health-check application service
+backend/internal/server      server inventory domain + service (store, payloads, trust flow)
+backend/internal/vault       AES-256-GCM credential encryption + key loading
+backend/internal/ssh         SSH manager: connect budget, command lifecycle, host-key scan,
+                             capability detection (implements internal/server interfaces)
 backend/internal/httpapi     HTTP transport (thin handlers, auth/authz middleware, SPA serving)
 backend/internal/version     build metadata (injected via -ldflags)
 frontend/src/lib/api         typed REST client (no business logic)
 frontend/src/lib/auth        permission-check helper (fail-closed, display only)
 frontend/src/lib/components  shadcn-svelte UI components
-frontend/src/routes          login page and (app) shell
+frontend/src/routes          login page, (app) shell and server pages
 ```
 
 ## Migrations
@@ -77,6 +84,17 @@ in the binary and applied at startup in order, each in its own transaction, reco
 `schema_migrations`. They are forward-only: never edit an applied migration — add a new one.
 The binary refuses to start against a database with a newer schema than it knows. Keep SQL
 portable where practical (ADR-005). Document destructive migrations in the CHANGELOG.
+
+## SSH development notes
+- `SUAR_SSH_CONNECT_TIMEOUT` (default 10s, max 60s) is one overall budget for TCP dial,
+  handshake and authentication — not three budgets. `SUAR_SSH_COMMAND_TIMEOUT`
+  (default 5s, max 30s) bounds each remote command separately; never set a shared
+  connection deadline, it would disturb other sessions.
+- Capability detection runs sequentially on one SSH connection over a fixed, read-only
+  command set. Add commands only with the same guarantees: bounded output (64 KiB per
+  stream), per-command context, and no request input in the command line.
+- Unit tests use an in-process fake SSH server (`backend/internal/ssh/ssh_test.go`);
+  integration against real SSH servers uses a disposable container (see Testing).
 
 ## Authorization (RBAC)
 

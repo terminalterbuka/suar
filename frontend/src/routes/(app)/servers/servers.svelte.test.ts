@@ -1,0 +1,313 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import {
+	ApiError,
+	createServer,
+	deleteServer,
+	getServer,
+	getServerCapabilities,
+	listServers,
+	revokeHostKey,
+	scanHostKey,
+	testServer,
+	trustHostKey,
+	updateServer,
+	type Capability,
+	type ServerResponse
+} from '$lib/api/client';
+import ServersList from './+page.svelte';
+import RegisterServer from './new/+page.svelte';
+import ServerDetail from './[id]/+page.svelte';
+import EditServer from './[id]/edit/+page.svelte';
+import { goto } from '$app/navigation';
+
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+
+let mockParams: Record<string, string> = { id: '42' };
+const testUrl = new URL('http://suar.test/servers');
+const mockUser = {
+	id: 1,
+	username: 'admin',
+	role: 'admin',
+	permissions: [
+		'servers.read',
+		'servers.create',
+		'servers.update',
+		'servers.delete',
+		'servers.connect'
+	]
+};
+
+vi.mock('$app/state', () => ({
+	page: {
+		get url() {
+			return testUrl;
+		},
+		get params() {
+			return mockParams;
+		},
+		get data() {
+			return { user: mockUser };
+		}
+	}
+}));
+
+vi.mock('$lib/api/client', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/api/client')>();
+	return {
+		...actual,
+		listServers: vi.fn(),
+		getServer: vi.fn(),
+		createServer: vi.fn(),
+		updateServer: vi.fn(),
+		deleteServer: vi.fn(),
+		scanHostKey: vi.fn(),
+		trustHostKey: vi.fn(),
+		revokeHostKey: vi.fn(),
+		testServer: vi.fn(),
+		getServerCapabilities: vi.fn()
+	};
+});
+
+const sampleServer: ServerResponse = {
+	id: 42,
+	name: 'web-prod-01',
+	hostname: '10.0.0.10',
+	port: 22,
+	username: 'root',
+	authMethod: 'ssh_key',
+	credentialStatus: 'ok',
+	hostKeyStatus: 'trusted',
+	hostKeyAddedAt: '2026-11-15T00:00:00Z',
+	os: 'Debian 13',
+	kernel: '6.12.0',
+	architecture: 'x86_64',
+	remoteHostname: 'web-prod-01',
+	status: 'reachable',
+	lastTestedAt: '2026-11-15T01:00:00Z',
+	createdAt: '2026-11-15T00:00:00Z',
+	updatedAt: '2026-11-15T00:00:00Z'
+};
+
+const sampleCaps: Capability[] = [
+	{ capability: 'systemctl', available: true, version: null },
+	{ capability: 'docker', available: true, version: 'Docker version 27.1.1' },
+	{ capability: 'podman', available: false, version: null }
+];
+
+beforeEach(() => {
+	vi.mocked(goto).mockReset();
+	vi.mocked(listServers).mockReset().mockResolvedValue([sampleServer]);
+	vi.mocked(getServer).mockReset().mockResolvedValue(sampleServer);
+	vi.mocked(createServer).mockReset();
+	vi.mocked(updateServer).mockReset();
+	vi.mocked(deleteServer).mockReset();
+	vi.mocked(scanHostKey).mockReset();
+	vi.mocked(trustHostKey).mockReset();
+	vi.mocked(revokeHostKey).mockReset();
+	vi.mocked(testServer).mockReset();
+	vi.mocked(getServerCapabilities).mockReset().mockResolvedValue([]);
+	mockParams = { id: '42' };
+});
+
+describe('servers inventory page', () => {
+	it('renders server list with badges and actions', async () => {
+		vi.mocked(listServers).mockResolvedValue([sampleServer]);
+		render(ServersList);
+
+		await waitFor(() => {
+			expect(screen.getByText('web-prod-01')).toBeTruthy();
+			expect(screen.getByText('root@10.0.0.10:22')).toBeTruthy();
+			expect(screen.getByText('reachable')).toBeTruthy();
+			expect(screen.getByText('trusted')).toBeTruthy();
+		});
+	});
+
+	it('renders empty state when no servers exist', async () => {
+		vi.mocked(listServers).mockResolvedValue([]);
+		render(ServersList);
+
+		await waitFor(() => {
+			expect(screen.getByText('No servers registered')).toBeTruthy();
+		});
+	});
+
+	it('triggers connection test and shows outcome', async () => {
+		vi.mocked(listServers).mockResolvedValue([sampleServer]);
+		vi.mocked(testServer).mockResolvedValue({
+			reachable: true,
+			reason: 'connected',
+			latencyMs: 18
+		});
+		render(ServersList);
+
+		await waitFor(() => {
+			expect(screen.getByRole('button', { name: 'Test' })).toBeTruthy();
+		});
+
+		fireEvent.click(screen.getByRole('button', { name: 'Test' }));
+
+		await waitFor(() => {
+			expect(vi.mocked(testServer)).toHaveBeenCalledWith(42);
+		});
+	});
+});
+
+describe('register server page', () => {
+	it('submits registration without credentials (unset status allowed)', async () => {
+		vi.mocked(createServer).mockResolvedValue({
+			...sampleServer,
+			credentialStatus: 'unset'
+		});
+
+		render(RegisterServer);
+
+		fireEvent.input(screen.getByLabelText(/Server Name/), { target: { value: 'app-01' } });
+		fireEvent.input(screen.getByLabelText(/Hostname or IP/), { target: { value: 'app-01.internal' } });
+		fireEvent.input(screen.getByLabelText(/SSH Username/), { target: { value: 'deploy' } });
+
+		fireEvent.click(screen.getByRole('button', { name: 'Register Server' }));
+
+		await waitFor(() => {
+			expect(vi.mocked(createServer)).toHaveBeenCalledWith(
+				expect.objectContaining({
+					name: 'app-01',
+					hostname: 'app-01.internal',
+					username: 'deploy',
+					authMethod: 'ssh_key'
+				})
+			);
+			expect(vi.mocked(goto)).toHaveBeenCalledWith('/servers/42');
+		});
+	});
+
+	it('validates required fields before submitting', async () => {
+		render(RegisterServer);
+
+		fireEvent.click(screen.getByRole('button', { name: 'Register Server' }));
+
+		await waitFor(() => {
+			expect(screen.getByText('Server name is required.')).toBeTruthy();
+			expect(screen.getByText('Hostname or IP address is required.')).toBeTruthy();
+			expect(screen.getByText('Username is required.')).toBeTruthy();
+			expect(vi.mocked(createServer)).not.toHaveBeenCalled();
+		});
+	});
+});
+
+describe('server detail page', () => {
+	it('renders server details, system info, and capabilities', async () => {
+		vi.mocked(getServer).mockResolvedValue(sampleServer);
+		vi.mocked(getServerCapabilities).mockResolvedValue(sampleCaps);
+
+		render(ServerDetail);
+
+		await waitFor(() => {
+			expect(screen.getByRole('heading', { name: 'web-prod-01' })).toBeTruthy();
+			expect(screen.getByText('Debian 13')).toBeTruthy();
+			expect(screen.getByText('systemctl')).toBeTruthy();
+			expect(screen.getByText('Docker version 27.1.1')).toBeTruthy();
+		});
+	});
+
+	it('executes host key scan and trust flow', async () => {
+		vi.mocked(getServer).mockResolvedValue({
+			...sampleServer,
+			hostKeyStatus: 'untrusted'
+		});
+		vi.mocked(scanHostKey).mockResolvedValue({
+			algorithm: 'ssh-ed25519',
+			sha256Fingerprint: 'SHA256:wirefingerprint123'
+		});
+		vi.mocked(trustHostKey).mockResolvedValue(sampleServer);
+
+		render(ServerDetail);
+
+		await waitFor(() => {
+			expect(screen.getByRole('button', { name: 'Scan Host Key' })).toBeTruthy();
+		});
+
+		fireEvent.click(screen.getByRole('button', { name: 'Scan Host Key' }));
+
+		await waitFor(() => {
+			expect(screen.getByText('SHA256:wirefingerprint123')).toBeTruthy();
+			expect(screen.getByRole('button', { name: 'Approve & Trust This Key' })).toBeTruthy();
+		});
+
+		fireEvent.click(screen.getByRole('button', { name: 'Approve & Trust This Key' }));
+
+		await waitFor(() => {
+			expect(vi.mocked(trustHostKey)).toHaveBeenCalledWith(42, 'SHA256:wirefingerprint123');
+		});
+	});
+
+	it('allows revoking host key trust', async () => {
+		vi.mocked(getServer).mockResolvedValue(sampleServer);
+		vi.mocked(revokeHostKey).mockResolvedValue({
+			...sampleServer,
+			hostKeyStatus: 'untrusted'
+		});
+
+		render(ServerDetail);
+
+		await waitFor(() => {
+			expect(screen.getByRole('button', { name: 'Revoke Trust' })).toBeTruthy();
+		});
+
+		fireEvent.click(screen.getByRole('button', { name: 'Revoke Trust' }));
+
+		await waitFor(() => {
+			expect(vi.mocked(revokeHostKey)).toHaveBeenCalledWith(42);
+		});
+	});
+
+	it('deletes server after confirmation', async () => {
+		vi.mocked(getServer).mockResolvedValue(sampleServer);
+		vi.mocked(deleteServer).mockResolvedValue(undefined);
+
+		render(ServerDetail);
+
+		await waitFor(() => {
+			expect(screen.getByRole('button', { name: 'Delete' })).toBeTruthy();
+		});
+
+		fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+		await waitFor(() => {
+			expect(screen.getByRole('button', { name: 'Delete Server' })).toBeTruthy();
+		});
+
+		fireEvent.click(screen.getByRole('button', { name: 'Delete Server' }));
+
+		await waitFor(() => {
+			expect(vi.mocked(deleteServer)).toHaveBeenCalledWith(42);
+			expect(vi.mocked(goto)).toHaveBeenCalledWith('/servers');
+		});
+	});
+});
+
+describe('edit server page', () => {
+	it('loads server and requires credential when changing auth method', async () => {
+		vi.mocked(getServer).mockResolvedValue(sampleServer);
+
+		render(EditServer);
+
+		await waitFor(() => {
+			expect(screen.getByDisplayValue('web-prod-01')).toBeTruthy();
+		});
+
+		// Change auth method to password
+		fireEvent.change(screen.getByLabelText(/Authentication Method/), {
+			target: { value: 'password' }
+		});
+
+		fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+		await waitFor(() => {
+			expect(
+				screen.getByText('Changing authentication method to password requires entering a password.')
+			).toBeTruthy();
+			expect(vi.mocked(updateServer)).not.toHaveBeenCalled();
+		});
+	});
+});

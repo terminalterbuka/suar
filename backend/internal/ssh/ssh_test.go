@@ -1,0 +1,605 @@
+package ssh
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	cryptossh "golang.org/x/crypto/ssh"
+
+	"suar/internal/server"
+)
+
+// fakeSSHServer is an in-process SSH server driving every scenario.
+type fakeSSHServer struct {
+	addr string
+	keys struct {
+		host cryptossh.Signer
+	}
+
+	mu            sync.Mutex
+	passwordCalls int
+	passwordOK    string
+	publicKeyOK   cryptossh.PublicKey
+
+	// hangCommands freeze the session when run.
+	hangCommands map[string]bool
+	// largeOutput makes "hostname" emit an oversized payload.
+	largeOutput bool
+}
+
+func newHostKey(t *testing.T) cryptossh.Signer {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := cryptossh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signer
+}
+
+// startFakeSSHServer listens and serves in the background.
+func startFakeSSHServer(t *testing.T, cfg func(*fakeSSHServer)) *fakeSSHServer {
+	t.Helper()
+	s := &fakeSSHServer{hangCommands: map[string]bool{}}
+	s.keys.host = newHostKey(t)
+	if cfg != nil {
+		cfg(s)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	s.addr = ln.Addr().String()
+	go s.acceptLoop(ln)
+	return s
+}
+
+func (s *fakeSSHServer) acceptLoop(ln net.Listener) {
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go s.handleConn(conn)
+	}
+}
+
+func (s *fakeSSHServer) serverConfig() *cryptossh.ServerConfig {
+	cfg := &cryptossh.ServerConfig{}
+	cfg.AddHostKey(s.keys.host)
+	cfg.PasswordCallback = func(conn cryptossh.ConnMetadata, password []byte) (*cryptossh.Permissions, error) {
+		s.mu.Lock()
+		s.passwordCalls++
+		ok := s.passwordOK != "" && string(password) == s.passwordOK
+		s.mu.Unlock()
+		if !ok {
+			return nil, fmt.Errorf("rejected")
+		}
+		return &cryptossh.Permissions{}, nil
+	}
+	cfg.PublicKeyCallback = func(conn cryptossh.ConnMetadata, key cryptossh.PublicKey) (*cryptossh.Permissions, error) {
+		s.mu.Lock()
+		ok := s.publicKeyOK != nil && bytesEqual(s.publicKeyOK.Marshal(), key.Marshal())
+		s.mu.Unlock()
+		if !ok {
+			return nil, fmt.Errorf("rejected")
+		}
+		return &cryptossh.Permissions{}, nil
+	}
+	return cfg
+}
+
+func (s *fakeSSHServer) handleConn(conn net.Conn) {
+	sconn, chans, reqs, err := cryptossh.NewServerConn(conn, s.serverConfig())
+	if err != nil {
+		_ = conn.Close()
+		return
+	}
+	defer conn.Close()
+	go cryptossh.DiscardRequests(reqs)
+	for newChan := range chans {
+		if newChan.ChannelType() != "session" {
+			_ = newChan.Reject(cryptossh.UnknownChannelType, "unsupported")
+			continue
+		}
+		ch, incoming, err := newChan.Accept()
+		if err != nil {
+			continue
+		}
+		// Each session is handled concurrently: a stuck session must
+		// never block the acceptance of new channels.
+		go s.handleSession(sconn, ch, incoming)
+	}
+}
+
+// execPayload extracts the command from an exec request.
+func execPayload(payload []byte) string {
+	if len(payload) < 4 {
+		return ""
+	}
+	n := binary.BigEndian.Uint32(payload[:4])
+	if int(n) > len(payload)-4 {
+		return ""
+	}
+	return string(payload[4 : 4+n])
+}
+
+func (s *fakeSSHServer) handleSession(_ *cryptossh.ServerConn, ch cryptossh.Channel, reqs <-chan *cryptossh.Request) {
+	for req := range reqs {
+		if req.Type != "exec" {
+			_ = req.Reply(false, nil)
+			continue
+		}
+		cmd := execPayload(req.Payload)
+		_ = req.Reply(true, nil)
+
+		s.mu.Lock()
+		hang := s.hangCommands[cmd]
+		s.mu.Unlock()
+		if hang {
+			// Never reply: the client must free itself via timeout.
+			select {}
+		}
+
+		out, exit := s.run(cmd)
+		if out != "" {
+			_, _ = ch.Write([]byte(out))
+		}
+		var status [4]byte
+		binary.BigEndian.PutUint32(status[:], uint32(exit))
+		_, _ = ch.SendRequest("exit-status", false, status[:])
+		_ = ch.Close()
+	}
+}
+
+// run answers the detection command set; unknown commands fail.
+func (s *fakeSSHServer) run(cmd string) (string, int) {
+	switch {
+	case cmd == "hostname" && s.largeOutput:
+		return strings.Repeat("x", 128<<10), 0
+	case cmd == "uname -s -r -m":
+		return "Linux 6.12.0 x86_64\n", 0
+	case cmd == "hostname":
+		return "srv1.internal\n", 0
+	case cmd == "cat /etc/os-release":
+		return "NAME=\"Fedora Linux\"\nPRETTY_NAME=\"Fedora Linux 42\"\n", 0
+	case cmd == "uname -s":
+		return "Linux\n", 0
+	case cmd == "command -v docker":
+		return "/usr/bin/docker\n", 0
+	case cmd == "docker --version":
+		return "Docker version 27.3.1, build abcdef\n", 0
+	case cmd == "command -v systemctl", cmd == "command -v podman",
+		cmd == "command -v journalctl", cmd == "command -v sftp",
+		cmd == "command -v rpm-ostree", cmd == "podman --version":
+		return "", 1
+	case len(cmd) > 6 && cmd[:7] == "command":
+		return "", 1
+	default:
+		return "", 1
+	}
+}
+
+func (s *fakeSSHServer) passwordAttempts() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.passwordCalls
+}
+
+// testRequest builds a scan request for the fake server.
+func (s *fakeSSHServer) scanReq() server.TestRequest {
+	host, port, _ := net.SplitHostPort(s.addr)
+	portNum := 0
+	fmt.Sscanf(port, "%d", &portNum)
+	return server.TestRequest{Host: host, Port: portNum}
+}
+
+// testRequestWithAuth adds username + password credential.
+func (s *fakeSSHServer) authReq(password string) server.TestRequest {
+	req := s.scanReq()
+	req.Username = "root"
+	req.TrustedHostKey = publicKeyText(s.keys.host.PublicKey())
+	req.Credential = server.CredentialPayload{Version: server.PayloadVersion, Type: server.AuthMethodPassword, Password: password}
+	return req
+}
+
+func newManager(t *testing.T, connect, command time.Duration) *Manager {
+	t.Helper()
+	m := NewManager(connect, command)
+	m.SetClock(func() time.Time { return time.Now() })
+	return m
+}
+
+func mustScan(t *testing.T, m *Manager, req server.TestRequest) server.ScanResult {
+	t.Helper()
+	res, err := m.ScanHostKey(context.Background(), req)
+	if err != nil {
+		t.Fatalf("ScanHostKey: %v", err)
+	}
+	return res
+}
+
+func TestScanCapturesCandidate(t *testing.T) {
+	srv := startFakeSSHServer(t, nil)
+	m := newManager(t, 5*time.Second, 2*time.Second)
+
+	res := mustScan(t, m, srv.scanReq())
+	if res.Reason != server.ScanReasonFound {
+		t.Fatalf("reason = %q", res.Reason)
+	}
+	if res.Fingerprint != fingerprint(srv.keys.host.PublicKey()) {
+		t.Fatalf("fingerprint = %q, want server host key fingerprint", res.Fingerprint)
+	}
+	if res.KeyType != "ssh-ed25519" {
+		t.Fatalf("key type = %q", res.KeyType)
+	}
+	// The scan never authenticated.
+	if n := srv.passwordAttempts(); n != 0 {
+		t.Fatalf("scan performed %d auth attempts", n)
+	}
+}
+
+func TestScanUnreachable(t *testing.T) {
+	// A closed port.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	host, port, _ := net.SplitHostPort(addr)
+	portNum := 0
+	fmt.Sscanf(port, "%d", &portNum)
+	m := newManager(t, 5*time.Second, 2*time.Second)
+	res, err := m.ScanHostKey(context.Background(), server.TestRequest{Host: host, Port: portNum})
+	if err != nil {
+		t.Fatalf("ScanHostKey: %v", err)
+	}
+	if res.Reason != server.OutcomeUnreachable {
+		t.Fatalf("reason = %q, want unreachable", res.Reason)
+	}
+}
+
+func TestConnectTimeoutIsOverallBudget(t *testing.T) {
+	// A listener that accepts TCP but never speaks: dial succeeds, the
+	// handshake hangs; the single budget must end the attempt.
+	blackhole, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blackhole.Close()
+	go func() {
+		for {
+			conn, err := blackhole.Accept()
+			if err != nil {
+				return
+			}
+			// Hold the connection open silently.
+			_ = conn
+		}
+	}()
+
+	host, port, _ := net.SplitHostPort(blackhole.Addr().String())
+	portNum := 0
+	fmt.Sscanf(port, "%d", &portNum)
+
+	m := newManager(t, 400*time.Millisecond, time.Second)
+	start := time.Now()
+	res, err := m.ScanHostKey(context.Background(), server.TestRequest{Host: host, Port: portNum})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("ScanHostKey: %v", err)
+	}
+	if res.Reason != server.OutcomeTimeout {
+		t.Fatalf("reason = %q, want timeout", res.Reason)
+	}
+	if elapsed < 350*time.Millisecond || elapsed > 3*time.Second {
+		t.Fatalf("elapsed = %v, want roughly the 400ms budget", elapsed)
+	}
+}
+
+func TestContextCancelFreesBlockedHandshake(t *testing.T) {
+	blackhole, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blackhole.Close()
+	go func() {
+		for {
+			conn, err := blackhole.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn
+		}
+	}()
+	host, port, _ := net.SplitHostPort(blackhole.Addr().String())
+	portNum := 0
+	fmt.Sscanf(port, "%d", &portNum)
+
+	m := newManager(t, 30*time.Second, time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	res, err := m.ScanHostKey(ctx, server.TestRequest{Host: host, Port: portNum})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("ScanHostKey: %v", err)
+	}
+	if res.Reason != server.OutcomeTimeout {
+		t.Fatalf("reason = %q, want timeout", res.Reason)
+	}
+	// Freed by cancellation, not by the 30s budget.
+	if elapsed > 5*time.Second {
+		t.Fatalf("cancellation did not free the handshake: elapsed = %v", elapsed)
+	}
+}
+
+func TestAuthFailure(t *testing.T) {
+	srv := startFakeSSHServer(t, func(s *fakeSSHServer) { s.passwordOK = "right" })
+	m := newManager(t, 5*time.Second, 2*time.Second)
+
+	res, err := m.Test(context.Background(), srv.authReq("wrong"))
+	if err != nil {
+		t.Fatalf("Test: %v", err)
+	}
+	if res.Reason != server.OutcomeAuthFailed || res.Reachable {
+		t.Fatalf("res = %+v, want auth_failed", res)
+	}
+	if n := srv.passwordAttempts(); n == 0 {
+		t.Fatal("server saw no auth attempt")
+	}
+}
+
+func TestPasswordAuthConnected(t *testing.T) {
+	srv := startFakeSSHServer(t, func(s *fakeSSHServer) { s.passwordOK = "secret" })
+	m := newManager(t, 5*time.Second, 2*time.Second)
+
+	res, err := m.Test(context.Background(), srv.authReq("secret"))
+	if err != nil {
+		t.Fatalf("Test: %v", err)
+	}
+	if !res.Reachable || res.Reason != server.OutcomeConnected {
+		t.Fatalf("res = %+v, want connected", res)
+	}
+	if res.System.OS != "Fedora Linux 42" || res.System.Kernel != "6.12.0" ||
+		res.System.Arch != "x86_64" || res.System.Hostname != "srv1.internal" {
+		t.Fatalf("system = %+v", res.System)
+	}
+	if res.Latency <= 0 {
+		t.Fatal("latency not recorded")
+	}
+	byName := map[string]server.Capability{}
+	for _, c := range res.Capabilities {
+		byName[c.Capability] = c
+	}
+	if !byName[CapDocker].Available || byName[CapDocker].Version != "Docker version 27.3.1, build abcdef" {
+		t.Fatalf("docker capability = %+v", byName[CapDocker])
+	}
+	if byName[CapSystemctl].Available || byName[CapSystemctl].Version != "" {
+		t.Fatalf("systemctl capability = %+v", byName[CapSystemctl])
+	}
+	if len(res.Capabilities) != 6 {
+		t.Fatalf("capability count = %d", len(res.Capabilities))
+	}
+}
+
+func TestHostKeyChanged(t *testing.T) {
+	srv := startFakeSSHServer(t, func(s *fakeSSHServer) { s.passwordOK = "secret" })
+	m := newManager(t, 5*time.Second, 2*time.Second)
+
+	// Trust a DIFFERENT key than the server presents.
+	other := newHostKey(t)
+	req := srv.authReq("secret")
+	req.TrustedHostKey = publicKeyText(other.PublicKey())
+
+	before := srv.passwordAttempts()
+	res, err := m.Test(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Test: %v", err)
+	}
+	if res.Reason != server.OutcomeKeyChanged || !res.Reachable {
+		t.Fatalf("res = %+v, want host_key_changed", res)
+	}
+	if res.StoredFingerprint != fingerprint(other.PublicKey()) {
+		t.Fatalf("stored = %q", res.StoredFingerprint)
+	}
+	if res.CandidateFingerprint != fingerprint(srv.keys.host.PublicKey()) {
+		t.Fatalf("candidate = %q", res.CandidateFingerprint)
+	}
+	// Rejected before authentication.
+	if n := srv.passwordAttempts(); n != before {
+		t.Fatal("authentication attempted despite host key mismatch")
+	}
+}
+
+func TestHostKeyUntrustedOutcome(t *testing.T) {
+	srv := startFakeSSHServer(t, func(s *fakeSSHServer) { s.passwordOK = "secret" })
+	m := newManager(t, 5*time.Second, 2*time.Second)
+
+	req := srv.authReq("secret")
+	req.TrustedHostKey = "" // untrusted
+	res, err := m.Test(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Test: %v", err)
+	}
+	if res.Reason != server.OutcomeKeyUntrusted {
+		t.Fatalf("res = %+v", res)
+	}
+	if n := srv.passwordAttempts(); n != 0 {
+		t.Fatal("authentication attempted without trusted host key")
+	}
+}
+
+func TestKeyAuthWithPassphrase(t *testing.T) {
+	_, clientPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := cryptossh.NewSignerFromKey(clientPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := cryptossh.MarshalPrivateKeyWithPassphrase(clientPriv, "", []byte("keypass"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemText := string(pem.EncodeToMemory(block))
+
+	srv := startFakeSSHServer(t, func(s *fakeSSHServer) { s.publicKeyOK = signer.PublicKey() })
+	m := newManager(t, 5*time.Second, 2*time.Second)
+
+	req := srv.authReq("")
+	req.Credential = server.CredentialPayload{
+		Version: server.PayloadVersion, Type: server.AuthMethodSSHKey,
+		PrivateKeyPEM: pemText, Passphrase: "keypass",
+	}
+	res, err := m.Test(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Test: %v", err)
+	}
+	if !res.Reachable || res.Reason != server.OutcomeConnected {
+		t.Fatalf("res = %+v, want connected via key", res)
+	}
+}
+
+func TestKeyAuthWithoutPassphrase(t *testing.T) {
+	_, clientPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := cryptossh.NewSignerFromKey(clientPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := cryptossh.MarshalPrivateKey(clientPriv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemText := string(pem.EncodeToMemory(block))
+
+	srv := startFakeSSHServer(t, func(s *fakeSSHServer) { s.publicKeyOK = signer.PublicKey() })
+	m := newManager(t, 5*time.Second, 2*time.Second)
+
+	req := srv.authReq("")
+	req.Credential = server.CredentialPayload{
+		Version: server.PayloadVersion, Type: server.AuthMethodSSHKey,
+		PrivateKeyPEM: pemText,
+	}
+	res, err := m.Test(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Test: %v", err)
+	}
+	if !res.Reachable || res.Reason != server.OutcomeConnected {
+		t.Fatalf("res = %+v", res)
+	}
+}
+
+func TestBrokenCredentialIsOutcomeNotError(t *testing.T) {
+	srv := startFakeSSHServer(t, func(s *fakeSSHServer) { s.passwordOK = "secret" })
+	m := newManager(t, 5*time.Second, 2*time.Second)
+
+	req := srv.authReq("")
+	req.Credential = server.CredentialPayload{
+		Version: server.PayloadVersion, Type: server.AuthMethodSSHKey,
+		PrivateKeyPEM: "not a pem key at all",
+	}
+	res, err := m.Test(context.Background(), req)
+	if err != nil {
+		t.Fatalf("broken credential returned error: %v", err)
+	}
+	if res.Reason != server.OutcomeCredentialError {
+		t.Fatalf("res = %+v", res)
+	}
+}
+
+func TestCommandTimeoutFreesLocalWait(t *testing.T) {
+	srv := startFakeSSHServer(t, func(s *fakeSSHServer) {
+		s.passwordOK = "secret"
+		s.hangCommands["uname -s -r -m"] = true
+	})
+	m := newManager(t, 5*time.Second, 300*time.Millisecond)
+
+	req := srv.authReq("secret")
+	start := time.Now()
+	res, err := m.Test(context.Background(), req)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Test: %v", err)
+	}
+	// The hung detection command failed but the outcome stays connected
+	// (partial detection): system fields that did not complete are empty.
+	if !res.Reachable || res.Reason != server.OutcomeConnected {
+		t.Fatalf("res = %+v err = %v", res, err)
+	}
+	if res.System.Kernel != "" {
+		t.Fatalf("hung command produced data: %+v", res.System)
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("command timeout did not free the wait: %v", elapsed)
+	}
+}
+
+func TestRunCommandRecoverableAfterTimeout(t *testing.T) {
+	srv := startFakeSSHServer(t, func(s *fakeSSHServer) {
+		s.passwordOK = "secret"
+		s.hangCommands["hostname"] = true
+	})
+	m := newManager(t, 10*time.Second, 300*time.Millisecond)
+
+	client, _, _, err := m.connect(context.Background(), srv.authReq("secret"), false,
+		[]cryptossh.AuthMethod{cryptossh.Password("secret")})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer client.Close()
+
+	// Hanging command times out locally.
+	if _, err := m.runCommand(context.Background(), client, "hostname"); err == nil {
+		t.Fatal("hung command did not time out")
+	}
+	// The same client still serves new sessions.
+	out, err := m.runCommand(context.Background(), client, "uname -s -r -m")
+	if err != nil {
+		t.Fatalf("subsequent command: %v", err)
+	}
+	if out != "Linux 6.12.0 x86_64\n" {
+		t.Fatalf("out = %q", out)
+	}
+}
+
+func TestRunCommandOutputCap(t *testing.T) {
+	srv := startFakeSSHServer(t, func(s *fakeSSHServer) {
+		s.passwordOK = "secret"
+		s.largeOutput = true
+	})
+	m := newManager(t, 5*time.Second, 2*time.Second)
+	client, _, _, err := m.connect(context.Background(), srv.authReq("secret"), false,
+		[]cryptossh.AuthMethod{cryptossh.Password("secret")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	if _, err := m.runCommand(context.Background(), client, "hostname"); !errors.Is(err, errOutputCap) {
+		t.Fatalf("err = %v, want errOutputCap", err)
+	}
+}

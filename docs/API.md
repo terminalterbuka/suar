@@ -4,7 +4,7 @@ Base path: `/api/v1`
 
 JSON is the default REST representation.
 
-## Implemented (v0.2.1)
+## Implemented (v0.3.0)
 
 ### `GET /api/v1/health`
 Unauthenticated. `200` when healthy, `503` when any check fails. Error details are logged
@@ -84,6 +84,129 @@ permission does not imply its feature exists yet; the current catalog:
 Roles resolve to permissions centrally (`backend/internal/authz`); see the role
 matrix in docs/SECURITY.md. Unknown roles hold no permissions and unknown
 permissions are always denied.
+
+### `GET /api/v1/servers`
+Requires `servers.read`. Lists the inventory ordered by name. Responses carry
+state only — never credential ciphertext or host-key material.
+```json
+{"servers":[
+  {"id":1,"name":"web-01","hostname":"10.0.0.10","port":22,"username":"root",
+   "authMethod":"password","credentialStatus":"ok","hostKeyStatus":"trusted",
+   "hostKeyAddedAt":"2026-11-15T09:00:00Z","os":"Fedora Linux 42","kernel":"6.12.0",
+   "architecture":"x86_64","remoteHostname":"srv1.internal","status":"reachable",
+   "lastTestedAt":"2026-11-15T09:05:00Z","createdAt":"…","updatedAt":"…"}
+]}
+```
+`credentialStatus` is `unset` (no credential stored), `ok` (stored and
+decryptable) or `unavailable` (the vault key is missing or cannot decrypt).
+`hostKeyStatus` is `untrusted` or `trusted`; a changed key appears in the
+connectivity-test outcome, never by mutating this field automatically.
+
+### `POST /api/v1/servers`
+Requires `servers.create`. `authMethod` is required (`password` or `ssh_key`);
+the credential is optional. Credential fields exist only in this request:
+they are encrypted with AES-256-GCM (AAD bound to the server ID) and never
+returned, logged or echoed.
+```json
+{"name":"web-01","hostname":"10.0.0.10","port":22,"username":"root",
+ "authMethod":"password","credential":{"password":"…"}}
+```
+```json
+{"credential":{"privateKeyPEM":"-----BEGIN OPENSSH PRIVATE KEY-----…",
+               "passphrase":"…"}}
+```
+A credential must match `authMethod` (a password payload under `ssh_key` or
+vice versa is `400 invalid_request`). Hostnames accept RFC 1123 names and
+IPv4/IPv6 literals (bracketed IPv6 allowed); URLs, `host:port` mixtures and
+pseudo-IPs are rejected; names are stored normalized (lowercase, canonical
+IPs). Responses return `201` with the projection shown above
+(`credentialStatus: "unset"` when no credential was supplied).
+
+Failures: `400 invalid_request` (validation, method/credential mismatch),
+`409 conflict` (duplicate `name`, case-insensitive, or duplicate
+`hostname`/`port` pair), `503 key_unavailable` (credential supplied but the
+vault key is not configured — inventory registration without a credential
+still succeeds).
+
+### `GET /api/v1/servers/{id}`
+Requires `servers.read`. Same projection as the list. Failures: `404 not_found`.
+
+### `PATCH /api/v1/servers/{id}`
+Requires `servers.update`. Any subset of `name`, `hostname`, `port`,
+`username`, `authMethod`, `credential`. Rules:
+- Changing `authMethod` without a new credential is `400 invalid_request`
+  (the stored credential would contradict the method).
+- A new credential always re-encrypts and its payload type defines the
+  effective method; an explicit `authMethod` contradicting the credential is
+  `400 invalid_request`.
+- Metadata-only changes keep the stored credential.
+
+Failures: `400 invalid_request`, `404 not_found`, `409 conflict`,
+`503 key_unavailable` (credential change with vault down; metadata-only
+changes still work).
+
+### `DELETE /api/v1/servers/{id}`
+Requires `servers.delete`. Removes the server; capability rows cascade.
+```json
+{"ok":true}
+```
+Failures: `404 not_found`.
+
+### `POST /api/v1/servers/{id}/scan`
+Requires `servers.connect`. Capture-only host-key handshake: never
+authenticates, never persists. On success returns the candidate key's
+algorithm and SHA256 fingerprint for out-of-band verification.
+```json
+{"algorithm":"ssh-ed25519","sha256Fingerprint":"SHA256:…"}
+```
+Unreachable/timeout attempts return `200` with a reason
+(`{"reason":"unreachable"}`, `{"reason":"timeout"}`); internal failures are
+`500 internal_error`.
+
+### `POST /api/v1/servers/{id}/host-key`
+Requires `servers.update`. Trusts a host key. The body carries the
+fingerprint the operator verified out-of-band; a fresh scan must match it,
+and the stored key is the one received from the wire, never a client value.
+```json
+{"fingerprint":"SHA256:…"}
+```
+Returns the updated projection. Failures: `400 invalid_request` (missing
+fingerprint), `409 conflict` (fresh scan does not match the confirmed
+fingerprint), `503 scan_failed` (the fresh scan could not reach the host),
+`404 not_found`.
+
+### `DELETE /api/v1/servers/{id}/host-key`
+Requires `servers.update`. Revokes trust; later tests fail with
+`host_key_untrusted`. Returns the updated projection. Failures:
+`404 not_found`.
+
+### `POST /api/v1/servers/{id}/test`
+Requires `servers.connect`. Runs a connectivity attempt (strict host-key
+verification, authentication, then sequential capability detection) and
+returns the outcome as `200` data — SSH results are outcomes, not errors.
+```json
+{"reachable":true,"reason":"connected","latencyMs":42,
+ "system":{"os":"Fedora Linux 42","kernel":"6.12.0",
+           "architecture":"x86_64","hostname":"srv1.internal"},
+ "capabilities":[{"capability":"docker","available":true,
+                  "version":"Docker version 27.3.1"}]}
+```
+Outcome reasons: `connected`, `auth_failed`, `credential_missing`,
+`host_key_untrusted`, `host_key_changed` (with `storedFingerprint` and
+`candidateFingerprint`), `unreachable`, `timeout`, `credential_rejected`
+(stored credential material is not parseable). A changed host key never
+authenticates and never mutates stored trust.
+Failures: `404 not_found`, `503 key_unavailable` (credential stored but the
+vault cannot decrypt it).
+
+### `GET /api/v1/servers/{id}/capabilities`
+Requires `servers.read`. Stored capability detection results.
+```json
+{"capabilities":[{"capability":"docker","available":true,
+                  "version":"Docker version 27.3.1"},
+                 {"capability":"sftp","available":true,"version":null}]}
+```
+Failures: `404 not_found`.
 
 ### Errors
 All API errors use a stable envelope. Unknown `/api/*` routes return `404 not_found`;

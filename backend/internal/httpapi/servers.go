@@ -1,0 +1,424 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"suar/internal/server"
+)
+
+// ServerService is the application service consumed by the server
+// inventory endpoints.
+type ServerService interface {
+	List(ctx context.Context) ([]server.Server, error) //nolint:context-as-argument // interface shape
+	Get(ctx context.Context, id int64) (server.Server, error)
+	Create(ctx context.Context, in server.CreateInput) (server.Server, error)
+	Update(ctx context.Context, id int64, in server.UpdateInput) (server.Server, error)
+	Delete(ctx context.Context, id int64) error
+	CredentialStatus(s server.Server) string
+	Test(ctx context.Context, id int64) (server.Server, server.TestResult, error)
+	ScanHostKey(ctx context.Context, id int64) (server.ScanResult, error)
+	TrustHostKey(ctx context.Context, id int64, fingerprint string) (server.Server, error)
+	RevokeHostKey(ctx context.Context, id int64) (server.Server, error)
+	Capabilities(ctx context.Context, id int64) ([]server.Capability, error)
+}
+
+// maxServersBody bounds request bodies for server endpoints; the largest
+// legitimate payload is a PEM private key (capped at 32 KiB by the
+// service) plus JSON overhead.
+const maxServersBody = 96 << 10
+
+// serverResponse is the API projection of a server. Credential
+// ciphertext and host-key material are structurally absent: the fields
+// are never serialized, so a response cannot leak them.
+type serverResponse struct {
+	ID               int64   `json:"id"`
+	Name             string  `json:"name"`
+	Hostname         string  `json:"hostname"`
+	Port             int     `json:"port"`
+	Username         string  `json:"username"`
+	AuthMethod       string  `json:"authMethod"`
+	CredentialStatus string  `json:"credentialStatus"`
+	HostKeyStatus    string  `json:"hostKeyStatus"`
+	HostKeyAddedAt   *string `json:"hostKeyAddedAt"`
+	OS               *string `json:"os"`
+	Kernel           *string `json:"kernel"`
+	Architecture     *string `json:"architecture"`
+	RemoteHostname   *string `json:"remoteHostname"`
+	Status           string  `json:"status"`
+	LastTestedAt     *string `json:"lastTestedAt"`
+	CreatedAt        string  `json:"createdAt"`
+	UpdatedAt        string  `json:"updatedAt"`
+}
+
+func strOrNil(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+func timeOrNil(t time.Time) *string {
+	if t.IsZero() {
+		return nil
+	}
+	s := t.UTC().Format(time.RFC3339)
+	return &s
+}
+
+// toServerResponse projects a domain server to its API shape. The
+// credentialStatus argument comes from the service (it may need vault
+// access, which the DTO must not know about).
+func toServerResponse(s server.Server, credStatus string) serverResponse {
+	hostKeyStatus := server.HostKeyUntrusted
+	if s.IsTrusted() {
+		hostKeyStatus = server.HostKeyTrusted
+	}
+	return serverResponse{
+		ID: s.ID, Name: s.Name, Hostname: s.Hostname, Port: s.Port,
+		Username: s.Username, AuthMethod: s.AuthMethod,
+		CredentialStatus: credStatus,
+		HostKeyStatus:    hostKeyStatus,
+		HostKeyAddedAt:   timeOrNil(s.HostKeyAdded),
+		OS:               strOrNil(s.OS),
+		Kernel:           strOrNil(s.Kernel),
+		Architecture:     strOrNil(s.Architecture),
+		RemoteHostname:   strOrNil(s.RemoteHostname),
+		Status:           s.Status,
+		LastTestedAt:     timeOrNil(s.LastTested),
+		CreatedAt:        s.CreatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt:        s.UpdatedAt.UTC().Format(time.RFC3339),
+	}
+}
+
+// credentialRequest is the credential part of create/patch bodies.
+type credentialRequest struct {
+	Password      string `json:"password"`
+	PrivateKeyPEM string `json:"privateKeyPEM"`
+	Passphrase    string `json:"passphrase"`
+}
+
+func (c credentialRequest) input() server.CredentialInput {
+	return server.CredentialInput{
+		Password: c.Password, PrivateKeyPEM: c.PrivateKeyPEM, Passphrase: c.Passphrase,
+	}
+}
+
+type createServerRequest struct {
+	Name       string             `json:"name"`
+	Hostname   string             `json:"hostname"`
+	Port       int                `json:"port"`
+	Username   string             `json:"username"`
+	AuthMethod string             `json:"authMethod"`
+	Credential *credentialRequest `json:"credential"`
+}
+
+type updateServerRequest struct {
+	Name       *string            `json:"name"`
+	Hostname   *string            `json:"hostname"`
+	Port       *int               `json:"port"`
+	Username   *string            `json:"username"`
+	AuthMethod *string            `json:"authMethod"`
+	Credential *credentialRequest `json:"credential"`
+}
+
+type hostKeyRequest struct {
+	Fingerprint string `json:"fingerprint"`
+}
+
+// decodeBody parses a JSON body of at most limit bytes.
+func decodeBody(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, "invalid_request", "request body too large")
+			return false
+		}
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body")
+		return false
+	}
+	return true
+}
+
+// writeServiceError maps service-layer errors to the HTTP contract:
+// 400/404/409/503 per the documented vocabulary; anything else is an
+// internal error whose message never reaches the client.
+func writeServiceError(w http.ResponseWriter, log *slog.Logger, err error) bool {
+	if err == nil {
+		return false
+	}
+	var dup server.ErrDuplicate
+	switch {
+	case errors.Is(err, server.ErrNoServer):
+		writeError(w, http.StatusNotFound, "not_found", "resource not found")
+	case errors.Is(err, server.ErrAuthMethodMismatch):
+		writeError(w, http.StatusBadRequest, "invalid_request", "authentication method and credential do not match")
+	case errors.Is(err, server.ErrVaultUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "key_unavailable", "credential encryption key not available")
+	case errors.Is(err, server.ErrScanUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "scan_failed", "host unreachable during trust confirmation")
+	case errors.Is(err, server.ErrFingerprintConflict):
+		writeError(w, http.StatusConflict, "conflict", "host key fingerprint does not match the scanned key")
+	case errors.As(err, &dup):
+		writeError(w, http.StatusConflict, "conflict", "duplicate "+dup.Constraint)
+	case errors.Is(err, server.ErrPayloadInvalid), errors.Is(err, server.ErrUnknownPayloadVersion), errors.Is(err, server.ErrInvalid):
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
+	default:
+		log.Error("server service error", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+	}
+	return true
+}
+
+func parseID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusNotFound, "not_found", "resource not found")
+		return 0, false
+	}
+	return id, true
+}
+
+// handleListServers lists the inventory, credential-free.
+func handleListServers(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		servers, err := d.Servers.List(r.Context())
+		if !writeServiceError(w, d.Log, err) {
+			out := make([]serverResponse, 0, len(servers))
+			for _, s := range servers {
+				out = append(out, toServerResponse(s, d.Servers.CredentialStatus(s)))
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"servers": out})
+		}
+	}
+}
+
+// handleGetServer returns one server's projection.
+func handleGetServer(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		s, err := d.Servers.Get(r.Context(), id)
+		if !writeServiceError(w, d.Log, err) {
+			writeJSON(w, http.StatusOK, toServerResponse(s, d.Servers.CredentialStatus(s)))
+		}
+	}
+}
+
+// handleCreateServer registers a server, credential optional.
+func handleCreateServer(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req createServerRequest
+		if !decodeBody(w, r, maxServersBody, &req) {
+			return
+		}
+		in := server.CreateInput{
+			Name: req.Name, Hostname: req.Hostname, Port: req.Port,
+			Username: req.Username, AuthMethod: req.AuthMethod,
+		}
+		if req.Credential != nil {
+			cred := req.Credential.input()
+			in.Credential = cred
+		}
+		created, err := d.Servers.Create(r.Context(), in)
+		if !writeServiceError(w, d.Log, err) {
+			writeJSON(w, http.StatusCreated, toServerResponse(created, d.Servers.CredentialStatus(created)))
+		}
+	}
+}
+
+// handleUpdateServer applies PATCH rules to one server.
+func handleUpdateServer(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		var req updateServerRequest
+		if !decodeBody(w, r, maxServersBody, &req) {
+			return
+		}
+		in := server.UpdateInput{
+			Name: req.Name, Hostname: req.Hostname, Port: req.Port,
+			Username: req.Username, AuthMethod: req.AuthMethod,
+		}
+		if req.Credential != nil {
+			cred := req.Credential.input()
+			in.Credential = &cred
+		}
+		updated, err := d.Servers.Update(r.Context(), id, in)
+		if !writeServiceError(w, d.Log, err) {
+			writeJSON(w, http.StatusOK, toServerResponse(updated, d.Servers.CredentialStatus(updated)))
+		}
+	}
+}
+
+// handleDeleteServer removes a server and its capabilities.
+func handleDeleteServer(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		if err := d.Servers.Delete(r.Context(), id); !writeServiceError(w, d.Log, err) {
+			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		}
+	}
+}
+
+// handleScanHostKey runs a capture-only host-key handshake. It never
+// writes the database.
+func handleScanHostKey(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		res, err := d.Servers.ScanHostKey(r.Context(), id)
+		if !writeServiceError(w, d.Log, err) {
+			if res.Reason != server.ScanReasonFound {
+				// Connectivity outcome, not an error: 200.
+				writeJSON(w, http.StatusOK, map[string]string{"reason": res.Reason})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]string{
+				"algorithm":         res.KeyType,
+				"sha256Fingerprint": res.Fingerprint,
+			})
+		}
+	}
+}
+
+// handleTrustHostKey stores the operator-approved host key after a fresh
+// scan matches the confirmed fingerprint. Requires servers.update.
+func handleTrustHostKey(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		var req hostKeyRequest
+		if !decodeBody(w, r, maxServersBody, &req) {
+			return
+		}
+		updated, err := d.Servers.TrustHostKey(r.Context(), id, strings.TrimSpace(req.Fingerprint))
+		if !writeServiceError(w, d.Log, err) {
+			writeJSON(w, http.StatusOK, toServerResponse(updated, d.Servers.CredentialStatus(updated)))
+		}
+	}
+}
+
+// handleRevokeHostKey withdraws host-key trust.
+func handleRevokeHostKey(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		updated, err := d.Servers.RevokeHostKey(r.Context(), id)
+		if !writeServiceError(w, d.Log, err) {
+			writeJSON(w, http.StatusOK, toServerResponse(updated, d.Servers.CredentialStatus(updated)))
+		}
+	}
+}
+
+// handleTestServer runs the connectivity attempt and returns its
+// structured outcome with HTTP 200.
+func handleTestServer(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		_, res, err := d.Servers.Test(r.Context(), id)
+		if !writeServiceError(w, d.Log, err) {
+			writeJSON(w, http.StatusOK, toTestResult(res))
+		}
+	}
+}
+
+// testResultResponse mirrors server.TestResult for the API.
+type testResultResponse struct {
+	Reachable            bool   `json:"reachable"`
+	Reason               string `json:"reason"`
+	LatencyMs            int64  `json:"latencyMs"`
+	*systemResponse      `json:"system,omitempty"`
+	Capabilities         []capabilityResponse `json:"capabilities,omitempty"`
+	StoredFingerprint    string               `json:"storedFingerprint,omitempty"`
+	CandidateFingerprint string               `json:"candidateFingerprint,omitempty"`
+}
+
+type systemResponse struct {
+	OS       string `json:"os"`
+	Kernel   string `json:"kernel"`
+	Arch     string `json:"architecture"`
+	Hostname string `json:"hostname"`
+}
+
+type capabilityResponse struct {
+	Capability string  `json:"capability"`
+	Available  bool    `json:"available"`
+	Version    *string `json:"version"`
+}
+
+func toTestResult(res server.TestResult) testResultResponse {
+	out := testResultResponse{
+		Reachable:            res.Reachable,
+		Reason:               res.Reason,
+		LatencyMs:            res.Latency.Milliseconds(),
+		StoredFingerprint:    res.StoredFingerprint,
+		CandidateFingerprint: res.CandidateFingerprint,
+	}
+	if res.Reachable {
+		out.systemResponse = &systemResponse{
+			OS: res.System.OS, Kernel: res.System.Kernel,
+			Arch: res.System.Arch, Hostname: res.System.Hostname,
+		}
+		out.Capabilities = toCapabilityResponses(res.Capabilities)
+	}
+	return out
+}
+
+func toCapabilityResponses(caps []server.Capability) []capabilityResponse {
+	if len(caps) == 0 {
+		return nil
+	}
+	out := make([]capabilityResponse, 0, len(caps))
+	for _, c := range caps {
+		var version *string
+		if c.Version != "" {
+			version = &c.Version
+		}
+		out = append(out, capabilityResponse{
+			Capability: c.Capability, Available: c.Available, Version: version,
+		})
+	}
+	return out
+}
+
+// handleServerCapabilities returns the stored detection results.
+func handleServerCapabilities(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		caps, err := d.Servers.Capabilities(r.Context(), id)
+		if !writeServiceError(w, d.Log, err) {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"capabilities": toCapabilityResponses(caps),
+			})
+		}
+	}
+}

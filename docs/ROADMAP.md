@@ -20,10 +20,24 @@ Known limitations deferred: the login rate limiter is process-local (single-inst
 no Redis yet) and does not account for trusted reverse proxies, since X-Forwarded-For is
 not trusted. Revisit both when multi-instance or proxied deployments arrive.
 
-## v0.3.x — Server Management Core
-Managed server registration, server metadata, SSH connection configuration and secure
-credential handling on top of the authentication and authorization foundations. From
-here on, new endpoints register with `requirePermission`.
+## v0.3.x — Server Management Core (complete)
+Managed server registration, encrypted credential storage, SSH connectivity and
+capability detection on top of the authentication and authorization foundations.
+From here on, new endpoints register with `requirePermission`.
+
+- v0.3.0 — Server Management Core: server inventory CRUD with unique names and
+  host/port pairs; AES-256-GCM credential vault with per-server AAD and
+  optional `SUAR_CREDENTIAL_KEY[_FILE]` key loading (soft-fail without a key);
+  SSH connectivity with one overall connect budget, per-command budgets and a
+  fixed read-only capability detection set; strict host-key trust flow
+  (scan → out-of-band verification → trust → revoke, never auto-trusted);
+  server API endpoints registered with the RBAC gate; frontend list,
+  registration, detail and edit pages. Migration `0003_servers`; ADR-010.
+
+Known limitations deferred: host-key revocation does not yet offer a "replace
+changed key" shortcut (revoke → scan → trust is the deliberate path); capability
+detection is sequential by design; remote process termination after a command
+timeout is best-effort; no per-server credential key rotation tooling yet.
 
 ## v0.4.x — Terminal
 WebSocket, xterm.js, SSH PTY, resize, reconnect and session cleanup.

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"suar/internal/authz"
 	"suar/internal/health"
 	"suar/internal/version"
 )
@@ -31,6 +32,9 @@ type Deps struct {
 	CookieSecure bool
 	// WebDir, if non-empty, is served as the single-page frontend.
 	WebDir string
+	// Servers, if non-nil, enables the server inventory endpoints. Every
+	// one of them sits behind requirePermission.
+	Servers ServerService
 }
 
 // NewHandler builds the root HTTP handler.
@@ -43,6 +47,9 @@ func NewHandler(d Deps) http.Handler {
 		mux.HandleFunc("POST /api/v1/auth/login", handleLogin(d))
 		mux.HandleFunc("POST /api/v1/auth/logout", requireAuth(d.Auth, handleLogout(d.Auth)))
 		mux.HandleFunc("GET /api/v1/auth/me", requireAuth(d.Auth, handleMe()))
+	}
+	if d.Servers != nil && d.Auth != nil {
+		registerServerRoutes(mux, d)
 	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")
@@ -79,4 +86,30 @@ func handleHealth(svc HealthChecker) http.HandlerFunc {
 
 func handleVersion(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, version.Get())
+}
+
+// registerServerRoutes wires the server inventory endpoints. The
+// permission for every route is part of the API contract (docs/API.md):
+//
+//	GET    /servers            servers.read
+//	POST   /servers            servers.create
+//	GET    /servers/{id}       servers.read
+//	PATCH  /servers/{id}       servers.update
+//	DELETE /servers/{id}       servers.delete
+//	POST   /servers/{id}/scan          servers.connect
+//	POST   /servers/{id}/host-key      servers.update
+//	DELETE /servers/{id}/host-key      servers.update
+//	POST   /servers/{id}/test          servers.connect
+//	GET    /servers/{id}/capabilities  servers.read
+func registerServerRoutes(mux *http.ServeMux, d Deps) {
+	mux.HandleFunc("GET /api/v1/servers", requirePermission(authz.ServersRead, d.Auth, handleListServers(d)))
+	mux.HandleFunc("POST /api/v1/servers", requirePermission(authz.ServersCreate, d.Auth, handleCreateServer(d)))
+	mux.HandleFunc("GET /api/v1/servers/{id}", requirePermission(authz.ServersRead, d.Auth, handleGetServer(d)))
+	mux.HandleFunc("PATCH /api/v1/servers/{id}", requirePermission(authz.ServersUpdate, d.Auth, handleUpdateServer(d)))
+	mux.HandleFunc("DELETE /api/v1/servers/{id}", requirePermission(authz.ServersDelete, d.Auth, handleDeleteServer(d)))
+	mux.HandleFunc("POST /api/v1/servers/{id}/scan", requirePermission(authz.ServersConnect, d.Auth, handleScanHostKey(d)))
+	mux.HandleFunc("POST /api/v1/servers/{id}/host-key", requirePermission(authz.ServersUpdate, d.Auth, handleTrustHostKey(d)))
+	mux.HandleFunc("DELETE /api/v1/servers/{id}/host-key", requirePermission(authz.ServersUpdate, d.Auth, handleRevokeHostKey(d)))
+	mux.HandleFunc("POST /api/v1/servers/{id}/test", requirePermission(authz.ServersConnect, d.Auth, handleTestServer(d)))
+	mux.HandleFunc("GET /api/v1/servers/{id}/capabilities", requirePermission(authz.ServersRead, d.Auth, handleServerCapabilities(d)))
 }

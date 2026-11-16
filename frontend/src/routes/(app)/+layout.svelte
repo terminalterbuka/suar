@@ -2,15 +2,21 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
-	import { LayoutDashboard, Loader2, RadioTower } from '@lucide/svelte';
+	import { LayoutDashboard, Loader2, RadioTower, Server } from '@lucide/svelte';
 	import { getVersion, logout } from '$lib/api/client';
+	import { hasPermission } from '$lib/auth/permissions';
 	import { Button } from '$lib/components/ui/button';
 	import type { PageData } from './$types';
 
 	let { data, children }: { data: PageData; children: import('svelte').Snippet } = $props();
 
 	// Navigation grows with each roadmap phase; only implemented areas are listed.
-	const nav = [{ href: '/', label: 'Dashboard', icon: LayoutDashboard }];
+	const nav = $derived([
+		{ href: '/', label: 'Dashboard', icon: LayoutDashboard },
+		...(hasPermission(data.user, 'servers.read')
+			? [{ href: '/servers', label: 'Servers', icon: Server }]
+			: [])
+	]);
 
 	let version = $state<string | null>(null);
 	let signingOut = $state(false);
@@ -33,7 +39,8 @@
 		}
 	}
 
-	const active = (href: string) => page.url.pathname === href;
+	const active = (href: string) =>
+		href === '/' ? page.url.pathname === '/' : page.url.pathname.startsWith(href);
 </script>
 
 <div class="flex min-h-svh bg-muted/30">

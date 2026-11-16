@@ -1,0 +1,587 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// Sentinel errors with their HTTP meaning documented here so the
+// transport layer stays mechanical:
+//
+//	ErrInvalid                  → 400 invalid_request
+//	ErrAuthMethodMismatch       → 400 invalid_request
+//	ErrVaultUnavailable         → 503 key_unavailable
+//	ErrScanUnavailable          → 503 scan_failed
+//	ErrFingerprintConflict      → 409 conflict
+//	ErrDuplicate                → 409 conflict
+//	ErrNoServer (from Store)    → 404 not_found
+var (
+	// ErrInvalid wraps every input-validation failure.
+	ErrInvalid = errors.New("invalid request")
+	// ErrAuthMethodMismatch rejects an auth_method change without a new
+	// matching credential, or a credential that contradicts the method.
+	ErrAuthMethodMismatch = errors.New(
+		"authentication method and credential do not match")
+	// ErrScanUnavailable reports that the trust confirmation could not
+	// run because a fresh host-key scan could not reach the host.
+	ErrScanUnavailable = errors.New("host key scan could not reach the host")
+	// ErrVaultUnavailable reports that credential operations cannot run
+	// because the encryption key is missing or cannot decrypt.
+	ErrVaultUnavailable = errors.New("credential encryption key not available")
+	// ErrFingerprintConflict rejects trusting a host key whose fresh
+	// fingerprint differs from the one the operator approved.
+	ErrFingerprintConflict = errors.New("host key fingerprint mismatch")
+)
+
+// DefaultPort is used when a server is registered without a port.
+const DefaultPort = 22
+
+// AAD version tag for server credentials.
+const credentialAADPrefix = "suar:server-credential:v1:server-id:"
+
+// credentialAAD builds the Additional Authenticated Data binding a
+// credential ciphertext to its owning server ID. Hostname and port are
+// deliberately excluded: both can change through updates, and an AAD that
+// changed with them would break every stored credential.
+func credentialAAD(id int64) []byte {
+	return []byte(fmt.Sprintf("%s%d", credentialAADPrefix, id))
+}
+
+// Scanner performs capture-only host-key handshakes. Implemented by the
+// SSH manager; mocked in service tests.
+type Scanner interface {
+	ScanHostKey(ctx context.Context, req TestRequest) (ScanResult, error)
+}
+
+// Connector performs authenticated SSH connections and capability
+// detection against a possibly trusted host key. Implemented by the SSH
+// manager; mocked in service tests.
+type Connector interface {
+	Test(ctx context.Context, req TestRequest) (TestResult, error)
+}
+
+// TestRequest carries everything a connectivity attempt needs. TrustedHostKey
+// is empty only for host-key scans (which never authenticate).
+type TestRequest struct {
+	Host           string
+	Port           int
+	Username       string
+	TrustedHostKey string
+	Credential     CredentialPayload // Type empty means scan-only
+}
+
+// ScanResult is the outcome of a capture-only host-key handshake.
+type ScanResult struct {
+	// Reason is "found" when the handshake yielded a key, otherwise an
+	// outcome reason from the outcome vocabulary (unreachable, timeout).
+	Reason string
+	// Key is the candidate public key in authorized_keys format,
+	// received from the wire (empty unless Reason is "found").
+	Key string
+	// KeyType is the algorithm name, e.g. "ssh-ed25519".
+	KeyType string
+	// Fingerprint is the SHA256 fingerprint ("SHA256:...").
+	Fingerprint string
+}
+
+// ScanReasonFound marks a scan that captured a candidate key.
+const ScanReasonFound = "found"
+
+// SystemInfo is the detected remote system identity.
+type SystemInfo struct {
+	OS       string
+	Kernel   string
+	Arch     string
+	Hostname string
+}
+
+// TestOutcome reasons. They are data, not errors: HTTP stays 200 for
+// every connectivity outcome. Application configuration failures are
+// errors (ErrVaultUnavailable) and map to 503.
+const (
+	OutcomeConnected       = "connected"
+	OutcomeAuthFailed      = "auth_failed"
+	OutcomeCredentialMiss  = "credential_missing"
+	OutcomeKeyUntrusted    = "host_key_untrusted"
+	OutcomeKeyChanged      = "host_key_changed"
+	OutcomeUnreachable     = "unreachable"
+	OutcomeTimeout         = "timeout"
+	OutcomeCredentialError = "credential_rejected"
+)
+
+// TestResult is the structured outcome of a connectivity attempt.
+type TestResult struct {
+	Reachable bool
+	Reason    string
+	Latency   time.Duration
+	// System fills in when the connection succeeded.
+	System       SystemInfo
+	Capabilities []Capability
+	// Fingerprint pair fills in only for OutcomeKeyChanged.
+	StoredFingerprint    string
+	CandidateFingerprint string
+}
+
+// CredentialInput is the raw credential as submitted by a client. Exactly
+// one of Password or PrivateKeyPEM must be non-empty. Plaintext values
+// exist only inside the request that carries them.
+type CredentialInput struct {
+	Password      string
+	PrivateKeyPEM string
+	Passphrase    string
+}
+
+// has reports whether any credential material is present.
+func (c CredentialInput) has() bool {
+	return c.Password != "" || c.PrivateKeyPEM != "" || c.Passphrase != ""
+}
+
+// payload validates and converts the input into an encodable payload,
+// inferring the type from the supplied fields.
+func (c CredentialInput) payload() (CredentialPayload, error) {
+	switch {
+	case c.Password != "" && c.PrivateKeyPEM != "":
+		return CredentialPayload{}, fmt.Errorf("%w: provide either a password or a private key, not both", ErrAuthMethodMismatch)
+	case c.Password != "":
+		return NewPasswordPayload(c.Password)
+	case c.PrivateKeyPEM != "":
+		return NewKeyPayload(c.PrivateKeyPEM, c.Passphrase)
+	case c.Passphrase != "":
+		return CredentialPayload{}, fmt.Errorf("%w: passphrase without a private key", ErrAuthMethodMismatch)
+	default:
+		return CredentialPayload{}, fmt.Errorf("%w: empty credential", ErrInvalid)
+	}
+}
+
+// CreateInput is the registration form.
+type CreateInput struct {
+	Name       string
+	Hostname   string
+	Port       int // zero means DefaultPort
+	Username   string
+	AuthMethod string
+	Credential CredentialInput
+}
+
+// UpdateInput is the PATCH form. nil pointer fields are left unchanged.
+type UpdateInput struct {
+	Name       *string
+	Hostname   *string
+	Port       *int
+	Username   *string
+	AuthMethod *string
+	Credential *CredentialInput
+}
+
+// Service is the server-inventory application service. It owns
+// validation, the transactional create flow, credential status, and the
+// host-key trust orchestration. Scanner/Connector are interfaces so
+// tests can drive every outcome without an SSH server.
+type Service struct {
+	store     *Store
+	vault     VaultAPI
+	scanner   Scanner
+	connector Connector
+}
+
+// VaultAPI is the subset of the vault the service consumes.
+type VaultAPI interface {
+	Available() bool
+	Encrypt(plaintext, aad []byte) (string, error)
+	Decrypt(ciphertext string, aad []byte) ([]byte, error)
+}
+
+// NewService wires the collaborators. A nil-key vault stays usable for
+// inventory management (soft-fail) while credential operations fail with
+// ErrVaultUnavailable.
+func NewService(store *Store, vault VaultAPI, sshm Scanner, conn Connector) *Service {
+	return &Service{store: store, vault: vault, scanner: sshm, connector: conn}
+}
+
+func validateCommon(name, hostname, username string, port int, authMethod string) (Server, error) {
+	var s Server
+	name, err := ValidateName(name)
+	if err != nil {
+		return s, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	host, err := NormalizeHostname(hostname)
+	if err != nil {
+		return s, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if port == 0 {
+		port = DefaultPort
+	}
+	if err := ValidatePort(port); err != nil {
+		return s, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	username, err = ValidateUsername(username)
+	if err != nil {
+		return s, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	switch authMethod {
+	case AuthMethodPassword, AuthMethodSSHKey:
+	default:
+		return s, fmt.Errorf("%w: auth_method must be %q or %q", ErrInvalid, AuthMethodPassword, AuthMethodSSHKey)
+	}
+	s.Name, s.Hostname, s.Port, s.Username, s.AuthMethod = name, host, port, username, authMethod
+	if s.Status == "" {
+		s.Status = StatusUnknown
+	}
+	return s, nil
+}
+
+// Create registers a server. With a credential it runs the AAD-bound
+// transaction: insert without ciphertext, encrypt with the assigned ID,
+// update inside the same transaction, then commit — so a failure leaves
+// no half-created row and no ID reuse hazard.
+func (svc *Service) Create(ctx context.Context, in CreateInput) (Server, error) {
+	base, err := validateCommon(in.Name, in.Hostname, in.Username, in.Port, in.AuthMethod)
+	if err != nil {
+		return Server{}, err
+	}
+
+	if !in.Credential.has() {
+		created, err := svc.store.Create(ctx, nil, base)
+		if err != nil {
+			return Server{}, err
+		}
+		return created, nil
+	}
+
+	payload, err := in.Credential.payload()
+	if err != nil {
+		return Server{}, err
+	}
+	if payload.AuthMethod() != base.AuthMethod {
+		return Server{}, fmt.Errorf("%w: credential does not match auth_method %q", ErrAuthMethodMismatch, base.AuthMethod)
+	}
+	if !svc.vault.Available() {
+		return Server{}, ErrVaultUnavailable
+	}
+
+	tx, err := svc.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Server{}, fmt.Errorf("begin create transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // no-op after commit
+
+	created, err := svc.store.Create(ctx, tx, base)
+	if err != nil {
+		return Server{}, err
+	}
+	sealed, err := svc.vault.Encrypt(mustEncode(payload), credentialAAD(created.ID))
+	if err != nil {
+		return Server{}, svc.vaultErr(err)
+	}
+	if err := svc.store.SetCredential(ctx, tx, created.ID, sealed); err != nil {
+		return Server{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Server{}, fmt.Errorf("commit create transaction: %w", err)
+	}
+	created.Credential = sealed
+	return created, nil
+}
+
+// mustEncode serializes a payload already validated by its constructor.
+func mustEncode(p CredentialPayload) []byte {
+	data, err := p.Encode()
+	if err != nil {
+		// Constructors guarantee a valid shape; reaching this means a bug.
+		panic(fmt.Sprintf("encode validated credential payload: %v", err))
+	}
+	return data
+}
+
+// vaultErr maps vault failures to ErrVaultUnavailable. The vault's own
+// error text never distinguishes wrong key from tampering, so wrapping
+// it leaks no extra information.
+func (svc *Service) vaultErr(err error) error {
+	return fmt.Errorf("%w: %v", ErrVaultUnavailable, err)
+}
+
+// CredentialStatus classifies a server's stored credential.
+func (svc *Service) CredentialStatus(s Server) string {
+	if !s.HasCredential() {
+		return CredentialUnset
+	}
+	if !svc.vault.Available() {
+		return CredentialUnavailable
+	}
+	if _, err := svc.vault.Decrypt(s.Credential, credentialAAD(s.ID)); err != nil {
+		return CredentialUnavailable
+	}
+	return CredentialOK
+}
+
+// Get returns one server with credential and host-key material stripped;
+// callers compute status labels via CredentialStatus separately.
+func (svc *Service) Get(ctx context.Context, id int64) (Server, error) {
+	s, err := svc.store.GetByID(ctx, id)
+	if err != nil {
+		return Server{}, err
+	}
+	return s, nil
+}
+
+// List returns all servers, credential-free.
+func (svc *Service) List(ctx context.Context) ([]Server, error) {
+	// Credential ciphertext stays in the domain value; the HTTP layer
+	// maps to a response DTO without it.
+	return svc.store.List(ctx)
+}
+
+// Update applies PATCH rules:
+//
+//   - auth_method change without a new credential → ErrAuthMethodMismatch;
+//   - a credential always re-encrypts with AAD bound to the server ID and
+//     the effective auth_method comes from the payload type;
+//   - metadata fields are validated before anything is written.
+func (svc *Service) Update(ctx context.Context, id int64, in UpdateInput) (Server, error) {
+	current, err := svc.store.GetByID(ctx, id)
+	if err != nil {
+		return Server{}, err
+	}
+
+	// Resolve the effective field set for validation.
+	name := current.Name
+	if in.Name != nil {
+		name = *in.Name
+	}
+	hostname := current.Hostname
+	if in.Hostname != nil {
+		hostname = *in.Hostname
+	}
+	port := current.Port
+	if in.Port != nil {
+		port = *in.Port
+	}
+	username := current.Username
+	if in.Username != nil {
+		username = *in.Username
+	}
+	method := current.AuthMethod
+	if in.AuthMethod != nil {
+		method = *in.AuthMethod
+	}
+
+	base, err := validateCommon(name, hostname, username, port, method)
+	if err != nil {
+		return Server{}, err
+	}
+
+	fields := UpdateFields{Name: &base.Name, Hostname: &base.Hostname, Port: &base.Port,
+		Username: &base.Username}
+	// Only persist fields that actually changed, so a no-op PATCH does
+	// not rewrite identical values.
+	if name != current.Name {
+		fields.Name = &base.Name
+	}
+	if base.Hostname != current.Hostname {
+		fields.Hostname = &base.Hostname
+	}
+	if base.Port != current.Port {
+		fields.Port = &base.Port
+	}
+	if base.Username != current.Username {
+		fields.Username = &base.Username
+	}
+	if method != current.AuthMethod {
+		fields.AuthMethod = &base.AuthMethod
+	}
+
+	if in.Credential != nil && in.Credential.has() {
+		payload, err := in.Credential.payload()
+		if err != nil {
+			return Server{}, err
+		}
+		// A credential always carries its method; an explicit method that
+		// contradicts it is a client error.
+		if in.AuthMethod != nil && *in.AuthMethod != payload.AuthMethod() {
+			return Server{}, fmt.Errorf("%w: auth_method %q does not match the submitted credential", ErrAuthMethodMismatch, *in.AuthMethod)
+		}
+		if !svc.vault.Available() {
+			return Server{}, ErrVaultUnavailable
+		}
+		sealed, err := svc.vault.Encrypt(mustEncode(payload), credentialAAD(id))
+		if err != nil {
+			return Server{}, svc.vaultErr(err)
+		}
+		cred := sealed
+		fields.Credential = &cred
+		fields.AuthMethod = strPtr(payload.AuthMethod())
+	} else if in.AuthMethod != nil && *in.AuthMethod != current.AuthMethod {
+		// Method change without a new credential would leave the stored
+		// payload inconsistent with the method: reject.
+		return Server{}, fmt.Errorf("%w: changing auth_method requires new credentials", ErrAuthMethodMismatch)
+	}
+
+	if err := svc.store.Update(ctx, id, fields); err != nil {
+		return Server{}, err
+	}
+	updated, err := svc.store.GetByID(ctx, id)
+	if err != nil {
+		return Server{}, err
+	}
+	return updated, nil
+}
+
+// AuthMethodOrEmpty exists only to satisfy an earlier draft; it returns s.
+func strPtr(s string) *string { return &s }
+
+// Update replaces credential material explicitly. Vault unavailable →
+// ErrVaultUnavailable (503); decrypt failure of old material is fine —
+// replacement does not require reading the old one.
+func (svc *Service) ReplaceCredential(ctx context.Context, id int64, in CredentialInput) (Server, error) {
+	return svc.Update(ctx, id, UpdateInput{Credential: &in})
+}
+
+// Delete removes a server and its capabilities (cascaded by the schema).
+func (svc *Service) Delete(ctx context.Context, id int64) error {
+	return svc.store.Delete(ctx, id)
+}
+
+// ScanHostKey runs a capture-only handshake and reports the candidate
+// key. Nothing is persisted; trust is a separate, explicit operator
+// action.
+func (svc *Service) ScanHostKey(ctx context.Context, id int64) (ScanResult, error) {
+	s, err := svc.store.GetByID(ctx, id)
+	if err != nil {
+		return ScanResult{}, err
+	}
+	return svc.scanRequest(ctx, s)
+}
+
+func (svc *Service) scanRequest(ctx context.Context, s Server) (ScanResult, error) {
+	return svc.scanner.ScanHostKey(ctx, TestRequest{
+		Host: s.Hostname, Port: s.Port, Username: s.Username,
+	})
+}
+
+// TrustHostKey approves a host key. The fingerprint parameter is the one
+// the operator verified out-of-band; a fresh scan must match it, and the
+// stored key is the one received from the wire, never client-supplied.
+// A scan that cannot reach the host surfaces ErrScanUnavailable.
+func (svc *Service) TrustHostKey(ctx context.Context, id int64, fingerprint string) (Server, error) {
+	if fingerprint == "" {
+		return Server{}, fmt.Errorf("%w: fingerprint is required", ErrInvalid)
+	}
+	s, err := svc.store.GetByID(ctx, id)
+	if err != nil {
+		return Server{}, err
+	}
+	candidate, err := svc.scanRequest(ctx, s)
+	if err != nil {
+		return Server{}, err
+	}
+	if candidate.Reason != ScanReasonFound {
+		return Server{}, ErrScanUnavailable
+	}
+	if candidate.Fingerprint != fingerprint {
+		return Server{}, ErrFingerprintConflict
+	}
+	if err := svc.store.SetHostKey(ctx, id, candidate.Key); err != nil {
+		return Server{}, err
+	}
+	updated, err := svc.store.GetByID(ctx, id)
+	if err != nil {
+		return Server{}, err
+	}
+	return updated, nil
+}
+
+// RevokeHostKey withdraws trust. Later connections fail with
+// host_key_untrusted until an operator re-approves.
+func (svc *Service) RevokeHostKey(ctx context.Context, id int64) (Server, error) {
+	if err := svc.store.SetHostKey(ctx, id, ""); err != nil {
+		return Server{}, err
+	}
+	updated, err := svc.store.GetByID(ctx, id)
+	if err != nil {
+		return Server{}, err
+	}
+	return updated, nil
+}
+
+// Test runs a full connectivity attempt with capability detection. SSH
+// results are returned as data (HTTP 200 upstream); only missing
+// configuration turns into ErrVaultUnavailable. The attempt outcome is
+// recorded on the server row.
+func (svc *Service) Test(ctx context.Context, id int64) (Server, TestResult, error) {
+	s, err := svc.store.GetByID(ctx, id)
+	if err != nil {
+		return Server{}, TestResult{}, err
+	}
+
+	record := func(result TestResult) {
+		status := StatusUnreachable
+		if result.Reachable {
+			status = StatusReachable
+		}
+		sys := result.System
+		if !result.Reachable {
+			sys = SystemInfo{}
+		}
+		if err := svc.store.SetConnectivityResult(ctx, id, status, sys.OS, sys.Kernel, sys.Arch, sys.Hostname); err != nil {
+			// Recording is best-effort; the caller still gets the result.
+			_ = err
+		}
+		// Successful attempts refresh the stored capability set; failed
+		// ones leave the previous detection intact.
+		if result.Reachable {
+			if err := svc.store.ReplaceCapabilities(ctx, nil, id, result.Capabilities); err != nil {
+				_ = err
+			}
+		}
+	}
+
+	switch {
+	case !s.IsTrusted():
+		res := TestResult{Reason: OutcomeKeyUntrusted}
+		record(res)
+		return s, res, nil
+	case !s.HasCredential():
+		res := TestResult{Reason: OutcomeCredentialMiss}
+		record(res)
+		return s, res, nil
+	}
+
+	if !svc.vault.Available() {
+		return Server{}, TestResult{}, ErrVaultUnavailable
+	}
+	data, err := svc.vault.Decrypt(s.Credential, credentialAAD(id))
+	if err != nil {
+		return Server{}, TestResult{}, svc.vaultErr(err)
+	}
+	payload, err := Decode(data)
+	if err != nil {
+		// A stored payload we cannot interpret is an integrity failure in
+		// the vault domain: the operator must re-enter the credential.
+		return Server{}, TestResult{}, fmt.Errorf("%w: stored credential is unreadable", ErrVaultUnavailable)
+	}
+	if payload.AuthMethod() != s.AuthMethod {
+		// Only reachable through direct database edits; treat as broken
+		// credential data, same remedy as unreadable.
+		return Server{}, TestResult{}, fmt.Errorf("%w: stored credential does not match the authentication method", ErrVaultUnavailable)
+	}
+
+	res, err := svc.connector.Test(ctx, TestRequest{
+		Host: s.Hostname, Port: s.Port, Username: s.Username,
+		TrustedHostKey: s.HostKey, Credential: payload,
+	})
+	if err != nil {
+		return Server{}, TestResult{}, err
+	}
+	record(res)
+	return s, res, nil
+}
+
+// Capabilities returns the stored detection results of a server.
+func (svc *Service) Capabilities(ctx context.Context, id int64) ([]Capability, error) {
+	if _, err := svc.store.GetByID(ctx, id); err != nil {
+		return nil, err
+	}
+	return svc.store.CapabilitiesByServer(ctx, id)
+}

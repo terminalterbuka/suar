@@ -88,7 +88,8 @@ func TestMigrateAppliesInOrderAndRollsBackFailures(t *testing.T) {
 
 func TestUpgradeFromV012Database(t *testing.T) {
 	// A v0.1.2 database has the baseline applied and nothing else. The
-	// upgrade must apply 0002 without touching the baseline.
+	// upgrade applies every pending migration in order without touching
+	// the baseline.
 	ctx := context.Background()
 	db, err := Open(ctx, filepath.Join(t.TempDir(), "ops.db"))
 	if err != nil {
@@ -108,8 +109,8 @@ func TestUpgradeFromV012Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 1 || applied[0] != 2 {
-		t.Fatalf("applied = %v, want [2]", applied)
+	if len(applied) != 2 || applied[0] != 2 || applied[1] != 3 {
+		t.Fatalf("applied = %v, want [2 3]", applied)
 	}
 
 	// Authentication tables are usable and the baseline table is untouched.
@@ -125,6 +126,57 @@ func TestUpgradeFromV012Database(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO users (username, password_hash, role, created_at, updated_at)
 		VALUES ('bad', 'x', 'superuser', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err == nil {
 		t.Fatal("invalid role accepted by users.role CHECK")
+	}
+}
+
+func TestUpgradeFromV021Database(t *testing.T) {
+	// A v0.2.1 database has migrations 1 and 2 applied. The upgrade
+	// applies 0003 and leaves existing rows untouched.
+	ctx := context.Background()
+	db, err := Open(ctx, filepath.Join(t.TempDir(), "ops.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	if _, err := db.Exec(`
+		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+		INSERT INTO schema_migrations (version, name, applied_at) VALUES
+			(1, 'baseline', '2026-09-26T00:00:00Z'),
+			(2, 'authentication', '2026-10-01T00:00:00Z');
+		CREATE TABLE users (
+			id INTEGER PRIMARY KEY, username TEXT NOT NULL, password_hash TEXT NOT NULL,
+			role TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+		CREATE UNIQUE INDEX users_username_lower ON users (LOWER(username));
+		INSERT INTO users (username, password_hash, role, created_at, updated_at)
+			VALUES ('admin', 'x', 'admin', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z');
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	applied, err := Migrate(ctx, db, Migrations())
+	if err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	if len(applied) != 1 || applied[0] != 3 {
+		t.Fatalf("applied = %v, want [3]", applied)
+	}
+	if v, _ := CurrentVersion(ctx, db); v != 3 {
+		t.Fatalf("current version = %d, want 3", v)
+	}
+	// Pre-existing data survives.
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("users survived: count = %d err = %v", n, err)
+	}
+	// New tables are usable, including nullable capability versions.
+	if _, err := db.Exec(`INSERT INTO servers (name, hostname, port, username, auth_method, status, created_at, updated_at)
+		VALUES ('srv', 'srv.internal', 22, 'root', 'ssh_key', 'unknown', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("servers table missing after upgrade: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO capabilities (server_id, capability, available, version, detected_at)
+		VALUES (1, 'sftp', 1, NULL, '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("capabilities with NULL version rejected: %v", err)
 	}
 }
 

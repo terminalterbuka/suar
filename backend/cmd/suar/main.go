@@ -24,6 +24,9 @@ import (
 	"suar/internal/database"
 	"suar/internal/health"
 	"suar/internal/httpapi"
+	"suar/internal/server"
+	"suar/internal/ssh"
+	"suar/internal/vault"
 	"suar/internal/version"
 )
 
@@ -90,10 +93,25 @@ func serve() error {
 	defer cancelCleanup()
 	go cleanupExpiredSessions(cleanupCtx, log, authSvc)
 
+	// Credential vault for AES-256-GCM server credentials.
+	key, err := vault.LoadKey(os.LookupEnv, os.ReadFile)
+	if err != nil {
+		return fmt.Errorf("load credential key: %w", err)
+	}
+	v := vault.New(key)
+	if !v.Available() {
+		log.Warn("credential vault encryption key not configured; server credential operations disabled")
+	}
+
+	serverStore := server.NewStore(db)
+	sshMgr := ssh.NewManager(cfg.SSHConnectTimeout, cfg.SSHCommandTimeout)
+	serverSvc := server.NewService(serverStore, v, sshMgr, sshMgr)
+
 	handler := httpapi.NewHandler(httpapi.Deps{
 		Log:          log,
 		Health:       health.NewService(log, map[string]health.Pinger{"database": db}),
 		Auth:         authSvc,
+		Servers:      serverSvc,
 		SessionTTL:   cfg.SessionTTL,
 		CookieSecure: cfg.CookieSecure,
 		WebDir:       cfg.WebDir,
