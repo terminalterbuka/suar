@@ -1,6 +1,7 @@
 package ssh
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -8,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -35,6 +37,94 @@ type fakeSSHServer struct {
 	hangCommands map[string]bool
 	// largeOutput makes "hostname" emit an oversized payload.
 	largeOutput bool
+
+	// PTY scenario knobs (terminal tests).
+	rejectPTY bool // pty-req is refused
+	hangPTY   bool // pty-req is never answered
+	hangShell bool // shell starts but never outputs or exits
+	shellEcho bool // shell echoes stdin back to stdout
+	// shellBanner is written once when the shell starts.
+	shellBanner string
+	// exitOnInput closes the shell with shellExitStatus when stdin
+	// contains this string (instead of echoing it).
+	exitOnInput     string
+	shellExitStatus int
+
+	ptyRequests   []ptyRequest
+	windowChanges []windowChange
+	shellsStarted int
+}
+
+// ptyRequest captures a pty-req: term name and requested dimensions.
+type ptyRequest struct {
+	term string
+	cols int
+	rows int
+}
+
+// windowChange captures a window-change request.
+type windowChange struct {
+	cols int
+	rows int
+}
+
+// parsePTYRequest decodes an RFC 4254 pty-req payload.
+func parsePTYRequest(payload []byte) ptyRequest {
+	if len(payload) < 4 {
+		return ptyRequest{}
+	}
+	n := binary.BigEndian.Uint32(payload[:4])
+	if int(n) > len(payload)-4 || len(payload)-4-int(n) < 8 {
+		return ptyRequest{}
+	}
+	term := string(payload[4 : 4+n])
+	rest := payload[4+n:]
+	return ptyRequest{
+		term: term,
+		cols: int(binary.BigEndian.Uint32(rest[0:4])),
+		rows: int(binary.BigEndian.Uint32(rest[4:8])),
+	}
+}
+
+// parseWindowChange decodes an RFC 4254 window-change payload.
+func parseWindowChange(payload []byte) windowChange {
+	if len(payload) < 8 {
+		return windowChange{}
+	}
+	return windowChange{
+		cols: int(binary.BigEndian.Uint32(payload[0:4])),
+		rows: int(binary.BigEndian.Uint32(payload[4:8])),
+	}
+}
+
+func (s *fakeSSHServer) ptyRequestCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.ptyRequests)
+}
+
+func (s *fakeSSHServer) lastPTYRequest() (ptyRequest, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.ptyRequests) == 0 {
+		return ptyRequest{}, false
+	}
+	return s.ptyRequests[len(s.ptyRequests)-1], true
+}
+
+func (s *fakeSSHServer) lastWindowChange() (windowChange, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.windowChanges) == 0 {
+		return windowChange{}, false
+	}
+	return s.windowChanges[len(s.windowChanges)-1], true
+}
+
+func (s *fakeSSHServer) shellCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.shellsStarted
 }
 
 func newHostKey(t *testing.T) cryptossh.Signer {
@@ -140,30 +230,102 @@ func execPayload(payload []byte) string {
 
 func (s *fakeSSHServer) handleSession(_ *cryptossh.ServerConn, ch cryptossh.Channel, reqs <-chan *cryptossh.Request) {
 	for req := range reqs {
-		if req.Type != "exec" {
+		switch req.Type {
+		case "exec":
+			s.handleExec(ch, req)
+		case "pty-req":
+			if s.hangPTY {
+				// Never reply: the client must free itself via
+				// context cancellation.
+				continue
+			}
+			p := parsePTYRequest(req.Payload)
+			s.mu.Lock()
+			s.ptyRequests = append(s.ptyRequests, p)
+			s.mu.Unlock()
+			_ = req.Reply(!s.rejectPTY, nil)
+		case "window-change":
+			w := parseWindowChange(req.Payload)
+			s.mu.Lock()
+			s.windowChanges = append(s.windowChanges, w)
+			s.mu.Unlock()
 			_ = req.Reply(false, nil)
-			continue
+		case "shell":
+			_ = req.Reply(true, nil)
+			s.mu.Lock()
+			s.shellsStarted++
+			s.mu.Unlock()
+			go s.runShell(ch)
+		default:
+			_ = req.Reply(false, nil)
 		}
-		cmd := execPayload(req.Payload)
-		_ = req.Reply(true, nil)
-
-		s.mu.Lock()
-		hang := s.hangCommands[cmd]
-		s.mu.Unlock()
-		if hang {
-			// Never reply: the client must free itself via timeout.
-			select {}
-		}
-
-		out, exit := s.run(cmd)
-		if out != "" {
-			_, _ = ch.Write([]byte(out))
-		}
-		var status [4]byte
-		binary.BigEndian.PutUint32(status[:], uint32(exit))
-		_, _ = ch.SendRequest("exit-status", false, status[:])
-		_ = ch.Close()
 	}
+}
+
+func (s *fakeSSHServer) handleExec(ch cryptossh.Channel, req *cryptossh.Request) {
+	_ = req.Reply(true, nil)
+
+	cmd := execPayload(req.Payload)
+	s.mu.Lock()
+	hang := s.hangCommands[cmd]
+	s.mu.Unlock()
+	if hang {
+		// Never reply: the client must free itself via timeout.
+		select {}
+	}
+
+	out, exit := s.run(cmd)
+	if out != "" {
+		_, _ = ch.Write([]byte(out))
+	}
+	sendExitStatus(ch, exit)
+	_ = ch.Close()
+}
+
+// runShell drives the fake interactive shell: optional banner, optional
+// echo of stdin, optional sentinel-driven exit with a configured status.
+func (s *fakeSSHServer) runShell(ch cryptossh.Channel) {
+	if s.shellBanner != "" {
+		_, _ = ch.Write([]byte(s.shellBanner))
+	}
+	if s.hangShell {
+		// Never output again, never exit: the client must free itself
+		// via cancellation.
+		select {}
+	}
+	if !s.shellEcho && s.exitOnInput == "" {
+		// A silent shell that waits for input forever.
+		_, _ = io.Copy(io.Discard, ch)
+		sendExitStatus(ch, s.shellExitStatus)
+		_ = ch.Close()
+		return
+	}
+	buf := make([]byte, 4096)
+	for {
+		n, err := ch.Read(buf)
+		if n > 0 {
+			data := buf[:n]
+			if s.exitOnInput != "" && bytes.Contains(data, []byte(s.exitOnInput)) {
+				sendExitStatus(ch, s.shellExitStatus)
+				_ = ch.Close()
+				return
+			}
+			if s.shellEcho {
+				_, _ = ch.Write(data)
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	sendExitStatus(ch, s.shellExitStatus)
+	_ = ch.Close()
+}
+
+func sendExitStatus(ch cryptossh.Channel, status int) {
+	var encoded [4]byte
+	binary.BigEndian.PutUint32(encoded[:], uint32(status))
+	_, _ = ch.SendRequest("exit-status", false, encoded[:])
 }
 
 // run answers the detection command set; unknown commands fail.

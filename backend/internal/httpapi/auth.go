@@ -122,17 +122,27 @@ func handleLogin(d Deps) http.HandlerFunc {
 	}
 }
 
-// handleLogout invalidates the server-side session and clears the cookie.
-func handleLogout(svc AuthService) http.HandlerFunc {
+// handleLogout invalidates the server-side session, kills and reaps
+// every terminal session of the user, and clears the cookie. The
+// success response is sent only after all sessions are closed and the
+// audit bookkeeping is final (FINAL-4 §3).
+func handleLogout(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(auth.SessionCookieName)
 		if err != nil || c.Value == "" {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 			return
 		}
-		if err := svc.Logout(r.Context(), c.Value); err != nil {
+		if err := d.Auth.Logout(r.Context(), c.Value); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 			return
+		}
+		// The auth session is already invalidated, so no new terminal
+		// session can be reserved while the existing ones are reaped.
+		if d.Terminal != nil {
+			if id, ok := IdentityFrom(r.Context()); ok {
+				d.Terminal.Registry.KillUser(id.ID)
+			}
 		}
 		clearSessionCookie(w)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

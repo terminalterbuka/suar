@@ -67,13 +67,19 @@ backend/internal/auth        passwords (Argon2id), users, sessions, bootstrap, r
 backend/internal/authz       permission catalog + role-to-permission matrix (deny-by-default)
 backend/internal/health      health-check application service
 backend/internal/server      server inventory domain + service (store, payloads, trust flow)
+backend/internal/terminal    terminal session domain: state machine, registry, bounded output
+                             queue, watchdogs, revalidation (transport-agnostic)
+backend/internal/audit       audit_events store + startup recovery (interrupted sessions)
 backend/internal/vault       AES-256-GCM credential encryption + key loading
 backend/internal/ssh         SSH manager: connect budget, command lifecycle, host-key scan,
-                             capability detection (implements internal/server interfaces)
-backend/internal/httpapi     HTTP transport (thin handlers, auth/authz middleware, SPA serving)
+                             capability detection, terminal DialSession + PTY
+                             (implements internal/server interfaces)
+backend/internal/httpapi     HTTP transport (thin handlers, auth/authz middleware, SPA serving,
+                             terminal WebSocket endpoint)
 backend/internal/version     build metadata (injected via -ldflags)
 frontend/src/lib/api         typed REST client (no business logic)
 frontend/src/lib/auth        permission-check helper (fail-closed, display only)
+frontend/src/lib/terminal    terminal WebSocket client, wire protocol codec, xterm view
 frontend/src/lib/components  shadcn-svelte UI components
 frontend/src/routes          login page, (app) shell and server pages
 ```
@@ -95,6 +101,20 @@ portable where practical (ADR-005). Document destructive migrations in the CHANG
   stream), per-command context, and no request input in the command line.
 - Unit tests use an in-process fake SSH server (`backend/internal/ssh/ssh_test.go`);
   integration against real SSH servers uses a disposable container (see Testing).
+
+## Terminal development notes
+- The WebSocket pipeline order is the security boundary (ADR-011); do not reorder
+  steps. Post-upgrade failures use close codes 4000–4009 only, never raw errors.
+- coder/websocket raw-closes the TCP connection when the context passed to
+  `Read`/`Write`/`Ping` is cancelled. Lifecycle cancellation must be stripped
+  (`context.WithoutCancel`) before the transport; teardown performs the close
+  handshake itself.
+- Fake SSH servers in tests emulate PTY close on session-context cancellation
+  (`<-s.ctx.Done(); pty.Close()`), or blocked PTY reads never free.
+- The vite dev server proxies the WebSocket (`ws: true` in `vite.config.ts`)
+  without `changeOrigin`: the development origin gate requires the Origin host
+  to equal the request Host. Run the backend with `SUAR_ENV=development` (or
+  set `SUAR_TRUSTED_ORIGIN`) when developing the terminal.
 
 ## Authorization (RBAC)
 

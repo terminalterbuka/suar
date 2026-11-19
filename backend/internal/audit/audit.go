@@ -1,0 +1,107 @@
+// Package audit persists audit metadata for important actions. v0.4.0
+// records terminal session open/close events.
+//
+// The store carries metadata only: actor, action, target, outcome,
+// correlation ID, duration and close reason. Terminal input/output,
+// credentials, session tokens and key material never reach this package
+// (docs/SECURITY.md).
+package audit
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+// Terminal session actions and the synthetic recovery outcome.
+const (
+	ActionSessionOpen  = "terminal.session.open"
+	ActionSessionClose = "terminal.session.close"
+
+	// OutcomeInterrupted marks a synthetic close for a session whose
+	// backend died before it could close it normally.
+	OutcomeInterrupted = "interrupted"
+
+	ResourceTypeServer = "server"
+
+	// CloseReasonServerRestart is the close reason written by startup
+	// recovery.
+	CloseReasonServerRestart = "server_restart"
+)
+
+// Event is one audit record. Metadata is optional; only small, safe
+// values belong there (duration_ms, close_reason).
+type Event struct {
+	UserID        *int64
+	Action        string
+	ResourceType  string
+	ResourceID    *int64
+	Outcome       string
+	CorrelationID string
+	Metadata      map[string]any
+	CreatedAt     time.Time
+}
+
+// Store writes audit events to SQLite.
+type Store struct {
+	db *sql.DB
+}
+
+// NewStore builds the audit store over an open database.
+func NewStore(db *sql.DB) *Store { return &Store{db: db} }
+
+// Insert records one event. Callers generate the correlation ID; a close
+// event reuses the correlation ID of its open.
+func (s *Store) Insert(ctx context.Context, e Event) error {
+	var metadata any
+	if len(e.Metadata) > 0 {
+		data, err := json.Marshal(e.Metadata)
+		if err != nil {
+			return fmt.Errorf("marshal audit metadata: %w", err)
+		}
+		metadata = string(data)
+	}
+	if e.CreatedAt.IsZero() {
+		e.CreatedAt = time.Now().UTC()
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO audit_events
+		(user_id, action, resource_type, resource_id, outcome, correlation_id, metadata, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.UserID, e.Action, e.ResourceType, e.ResourceID, e.Outcome,
+		e.CorrelationID, metadata, e.CreatedAt.UTC().Format(time.RFC3339))
+	if err != nil {
+		return fmt.Errorf("insert audit event: %w", err)
+	}
+	return nil
+}
+
+// CloseInterruptedSessions performs startup recovery: every open event
+// without a matching close event (its backend died or restarted
+// mid-session) receives exactly one synthetic close event with outcome
+// "interrupted" and close reason "server_restart". The open row is left
+// untouched. Safe to run at every startup: already-recovered sessions
+// have closes and are skipped, so a second run is a no-op.
+func (s *Store) CloseInterruptedSessions(ctx context.Context, now time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `INSERT INTO audit_events
+		(user_id, action, resource_type, resource_id, outcome, correlation_id, metadata, created_at)
+	SELECT o.user_id, ?, o.resource_type, o.resource_id, ?, o.correlation_id,
+		'{"close_reason":"' || ? || '"}', ?
+	FROM audit_events o
+	WHERE o.action = ?
+		AND NOT EXISTS (
+			SELECT 1 FROM audit_events c
+			WHERE c.action = ? AND c.correlation_id = o.correlation_id
+		)`,
+		ActionSessionClose, OutcomeInterrupted, CloseReasonServerRestart,
+		now.UTC().Format(time.RFC3339), ActionSessionOpen, ActionSessionClose)
+	if err != nil {
+		return 0, fmt.Errorf("close interrupted sessions: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("close interrupted sessions: %w", err)
+	}
+	return n, nil
+}

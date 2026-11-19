@@ -279,6 +279,10 @@
 							<span>Test Connection</span>
 						{/if}
 					</Button>
+					<Button variant="outline" size="sm" onclick={() => goto(`/servers/${server?.id}/terminal`)}>
+						<Terminal class="size-4" aria-hidden="true" />
+						Terminal
+					</Button>
 				{/if}
 				{#if canUpdate}
 					<Button variant="outline" size="sm" onclick={() => goto(`/servers/${server?.id}/edit`)}>

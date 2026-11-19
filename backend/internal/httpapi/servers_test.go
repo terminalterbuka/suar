@@ -25,6 +25,7 @@ import (
 type serversFixture struct {
 	handler  http.Handler
 	svc      *server.Service
+	auth     *fakeAuth
 	scanner  *fakeScanResult
 	conn     *fakeTestResult
 	log      bytes.Buffer
@@ -78,9 +79,10 @@ func newServersFixture(t *testing.T, role auth.Role) *serversFixture {
 	svc := server.NewService(store, v, scanner, conn)
 
 	f := &serversFixture{svc: svc, scanner: scanner, conn: conn, vaultKey: key}
+	f.auth = &fakeAuth{loginUser: auth.Identity{ID: 1, Username: "tester", Role: role}}
 	f.handler = NewHandler(Deps{
 		Log:          slog.New(slog.NewTextHandler(&f.log, nil)),
-		Auth:         &fakeAuth{loginUser: auth.Identity{ID: 1, Username: "tester", Role: role}},
+		Auth:         f.auth,
 		SessionTTL:   3600,
 		CookieSecure: false,
 		Servers:      svc,

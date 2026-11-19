@@ -59,7 +59,13 @@ server_id, capability, available, version, detected_at
   `podman`, `journalctl`, `sftp`, `rpm-ostree`); `version` is nullable.
 
 ### audit_events
-id, user_id, action, resource_type, resource_id, outcome, metadata, created_at
+id, user_id, action, resource_type, resource_id, outcome, correlation_id, metadata, created_at
+
+The `correlation_id` (random, per event pair) is the key invariant: one
+`terminal.session.open` event pairs with exactly one
+`terminal.session.close` event. Metadata JSON carries only
+`duration_ms` and `close_reason` — never terminal I/O, credentials,
+tokens or key material.
 
 ## Future entities
 metrics, jobs, job_targets, alerts, alert_rules, certificates, notification_channels.
@@ -69,7 +75,7 @@ Do not implement deferred entities merely because they appear here.
 ## Rules
 IDs stable, timestamps consistent, secrets encrypted, migrations versioned, destructive migrations documented.
 
-## Migrations (v0.3.0)
+## Migrations (v0.4.0)
 - `0001_baseline`: `app_settings` key/value table.
 - `0002_authentication`: `users` and `sessions` with the indexes described
   above. Applied transactionally by the embedded runner; a v0.1.2 database
@@ -83,3 +89,10 @@ IDs stable, timestamps consistent, secrets encrypted, migrations versioned, dest
   columns, CHECK constraints and unique indexes described above. v0.1.2 →
   `[1 2 3]` and v0.2.1 → `[2 3]` upgrade paths are covered by tests. No
   destructive migration has been applied so far.
+- `0004_audit_events` (v0.4.0): `audit_events` table plus
+  `audit_events_correlation` and `audit_events_user_action` indexes. The
+  migration is backward-only additive. Upgrade paths covered by tests:
+  v0.1.2 → `[2 3 4]` and v0.2.1 → `[3 4]`. An actual v0.3.0 database
+  (with `[1 2 3]` already applied) only applies `[4]`. Startup recovery
+  (`Store.CloseInterruptedSessions`) closes every open event without a
+  matching close as `outcome="interrupted"`, `close_reason="server_restart"`.

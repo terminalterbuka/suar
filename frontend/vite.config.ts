@@ -19,7 +19,13 @@ export default defineConfig({
 	server: {
 		// In development the Go backend runs separately; proxy API calls to it.
 		proxy: {
-			'/api': process.env.SUAR_API_URL ?? 'http://localhost:8080'
+			'/api': {
+				target: process.env.SUAR_API_URL ?? 'http://localhost:8080',
+				// The terminal route is a WebSocket upgrade. No changeOrigin:
+				// the dev origin gate requires the Origin host to equal the
+				// request Host, and rewriting it would break the check.
+				ws: true
+			}
 		}
 	},
 	test: {

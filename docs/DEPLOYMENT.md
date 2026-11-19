@@ -51,6 +51,16 @@ All settings are environment variables:
 | `SUAR_CREDENTIAL_KEY_FILE` | unset | Path to a secret file holding the vault key |
 | `SUAR_SSH_CONNECT_TIMEOUT` | `10s` | One overall budget for TCP dial + SSH handshake + auth (max 60s) |
 | `SUAR_SSH_COMMAND_TIMEOUT` | `5s` | Per-remote-command budget (max 30s) |
+| `SUAR_TRUSTED_ORIGIN` | unset | Exact browser origin allowed to open terminal WebSockets; unset in production disables the terminal (fail closed) |
+| `SUAR_TERMINAL_MAX_SESSIONS_PER_USER` | `4` | Concurrent terminal sessions per user (max 64) |
+| `SUAR_TERMINAL_MAX_SESSIONS_PER_SERVER` | `8` | Concurrent terminal sessions per server (max 128) |
+| `SUAR_TERMINAL_MAX_SESSIONS_TOTAL` | `32` | Concurrent terminal sessions globally (max 256) |
+| `SUAR_TERMINAL_IDLE_TIMEOUT` | `10m` | Idle timeout; only meaningful input resets it (min 30s, max 1h) |
+| `SUAR_TERMINAL_LIFETIME` | `4h` | Maximum session lifetime (min 5m, max 24h) |
+| `SUAR_TERMINAL_OUTPUT_QUEUE` | `262144` | Bounded output queue bytes per session (64 KiB – 1 MiB) |
+| `SUAR_TERMINAL_REVALIDATION_INTERVAL` | `60s` | Periodic re-authorization cadence for live sessions (min 5s) |
+| `SUAR_TERMINAL_SSH_KEEPALIVE_INTERVAL` | `30s` | SSH keepalive cadence (min 5s) |
+| `SUAR_TERMINAL_WS_PING_INTERVAL` | `30s` | WebSocket ping cadence for live terminal sessions (Go duration, e.g. `30s`; min 5s, max 2m) |
 
 Invalid values stop startup with an error naming every offending variable.
 
@@ -99,6 +109,43 @@ deployment secret store with a backup.
 ## Health
 `GET /api/v1/health` returns `200` when all checks pass and `503` otherwise; suitable for
 reverse-proxy and orchestrator probes.
+
+## Terminal WebSocket behind a reverse proxy
+The interactive terminal upgrades `GET /api/v1/servers/{id}/terminal` to a
+WebSocket. The proxy must forward the `Upgrade` and `Connection` headers and
+must present a `Host` whose host part matches `SUAR_TRUSTED_ORIGIN`'s host:
+the origin gate compares the browser `Origin` byte-for-byte against
+`SUAR_TRUSTED_ORIGIN`, and coder/websocket additionally requires the Origin
+host to equal the request Host. Do not enable `changeOrigin`-style Host
+rewriting for this route unless the rewritten host still matches the
+configured origin.
+
+Nginx (per location):
+```nginx
+location /api/ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_read_timeout 1h;   # terminal sessions outlive default 60s
+    proxy_send_timeout 1h;
+}
+```
+
+Caddy (WebSocket-aware by default):
+```caddy
+reverse_proxy 127.0.0.1:8080
+```
+
+Traefik: WebSockets work out of the box with the default http service; do not
+add ` X-Forwarded-* ` rewrites of `Host`.
+
+SSH-side sizing: the per-server terminal bound (8) is Suar-internal and
+counts SSH *connections*; sshd's `MaxSessions` caps channels per connection
+and is not the same limit. Bursts of new sessions also contend with sshd's
+probabilistic `MaxStartups` drop (default `10:30:100`) — for large
+deployments raise `MaxStartups` alongside `SUAR_TERMINAL_MAX_SESSIONS_*`.
 
 ## Backup
 Stop the container (or use SQLite's online backup) and copy `suar.db` from the

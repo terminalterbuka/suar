@@ -62,6 +62,23 @@ type Connector interface {
 	Test(ctx context.Context, req TestRequest) (TestResult, error)
 }
 
+// Dialer opens an authenticated, long-lived SSH connection for the
+// interactive terminal. Implemented by the SSH manager over the same
+// connect budget and host-key verification as Test; the caller owns the
+// returned client. Implemented in v0.4.0; mocked in terminal tests.
+type Dialer interface {
+	// DialSession returns a connected client or a FailureReason error
+	// carrying the structured connectivity outcome.
+	DialSession(ctx context.Context, req TestRequest) (Client, error)
+}
+
+// Client is the SSH client the terminal registry consumes. It is the
+// minimal surface needed so terminal code stays ssh-package-free in
+// tests while the real implementation is *ssh.Client from x/crypto.
+type Client interface {
+	Close() error
+}
+
 // TestRequest carries everything a connectivity attempt needs. TrustedHostKey
 // is empty only for host-key scans (which never authenticate).
 type TestRequest struct {
@@ -110,6 +127,17 @@ const (
 	OutcomeTimeout         = "timeout"
 	OutcomeCredentialError = "credential_rejected"
 )
+
+// FailureReason is implemented by connectivity errors that carry a
+// structured outcome reason (the vocabulary above) instead of being an
+// internal failure. The transport layer reads the reason and surfaces it
+// as data (HTTP outcome or WebSocket close code), never as a raw error.
+type FailureReason interface {
+	error
+	// FailureReason reports the outcome reason and, for host-key
+	// changes, the stored and candidate fingerprints.
+	FailureReason() (reason, storedFingerprint, candidateFingerprint string)
+}
 
 // TestResult is the structured outcome of a connectivity attempt.
 type TestResult struct {

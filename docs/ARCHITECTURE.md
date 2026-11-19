@@ -59,7 +59,7 @@ SQLite is the MVP database. Avoid SQLite-specific assumptions where practical so
 ## Deployment
 Container-first. Preferred workflow: `podman compose up -d`; Docker Compose must remain compatible. Host should not need Go, Node.js, npm or app-specific packages.
 
-## Implementation status (v0.3.0)
+## Implementation status (v0.4.0)
 Implemented foundation, authentication core, RBAC enforcement and server management, mapped to the layers above:
 
 - Transport: `backend/internal/httpapi` — Go `net/http` router (no framework), thin handlers,
@@ -104,6 +104,7 @@ Implemented foundation, authentication core, RBAC enforcement and server managem
 
 One process, one container, one SQLite file. Authorization is enforced server-side;
 the shell shows the signed-in user's role and permissions feed navigation.
-Metrics, jobs, alerts, audit, SFTP and the interactive terminal subsystems are not
-yet implemented; SSH connectivity (dial, auth, host-key trust, read-only capability
-detection) is, via `backend/internal/ssh`.
+The interactive terminal (v0.4.0) is a WebSocket PTY with a strict audited
+lifecycle (ADR-011). Metrics, jobs, alerts, audit UI, SFTP and background-log
+streaming are not yet implemented; SSH connectivity (dial, auth, host-key trust,
+read-only capability detection) is, via `backend/internal/ssh`.

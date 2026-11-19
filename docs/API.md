@@ -4,7 +4,7 @@ Base path: `/api/v1`
 
 JSON is the default REST representation.
 
-## Implemented (v0.3.0)
+## Implemented (v0.4.0)
 
 ### `GET /api/v1/health`
 Unauthenticated. `200` when healthy, `503` when any check fails. Error details are logged
@@ -36,7 +36,11 @@ Failures: `400 invalid_request` (malformed or missing fields),
 username and a wrong password), `429 rate_limited`.
 
 ### `POST /api/v1/auth/logout`
-Requires a valid session. Deletes the server-side session and clears the cookie.
+Requires a valid session. Deletes the server-side session, kills and fully
+reaps every interactive terminal session opened with it (close code `4005`),
+then clears the cookie. The response arrives only after all terminal
+teardowns completed, so no terminal outlives the auth session it was opened
+with.
 ```json
 {"ok":true}
 ```
@@ -208,6 +212,60 @@ Requires `servers.read`. Stored capability detection results.
 ```
 Failures: `404 not_found`.
 
+### `GET /api/v1/servers/{id}/terminal` (WebSocket)
+Requires `servers.connect` plus an approved host key and an available
+credential. Upgrades to a single interactive SSH session (ADR-011):
+one WebSocket = one SSH session with one PTY; there is no resumable
+reconnect — opening a new WebSocket starts a new session.
+
+The upgrade pipeline is fixed: authentication → Origin gate →
+`servers.connect` → server exists → host key trusted → credential
+available → atomic reservation (limits) → audit open → upgrade → SSH
+dial → PTY. Failures before the upgrade are HTTP statuses; after it the
+WebSocket closes with a semantic code:
+
+| Close code | Meaning |
+|---|---|
+| `4000` | Session ended (remote shell exited) |
+| `4001` | Session limit reached (per user / per server / global) |
+| `4002` | Credential missing or unusable |
+| `4003` | Host key not trusted |
+| `4004` | Host key changed since the session opened |
+| `4005` | Auth session revoked (e.g. logout) |
+| `4006` | Idle timeout (only meaningful input resets it) |
+| `4007` | Maximum session lifetime reached |
+| `4008` | SSH connection failed |
+| `4009` | Suar is shutting down |
+
+HTTP failures: `401 unauthorized`, `403 forbidden` (permission, or
+`origin_unconfigured` when `SUAR_TRUSTED_ORIGIN` is not set in
+production), `404 not_found`, `409 host_key_untrusted` /
+`credential_missing`, `429 session_limit`, `503 service_unavailable`
+(audit-open failure or vault unavailable).
+
+**Frames.** Binary frames carry raw terminal output toward the client
+only. Text frames carry JSON control messages in both directions:
+
+Client → server:
+```json
+{"type":"input","data":"ls\n"}
+{"type":"resize","cols":100,"rows":30}
+{"type":"ping"}
+```
+
+Server → client:
+```json
+{"type":"exit","status":0}
+{"type":"closed"}
+{"type":"error","message":"pty_failed"}
+{"type":"pong"}
+```
+
+Client frames are capped at 8 KiB; unknown types are ignored for forward
+compatibility. Terminal input/output, credentials and tokens never
+appear in audit records or logs, and there is no arbitrary-command REST
+API.
+
 ### Errors
 All API errors use a stable envelope. Unknown `/api/*` routes return `404 not_found`;
 panics return `500 internal_error` without stack traces. Cross-site state-changing
@@ -251,7 +309,7 @@ DELETE /api/v1/groups/:id
 
 ## WebSocket
 ```text
-/ws/v1/terminal/:serverID
+GET /api/v1/servers/:id/terminal   (implemented in v0.4.0, see above)
 /ws/v1/logs/:serverID
 /ws/v1/jobs/:jobID
 ```

@@ -35,6 +35,10 @@ type Deps struct {
 	// Servers, if non-nil, enables the server inventory endpoints. Every
 	// one of them sits behind requirePermission.
 	Servers ServerService
+	// Terminal, if non-nil (and Servers is set), enables the interactive
+	// terminal WebSocket endpoint with its own origin policy and
+	// lifecycle.
+	Terminal *TerminalDeps
 }
 
 // NewHandler builds the root HTTP handler.
@@ -45,7 +49,7 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/v1/version", handleVersion)
 	if d.Auth != nil {
 		mux.HandleFunc("POST /api/v1/auth/login", handleLogin(d))
-		mux.HandleFunc("POST /api/v1/auth/logout", requireAuth(d.Auth, handleLogout(d.Auth)))
+		mux.HandleFunc("POST /api/v1/auth/logout", requireAuth(d.Auth, handleLogout(d)))
 		mux.HandleFunc("GET /api/v1/auth/me", requireAuth(d.Auth, handleMe()))
 	}
 	if d.Servers != nil && d.Auth != nil {
@@ -101,6 +105,7 @@ func handleVersion(w http.ResponseWriter, _ *http.Request) {
 //	DELETE /servers/{id}/host-key      servers.update
 //	POST   /servers/{id}/test          servers.connect
 //	GET    /servers/{id}/capabilities  servers.read
+//	GET    /servers/{id}/terminal      servers.connect (WebSocket)
 func registerServerRoutes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("GET /api/v1/servers", requirePermission(authz.ServersRead, d.Auth, handleListServers(d)))
 	mux.HandleFunc("POST /api/v1/servers", requirePermission(authz.ServersCreate, d.Auth, handleCreateServer(d)))
@@ -112,4 +117,11 @@ func registerServerRoutes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("DELETE /api/v1/servers/{id}/host-key", requirePermission(authz.ServersUpdate, d.Auth, handleRevokeHostKey(d)))
 	mux.HandleFunc("POST /api/v1/servers/{id}/test", requirePermission(authz.ServersConnect, d.Auth, handleTestServer(d)))
 	mux.HandleFunc("GET /api/v1/servers/{id}/capabilities", requirePermission(authz.ServersRead, d.Auth, handleServerCapabilities(d)))
+	if d.Terminal != nil {
+		// The terminal applies its own gate order — authentication,
+		// Origin policy, then RBAC — so it bypasses
+		// requirePermission and composes the middleware by hand.
+		mux.HandleFunc("GET /api/v1/servers/{id}/terminal",
+			requireAuth(d.Auth, wsOriginGate(d.Terminal, checkPermission(authz.ServersConnect, handleTerminal(d)))))
+	}
 }

@@ -27,6 +27,10 @@ type ServerService interface {
 	TrustHostKey(ctx context.Context, id int64, fingerprint string) (server.Server, error)
 	RevokeHostKey(ctx context.Context, id int64) (server.Server, error)
 	Capabilities(ctx context.Context, id int64) ([]server.Capability, error)
+	// TerminalPrereqs verifies the terminal preconditions (server
+	// exists, host key trusted, credential available) and returns the
+	// trusted host key's fingerprint.
+	TerminalPrereqs(ctx context.Context, id int64) (fingerprint string, err error)
 }
 
 // maxServersBody bounds request bodies for server endpoints; the largest

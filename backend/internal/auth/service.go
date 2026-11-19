@@ -130,7 +130,23 @@ func (s *Service) Identity(ctx context.Context, token string) (Identity, error) 
 	if token == "" {
 		return Identity{}, ErrUnauthenticated
 	}
-	sess, err := s.store.SessionByTokenHash(ctx, HashToken(token))
+	return s.identityBySessionHash(ctx, HashToken(token))
+}
+
+// IdentityBySessionHash resolves the user behind a session-token hash.
+// The raw token never passes through this path: callers (the terminal
+// registry) hold hashes only.
+func (s *Service) IdentityBySessionHash(ctx context.Context, tokenHash string) (Identity, error) {
+	if tokenHash == "" {
+		return Identity{}, ErrUnauthenticated
+	}
+	return s.identityBySessionHash(ctx, tokenHash)
+}
+
+// identityBySessionHash is the shared resolver for raw tokens and
+// token hashes.
+func (s *Service) identityBySessionHash(ctx context.Context, tokenHash string) (Identity, error) {
+	sess, err := s.store.SessionByTokenHash(ctx, tokenHash)
 	if errors.Is(err, ErrNoSession) {
 		return Identity{}, ErrUnauthenticated
 	}

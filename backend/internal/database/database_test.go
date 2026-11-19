@@ -109,8 +109,8 @@ func TestUpgradeFromV012Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 2 || applied[0] != 2 || applied[1] != 3 {
-		t.Fatalf("applied = %v, want [2 3]", applied)
+	if len(applied) != 3 || applied[0] != 2 || applied[1] != 3 || applied[2] != 4 {
+		t.Fatalf("applied = %v, want [2 3 4]", applied)
 	}
 
 	// Authentication tables are usable and the baseline table is untouched.
@@ -131,7 +131,7 @@ func TestUpgradeFromV012Database(t *testing.T) {
 
 func TestUpgradeFromV021Database(t *testing.T) {
 	// A v0.2.1 database has migrations 1 and 2 applied. The upgrade
-	// applies 0003 and leaves existing rows untouched.
+	// applies 0003 and 0004 and leaves existing rows untouched.
 	ctx := context.Background()
 	db, err := Open(ctx, filepath.Join(t.TempDir(), "ops.db"))
 	if err != nil {
@@ -158,11 +158,11 @@ func TestUpgradeFromV021Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 1 || applied[0] != 3 {
-		t.Fatalf("applied = %v, want [3]", applied)
+	if len(applied) != 2 || applied[0] != 3 || applied[1] != 4 {
+		t.Fatalf("applied = %v, want [3 4]", applied)
 	}
-	if v, _ := CurrentVersion(ctx, db); v != 3 {
-		t.Fatalf("current version = %d, want 3", v)
+	if v, _ := CurrentVersion(ctx, db); v != 4 {
+		t.Fatalf("current version = %d, want 4", v)
 	}
 	// Pre-existing data survives.
 	var n int
@@ -177,6 +177,12 @@ func TestUpgradeFromV021Database(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO capabilities (server_id, capability, available, version, detected_at)
 		VALUES (1, 'sftp', 1, NULL, '2026-01-01T00:00:00Z')`); err != nil {
 		t.Fatalf("capabilities with NULL version rejected: %v", err)
+	}
+	// The audit table (0004) is usable with its correlation index.
+	if _, err := db.Exec(`INSERT INTO audit_events (user_id, action, resource_type, resource_id,
+		outcome, correlation_id, created_at)
+		VALUES (1, 'terminal.session.open', 'server', 1, 'connected', 'corr-upg', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("audit_events missing after upgrade: %v", err)
 	}
 }
 

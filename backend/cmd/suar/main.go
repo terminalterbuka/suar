@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"suar/internal/audit"
 	"suar/internal/auth"
 	"suar/internal/config"
 	"suar/internal/database"
@@ -26,6 +27,7 @@ import (
 	"suar/internal/httpapi"
 	"suar/internal/server"
 	"suar/internal/ssh"
+	"suar/internal/terminal"
 	"suar/internal/vault"
 	"suar/internal/version"
 )
@@ -107,11 +109,35 @@ func serve() error {
 	sshMgr := ssh.NewManager(cfg.SSHConnectTimeout, cfg.SSHCommandTimeout)
 	serverSvc := server.NewService(serverStore, v, sshMgr, sshMgr)
 
+	// Audit store for terminal session lifecycle events. Startup
+	// recovery closes sessions whose backend died mid-session with a
+	// synthetic "interrupted" close event.
+	auditStore := audit.NewStore(db)
+	recovered, err := auditStore.CloseInterruptedSessions(ctx, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("audit startup recovery: %w", err)
+	}
+	if recovered > 0 {
+		log.Info("audit startup recovery", "interrupted_sessions_closed", recovered)
+	}
+
+	// Interactive terminal registry (v0.4.0): atomic reservation,
+	// bounded output queues, watchdogs and audit open/close pairs.
+	registry := terminal.NewRegistry(terminal.Options{
+		Limits:           cfg.TerminalLimits,
+		IdentityResolver: authIdentityResolver{authSvc},
+		Audit:            auditStore,
+		Revalidator:      &terminalRevalidator{auth: authSvc, servers: serverSvc},
+		Log:              log,
+	})
+	terminalDialer := &sshTerminalDialer{servers: serverSvc, mgr: sshMgr}
+
 	handler := httpapi.NewHandler(httpapi.Deps{
 		Log:          log,
 		Health:       health.NewService(log, map[string]health.Pinger{"database": db}),
 		Auth:         authSvc,
 		Servers:      serverSvc,
+		Terminal:     &httpapi.TerminalDeps{Registry: registry, Dialer: terminalDialer, TrustedOrigin: cfg.TrustedOrigin, Development: cfg.IsDevelopment()},
 		SessionTTL:   cfg.SessionTTL,
 		CookieSecure: cfg.CookieSecure,
 		WebDir:       cfg.WebDir,
@@ -146,6 +172,10 @@ func serve() error {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("graceful shutdown: %w", err)
 	}
+	// Hijacked WebSocket terminal connections are not affected by
+	// Shutdown; close them explicitly with the server_shutdown code.
+	registry.KillAll()
+	log.Info("shutdown complete")
 	return nil
 }
 

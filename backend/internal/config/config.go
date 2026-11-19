@@ -6,10 +6,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+
+	"suar/internal/terminal"
 )
 
 // Environment names.
@@ -53,6 +57,14 @@ type Config struct {
 	SSHConnectTimeout time.Duration
 	// SSHCommandTimeout bounds each remote command execution.
 	SSHCommandTimeout time.Duration
+	// TrustedOrigin is the exact browser origin allowed to open
+	// terminal WebSocket connections (SUAR_TRUSTED_ORIGIN). Empty
+	// disables the exact-match gate: development then derives the
+	// allowed origin from the request Host, and production fails
+	// closed (the terminal endpoint is unavailable until configured).
+	TrustedOrigin string
+	// TerminalLimits are the interactive terminal session limits.
+	TerminalLimits terminal.Limits
 }
 
 // Load reads configuration from the process environment.
@@ -149,10 +161,126 @@ func FromLookup(lookup func(string) (string, bool)) (Config, error) {
 	}
 	cfg.SSHCommandTimeout = command
 
+	// Trusted origin for the terminal WebSocket handshake: the exact
+	// Origin value browsers send for the deployment's public URL.
+	if raw := get("SUAR_TRUSTED_ORIGIN", ""); raw != "" {
+		if err := validateOrigin(raw); err != nil {
+			errs = append(errs, fmt.Errorf("SUAR_TRUSTED_ORIGIN: %w", err))
+		} else {
+			cfg.TrustedOrigin = raw
+		}
+	}
+
+	// Terminal session limits. Defaults come from
+	// terminal.DefaultLimits; every override is bounded so a
+	// misconfiguration cannot pin resources indefinitely.
+	limits := terminal.DefaultLimits()
+
+	if v, err := parseBoundedInt(get("SUAR_TERMINAL_MAX_SESSIONS_PER_USER", "4"), 1, 64); err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_TERMINAL_MAX_SESSIONS_PER_USER: %w", err))
+	} else {
+		limits.MaxSessionsPerUser = v
+	}
+	if v, err := parseBoundedInt(get("SUAR_TERMINAL_MAX_SESSIONS_PER_SERVER", "8"), 1, 128); err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_TERMINAL_MAX_SESSIONS_PER_SERVER: %w", err))
+	} else {
+		limits.MaxSessionsPerServer = v
+	}
+	if v, err := parseBoundedInt(get("SUAR_TERMINAL_MAX_SESSIONS_TOTAL", "32"), 1, 256); err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_TERMINAL_MAX_SESSIONS_TOTAL: %w", err))
+	} else {
+		limits.MaxSessionsTotal = v
+	}
+
+	idle, err := parseBoundedDuration(get("SUAR_TERMINAL_IDLE_TIMEOUT", "10m"), time.Hour)
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("SUAR_TERMINAL_IDLE_TIMEOUT: %w", err))
+	case idle < 30*time.Second:
+		errs = append(errs, errors.New("SUAR_TERMINAL_IDLE_TIMEOUT: must be at least 30s"))
+	}
+	limits.IdleTimeout = idle
+
+	lifetime, err := parseBoundedDuration(get("SUAR_TERMINAL_LIFETIME", "4h"), 24*time.Hour)
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("SUAR_TERMINAL_LIFETIME: %w", err))
+	case lifetime < 5*time.Minute:
+		errs = append(errs, errors.New("SUAR_TERMINAL_LIFETIME: must be at least 5m"))
+	}
+	limits.SessionLifetime = lifetime
+
+	queue, err := parseBoundedInt(get("SUAR_TERMINAL_OUTPUT_QUEUE", fmt.Sprint(256<<10)), 64<<10, 1<<20)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_TERMINAL_OUTPUT_QUEUE: %w", err))
+	} else {
+		limits.OutputQueueLimit = queue
+	}
+
+	reval, err := parseBoundedDuration(get("SUAR_TERMINAL_REVALIDATION_INTERVAL", "60s"), 5*time.Minute)
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("SUAR_TERMINAL_REVALIDATION_INTERVAL: %w", err))
+	case reval < 5*time.Second:
+		errs = append(errs, errors.New("SUAR_TERMINAL_REVALIDATION_INTERVAL: must be at least 5s"))
+	}
+	limits.RevalidationInterval = reval
+
+	keepalive, err := parseBoundedDuration(get("SUAR_TERMINAL_SSH_KEEPALIVE_INTERVAL", "30s"), 2*time.Minute)
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("SUAR_TERMINAL_SSH_KEEPALIVE_INTERVAL: %w", err))
+	case keepalive < 5*time.Second:
+		errs = append(errs, errors.New("SUAR_TERMINAL_SSH_KEEPALIVE_INTERVAL: must be at least 5s"))
+	}
+	limits.SSHKeepaliveInterval = keepalive
+
+	ping, err := parseBoundedDuration(get("SUAR_TERMINAL_WS_PING_INTERVAL", "30s"), 2*time.Minute)
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("SUAR_TERMINAL_WS_PING_INTERVAL: %w", err))
+	case ping < 5*time.Second:
+		errs = append(errs, errors.New("SUAR_TERMINAL_WS_PING_INTERVAL: must be at least 5s"))
+	}
+	limits.WSPingInterval = ping
+
+	cfg.TerminalLimits = limits
+
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
 	}
 	return cfg, nil
+}
+
+// validateOrigin accepts only absolute http(s) origins without path,
+// query or fragment — the shape browsers send in the Origin header.
+func validateOrigin(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("not a URL: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return errors.New("scheme must be http or https")
+	}
+	if u.Host == "" {
+		return errors.New("host is required")
+	}
+	if u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("must be a bare origin (no path, query or fragment)")
+	}
+	return nil
+}
+
+// parseBoundedInt parses a decimal integer in [min, max].
+func parseBoundedInt(raw string, min, max int) (int, error) {
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("not a number: %w", err)
+	}
+	if v < min || v > max {
+		return 0, fmt.Errorf("must be between %d and %d", min, max)
+	}
+	return v, nil
 }
 
 // parseBoundedDuration parses a duration that must stay under max.
@@ -182,5 +310,11 @@ func (c Config) LogValue() slog.Value {
 		slog.String("log_level", c.LogLevel.String()),
 		slog.Duration("ssh_connect_timeout", c.SSHConnectTimeout),
 		slog.Duration("ssh_command_timeout", c.SSHCommandTimeout),
+		slog.String("trusted_origin", c.TrustedOrigin),
+		slog.Int("terminal_max_per_user", c.TerminalLimits.MaxSessionsPerUser),
+		slog.Int("terminal_max_per_server", c.TerminalLimits.MaxSessionsPerServer),
+		slog.Int("terminal_max_total", c.TerminalLimits.MaxSessionsTotal),
+		slog.Duration("terminal_idle_timeout", c.TerminalLimits.IdleTimeout),
+		slog.Duration("terminal_lifetime", c.TerminalLimits.SessionLifetime),
 	)
 }

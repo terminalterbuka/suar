@@ -39,8 +39,22 @@ changed key" shortcut (revoke → scan → trust is the deliberate path); capabi
 detection is sequential by design; remote process termination after a command
 timeout is best-effort; no per-server credential key rotation tooling yet.
 
-## v0.4.x — Terminal
+## v0.4.x — Terminal (complete)
 WebSocket, xterm.js, SSH PTY, resize, reconnect and session cleanup.
+
+- v0.4.0 — Interactive Terminal: one WebSocket = one SSH session over a
+  fixed ten-step upgrade pipeline (auth, origin gate, `servers.connect`,
+  trust/credential checks, atomic reservation, fail-closed audit open,
+  deadline-bounded upgrade, SSH dial, PTY); strict lifecycle with idle
+  (input-only reset) and lifetime watchdogs, SSH/WS keepalives, fail-closed
+  revalidation over the token hash, logout that reaps all of a user's
+  terminals; semantic close codes 4000–4009; audit open/close pairs in
+  migration `0004_audit_events` with startup recovery; xterm.js frontend
+  with per-session (non-resumable) reconnect. ADR-011.
+
+Known limitations deferred: session reconnect is deliberately a new session
+(no resumable state); the login rate limiter remains process-local; SFTP and
+background-log streaming remain future work (planned WebSocket groups).
 
 ## v0.5.x — Monitoring
 CPU, memory, disk, load, uptime, metric collection and basic charts.

@@ -164,8 +164,47 @@ explicit trust flow (TOFU with verification, see ADR-010):
 - No host key is ever trusted automatically — not on first contact, not on
   scan, not on test.
 
-## Terminal
-Authorize the target server, bind sessions to the authenticated user, clean up on disconnect, enforce reasonable limits, and do not log terminal contents by default.
+## Terminal (v0.4.0)
+The interactive terminal is a WebSocket PTY (`GET /api/v1/servers/{id}/terminal`,
+ADR-011). One WebSocket is one SSH session; nothing is resumable and no
+arbitrary-command REST API exists.
+
+- Upgrade order is fixed and each step can only fail closed:
+  authentication → Origin gate → `servers.connect` → server exists → host key
+  trusted → credential available → atomic reservation → audit open (fail-closed)
+  → upgrade (bounded handshake deadline) → SSH dial → PTY.
+- Origin policy: `SUAR_TRUSTED_ORIGIN` must equal the browser origin
+  byte-for-byte; missing and `null` origins are always rejected. Unset in
+  production the endpoint answers `403 origin_unconfigured` for every request —
+  the terminal is unavailable, never permissive. Unset in development the
+  allowed origin is derived from the request Host for the plain-HTTP dev loop.
+  coder/websocket's own Accept-time origin check is kept (never
+  `InsecureSkipVerify`), so the reverse proxy must present a Host matching the
+  origin host.
+- Limits are atomically reserved per session: 4 per user, 8 per server,
+  32 globally (`SUAR_TERMINAL_*` configurable). Idle timeout (default 10 min)
+  resets only on meaningful operator input — never remote output, pings or
+  resizes; lifetime is 4 h. Output is queued through a bounded 256 KiB
+  single-writer FIFO (backpressure reaches the SSH window, not memory). Client
+  frames are capped at 8 KiB.
+- Session revalidation (default every 60 s) re-checks the auth session, the
+  role's `servers.connect` permission, the server's existence and the trusted
+  host key fingerprint (via the token hash, never the raw token); any failure
+  closes the session fail-closed (`4005`/`4004`/`4008`).
+- `POST /auth/logout` kills all of the user's terminal sessions and returns
+  only after every teardown completed: no terminal outlives its auth session.
+- Teardown is a single idempotent path writing exactly one audit close per
+  successful audit open; audit-open failure blocks the upgrade (`503`), so an
+  unauditable session cannot exist. Startup recovery closes open events
+  without a close as `interrupted`.
+- Transport discipline: coder/websocket raw-closes the TCP connection when a
+  `Read`/`Write`/`Ping` context is cancelled, so lifecycle cancellation is
+  stripped before the transport and every teardown performs the close
+  handshake itself — clients always see the semantic close code (4000–4009),
+  never a bare drop.
+- No terminal input/output, credentials, tokens or key material is ever
+  logged or stored in audit metadata; audit events carry actor, action,
+  target, timestamp, outcome, correlation ID and close reason only.
 
 ## Dangerous operations
 Reboot, shutdown, service stop/restart, container removal and file deletion should have explicit confirmation where appropriate.

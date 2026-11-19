@@ -1,5 +1,114 @@
 # Changelog
 
+## [v0.4.0] — Interactive Terminal
+
+Browser-based interactive SSH terminal: a WebSocket PTY with a strict,
+auditable session lifecycle. New migration `0004_audit_events`; new
+configuration family `SUAR_TERMINAL_*` and `SUAR_TRUSTED_ORIGIN`.
+The only new dependency is `github.com/coder/websocket` (backend) plus
+`@xterm/xterm`/`@xterm/addon-fit` (frontend).
+
+### Added
+- Interactive terminal endpoint `GET /api/v1/servers/{id}/terminal` (ADR-011)
+  with a fixed ten-step upgrade pipeline: authentication → Origin gate →
+  `servers.connect` permission → server exists → host key trusted →
+  credential available → atomic reservation → audit open (fail-closed) →
+  WebSocket upgrade under the session lifecycle lock with a real 10 s
+  handshake deadline → SSH dial → PTY. Pre-upgrade failures answer HTTP
+  statuses (`401`, `403` incl. `origin_unconfigured`, `404`, `409`,
+  `429`, `503`); post-upgrade failures close with semantic codes 4000–4009
+  (exit, session limit, key unavailable, host key untrusted/changed,
+  revoked, idle, lifetime, ssh error, shutdown).
+- Terminal session domain (`backend/internal/terminal`): per-session state
+  machine with a single idempotent teardown path, atomic reservation
+  (identity resolution inside the registry mutex, so a session invalidated
+  by a concurrent logout can never reserve), bounded 256 KiB single-writer
+  output FIFO (backpressure reaches the SSH window, not memory), 8 KiB
+  client frame cap, idle watchdog (only meaningful operator input resets
+  it — never remote output, pings or resizes), 4 h lifetime watchdog, SSH
+  keepalive (30 s, 3 misses) and WebSocket ping (30 s, 2 misses) watchdogs,
+  and fail-closed periodic revalidation (default 60 s) over the session
+  token hash: auth session validity, `servers.connect`, server existence
+  and byte-identical trusted host key fingerprint.
+- Registry limits: 4 sessions per user, 8 per server, 32 globally, enforced
+  atomically at reservation (`SUAR_TERMINAL_*` configurable).
+- Audit events (`backend/internal/audit` + migration `0004_audit_events`):
+  one `terminal.session.open` per successful reservation and exactly one
+  `terminal.session.close` per successful open (correlation ID pairing);
+  metadata carries only `duration_ms` and `close_reason` — never terminal
+  I/O, credentials, tokens or keys. Audit-open failure blocks the upgrade
+  (`503` + reservation released). Startup recovery closes open events
+  without a close as `outcome="interrupted"`, `close_reason="server_restart"`.
+- SSH terminal support (`backend/internal/ssh`): `DialSession` returning a
+  connection-backed client with `OpenPTY` (interactive default shell, fixed
+  `TERM=xterm-256color`, `WindowChange`), `Keepalive` and `Close`; structured
+  connectivity failures map onto the close-code vocabulary. Dial uses the
+  v0.3.0 connect budget and strict host-key verification; host-key changes
+  are surfaced as `4004`, never as silent trust changes.
+- Origin gate: exact-match `SUAR_TRUSTED_ORIGIN`; missing and `null` origins
+  always rejected; unset in production fails closed (`403
+  origin_unconfigured`); unset in development derives from the request Host.
+  coder/websocket's own Accept-time origin check is kept (never
+  `InsecureSkipVerify`/`OriginPatterns`).
+- Logout lifecycle: `POST /auth/logout` kills all of the user's terminal
+  sessions and returns only after every teardown completed, so no terminal
+  outlives its auth session. Server shutdown (`SIGTERM`/`SIGINT`) closes
+  live sessions with `4009` after the HTTP listener drains.
+- Frontend: terminal page (`/servers/{id}/terminal`, permission-gated),
+  xterm.js view with fit addon and debounced `ResizeObserver`, typed
+  WebSocket client and wire-protocol codec, close-code UI wording, dev
+  WebSocket proxy. New dependencies `@xterm/xterm`, `@xterm/addon-fit`.
+- Configuration: `SUAR_TRUSTED_ORIGIN` and `SUAR_TERMINAL_MAX_SESSIONS_*`,
+  `SUAR_TERMINAL_IDLE_TIMEOUT`, `SUAR_TERMINAL_LIFETIME`,
+  `SUAR_TERMINAL_OUTPUT_QUEUE`, `SUAR_TERMINAL_REVALIDATION_INTERVAL`,
+  `SUAR_TERMINAL_SSH_KEEPALIVE_INTERVAL` and
+  `SUAR_TERMINAL_WS_PING_INTERVAL` (WebSocket ping cadence, default `30s`,
+  min 5s, max 2m; bounds enforced at startup; invalid values stop startup).
+
+### Changed
+- `POST /auth/logout` now also reaps terminal sessions before answering.
+- `auth.Service` gained `IdentityBySessionHash` for terminal revalidation
+  (token hash only; the raw token never leaves the request).
+- Server service gained `TerminalPrereqs`/`TerminalDialRequest` (trust and
+  credential checks with SHA256 fingerprint; credential decryption stays
+  behind the dialer, never in the HTTP layer).
+- The transport adapter strips lifecycle cancellation before
+  coder/websocket (`Read`/`Write`/`Ping`): cancelling those contexts would
+  raw-close the TCP connection without a close frame, so teardown performs
+  the close handshake itself and clients always observe the semantic
+  4000–4009 code.
+
+### Security
+- The upgrade pipeline is the security boundary; every step fails closed.
+- Terminal audit metadata contains no secrets, input or output.
+- No arbitrary command execution API exists; the terminal exposes one
+  interactive shell per authenticated session, permission-checked on open
+  and re-checked periodically.
+
+### Fixed
+- SSH keepalive: OpenSSH answers `keepalive@openssh.com` with
+  `SSH_MSG_REQUEST_FAILURE`; treating that reply (the only response a
+  real sshd ever gives) as a missed keepalive killed every live session
+  at `interval × misses` (90 s by default). Any reply now proves the
+  connection alive; only transport errors and timeouts count as misses
+  (verified live against an sshd sidecar).
+- Terminal view: the ResizeObserver was disconnected by the first
+  `start()` and never re-attached, so the fit addon stopped following
+  container resizes after the initial fit (restarts and window resizes
+  kept stale dimensions). The observer now outlives restarts and is
+  released only on unmount.
+- Terminal page: after a session closed, “Open new session” bumped the
+  remount key but never cleared the page-level close state, so the close
+  card stayed visible and the new terminal never rendered. Reopening now
+  clears the close state before remounting.
+- Terminal accessibility: xterm runs with `screenReaderMode` so terminal
+  output is exposed through its accessibility tree instead of pixels
+  only; the terminal title is a level-1 heading; and `Ctrl+Shift+E` leaves
+  the terminal for the page controls (focus moves to “Back to server”
+  without sending anything to the shell), giving keyboard users an
+  explicit way out of the terminal's Tab capture (WCAG 2.1.2). An
+  `sr-only` description explains the shortcut.
+
 ## [v0.3.0] — Server Management Core
 
 Agentless server inventory on top of the v0.2.x authentication and RBAC
