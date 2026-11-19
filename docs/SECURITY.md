@@ -205,6 +205,11 @@ arbitrary-command REST API exists.
 - No terminal input/output, credentials, tokens or key material is ever
   logged or stored in audit metadata; audit events carry actor, action,
   target, timestamp, outcome, correlation ID and close reason only.
+- Same-server terminal tabs (v0.4.1) add no authentication surface: tab IDs
+  are client-side UUIDs, never sent to the backend or persisted in browser
+  storage. Each tab performs the same authenticated, Origin-checked and
+  RBAC-checked upgrade; the backend remains the sole authority for session
+  limits, audit pairing and teardown.
 
 ## Dangerous operations
 Reboot, shutdown, service stop/restart, container removal and file deletion should have explicit confirmation where appropriate.

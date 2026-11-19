@@ -56,6 +56,20 @@ describe('terminal protocol', () => {
 
 	it('gives safe wording for unknown and plain codes', () => {
 		expect(describeClose(4512, 'weird')).toMatchObject({ title: 'Session closed' });
+		expect(describeClose(4512, 'weird').detail).not.toContain('weird');
 		expect(describeClose(1006, '')).toMatchObject({ title: 'Disconnected' });
+	});
+
+	it('distinguishes a normal shell exit from other 4000 reasons', () => {
+		expect(describeClose(4000, 'exit')).toEqual({
+			title: 'Session ended',
+			detail: 'The remote shell exited.'
+		});
+		for (const reason of ['client_disconnect', 'client_unresponsive', 'protocol_violation']) {
+			expect(describeClose(4000, reason)).toEqual({
+				title: 'Session closed',
+				detail: 'The terminal connection ended.'
+			});
+		}
 	});
 });

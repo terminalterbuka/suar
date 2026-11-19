@@ -3,7 +3,6 @@
 	import { Terminal } from '@xterm/xterm';
 	import { FitAddon } from '@xterm/addon-fit';
 	import '@xterm/xterm/css/xterm.css';
-	import { Button } from '$lib/components/ui/button';
 	import { TerminalClient, terminalUrl } from '$lib/terminal/client';
 	import type { TerminalCloseInfo, TerminalStatus } from '$lib/terminal/client';
 
@@ -11,18 +10,34 @@
 		serverId: number;
 		/** Open immediately when mounted (default true). */
 		autostart?: boolean;
+		/** False for hidden tabs: skip fit, resize and focus. */
+		active?: boolean;
+		/** Increment to request terminal focus from the parent tab bar. */
+		focusNonce?: number;
 		onStatusChange?: (status: TerminalStatus) => void;
 		onClose?: (info: TerminalCloseInfo) => void;
 		/**
-		 * Called when the operator presses Ctrl+Shift+E. The terminal
-		 * consumes Tab as input (a PTY needs it), so without an
-		 * explicit escape the focus could never leave the terminal
-		 * area by keyboard (WCAG 2.1.2).
+		 * Ctrl+Shift+E leaves the terminal (Tab is shell input). The parent
+		 * moves focus to the active tab button; WCAG 2.1.2.
 		 */
 		onEscape?: () => void;
+		/** BFCache restore: the old session can no longer be trusted. */
+		onStale?: () => void;
 	}
 
-	const { serverId, autostart = true, onStatusChange, onClose, onEscape }: Props = $props();
+	const {
+		serverId,
+		autostart = true,
+		active = true,
+		focusNonce = 0,
+		onStatusChange,
+		onClose,
+		onEscape,
+		onStale
+	}: Props = $props();
+
+	const instanceId = $props.id();
+	const hintId = `terminal-keyboard-hint-${instanceId}`;
 
 	let container: HTMLDivElement | null = $state(null);
 	let client = $state<TerminalClient | null>(null);
@@ -31,10 +46,22 @@
 
 	let term: Terminal | null = null;
 	let fitAddon: FitAddon | null = null;
+	let dataSub: { dispose(): void } | null = null;
 	let resizeObserver: ResizeObserver | null = null;
 	let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+	let layoutTimer: ReturnType<typeof setTimeout> | null = null;
+	let rafId: number | null = null;
+
+	let disposed = false;
+	let suspended = false;
+	let staleNotified = false;
+	let lastActive = false;
+	// focusNonce 0 means "no explicit focus request"; a newly mounted
+	// inactive tab must not focus when it first becomes visible.
+	let lastNonce = 0;
 
 	function start(): void {
+		if (disposed) return;
 		// One WebSocket = one SSH session: a restart always builds a new
 		// client and a fresh terminal buffer.
 		stop();
@@ -42,12 +69,16 @@
 		closeInfo = null;
 		status = 'connecting';
 		client = new TerminalClient(terminalUrl(serverId), {
-			onOutput: (data) => term?.write(data),
+			onOutput: (data) => {
+				if (!disposed) term?.write(data);
+			},
 			onStatusChange: (next) => {
+				if (disposed) return;
 				status = next;
 				onStatusChange?.(next);
 			},
 			onClose: (info) => {
+				if (disposed) return;
 				closeInfo = info;
 				onClose?.(info);
 			}
@@ -63,30 +94,87 @@
 			resizeTimer = null;
 		}
 		client?.close();
-		client = null;
 	}
 
-	function destroy(): void {
-		stop();
-		// The observer outlives restarts so a restart keeps following
-		// container resizes; it only goes away when the view unmounts.
-		resizeObserver?.disconnect();
-		resizeObserver = null;
+	function afterLayout(action: () => void): void {
+		if (rafId !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+		if (typeof requestAnimationFrame === 'function') {
+			rafId = requestAnimationFrame(() => {
+				rafId = null;
+				action();
+			});
+		} else {
+			layoutTimer = setTimeout(() => {
+				layoutTimer = null;
+				action();
+			}, 0);
+		}
+	}
+
+	function syncActivation(): void {
+		if (disposed || !term || !fitAddon || !container) return;
+		if (!active) {
+			lastActive = false;
+			lastNonce = focusNonce;
+			return;
+		}
+		const becomingActive = !lastActive;
+		const focusRequested = focusNonce !== lastNonce;
+		lastActive = true;
+		lastNonce = focusNonce;
+		if (!becomingActive && !focusRequested) return;
+		afterLayout(() => {
+			if (disposed || !active) return;
+			fitTerminal();
+			if (focusRequested) term?.focus();
+		});
 	}
 
 	function fitTerminal(): void {
-		if (!fitAddon || !container) return;
+		// Hidden panels have zero-sized containers; fitting them would
+		// produce invalid dimensions and resize frames for a session the
+		// operator cannot see.
+		if (disposed || !active || !fitAddon || !container) return;
+		if (container.clientWidth === 0 || container.clientHeight === 0) return;
 		try {
 			fitAddon.fit();
 		} catch {
-			// Container not measurable (hidden/zero size); retry on the
-			// next resize event.
+			// Container not measurable yet; retry on the next resize.
 			return;
 		}
 		if (term && term.cols > 0 && term.rows > 0) {
 			client?.resize(term.cols, term.rows);
 		}
 	}
+
+	function handlePageHide(event: PageTransitionEvent): void {
+		if (event.persisted) {
+			// BFCache: keep the instance mounted and usable on restore,
+			// but mark it so pageshow can invalidate the old session.
+			suspended = true;
+			return;
+		}
+		// Normal unload: listeners are detached before the socket closes.
+		client?.dispose();
+	}
+
+	function handlePageShow(event: PageTransitionEvent): void {
+		if (!event.persisted || !suspended) return;
+		suspended = false;
+		if (staleNotified) return;
+		staleNotified = true;
+		// Notify once, then make sure no late WS event can overwrite it.
+		onStale?.();
+		client?.dispose();
+		status = 'closed';
+	}
+
+	$effect(() => {
+		// React to visibility/focus requests from TerminalTabs.
+		void active;
+		void focusNonce;
+		syncActivation();
+	});
 
 	onMount(() => {
 		if (!container) return;
@@ -106,11 +194,13 @@
 		fitAddon = new FitAddon();
 		term.loadAddon(fitAddon);
 		term.open(container);
-		term.onData((data) => client?.sendInput(data));
+		dataSub = term.onData((data) => {
+			if (!disposed) client?.sendInput(data);
+		});
 		// Escape hatch for the keyboard trap: xterm forwards Tab (and
 		// Shift+Tab) to the remote shell, so keyboard users could never
 		// leave the terminal area. Ctrl+Shift+E is intercepted and never
-		// reaches the shell; it moves focus to the page's escape target.
+		// reaches the shell; it moves focus to the active tab button.
 		term.attachCustomKeyEventHandler((event) => {
 			if (
 				event.type === 'keydown' &&
@@ -125,7 +215,6 @@
 			}
 			return true;
 		});
-		term.focus();
 
 		// Resize: debounce to avoid a burst of WindowChange frames while
 		// the window is dragged.
@@ -138,29 +227,49 @@
 		});
 		resizeObserver.observe(container);
 
+		window.addEventListener('pagehide', handlePageHide);
+		window.addEventListener('pageshow', handlePageShow);
+
 		if (autostart) start();
+		syncActivation();
 	});
+
+	function destroy(): void {
+		if (disposed) return;
+		disposed = true;
+		if (resizeTimer !== null) clearTimeout(resizeTimer);
+		if (layoutTimer !== null) clearTimeout(layoutTimer);
+		if (rafId !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+		resizeTimer = null;
+		layoutTimer = null;
+		rafId = null;
+		resizeObserver?.disconnect();
+		resizeObserver = null;
+		window.removeEventListener('pagehide', handlePageHide);
+		window.removeEventListener('pageshow', handlePageShow);
+		dataSub?.dispose();
+		dataSub = null;
+		client?.dispose();
+		client = null;
+		fitAddon?.dispose();
+		fitAddon = null;
+		term?.dispose();
+		term = null;
+	}
 
 	onDestroy(destroy);
 </script>
 
 <div class="flex h-full min-h-0 flex-col">
-	<p id="terminal-keyboard-hint" class="sr-only">
+	<p id={hintId} class="sr-only">
 		Interactive terminal. Tab and Shift+Tab are sent to the remote shell. Press Control Shift E
-		to leave the terminal and move focus to the page controls.
+		to move focus to the terminal tab bar.
 	</p>
 	<div
 		bind:this={container}
 		class="min-h-0 flex-1 overflow-hidden rounded-md border bg-[#101418] p-2"
 		aria-label="Interactive terminal"
-		aria-describedby="terminal-keyboard-hint"
+		aria-describedby={hintId}
 		role="application"
 	></div>
 </div>
-
-{#if status === 'closed' && closeInfo}
-	<div class="mt-2 flex items-center justify-between gap-2 text-sm">
-		<span class="text-muted-foreground">Session closed.</span>
-		<Button size="sm" variant="outline" onclick={start}>Open new session</Button>
-	</div>
-{/if}

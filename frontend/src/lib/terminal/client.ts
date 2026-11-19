@@ -1,7 +1,7 @@
 // Browser-side client for one interactive terminal session.
 //
 // One WebSocket = one SSH session (ADR-011): there is no reconnection
-// that resumes a session — a new WebSocket always opens a new SSH
+// that resumes state — a new WebSocket always opens a new SSH
 // session with a fresh reservation, audit record and lifecycle.
 // The state machine here only transports frames and reports status.
 
@@ -37,7 +37,8 @@ export interface TerminalClientOptions extends TerminalClientHooks {
  *        └──────────────┘ (server rejects: no upgrade happened)
  *
  * A closed client is final; the UI starts a new TerminalClient for a
- * new session.
+ * new session. dispose() is the explicit teardown used by TerminalView
+ * when its tab is removed or the page lifecycle ends.
  */
 export class TerminalClient {
 	readonly url: string;
@@ -45,7 +46,33 @@ export class TerminalClient {
 	private ws: WebSocket | null = null;
 	private status: TerminalStatus = 'connecting';
 	private closedByUser = false;
+	private disposed = false;
 	private hooks: TerminalClientOptions;
+
+	// Named handlers so dispose() can detach every listener before the
+	// socket is closed. Anonymous listeners would keep the hooks alive
+	// and could publish a late close after the UI has moved on.
+	private readonly onOpen = (): void => {
+		if (this.disposed) return;
+		this.setStatus('open');
+	};
+
+	private readonly onMessage = (event: Event): void => {
+		if (this.disposed) return;
+		this.handleMessage(event as MessageEvent);
+	};
+
+	private readonly onCloseEvent = (event: Event): void => {
+		if (this.disposed) return;
+		const close = event as CloseEvent;
+		this.handleClose(close.code, close.reason);
+	};
+
+	private readonly onError = (): void => {
+		// The close event always follows an error; nothing extra to
+		// report here, and no error detail is available (nor safe)
+		// to display.
+	};
 
 	constructor(url: string, hooks: TerminalClientOptions) {
 		this.url = url;
@@ -54,6 +81,7 @@ export class TerminalClient {
 
 	/** Opens the WebSocket. Returns the client for chaining. */
 	connect(): this {
+		if (this.disposed || this.ws) return this;
 		// Report the initial state explicitly: construction implies the
 		// intent to connect, and consumers key their UI off callbacks.
 		this.hooks.onStatusChange('connecting');
@@ -63,23 +91,10 @@ export class TerminalClient {
 		ws.binaryType = 'arraybuffer';
 		this.ws = ws;
 
-		ws.addEventListener('open', () => {
-			this.setStatus('open');
-		});
-
-		ws.addEventListener('message', (event) => {
-			this.handleMessage(event);
-		});
-
-		ws.addEventListener('close', (event) => {
-			this.handleClose(event.code, event.reason);
-		});
-
-		ws.addEventListener('error', () => {
-			// The close event always follows an error; nothing extra to
-			// report here, and no error detail is available (nor safe)
-			// to display.
-		});
+		ws.addEventListener('open', this.onOpen);
+		ws.addEventListener('message', this.onMessage);
+		ws.addEventListener('close', this.onCloseEvent);
+		ws.addEventListener('error', this.onError);
 		return this;
 	}
 
@@ -89,14 +104,14 @@ export class TerminalClient {
 
 	/** Sends one keystroke/paste to the PTY. Only meaningful input is transported. */
 	sendInput(data: string): void {
-		if (this.status !== 'open' || !this.ws || this.closedByUser) return;
+		if (this.disposed || this.status !== 'open' || !this.ws || this.closedByUser) return;
 		if (data.length === 0) return;
 		this.ws.send(encodeInput(data));
 	}
 
 	/** Reports the terminal size. Never resets the server idle timer. */
 	resize(cols: number, rows: number): void {
-		if (this.status !== 'open' || !this.ws || this.closedByUser) return;
+		if (this.disposed || this.status !== 'open' || !this.ws || this.closedByUser) return;
 		if (!Number.isInteger(cols) || !Number.isInteger(rows)) return;
 		if (cols < 2 || rows < 2 || cols > 500 || rows > 300) return;
 		this.ws.send(encodeResize(cols, rows));
@@ -107,6 +122,27 @@ export class TerminalClient {
 		if (this.closedByUser) return;
 		this.closedByUser = true;
 		this.ws?.close(1000, 'client_disconnect');
+	}
+
+	/**
+	 * Final teardown: detach listeners first, then close the socket.
+	 * Safe on a handshake that is still CONNECTING and idempotent on
+	 * repeated calls. No hook is invoked after disposal.
+	 */
+	dispose(): void {
+		if (this.disposed) return;
+		this.disposed = true;
+		const ws = this.ws;
+		if (ws) {
+			ws.removeEventListener('open', this.onOpen);
+			ws.removeEventListener('message', this.onMessage);
+			ws.removeEventListener('close', this.onCloseEvent);
+			ws.removeEventListener('error', this.onError);
+		}
+		// Set local state without notifying the UI: the owning view is
+		// being torn down and must not react to a stale status.
+		this.status = 'closed';
+		this.close();
 	}
 
 	private handleMessage(event: MessageEvent): void {

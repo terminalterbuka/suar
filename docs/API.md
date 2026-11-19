@@ -218,6 +218,14 @@ credential. Upgrades to a single interactive SSH session (ADR-011):
 one WebSocket = one SSH session with one PTY; there is no resumable
 reconnect — opening a new WebSocket starts a new session.
 
+Since v0.4.1 the browser UI may open several independent tabs to this
+endpoint; each tab is a separate WebSocket and therefore a separate SSH
+session, reservation and audit pair. There is no batch endpoint and no
+API change. When a limit is reached the upgrade is rejected before it
+happens with `429 session_limit`; browsers surface that failure as a
+WebSocket close without an HTTP body, so clients must show a generic
+per-session error rather than a raw reason.
+
 The upgrade pipeline is fixed: authentication → Origin gate →
 `servers.connect` → server exists → host key trusted → credential
 available → atomic reservation (limits) → audit open → upgrade → SSH

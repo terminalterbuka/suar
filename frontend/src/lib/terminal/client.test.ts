@@ -178,6 +178,36 @@ describe('terminal client state machine', () => {
 		client.connect();
 		expect(lastSocket().binaryType).toBe('arraybuffer');
 	});
+
+	it('dispose() aborts a pending handshake without leaking callbacks', () => {
+		const { client, hooks } = makeClient();
+		client.connect();
+		const ws = lastSocket();
+		expect(ws.readyState).toBe(0); // CONNECTING
+
+		const remove = vi.spyOn(ws, 'removeEventListener');
+		client.dispose();
+
+		expect(remove).toHaveBeenCalledWith('open', expect.any(Function));
+		expect(remove).toHaveBeenCalledWith('message', expect.any(Function));
+		expect(remove).toHaveBeenCalledWith('close', expect.any(Function));
+		expect(remove).toHaveBeenCalledWith('error', expect.any(Function));
+		expect(ws.closeCalls).toEqual([{ code: 1000, reason: 'client_disconnect' }]);
+
+		// Events that were already queued must not reach the hooks.
+		ws.open();
+		ws.message(new TextEncoder().encode('late\n').buffer as ArrayBuffer);
+		ws.emitClose(1006, '');
+
+		expect(hooks.onOutput).not.toHaveBeenCalled();
+		expect(hooks.onStatusChange).toHaveBeenCalledTimes(1); // initial 'connecting'
+		expect(hooks.onStatusChange).not.toHaveBeenCalledWith('open');
+		expect(hooks.onClose).not.toHaveBeenCalled();
+		expect(client.currentStatus).toBe('closed');
+
+		client.dispose(); // idempotent
+		expect(ws.closeCalls).toHaveLength(1);
+	});
 });
 
 describe('terminal url', () => {

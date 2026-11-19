@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { render, screen, waitFor } from '@testing-library/svelte';
 import TerminalPage from './+page.svelte';
 import { getServer, type ServerResponse } from '$lib/api/client';
 
@@ -28,11 +28,8 @@ vi.mock('$lib/api/client', async (importOriginal) => {
 	return { ...actual, getServer: vi.fn() };
 });
 
-// The real terminal view needs xterm and a live WebSocket; the page-level
-// behaviour under test (close card, reopen, heading, escape target) only
-// needs the callbacks it receives.
-vi.mock('$lib/terminal/TerminalView.svelte', async () => ({
-	default: (await import('./terminal-view-stub.svelte')).default
+vi.mock('$lib/terminal/TerminalTabs.svelte', async () => ({
+	default: (await import('./terminal-tabs-stub.svelte')).default
 }));
 
 const sampleServer: ServerResponse = {
@@ -59,46 +56,14 @@ beforeEach(() => {
 	vi.mocked(getServer).mockReset().mockResolvedValue(sampleServer);
 });
 
-describe('terminal page accessibility', () => {
-	it('exposes the terminal title as a level-1 heading', async () => {
+describe('terminal page', () => {
+	it('renders the heading, navigation and the terminal tab workspace', async () => {
 		render(TerminalPage);
 
 		await waitFor(() => {
 			expect(screen.getByRole('heading', { level: 1, name: 'Interactive terminal' })).toBeTruthy();
-		});
-	});
-
-	it('moves focus to the escape target when the terminal requests it', async () => {
-		render(TerminalPage);
-
-		await waitFor(() => {
-			expect(screen.getByTestId('terminal-stub')).toBeTruthy();
-		});
-
-		fireEvent.click(screen.getByTestId('terminal-stub-escape'));
-
-		expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Back to server' }));
-	});
-
-	it('clears the close card and remounts the terminal when opening a new session', async () => {
-		render(TerminalPage);
-
-		await waitFor(() => {
-			expect(screen.getByTestId('terminal-stub')).toBeTruthy();
-		});
-
-		fireEvent.click(screen.getByTestId('terminal-stub-close'));
-
-		await waitFor(() => {
-			expect(screen.getByRole('button', { name: 'Open new session' })).toBeTruthy();
-		});
-		expect(screen.queryByTestId('terminal-stub')).toBeNull();
-
-		fireEvent.click(screen.getByRole('button', { name: 'Open new session' }));
-
-		await waitFor(() => {
-			expect(screen.queryByRole('button', { name: 'Open new session' })).toBeNull();
-			expect(screen.getByTestId('terminal-stub')).toBeTruthy();
+			expect(screen.getByRole('button', { name: 'Back to server' })).toBeTruthy();
+			expect(screen.getByTestId('terminal-tabs')).toHaveAttribute('data-server-id', '42');
 		});
 	});
 });

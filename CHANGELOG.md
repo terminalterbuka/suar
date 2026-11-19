@@ -1,5 +1,51 @@
 # Changelog
 
+## [v0.4.1] — Terminal Tabs
+
+Same-server terminal tabs and multi-session management on the existing
+terminal route. No backend production changes, no new API and no new
+dependencies; the v0.4.0 WebSocket/session security model is unchanged.
+
+### Added
+- Multiple independent terminal tabs on `/servers/{id}/terminal`. Each tab
+  owns one `TerminalView`, one `TerminalClient`, one WebSocket, one SSH/PTY
+  session and one audit correlation ID. All tabs target the same server.
+- A pure tab-state module (`frontend/src/lib/terminal/tabs.ts`) with
+  monotonic session numbering, status metadata, reconnect keys and focus
+  requests. Tab IDs are client-only UUIDs and never reach the backend.
+- An accessible tab bar: `role="tablist"` contains only tabs; close buttons
+  live in a separate `role="group"`. Roving tabindex, Arrow/Home/End
+  navigation, clear close-button names, focus restoration and an accessible
+  close-confirmation dialog are included.
+- Hidden tabs keep their xterm buffer and scrollback. Only the active panel
+  fits, resizes and can take focus. Ctrl+Shift+E now moves focus to the
+  active tab button.
+
+### Changed
+- `TerminalClient.dispose()` detaches named WebSocket listeners before
+  closing, aborts a pending handshake and is idempotent. `TerminalView`
+  owns the full lifecycle of xterm, FitAddon, subscriptions, observers,
+  timers, page listeners and the client; hidden tabs are never fitted.
+- BFCache restore marks sessions stale: a restored page cannot reuse a
+  disposed WebSocket and must explicitly reconnect.
+- `describeClose()` is reason-aware: only `4000/exit` is a normal shell
+  exit; other 4000 reasons and unknown 4xxx codes get safe generic text.
+
+### Security
+- No quota REST endpoint, no cross-server workspace and no new storage.
+  The backend remains the sole authority for per-user, per-server and
+  global session limits; a rejected fifth session is shown as a safe
+  per-tab error without affecting the other tabs.
+- Cookie authentication, strict Origin validation, RBAC, fail-closed audit,
+  session revalidation, idle/lifetime watchdogs and deterministic teardown
+  are unchanged.
+
+### Tests
+- Frontend tests for tab state, tab switching, focus, close/reconnect,
+  handshake failure, BFCache restore, close-code mapping and repeated
+  disposal; backend tests for four concurrent sessions, limit rejection,
+  audit pairing and logout cleanup.
+
 ## [v0.4.0] — Interactive Terminal
 
 Browser-based interactive SSH terminal: a WebSocket PTY with a strict,

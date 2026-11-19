@@ -116,6 +116,18 @@ portable where practical (ADR-005). Document destructive migrations in the CHANG
   to equal the request Host. Run the backend with `SUAR_ENV=development` (or
   set `SUAR_TRUSTED_ORIGIN`) when developing the terminal.
 
+### Terminal tabs (v0.4.1)
+- `frontend/src/lib/terminal/tabs.ts` is pure metadata state; it never holds a
+  client, socket or xterm instance. `TerminalTabs.svelte` owns ordering and
+  focus requests; `TerminalView.svelte` owns the entire per-session lifecycle.
+- Keep hidden panels mounted so xterm scrollback survives a tab switch. The
+  fit guard and `active` prop prevent zero-sized fits, resize frames and focus
+  from inactive terminals.
+- `TerminalClient.dispose()` removes named listeners before closing the socket.
+  Do not replace it with `close()` in teardown paths.
+- A BFCache restore is a stale session: reconnect starts a new session and a
+  new audit pair. Do not add a probe that would silently reuse the old socket.
+
 ## Authorization (RBAC)
 
 Roles map to permissions centrally in `backend/internal/authz`; the matrix there is the

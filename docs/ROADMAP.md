@@ -51,6 +51,10 @@ WebSocket, xterm.js, SSH PTY, resize, reconnect and session cleanup.
   terminals; semantic close codes 4000–4009; audit open/close pairs in
   migration `0004_audit_events` with startup recovery; xterm.js frontend
   with per-session (non-resumable) reconnect. ADR-011.
+- v0.4.1 — Terminal Tabs: multiple same-server terminal tabs on the existing
+  terminal page, each with its own xterm view, WebSocket, SSH/PTY session and
+  audit pair. Hidden tabs keep their scrollback; only the active tab fits and
+  takes focus. Backend limits, authorization, audit and lifecycle are unchanged.
 
 Known limitations deferred: session reconnect is deliberately a new session
 (no resumable state); the login rate limiter remains process-local; SFTP and

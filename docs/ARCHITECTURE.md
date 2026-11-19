@@ -59,7 +59,7 @@ SQLite is the MVP database. Avoid SQLite-specific assumptions where practical so
 ## Deployment
 Container-first. Preferred workflow: `podman compose up -d`; Docker Compose must remain compatible. Host should not need Go, Node.js, npm or app-specific packages.
 
-## Implementation status (v0.4.0)
+## Implementation status (v0.4.1)
 Implemented foundation, authentication core, RBAC enforcement and server management, mapped to the layers above:
 
 - Transport: `backend/internal/httpapi` — Go `net/http` router (no framework), thin handlers,

@@ -7,9 +7,7 @@
 	import { Button } from '$lib/components/ui/button';
 	import { ApiError, getServer, type ServerResponse } from '$lib/api/client';
 	import { hasPermission } from '$lib/auth/permissions';
-	import { describeClose } from '$lib/terminal/protocol';
-	import type { TerminalCloseInfo, TerminalStatus } from '$lib/terminal/client';
-	import TerminalView from '$lib/terminal/TerminalView.svelte';
+	import TerminalTabs from '$lib/terminal/TerminalTabs.svelte';
 
 	const serverId = $derived(Number(page.params.id));
 	const canConnect = $derived(hasPermission(page.data.user, 'servers.connect'));
@@ -17,16 +15,6 @@
 	let server = $state<ServerResponse | null>(null);
 	let loading = $state(true);
 	let pageError = $state<string | null>(null);
-
-	let status = $state<TerminalStatus>('connecting');
-	let closeInfo = $state<TerminalCloseInfo | null>(null);
-	let reopenKey = $state(0);
-	// Focus target for the terminal's keyboard escape (Ctrl+Shift+E): the
-	// terminal consumes Tab as input, so keyboard users need an explicit
-	// way out of the terminal area (WCAG 2.1.2).
-	let escapeTarget = $state<HTMLButtonElement | null>(null);
-
-	const closeText = $derived(closeInfo ? describeClose(closeInfo.code, closeInfo.reason) : null);
 
 	// Permission gating happens before any request so a viewer never
 	// even probes the endpoint; the backend remains the authority.
@@ -60,12 +48,7 @@
 
 <div class="mx-auto w-full max-w-5xl space-y-4 p-4 md:p-6">
 	<div class="flex items-center gap-2">
-		<Button
-			bind:ref={escapeTarget}
-			variant="ghost"
-			size="sm"
-			onclick={() => goto(`/servers/${serverId}`)}
-		>
+		<Button variant="ghost" size="sm" onclick={() => goto(`/servers/${serverId}`)}>
 			<ArrowLeft class="size-4" aria-hidden="true" />
 			<span>Back to server</span>
 		</Button>
@@ -105,45 +88,8 @@
 						<AlertCircle class="size-4" aria-hidden="true" />
 						<span>You do not have permission to open terminal sessions.</span>
 					</div>
-				{:else if closeInfo}
-					<div class="flex flex-col items-center gap-3 py-12 text-center" role="status">
-						<AlertCircle class="size-8 text-muted-foreground" aria-hidden="true" />
-						<p class="font-medium">{closeText?.title}</p>
-						<p class="max-w-md text-sm text-muted-foreground">{closeText?.detail}</p>
-						<Button
-							variant="outline"
-							size="sm"
-							onclick={() => {
-								// Reset the page-level close state before remounting,
-								// otherwise the close card stays visible and the new
-								// session (and its terminal) never renders.
-								closeInfo = null;
-								status = 'connecting';
-								reopenKey += 1;
-							}}
-						>
-							<span>Open new session</span>
-						</Button>
-					</div>
 				{:else}
-					<div class="h-[60vh] min-h-[420px]">
-						{#key reopenKey}
-							<TerminalView
-								{serverId}
-								onStatusChange={(s) => (status = s)}
-								onClose={(info) => (closeInfo = info)}
-								onEscape={() => escapeTarget?.focus()}
-							/>
-						{/key}
-					</div>
-					<p class="mt-2 text-xs text-muted-foreground" role="status" aria-live="polite">
-						{#if status === 'connecting'}
-							Connecting to the server…
-						{:else if status === 'open'}
-							Connected. Terminal input is sent to the remote shell; every keystroke is
-							authorized with the servers.connect permission for as long as the session lives.
-						{/if}
-					</p>
+					<TerminalTabs {serverId} />
 				{/if}
 			</Card.Content>
 		</Card.Root>

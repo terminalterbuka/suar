@@ -439,6 +439,78 @@ func TestAuditPairInvariantAcrossLifecycles(t *testing.T) {
 	}
 }
 
+// Four tabs on one server reserve four independent sessions. The fifth
+// reservation is refused atomically; logout reaps all four with exactly
+// one audit close per open and no orphaned resources.
+func TestFourSessionsLimitPairingAndLogout(t *testing.T) {
+	env := newTestEnv(t, nil)
+	type resources struct {
+		session *Session
+		conn    *fakeConn
+		client  *fakeClient
+		pty     *fakePTY
+	}
+	var live []resources
+	for i := 0; i < 4; i++ {
+		conn := newFakeConn()
+		client := &fakeClient{}
+		pty := newFakePTY()
+		live = append(live, resources{
+			session: activateSession(t, env, 7, conn, client, pty),
+			conn:    conn,
+			client:  client,
+			pty:     pty,
+		})
+	}
+	if n := env.registry.Count(); n != 4 {
+		t.Fatalf("registry count = %d, want 4", n)
+	}
+
+	overHash := "five"
+	env.resolver.add(overHash, Identity{UserID: 7})
+	if _, err := env.registry.Reserve(context.Background(), overHash, 1, "fp"); err != ErrUserSessionLimit {
+		t.Fatalf("5th reservation = %v, want ErrUserSessionLimit", err)
+	}
+
+	env.registry.KillUser(7)
+	waitFor(t, 5*time.Second, "four sessions reaped", func() bool {
+		for _, item := range live {
+			select {
+			case <-item.session.teardownDone:
+			default:
+				return false
+			}
+		}
+		return env.registry.Count() == 0 && len(env.audit.closes()) == 4
+	})
+
+	opens, closes := env.audit.opens(), env.audit.closes()
+	if len(opens) != 4 || len(closes) != 4 {
+		t.Fatalf("audit events: opens=%d closes=%d, want 4/4", len(opens), len(closes))
+	}
+	pairs := map[string]int{}
+	for _, close := range closes {
+		pairs[close.CorrelationID]++
+		if close.Metadata["close_reason"] != ReasonLogout {
+			t.Fatalf("close reason = %v, want logout", close.Metadata["close_reason"])
+		}
+	}
+	for _, open := range opens {
+		if pairs[open.CorrelationID] != 1 {
+			t.Fatalf("open %s has %d closes", open.CorrelationID, pairs[open.CorrelationID])
+		}
+	}
+	for _, item := range live {
+		if !item.client.isClosed() || !item.pty.isClosed() {
+			t.Fatal("SSH client or PTY left open after logout")
+		}
+		code, reason, _ := item.conn.closedInfo()
+		if code != CloseRevoked || reason != ReasonLogout {
+			t.Fatalf("close = %d/%q, want 4005/logout", code, reason)
+		}
+	}
+}
+
 // syncWaitGroup is a tiny helper so goroutine batches read cleanly.
 type syncWaitGroup struct{ wg sync.WaitGroup }
 

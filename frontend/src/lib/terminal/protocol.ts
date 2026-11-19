@@ -132,10 +132,16 @@ export const TERMINAL_CLOSE_CODES: Record<number, { title: string; detail: strin
 
 /** Human text for a close event; unknown codes still get safe wording. */
 export function describeClose(code: number, reason: string): { title: string; detail: string } {
+	// 4000 is also used for client_disconnect, protocol violations and
+	// unresponsive writers. Only the `exit` reason is a normal shell exit.
+	if (code === 4000 && reason !== 'exit') {
+		return { title: 'Session closed', detail: 'The terminal connection ended.' };
+	}
 	const known = TERMINAL_CLOSE_CODES[code];
 	if (known) return known;
 	if (code >= 4000 && code <= 4999) {
-		return { title: 'Session closed', detail: `The terminal was closed (${reason || 'unknown reason'}).` };
+		// Never echo the raw close reason: it is backend vocabulary.
+		return { title: 'Session closed', detail: 'The terminal was closed by the server.' };
 	}
 	return { title: 'Disconnected', detail: 'The connection to Suar was lost.' };
 }

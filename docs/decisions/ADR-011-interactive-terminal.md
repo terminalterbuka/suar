@@ -94,3 +94,8 @@ without a matching close as `interrupted` (server crash/restart).
   presenting a consistent Host; the endpoint fails closed otherwise.
 - xterm.js rendering lives entirely in the browser; the backend never
   interprets terminal escapes, so no server-side screen state exists.
+- Multiple same-server terminal tabs (v0.4.1) each map to one independent
+  WebSocket/session/audit pair. Tabs are client-side UI state only; no
+  backend endpoint, protocol frame or storage contract changes.
+  A BFCache restoration invalidates the previous connection and requires
+  an explicit reconnect, which creates a new session and audit pair.
