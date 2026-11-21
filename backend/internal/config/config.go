@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"suar/internal/monitoring"
 	"suar/internal/terminal"
 )
 
@@ -65,6 +66,22 @@ type Config struct {
 	TrustedOrigin string
 	// TerminalLimits are the interactive terminal session limits.
 	TerminalLimits terminal.Limits
+	// Monitoring holds the Phase 4 collector execution budgets.
+	Monitoring monitoring.Limits
+	// MonitoringEnabled controls whether the monitoring subsystem starts.
+	MonitoringEnabled bool
+	// MonitoringInterval is the scheduler poll interval.
+	MonitoringInterval time.Duration
+	// MonitoringJitterPercent is the ± jitter applied to each poll interval.
+	MonitoringJitterPercent int
+	// MonitoringRefreshCooldown throttles on-demand refresh per server.
+	MonitoringRefreshCooldown time.Duration
+	// MonitoringStaleAfter is the freshness threshold for a stored snapshot.
+	MonitoringStaleAfter time.Duration
+	// MonitoringWorkers bounds the monitoring worker pool.
+	MonitoringWorkers int
+	// MonitoringQueueSize bounds the monitoring job queue.
+	MonitoringQueueSize int
 }
 
 // Load reads configuration from the process environment.
@@ -246,6 +263,123 @@ func FromLookup(lookup func(string) (string, bool)) (Config, error) {
 
 	cfg.TerminalLimits = limits
 
+	// Monitoring budgets are capped at their agreed maxima: configuration may
+	// tighten a budget but never raise it above the contract. Every operation
+	// is additionally clamped by the total-poll parent context at runtime.
+	mon := monitoring.DefaultLimits()
+	var monitorConnect time.Duration
+	monitorConnect, err = parseBoundedDuration(get("SUAR_MONITORING_CONNECT_TIMEOUT", "10s"), 10*time.Second)
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("SUAR_MONITORING_CONNECT_TIMEOUT: %w", err))
+	case monitorConnect < time.Millisecond:
+		errs = append(errs, errors.New("SUAR_MONITORING_CONNECT_TIMEOUT: must be at least 1ms"))
+	default:
+		mon.Connect = monitorConnect
+	}
+	poll, err := parseBoundedDuration(get("SUAR_MONITORING_POLL_TIMEOUT", "20s"), 20*time.Second)
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("SUAR_MONITORING_POLL_TIMEOUT: %w", err))
+	case poll < time.Millisecond:
+		errs = append(errs, errors.New("SUAR_MONITORING_POLL_TIMEOUT: must be at least 1ms"))
+	default:
+		mon.TotalPoll = poll
+	}
+	collector, err := parseBoundedDuration(get("SUAR_MONITORING_COLLECTOR_TIMEOUT", "2s"), 2*time.Second)
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("SUAR_MONITORING_COLLECTOR_TIMEOUT: %w", err))
+	case collector < time.Millisecond:
+		errs = append(errs, errors.New("SUAR_MONITORING_COLLECTOR_TIMEOUT: must be at least 1ms"))
+	default:
+		mon.Collector = collector
+	}
+	gap, err := parseNonNegativeDuration(get("SUAR_MONITORING_CPU_SAMPLE_GAP", "300ms"), 300*time.Millisecond)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_MONITORING_CPU_SAMPLE_GAP: %w", err))
+	} else {
+		mon.CPUSampleGap = gap
+	}
+	output, err := parseBoundedInt(get("SUAR_MONITORING_OUTPUT_LIMIT", fmt.Sprint(64<<10)), 1, 64<<10)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_MONITORING_OUTPUT_LIMIT: %w", err))
+	} else {
+		mon.Output = output
+	}
+	if mon.Connect > mon.TotalPoll {
+		errs = append(errs, errors.New("SUAR_MONITORING_CONNECT_TIMEOUT must not exceed SUAR_MONITORING_POLL_TIMEOUT"))
+	}
+	if mon.Collector > mon.TotalPoll {
+		errs = append(errs, errors.New("SUAR_MONITORING_COLLECTOR_TIMEOUT must not exceed SUAR_MONITORING_POLL_TIMEOUT"))
+	}
+	if mon.CPUSampleGap >= mon.Collector {
+		errs = append(errs, errors.New("SUAR_MONITORING_CPU_SAMPLE_GAP must be shorter than SUAR_MONITORING_COLLECTOR_TIMEOUT"))
+	}
+	cfg.Monitoring = mon
+
+	// Phase 5 monitoring schedule and lifecycle budgets. These are additive
+	// to the Phase 4 execution budgets above; none of those maxima are relaxed.
+	enabled, err := strconv.ParseBool(get("SUAR_MONITORING_ENABLED", "true"))
+	if err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_MONITORING_ENABLED: %w", err))
+	}
+	monInterval := 60 * time.Second
+	if v, err := parseBoundedDuration(get("SUAR_MONITORING_INTERVAL", "60s"), 60*time.Second); err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_MONITORING_INTERVAL: %w", err))
+	} else {
+		monInterval = v
+	}
+	monJitter := 10
+	if v, err := parseBoundedInt(get("SUAR_MONITORING_JITTER_PERCENT", "10"), 0, 25); err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_MONITORING_JITTER_PERCENT: %w", err))
+	} else {
+		monJitter = v
+	}
+	monCooldown := 15 * time.Second
+	if v, err := parseBoundedDuration(get("SUAR_MONITORING_REFRESH_COOLDOWN", "15s"), 60*time.Second); err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_MONITORING_REFRESH_COOLDOWN: %w", err))
+	} else {
+		monCooldown = v
+	}
+	monStale := 2 * time.Minute
+	if v, err := parseBoundedDuration(get("SUAR_MONITORING_STALE_AFTER", "2m"), 10*time.Minute); err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_MONITORING_STALE_AFTER: %w", err))
+	} else {
+		monStale = v
+	}
+	monWorkers := 4
+	if v, err := parseBoundedInt(get("SUAR_MONITORING_WORKERS", "4"), 1, 16); err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_MONITORING_WORKERS: %w", err))
+	} else {
+		monWorkers = v
+	}
+	monQueue := 64
+	if v, err := parseBoundedInt(get("SUAR_MONITORING_QUEUE_SIZE", "64"), 2, 256); err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_MONITORING_QUEUE_SIZE: %w", err))
+	} else {
+		monQueue = v
+	}
+	switch {
+	case monInterval < mon.TotalPoll:
+		errs = append(errs, fmt.Errorf("SUAR_MONITORING_INTERVAL must be at least SUAR_MONITORING_POLL_TIMEOUT (%s)", mon.TotalPoll))
+	case monCooldown > monInterval:
+		errs = append(errs, errors.New("SUAR_MONITORING_REFRESH_COOLDOWN must not exceed SUAR_MONITORING_INTERVAL"))
+	case monStale <= monInterval:
+		errs = append(errs, errors.New("SUAR_MONITORING_STALE_AFTER must be greater than SUAR_MONITORING_INTERVAL"))
+	case monStale%time.Millisecond != 0:
+		errs = append(errs, errors.New("SUAR_MONITORING_STALE_AFTER must be millisecond-aligned"))
+	case monQueue < monWorkers:
+		errs = append(errs, errors.New("SUAR_MONITORING_QUEUE_SIZE must be at least SUAR_MONITORING_WORKERS"))
+	}
+	cfg.MonitoringEnabled = enabled
+	cfg.MonitoringInterval = monInterval
+	cfg.MonitoringJitterPercent = monJitter
+	cfg.MonitoringRefreshCooldown = monCooldown
+	cfg.MonitoringStaleAfter = monStale
+	cfg.MonitoringWorkers = monWorkers
+	cfg.MonitoringQueueSize = monQueue
+
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
 	}
@@ -297,6 +431,20 @@ func parseBoundedDuration(raw string, max time.Duration) (time.Duration, error) 
 	return d, nil
 }
 
+// parseNonNegativeDuration accepts zero, which disables the CPU sample gap.
+func parseNonNegativeDuration(raw string, max time.Duration) (time.Duration, error) {
+	d, err := time.ParseDuration(raw)
+	switch {
+	case err != nil:
+		return 0, err
+	case d < 0:
+		return 0, errors.New("must not be negative")
+	case d > max:
+		return 0, fmt.Errorf("must not exceed %s", max)
+	}
+	return d, nil
+}
+
 // IsDevelopment reports whether the app runs in development mode.
 func (c Config) IsDevelopment() bool { return c.Env == EnvDevelopment }
 
@@ -316,5 +464,16 @@ func (c Config) LogValue() slog.Value {
 		slog.Int("terminal_max_total", c.TerminalLimits.MaxSessionsTotal),
 		slog.Duration("terminal_idle_timeout", c.TerminalLimits.IdleTimeout),
 		slog.Duration("terminal_lifetime", c.TerminalLimits.SessionLifetime),
+		slog.Duration("monitoring_poll_timeout", c.Monitoring.TotalPoll),
+		slog.Duration("monitoring_connect_timeout", c.Monitoring.Connect),
+		slog.Duration("monitoring_collector_timeout", c.Monitoring.Collector),
+		slog.Int("monitoring_output_limit", c.Monitoring.Output),
+		slog.Bool("monitoring_enabled", c.MonitoringEnabled),
+		slog.Duration("monitoring_interval", c.MonitoringInterval),
+		slog.Int("monitoring_jitter_percent", c.MonitoringJitterPercent),
+		slog.Duration("monitoring_refresh_cooldown", c.MonitoringRefreshCooldown),
+		slog.Duration("monitoring_stale_after", c.MonitoringStaleAfter),
+		slog.Int("monitoring_workers", c.MonitoringWorkers),
+		slog.Int("monitoring_queue_size", c.MonitoringQueueSize),
 	)
 }

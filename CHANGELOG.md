@@ -1,5 +1,79 @@
 # Changelog
 
+## [v0.5.0] — Fleet Overview & Scheduled Monitoring
+
+Unreleased. Phase 5 and Phase 6 add a fleet-wide read model, server
+organization, latest-snapshot monitoring and scheduled collection. Monitoring
+is snapshot-based: only the latest snapshot per server is stored. Historical
+metrics, alerting, log viewers, file managers, job execution and managed-server
+agents are not part of this version.
+
+### Added
+- Fleet Overview at `/`: summary, table, toolbar and pagination. Filters,
+  sorting and paging live in the URL; health, connectivity and freshness are
+  independent dimensions.
+- Server organization: groups, tags and memberships with API endpoints,
+  reference validation and audit-written mutations. Migration
+  `0005_fleet_monitoring` adds the backing tables and one monitoring snapshot
+  row per server.
+- Server Detail overview: a read model that keeps management data and
+  monitoring data in separate domains with independent loading and generation
+  guards.
+- Monitoring snapshots and collectors: bounded fixed-command collectors for
+  CPU, memory, disk, load, uptime and host details over a dedicated SSH
+  executor, with typed failure classification and capped output.
+- Scheduled monitoring: a single producer started after the worker pool,
+  immediate first tick, 60-second interval with ±10% jitter, bounded queue and
+  worker pool, incremental `ListAfter` scanning and at most one job per server.
+  ADR-012 records the activation contract.
+- On-demand refresh: `POST /api/v1/servers/{id}/monitoring/refresh` returns
+  `202 Accepted` with a job ID and one bounded delayed GET reload. Cooldown,
+  queue-full, shutting-down and audit-unavailable outcomes map to stable error
+  codes.
+- Health, connectivity and freshness indicators in Fleet and Server Detail,
+  plus live announcements, reduced-motion support and mobile layout fixes.
+
+### Changed
+- The dashboard entry point is now the Fleet Overview at `/`; navigation and
+  Server Detail were updated while preserving existing server management and
+  terminal workflows.
+- The frontend API client uses typed DTOs, AbortSignal cancellation and
+  `ApiError.retryAfterSeconds`; a failed reload retains the last complete
+  overview/snapshot pair.
+- Monitoring lifecycle: workers start before the scheduler, and shutdown joins
+  the scheduler producer before draining workers and closing the database.
+
+### Security
+- New `monitoring.refresh` and `servers.organize` permissions are enforced
+  server-side; the frontend `hasPermission()` helper remains fail-closed
+  display state only.
+- Monitoring collectors run only from the canonical `AllCollectors` allowlist
+  with bounded output and per-collector timeouts; no arbitrary remote command
+  API was added.
+- Manual refresh writes fail-closed requested and completion/failure audit
+  events; scheduled jobs deliberately write no per-job audit events.
+- Concurrency is bounded: 4 workers, a 64-slot queue, separate scheduled and
+  on-demand reservation buckets, at most one active job per server and at most
+  four simultaneous collector executions.
+
+### Operational
+- Migration `0005_fleet_monitoring` is additive and forward-only; a v0.4.1
+  binary must not be started against a database that applied it.
+- New `SUAR_MONITORING_*` configuration with defaults, bounds and
+  cross-validation; startup polling activity is documented.
+- Backup, upgrade, rollback, prohibited methods and recovery limitations are
+  documented for databases that already applied migration 0005.
+
+### Tests
+- Backend tests cover migration, fleet queries, organization CRUD, collector
+  allowlist and limits, scheduler idempotency, reservation buckets,
+  cancellation and shutdown ordering; Go race tests pass.
+- Frontend tests cover client/DTO parsing, formatting, Fleet URL state,
+  monitoring retention, refresh lifecycle and RBAC display; `npm run check`
+  and `npm run build` pass.
+- Browser-level, screen-reader and production smoke verification were not
+  performed.
+
 ## [v0.4.1] — Terminal Tabs
 
 Same-server terminal tabs and multi-session management on the existing

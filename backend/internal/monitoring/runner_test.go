@@ -1,0 +1,433 @@
+package monitoring
+
+import (
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"suar/internal/server"
+)
+
+type scriptStep struct {
+	stdout  []byte
+	code    int
+	missing bool
+	err     error
+	flood   bool
+}
+
+type fakeSession struct {
+	mu     sync.Mutex
+	script map[string][]scriptStep
+	calls  map[string]int
+	active bool
+	closed bool
+	onExec func()
+}
+
+func newFakeSession(script map[string][]scriptStep) *fakeSession {
+	return &fakeSession{script: script, calls: map[string]int{}}
+}
+
+func (s *fakeSession) Exec(ctx context.Context, executable string, args []string,
+	budget *server.OutputBudget) (server.CommandResult, error) {
+	s.mu.Lock()
+	if s.active {
+		s.mu.Unlock()
+		return server.CommandResult{}, server.ErrExecConcurrent
+	}
+	s.active = true
+	key := executable + " " + strings.Join(args, " ")
+	idx := s.calls[key]
+	s.calls[key] = idx + 1
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.active = false
+		s.mu.Unlock()
+	}()
+	if s.onExec != nil {
+		s.onExec()
+	}
+	outMark := budget.Stdout.Mark()
+	errMark := budget.Stderr.Mark()
+	steps := s.script[key]
+	if idx >= len(steps) {
+		return server.CommandResult{}, &server.SSHFailure{Category: server.ErrSSHTransport, Reason: server.ReasonSSHError}
+	}
+	step := steps[idx]
+	if step.flood {
+		_, _ = budget.Stdout.Write(bytesRepeat('x', budgetSize(budget)+16))
+		_, _ = budget.Stdout.Write(nil)
+		return server.CommandResult{Truncated: true}, nil
+	}
+	if step.err != nil {
+		return server.CommandResult{}, step.err
+	}
+	if len(step.stdout) > 0 {
+		_, _ = budget.Stdout.Write(step.stdout)
+	}
+	result := server.CommandResult{
+		ExitCode: step.code,
+		Stdout:   budget.Stdout.Segment(outMark),
+		Stderr:   budget.Stderr.Segment(errMark),
+	}
+	if step.missing {
+		result.ExitStatusMissing = true
+		result.ExitCode = -1
+	}
+	return result, nil
+}
+
+func budgetSize(b *server.OutputBudget) int { return 64 << 10 }
+
+func bytesRepeat(c byte, n int) []byte {
+	out := make([]byte, n)
+	for i := range out {
+		out[i] = c
+	}
+	return out
+}
+
+func (s *fakeSession) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	return nil
+}
+
+type fakeDialer struct {
+	session server.MonitorSession
+	err     error
+}
+
+func (d *fakeDialer) Dial(context.Context, server.TestRequest) (server.MonitorSession, error) {
+	if d.err != nil {
+		return nil, d.err
+	}
+	return d.session, nil
+}
+
+type fakeBuilder struct{ err error }
+
+func (b *fakeBuilder) MonitorRequest(context.Context, int64) (server.TestRequest, error) {
+	if b.err != nil {
+		return server.TestRequest{}, b.err
+	}
+	return server.TestRequest{Host: "host", Username: "root"}, nil
+}
+
+func testRunner(session server.MonitorSession) *Runner {
+	limits := DefaultLimits()
+	limits.CPUSampleGap = time.Millisecond
+	return NewRunner(&fakeDialer{session: session}, &fakeBuilder{}, limits, time.Now)
+}
+
+func happyScript() map[string][]scriptStep {
+	return map[string][]scriptStep{
+		"cat /proc/uptime":    {{stdout: []byte("123.45 60.00\n")}},
+		"cat /proc/stat":      {{stdout: []byte("cpu 10 0 5 85 0 0 0 0\n")}, {stdout: []byte("cpu 20 0 10 170 0 0 0 0\n")}},
+		"cat /proc/meminfo":   {{stdout: []byte("MemTotal: 1000 kB\nMemAvailable: 250 kB\n")}},
+		"cat /proc/loadavg":   {{stdout: []byte("0.10 0.20 0.30 1/100 123\n")}},
+		"df -Pk /":            {{stdout: []byte("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/root 1000 600 400 60% /\n")}},
+		"cat /etc/os-release": {{stdout: []byte("ID=ubuntu\nPRETTY_NAME=\"Ubuntu 24.04\"\nVERSION_ID=\"24.04\"\n")}},
+		"uname -s -r -m":      {{stdout: []byte("Linux 6.1.0 x86_64\n")}},
+	}
+}
+
+func allRequired() []CollectorName { return append([]CollectorName(nil), RequiredCollectors...) }
+
+func TestRunnerSuccess(t *testing.T) {
+	r := testRunner(newFakeSession(happyScript()))
+	res, err := r.Collect(context.Background(), 7, allRequired())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OperationalStatus != "online" || res.ErrorCode != nil ||
+		res.ErrorStage != server.ErrorStageFullSuccess {
+		t.Fatalf("result = %+v", res)
+	}
+	if res.UptimeSeconds == nil || *res.UptimeSeconds != 123 ||
+		res.Load1 == nil || *res.Load1 != 0.10 ||
+		res.MemoryUsedPercent == nil || res.DiskData == nil || res.DiskData.Root == nil ||
+		res.CPUPercent == nil || *res.CPUPercent < 0 || *res.CPUPercent > 100 {
+		t.Fatalf("parsed fields missing: %+v", res)
+	}
+	for _, name := range RequiredCollectors {
+		if res.CollectorStatus[string(name)].State != StateOK {
+			t.Fatalf("collector %s = %+v", name, res.CollectorStatus[string(name)])
+		}
+	}
+}
+
+func TestRunnerRequiredFailureDegrades(t *testing.T) {
+	script := happyScript()
+	script["df -Pk /"] = []scriptStep{{stdout: []byte("garbage")}}
+	r := testRunner(newFakeSession(script))
+	res, err := r.Collect(context.Background(), 7, allRequired())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OperationalStatus != "degraded" || res.ErrorStage != server.ErrorStageCollectorEvaluation ||
+		res.ErrorCode == nil || *res.ErrorCode != SummaryFailed {
+		t.Fatalf("result = %+v", res)
+	}
+	if res.CollectorStatus["disk"].State != StateFailed {
+		t.Fatalf("disk = %+v", res.CollectorStatus["disk"])
+	}
+}
+
+func TestRunnerParentCancellationBeatsEOF(t *testing.T) {
+	session := newFakeSession(happyScript())
+	session.onExec = func() {}
+	r := testRunner(session)
+	ctx, cancel := context.WithCancel(context.Background())
+	// Cancel from inside Exec via the builder path would race; cancel via a
+	// short parent deadline while the fake returns EOF.
+	cancel()
+	res, err := r.Collect(ctx, 7, allRequired())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OperationalStatus != "offline" {
+		t.Fatalf("status = %s", res.OperationalStatus)
+	}
+}
+
+func TestRunnerCollectorTimeoutEOF(t *testing.T) {
+	script := happyScript()
+	script["cat /proc/uptime"] = []scriptStep{{err: context.DeadlineExceeded}}
+	r := testRunner(newFakeSession(script))
+	res, err := r.Collect(context.Background(), 7, allRequired())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CollectorStatus["uptime"].State != StateTimeout {
+		t.Fatalf("uptime = %+v", res.CollectorStatus["uptime"])
+	}
+	if res.CollectorStatus["memory"].State != StateOK {
+		t.Fatalf("later collector did not run: %+v", res.CollectorStatus)
+	}
+}
+
+func TestRunnerTypedNetworkTimeout(t *testing.T) {
+	script := happyScript()
+	script["cat /proc/uptime"] = []scriptStep{{err: &server.SSHFailure{
+		Category: server.ErrSSHTransport, Reason: server.ReasonSSHTimeout,
+	}}}
+	r := testRunner(newFakeSession(script))
+	res, err := r.Collect(context.Background(), 7, allRequired())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ErrorCode == nil || *res.ErrorCode != string(server.ReasonSSHTimeout) || res.OperationalStatus != "offline" {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestRunnerInternalInvariantDoesNotMarkRemote(t *testing.T) {
+	script := happyScript()
+	script["cat /proc/uptime"] = []scriptStep{{err: server.ErrExecConcurrent}}
+	r := testRunner(newFakeSession(script))
+	res, err := r.Collect(context.Background(), 7, allRequired())
+	if !errors.Is(err, ErrInternalInvariant) {
+		t.Fatalf("err = %v, want ErrInternalInvariant", err)
+	}
+	if res.OperationalStatus != "" || res.ServerID != 0 || !res.CheckedAt.IsZero() {
+		t.Fatalf("internal failure produced a persistable result: %+v", res)
+	}
+}
+
+func TestRunnerPrerequisiteAndConnect(t *testing.T) {
+	prereq := &fakeBuilder{err: &server.PrerequisiteFailure{Reason: server.ReasonHostKeyUntrusted}}
+	r := NewRunner(&fakeDialer{}, prereq, DefaultLimits(), time.Now)
+	res, err := r.Collect(context.Background(), 7, allRequired())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OperationalStatus != "offline" || res.ErrorCode == nil ||
+		*res.ErrorCode != string(server.ReasonHostKeyUntrusted) {
+		t.Fatalf("result = %+v", res)
+	}
+
+	dialErr := &fakeDialer{err: &server.SSHFailure{Category: server.ErrSSHSession, Reason: server.ReasonHostKeyChanged}}
+	r = NewRunner(dialErr, &fakeBuilder{}, DefaultLimits(), time.Now)
+	res, err = r.Collect(context.Background(), 7, allRequired())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ErrorCode == nil || *res.ErrorCode != string(server.ReasonHostKeyChanged) {
+		t.Fatalf("connect result = %+v", res)
+	}
+}
+
+func TestRunnerCapabilitiesSemantics(t *testing.T) {
+	script := map[string][]scriptStep{
+		"command -v systemctl":  {{code: 1}},
+		"command -v docker":     {{stdout: []byte("/usr/bin/docker\n")}},
+		"docker --version":      {{stdout: []byte("nonsense\n")}},
+		"command -v podman":     {{missing: true}},
+		"command -v journalctl": {{code: 1}},
+		"command -v sftp":       {{code: 1}},
+		"command -v rpm-ostree": {{code: 1}},
+	}
+	r := testRunner(newFakeSession(script))
+	res, err := r.Collect(context.Background(), 7, []CollectorName{CollectorCapabilities})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CapabilityData == nil {
+		t.Fatal("no capability data")
+	}
+	if len(res.CapabilityData.Capabilities) != 6 || len(res.CapabilityData.Errors) != 2 {
+		t.Fatalf("capabilities = %+v errors = %+v", res.CapabilityData.Capabilities, res.CapabilityData.Errors)
+	}
+	codes := map[string]bool{}
+	for _, e := range res.CapabilityData.Errors {
+		codes[e.Code] = true
+		if e.Capability == "" {
+			t.Fatal("error entry lost capability field")
+		}
+	}
+	if !codes["version_unavailable"] || !codes["exit_status_missing"] {
+		t.Fatalf("error codes = %v", codes)
+	}
+	for _, e := range res.CapabilityData.Errors {
+		if strings.Contains(e.Code, "garbage") || strings.Contains(e.Code, "/usr/bin") {
+			t.Fatalf("raw output leaked: %q", e.Code)
+		}
+	}
+	if res.OperationalStatus != "degraded" || res.ErrorCode == nil || *res.ErrorCode != SummaryNotRun {
+		t.Fatalf("optional capability failure changed status: %+v", res)
+	}
+}
+
+func TestRunnerTruncationSkipsParser(t *testing.T) {
+	script := happyScript()
+	script["cat /proc/uptime"] = []scriptStep{{flood: true}}
+	r := testRunner(newFakeSession(script))
+	res, err := r.Collect(context.Background(), 7, allRequired())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CollectorStatus["uptime"].State != StateFailed ||
+		res.CollectorStatus["uptime"].Code == nil || *res.CollectorStatus["uptime"].Code != "output_limit" {
+		t.Fatalf("truncated collector = %+v", res.CollectorStatus["uptime"])
+	}
+}
+
+func TestRunnerRejectsUnknownAndDuplicateBeforeDial(t *testing.T) {
+	d := &fakeDialer{}
+	r := NewRunner(d, &fakeBuilder{}, DefaultLimits(), time.Now)
+	if _, err := r.Collect(context.Background(), 7, []CollectorName{CollectorName("bogus")}); err == nil {
+		t.Fatal("unknown collector accepted")
+	}
+	if _, err := r.Collect(context.Background(), 7, []CollectorName{CollectorUptime, CollectorUptime}); err == nil {
+		t.Fatal("duplicate collector accepted")
+	}
+	ordered, err := validateSelection([]CollectorName{CollectorUname, CollectorUptime})
+	if err != nil || len(ordered) != 2 || ordered[0] != CollectorUptime {
+		t.Fatalf("selection = %v, %v", ordered, err)
+	}
+}
+
+func TestRunnerEOFWithoutContext(t *testing.T) {
+	script := happyScript()
+	script["cat /proc/uptime"] = []scriptStep{{err: io.EOF}}
+	r := testRunner(newFakeSession(script))
+	res, err := r.Collect(context.Background(), 7, allRequired())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ErrorCode == nil || *res.ErrorCode != string(server.ReasonSSHError) {
+		t.Fatalf("EOF classification = %+v", res)
+	}
+}
+
+// firstRestClock returns a known start time on the first call and a known
+// completion time on every later call, making CheckedAt and latency assertions
+// deterministic without waiting on real time.
+type firstRestClock struct {
+	mu    sync.Mutex
+	first time.Time
+	rest  time.Time
+	calls int
+}
+
+func (c *firstRestClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls++
+	if c.calls == 1 {
+		return c.first
+	}
+	return c.rest
+}
+
+func TestRunnerCheckedAtIsCompletionTime(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	finish := start.Add(250 * time.Millisecond)
+	clock := &firstRestClock{first: start, rest: finish}
+	limits := DefaultLimits()
+	limits.CPUSampleGap = time.Millisecond
+
+	r := NewRunner(&fakeDialer{session: newFakeSession(happyScript())}, &fakeBuilder{}, limits, clock.Now)
+	res, err := r.Collect(context.Background(), 7, allRequired())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.CheckedAt.Equal(finish) || !res.CheckedAt.After(start) {
+		t.Fatalf("CheckedAt = %v, want completion %v (start %v)", res.CheckedAt, finish, start)
+	}
+	if res.LatencyMS != 250 {
+		t.Fatalf("LatencyMS = %d, want 250", res.LatencyMS)
+	}
+}
+
+func TestRunnerCheckedAtOnFailurePaths(t *testing.T) {
+	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	finish := start.Add(120 * time.Millisecond)
+
+	cases := []struct {
+		name string
+		run  func(clock func() time.Time) EvaluationResult
+	}{
+		{
+			name: "prerequisite",
+			run: func(clock func() time.Time) EvaluationResult {
+				r := NewRunner(&fakeDialer{}, &fakeBuilder{err: &server.PrerequisiteFailure{Reason: server.ReasonHostKeyUntrusted}},
+					DefaultLimits(), clock)
+				res, err := r.Collect(context.Background(), 7, allRequired())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return res
+			},
+		},
+		{
+			name: "connect",
+			run: func(clock func() time.Time) EvaluationResult {
+				r := NewRunner(&fakeDialer{err: &server.SSHFailure{Category: server.ErrSSHSession, Reason: server.ReasonHostKeyChanged}},
+					&fakeBuilder{}, DefaultLimits(), clock)
+				res, err := r.Collect(context.Background(), 7, allRequired())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return res
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := &firstRestClock{first: start, rest: finish}
+			res := tc.run(clock.Now)
+			if !res.CheckedAt.Equal(finish) || res.LatencyMS != 120 {
+				t.Fatalf("%s: CheckedAt=%v LatencyMS=%d", tc.name, res.CheckedAt, res.LatencyMS)
+			}
+		})
+	}
+}

@@ -74,6 +74,72 @@ func TestInsertAndReadBack(t *testing.T) {
 	}
 }
 
+func TestInsertAllowsNilActorAndMonitoringActions(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	err := store.Insert(ctx, Event{
+		Action:        ActionMonitoringRefreshCompleted,
+		ResourceType:  ResourceTypeServer,
+		ResourceID:    func() *int64 { id := int64(42); return &id }(),
+		Outcome:       OutcomeSuccess,
+		CorrelationID: "0123456789abcdef0123456789abcdef",
+		Metadata:      map[string]any{"job_id": "j1", "server_id": 42, "status": "completed"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actor sql.NullInt64
+	var action, resourceType, outcome, correlation string
+	if err := store.db.QueryRowContext(ctx, `SELECT user_id, action, resource_type, outcome, correlation_id
+		FROM audit_events WHERE action = ?`, ActionMonitoringRefreshCompleted).Scan(
+		&actor, &action, &resourceType, &outcome, &correlation); err != nil {
+		t.Fatal(err)
+	}
+	if actor.Valid {
+		t.Fatalf("nil actor stored as %d", actor.Int64)
+	}
+	if action != ActionMonitoringRefreshCompleted || resourceType != ResourceTypeServer ||
+		outcome != OutcomeSuccess || correlation != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("row = %q %q %q %q", action, resourceType, outcome, correlation)
+	}
+}
+
+func TestInsertTxUsesCallerTransaction(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = store.InsertTx(ctx, tx, Event{Action: "test.tx", Outcome: "success", CorrelationID: "tx-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+
+	var n int
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = ?`, "test.tx").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("rollback left audit rows: %d, %v", n, err)
+	}
+
+	tx, err = store.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InsertTx(ctx, tx, Event{Action: "test.tx", Outcome: "success", CorrelationID: "tx-2"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = ?`, "test.tx").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("commit stored %d audit rows, want 1: %v", n, err)
+	}
+}
+
 func TestCloseInterruptedSessions(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)

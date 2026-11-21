@@ -12,6 +12,7 @@ func TestCatalogContainsExactlyTheDocumentedPermissions(t *testing.T) {
 		"users.manage", "settings.manage",
 		"servers.read", "servers.create", "servers.update",
 		"servers.delete", "servers.connect",
+		"monitoring.refresh", "servers.organize",
 	}
 	got := slices.Clone(Permissions)
 	slices.Sort(got)
@@ -48,14 +49,18 @@ func TestIsKnown(t *testing.T) {
 func TestPermissionsForRoleMatrix(t *testing.T) {
 	all := []Permission{
 		ServersRead, ServersCreate, ServersUpdate, ServersDelete,
-		ServersConnect, UsersManage, SettingsManage,
+		ServersConnect, MonitoringRefresh, ServersOrganize,
+		UsersManage, SettingsManage,
 	}
 	cases := []struct {
 		role auth.Role
 		want []Permission
 	}{
 		{auth.RoleAdmin, all},
-		{auth.RoleOperator, []Permission{ServersRead, ServersCreate, ServersUpdate, ServersConnect}},
+		{auth.RoleOperator, []Permission{
+			ServersRead, ServersCreate, ServersUpdate, ServersConnect,
+			MonitoringRefresh, ServersOrganize,
+		}},
 		{auth.RoleViewer, []Permission{ServersRead}},
 	}
 	for _, tc := range cases {
@@ -98,7 +103,11 @@ func TestHasPermission(t *testing.T) {
 		{auth.RoleAdmin, UsersManage, true},
 		{auth.RoleOperator, ServersDelete, false},
 		{auth.RoleOperator, ServersConnect, true},
+		{auth.RoleOperator, ServersOrganize, true},
+		{auth.RoleOperator, MonitoringRefresh, true},
 		{auth.RoleViewer, ServersRead, true},
+		{auth.RoleViewer, ServersOrganize, false},
+		{auth.RoleViewer, MonitoringRefresh, false},
 		{auth.RoleViewer, ServersCreate, false},
 		{auth.RoleViewer, UsersManage, false},
 	}

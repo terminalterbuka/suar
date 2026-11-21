@@ -44,11 +44,51 @@ v0.3.0 stores each server's credential directly (encrypted) on its `servers`
 row, which matches the one-certificate-per-server reality and lets the vault's
 AAD bind to the server ID. The entity is retired from this model.
 
-### groups (initial entity, not yet created)
-id, name, description, created_at, updated_at
+### server_groups (v0.5.0, migration `0005_fleet_monitoring`)
+id, name, name_key, description, created_at, updated_at
 
-### server_groups (initial entity, not yet created)
-server_id, group_id
+- `name_key = strings.ToLower(strings.TrimSpace(name))`. Unique `name_key`
+  enforces case-insensitive group names without relying on SQLite `LOWER()`.
+- `description` is nullable.
+
+### server_group_members (v0.5.0, migration `0005_fleet_monitoring`)
+server_id, group_id, created_at
+
+- Composite primary key `(server_id, group_id)`.
+- Both columns are INTEGER foreign keys with `ON DELETE CASCADE`.
+- Indexed by `group_id` for fleet filtering.
+
+### server_tags (v0.5.0, migration `0005_fleet_monitoring`)
+id, name, name_key, created_at
+
+- `name_key` follows the same lowercase transformation rule as groups.
+- Tag names are unique case-insensitively.
+
+### server_tag_members (v0.5.0, migration `0005_fleet_monitoring`)
+server_id, tag_id, created_at
+
+- Composite primary key `(server_id, tag_id)`.
+- Both columns are INTEGER foreign keys with `ON DELETE CASCADE`.
+- Indexed by `tag_id` for fleet filtering.
+
+### server_monitoring_snapshots (v0.5.0, migration `0005_fleet_monitoring`)
+server_id, operational_status, checked_at, last_success_at, latency_ms,
+detected_hostname, os_id, os_name, os_version, kernel_version, architecture,
+uptime_seconds, load_1, load_5, load_15, cpu_percent, memory_total_bytes,
+memory_available_bytes, memory_used_percent, disk_data, capability_data,
+collector_status, error_code, updated_at
+
+- One row per server. `server_id` is an INTEGER primary key and foreign key
+  with `ON DELETE CASCADE`.
+- `operational_status` is constrained to `unknown`, `online`, `degraded`,
+  or `offline`.
+- All timestamps are RFC 3339 UTC TEXT strings. `checked_at` records the
+  last persisted attempt; `last_success_at` records the last full required
+  success.
+- Offline and degraded attempts preserve previously valid metric columns.
+- `disk_data`, `capability_data`, and `collector_status` are bounded JSON
+  TEXT values described by the Phase 1 snapshot JSON contract.
+- Historical metrics and time-series tables remain out of scope.
 
 ### capabilities (v0.3.0, migration `0003_servers`)
 server_id, capability, available, version, detected_at
@@ -68,14 +108,14 @@ The `correlation_id` (random, per event pair) is the key invariant: one
 tokens or key material.
 
 ## Future entities
-metrics, jobs, job_targets, alerts, alert_rules, certificates, notification_channels.
+Time-series metrics, jobs, job_targets, alerts, alert_rules, certificates, notification_channels.
 
 Do not implement deferred entities merely because they appear here.
 
 ## Rules
 IDs stable, timestamps consistent, secrets encrypted, migrations versioned, destructive migrations documented.
 
-## Migrations (v0.4.0)
+## Migrations (v0.5.0)
 - `0001_baseline`: `app_settings` key/value table.
 - `0002_authentication`: `users` and `sessions` with the indexes described
   above. Applied transactionally by the embedded runner; a v0.1.2 database
@@ -92,7 +132,63 @@ IDs stable, timestamps consistent, secrets encrypted, migrations versioned, dest
 - `0004_audit_events` (v0.4.0): `audit_events` table plus
   `audit_events_correlation` and `audit_events_user_action` indexes. The
   migration is backward-only additive. Upgrade paths covered by tests:
-  v0.1.2 → `[2 3 4]` and v0.2.1 → `[3 4]`. An actual v0.3.0 database
-  (with `[1 2 3]` already applied) only applies `[4]`. Startup recovery
+  v0.1.2 → `[2 3 4 5]` and v0.2.1 → `[3 4 5]` upgrade paths are covered by
+  tests. An actual v0.3.0 database (with `[1 2 3]` already applied) applies
+  `[4 5]`. Startup recovery
   (`Store.CloseInterruptedSessions`) closes every open event without a
   matching close as `outcome="interrupted"`, `close_reason="server_restart"`.
+- `0005_fleet_monitoring` (v0.5.0): `server_groups`, `server_group_members`,
+  `server_tags`, `server_tag_members`, and `server_monitoring_snapshots`
+  with the indexes described above. The migration is backward-only additive.
+  It uses INTEGER IDs, INTEGER foreign keys to `servers(id)`, RFC 3339 UTC
+  TEXT timestamps, and one snapshot row per server. Migration tests cover a
+  fresh database and an upgrade from schema version 4.
+
+  This migration is forward-only: no reverse migration is provided. A v0.4.1
+  binary must not be started against a database that recorded version 5 in
+  `schema_migrations`; the runner refuses newer schemas. Rollback is a
+  point-in-time restore of a verified pre-deployment backup, not a schema
+  downgrade, and data written after that backup is not preserved. Because the
+  runner enables WAL mode, a restore must replace the whole SQLite file set from
+  one verified backup; leaving stale `-wal`/`-shm` files beside the restored
+  `suar.db` can replay transactions from a different point in time. See
+  "Backup (pre-deployment)", "Upgrade to v0.5.0", "Rollback after migration 0005",
+  "Prohibited rollback methods" and "Recovery limitations" in `docs/DEPLOYMENT.md`.
+
+## Fleet read queries (v0.5.0 Gate 5)
+
+Fleet reads run inside one `BeginTx(ctx, &sql.TxOptions{ReadOnly:true})`. With
+`modernc.org/sqlite v1.59.0` this emits a deferred `BEGIN` (the `_txlock=immediate`
+DSN option applies only to read-write transactions), so the read transaction
+takes no write reservation. `internal/database` has a regression test that
+keeps a read transaction open while a second connection commits a write.
+
+Query shape: `servers LEFT JOIN server_monitoring_snapshots`, membership
+filters via `EXISTS`, and two batched membership queries for at most 100 rows
+per page. No `serverColumns`/`scanServer` is used, so ciphertext never enters
+a fleet query. `ListAfter` is the scheduler's incremental scanner: each scheduled tick reads
+bounded, ID-ordered batches, and a paused scan resumes from the last cursor.
+The scheduler is started in production after the monitoring worker pool, so
+this path is active on every interval tick (see ADR-012).
+
+The figures below are **indicative only**. They were obtained from a synthetic,
+simplified in-memory SQLite dataset of 20,000 rows with a reduced column set and
+`ANALYZE`; they are **not a production benchmark or an SLA**, and they are not
+evidence that every production query path has the same latency. The real fleet
+query additionally evaluates the full shared predicate (search, membership,
+health, freshness), the summary aggregate, and the batched membership lookups.
+
+Indicative `EXPLAIN QUERY PLAN` shapes:
+- `sort=name`: `SCAN s USING COVERING INDEX servers_name_lower`, no temp B-tree.
+- `sort=checkedAt`: `SCAN s`, `SEARCH m USING INTEGER PRIMARY KEY`,
+  `USE TEMP B-TREE FOR ORDER BY`.
+- `health` filter uses `COALESCE(m.operational_status,'unknown')`, so
+  `monitoring_snapshots_status` is not used by that predicate.
+- `EXISTS` membership filters use `sqlite_autoindex_server_group_members_1`.
+
+The earlier wall-clock figures (~0.03 ms for `name`, ~3.8 ms for `checkedAt`)
+came from that synthetic dataset and should not be quoted as expected
+production latency.
+
+No index or migration was added. Revisit `checked_at`/health indexing based on
+measurements from a production-shaped dataset, not on these figures.

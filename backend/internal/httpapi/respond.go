@@ -14,8 +14,9 @@ type ErrorBody struct {
 
 // APIError carries a machine-readable code and a human-readable message.
 type APIError struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code              string `json:"code"`
+	Message           string `json:"message"`
+	RetryAfterSeconds *int   `json:"retryAfterSeconds,omitempty"`
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -27,4 +28,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, ErrorBody{Error: APIError{Code: code, Message: message}})
+}
+
+func writeErrorWithRetry(w http.ResponseWriter, status int, code, message string, retryAfterSeconds int) {
+	writeJSON(w, status, ErrorBody{Error: APIError{
+		Code:              code,
+		Message:           message,
+		RetryAfterSeconds: &retryAfterSeconds,
+	}})
 }

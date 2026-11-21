@@ -1,0 +1,223 @@
+// FleetService orchestrates read-only fleet queries under one bounded read
+// transaction. It never performs SSH work or writes audit events.
+package server
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+)
+
+type credentialStater interface {
+	CredentialStatus(s Server) string
+}
+
+type FleetService struct {
+	store       *Store
+	credentials credentialStater
+	staleAfter  time.Duration
+	now         func() time.Time
+}
+
+func NewFleetService(store *Store, credentials credentialStater, staleAfter time.Duration) *FleetService {
+	return &FleetService{
+		store:       store,
+		credentials: credentials,
+		staleAfter:  staleAfter,
+		now:         time.Now,
+	}
+}
+
+// SetClock replaces the time source (tests only).
+func (s *FleetService) SetClock(now func() time.Time) { s.now = now }
+
+func (s *FleetService) withRead(ctx context.Context, fn func(dbExecer) error) error {
+	tx, err := s.store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("begin fleet read: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit fleet read: %w", err)
+	}
+	return nil
+}
+
+func (s *FleetService) clock() time.Time {
+	return s.now().UTC().Truncate(time.Second)
+}
+
+func getServerExec(ctx context.Context, exec dbExecer, id int64) (Server, error) {
+	srv, err := scanServer(exec.QueryRowContext(ctx,
+		`SELECT `+serverColumns+` FROM servers WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Server{}, ErrNoServer
+	}
+	return srv, err
+}
+
+func hostKeyStatus(srv Server) string {
+	if srv.IsTrusted() {
+		return HostKeyTrusted
+	}
+	return HostKeyUntrusted
+}
+
+func healthOf(snapshot *MonitoringSnapshot) string {
+	if snapshot == nil || snapshot.OperationalStatus == "" {
+		return HealthUnknown
+	}
+	return snapshot.OperationalStatus
+}
+
+func (s *FleetService) Overview(ctx context.Context, q FleetQuery) (FleetPage, error) {
+	q = NormalizeFleetQuery(q)
+	if err := ValidateFleetQuery(q); err != nil {
+		return FleetPage{}, err
+	}
+	now := s.clock()
+	cutoff := fromTime(StaleCutoff(now, s.staleAfter))
+	var page FleetPage
+	err := s.withRead(ctx, func(exec dbExecer) error {
+		total, err := s.store.CountFleet(ctx, exec, q, cutoff)
+		if err != nil {
+			return err
+		}
+		summary, err := s.store.SummarizeFleet(ctx, exec, q, cutoff)
+		if err != nil {
+			return err
+		}
+		if summary.Total != total {
+			return fmt.Errorf("fleet count/summary mismatch: %d vs %d", total, summary.Total)
+		}
+		rows, err := s.store.ListFleet(ctx, exec, q, cutoff, now, s.staleAfter)
+		if err != nil {
+			return err
+		}
+		if err := s.store.LoadFleetMemberships(ctx, exec, rows); err != nil {
+			return err
+		}
+		totalPages := 0
+		if total > 0 {
+			totalPages = int((total + int64(q.PageSize) - 1) / int64(q.PageSize))
+		}
+		page = FleetPage{
+			Summary: summary,
+			Servers: rows,
+			Pagination: FleetPagination{
+				Page: q.Page, PageSize: q.PageSize, Total: total, TotalPages: totalPages,
+			},
+		}
+		return nil
+	})
+	return page, err
+}
+
+func (s *FleetService) ServerOverview(ctx context.Context, id int64) (ServerOverview, error) {
+	if id <= 0 {
+		return ServerOverview{}, fmt.Errorf("%w: invalid server id", ErrInvalid)
+	}
+	now := s.clock()
+	var out ServerOverview
+	var srv Server
+	err := s.withRead(ctx, func(exec dbExecer) error {
+		var err error
+		srv, err = getServerExec(ctx, exec, id)
+		if err != nil {
+			return err
+		}
+		snap, err := s.store.getMonitoringSnapshotExec(ctx, exec, id)
+		var snapshot *MonitoringSnapshot
+		switch {
+		case errors.Is(err, ErrNoSnapshot):
+		case err != nil:
+			return err
+		default:
+			snapshot = &snap
+		}
+		groups, tags, err := s.store.ServerOrgRefs(ctx, exec, id)
+		if err != nil {
+			return err
+		}
+		out = ServerOverview{
+			ID: srv.ID, Name: srv.Name, Hostname: srv.Hostname, Port: srv.Port,
+			Username: srv.Username, AuthMethod: srv.AuthMethod,
+			HostKeyStatus: hostKeyStatus(srv), Status: srv.Status,
+			OS: stringOrNil(srv.OS), Kernel: stringOrNil(srv.Kernel),
+			Architecture: stringOrNil(srv.Architecture), RemoteHostname: stringOrNil(srv.RemoteHostname),
+			LastTestedAt: timeOrNilPtr(srv.LastTested), CreatedAt: srv.CreatedAt, UpdatedAt: srv.UpdatedAt,
+			Groups: groups, Tags: tags,
+			Health: healthOf(snapshot), Freshness: FreshnessOf(snapshot, now, s.staleAfter),
+			StaleAfter: s.staleAfter,
+		}
+		if snapshot != nil {
+			out.CheckedAt = snapshot.CheckedAt
+			out.LastSuccessAt = snapshot.LastSuccessAt
+			out.LatencyMS = snapshot.LatencyMS
+			out.CPUPercent = snapshot.CPUPercent
+			out.MemoryUsedPercent = snapshot.MemoryUsedPercent
+			out.ErrorCode = snapshot.ErrorCode
+		}
+		return nil
+	})
+	if err != nil {
+		return ServerOverview{}, err
+	}
+	if s.credentials != nil {
+		out.CredentialStatus = s.credentials.CredentialStatus(srv)
+	} else {
+		out.CredentialStatus = CredentialUnset
+	}
+	return out, nil
+}
+
+func (s *FleetService) Monitoring(ctx context.Context, id int64) (MonitoringView, error) {
+	if id <= 0 {
+		return MonitoringView{}, fmt.Errorf("%w: invalid server id", ErrInvalid)
+	}
+	now := s.clock()
+	var view MonitoringView
+	err := s.withRead(ctx, func(exec dbExecer) error {
+		if _, err := getServerExec(ctx, exec, id); err != nil {
+			return err
+		}
+		snap, err := s.store.getMonitoringSnapshotExec(ctx, exec, id)
+		var snapshot *MonitoringSnapshot
+		switch {
+		case errors.Is(err, ErrNoSnapshot):
+		case err != nil:
+			return err
+		default:
+			snapshot = &snap
+		}
+		view = MonitoringView{
+			ServerID:   id,
+			Freshness:  FreshnessOf(snapshot, now, s.staleAfter),
+			StaleAfter: s.staleAfter,
+			Snapshot:   snapshot,
+		}
+		return nil
+	})
+	return view, err
+}
+
+func stringOrNil(v string) *string {
+	if v == "" {
+		return nil
+	}
+	s := v
+	return &s
+}
+
+func timeOrNilPtr(v time.Time) *time.Time {
+	if v.IsZero() {
+		return nil
+	}
+	t := v.UTC()
+	return &t
+}

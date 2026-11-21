@@ -18,13 +18,15 @@ type Permission string
 // features adopt existing identifiers as they ship. No permission here is
 // enforced anywhere until an endpoint is registered with it.
 const (
-	ServersRead    Permission = "servers.read"
-	ServersCreate  Permission = "servers.create"
-	ServersUpdate  Permission = "servers.update"
-	ServersDelete  Permission = "servers.delete"
-	ServersConnect Permission = "servers.connect"
-	UsersManage    Permission = "users.manage"
-	SettingsManage Permission = "settings.manage"
+	ServersRead       Permission = "servers.read"
+	ServersCreate     Permission = "servers.create"
+	ServersUpdate     Permission = "servers.update"
+	ServersDelete     Permission = "servers.delete"
+	ServersConnect    Permission = "servers.connect"
+	MonitoringRefresh Permission = "monitoring.refresh"
+	ServersOrganize   Permission = "servers.organize"
+	UsersManage       Permission = "users.manage"
+	SettingsManage    Permission = "settings.manage"
 )
 
 // Permissions is the complete catalog in stable order. Duplicates would
@@ -35,6 +37,8 @@ var Permissions = []Permission{
 	ServersUpdate,
 	ServersDelete,
 	ServersConnect,
+	MonitoringRefresh,
+	ServersOrganize,
 	UsersManage,
 	SettingsManage,
 }
@@ -58,10 +62,12 @@ func IsKnown(permission Permission) bool {
 var rolePermissions = map[auth.Role][]Permission{
 	auth.RoleAdmin: {
 		ServersRead, ServersCreate, ServersUpdate, ServersDelete,
-		ServersConnect, UsersManage, SettingsManage,
+		ServersConnect, MonitoringRefresh, ServersOrganize,
+		UsersManage, SettingsManage,
 	},
 	auth.RoleOperator: {
-		ServersRead, ServersCreate, ServersUpdate, ServersConnect,
+		ServersRead, ServersCreate, ServersUpdate,
+		ServersConnect, MonitoringRefresh, ServersOrganize,
 	},
 	auth.RoleViewer: {
 		ServersRead,

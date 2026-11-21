@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onMount } from 'svelte';
+	import { onDestroy } from 'svelte';
 	import {
 		AlertCircle,
 		AlertTriangle,
@@ -25,19 +25,33 @@
 	import {
 		ApiError,
 		deleteServer,
+		getMonitoring,
 		getServer,
 		getServerCapabilities,
+		getServerOverview,
 		revokeHostKey,
 		scanHostKey,
+		refreshMonitoring,
 		testServer,
 		trustHostKey,
 		updateServer,
 		type Capability,
 		type HostKeyScanResult,
+		type ServerMonitoringResponse,
+		type ServerOverviewResponse,
 		type ServerResponse,
 		type TestResultResponse
 	} from '$lib/api/client';
 	import { hasPermission } from '$lib/auth/permissions';
+import MonitoringPanel from '$lib/components/monitoring/MonitoringPanel.svelte';
+import { monitoringStateAfterFailure, monitoringStateAfterSuccess } from '$lib/monitoring/state';
+import type {
+	MonitoringAttempt,
+	MonitoringData,
+	MonitoringLoadResult,
+	MonitoringReason,
+	RefreshResult
+} from '$lib/monitoring/types';
 
 	const serverId = $derived(Number(page.params.id));
 	const canUpdate = $derived(hasPermission(page.data.user, 'servers.update'));
@@ -73,24 +87,99 @@
 	let deleting = $state(false);
 	let showDeleteConfirm = $state(false);
 
+	// Monitoring domain: independent from the management state above.
+	let monitoringData = $state<MonitoringData | null>(null);
+	let monitoringAttempt = $state<MonitoringAttempt>({ status: 'idle', reason: null, error: null });
+	let monitoringEpoch = 0;
+	let managementSeq = 0;
+	let monitoringController: AbortController | null = null;
+	let deactivated = false;
+
+	const canRefresh = $derived(hasPermission(page.data.user, 'monitoring.refresh'));
+
+	function abortError(): ApiError {
+		return new ApiError(0, 'aborted', 'Request cancelled');
+	}
+
+	function asApiError(e: unknown): ApiError {
+		return e instanceof ApiError ? e : new ApiError(0, 'internal_error', 'Monitoring request failed.');
+	}
+
+	async function loadMonitoring(reason: MonitoringReason): Promise<MonitoringLoadResult> {
+		const token = ++monitoringEpoch;
+		monitoringController?.abort();
+		const controller = new AbortController();
+		monitoringController = controller;
+		monitoringAttempt = { status: 'loading', reason, error: null };
+		if (reason === 'initial') monitoringData = null;
+		try {
+			const [overview, monitoring] = await Promise.all([
+				getServerOverview(serverId, undefined, { signal: controller.signal }),
+				getMonitoring(serverId, undefined, { signal: controller.signal })
+			]);
+			if (token !== monitoringEpoch) return { ok: false, error: abortError() };
+			const next = monitoringStateAfterSuccess(monitoringData, overview, monitoring, reason);
+			monitoringData = next.data;
+			monitoringAttempt = next.attempt;
+			return { ok: true, error: null };
+		} catch (e) {
+			if (token !== monitoringEpoch) return { ok: false, error: abortError() };
+			const error = asApiError(e);
+			if (error.code === 'aborted') return { ok: false, error };
+			const next = monitoringStateAfterFailure(monitoringData, reason, error);
+			monitoringData = next.data;
+			monitoringAttempt = next.attempt;
+			return { ok: false, error };
+		}
+	}
+
+	function onRetryMonitoring(): Promise<MonitoringLoadResult> {
+		return loadMonitoring('retry');
+	}
+
+	function onReloadMonitoring(): Promise<MonitoringLoadResult> {
+		return loadMonitoring('scheduled');
+	}
+
+	async function onRefresh(): Promise<RefreshResult> {
+		try {
+			const result = await refreshMonitoring(serverId);
+			return { ok: true, joinedExisting: result.joinedExisting, error: null };
+		} catch (e) {
+			return { ok: false, joinedExisting: false, error: asApiError(e) };
+		}
+	}
+
+	function onDeactivate(): void {
+		if (deactivated) return;
+		deactivated = true;
+		monitoringEpoch++;
+		monitoringController?.abort();
+	}
+
 	async function loadServer() {
+		const requestedId = serverId;
+		const seq = ++managementSeq;
+		const isCurrent = () => seq === managementSeq && requestedId === serverId;
 		loading = true;
 		pageError = null;
 		try {
 			const [s, caps] = await Promise.all([
-				getServer(serverId),
-				getServerCapabilities(serverId).catch(() => [])
+				getServer(requestedId),
+				getServerCapabilities(requestedId).catch(() => [])
 			]);
+			if (!isCurrent()) return;
 			server = s;
 			capabilities = caps;
 		} catch (e) {
+			if (!isCurrent()) return;
 			if (e instanceof ApiError && e.status === 401) {
 				await goto('/login?reason=expired');
 				return;
 			}
 			pageError = e instanceof ApiError ? e.message : 'Failed to load server details.';
 		} finally {
-			loading = false;
+			if (isCurrent()) loading = false;
 		}
 	}
 
@@ -215,7 +304,20 @@
 		}
 	}
 
-	onMount(loadServer);
+	$effect(() => {
+		serverId;
+		onDeactivateReset();
+		loadServer();
+		loadMonitoring('initial');
+	});
+
+	function onDeactivateReset() {
+		deactivated = false;
+		monitoringEpoch++;
+		monitoringController?.abort();
+	}
+
+	onDestroy(onDeactivate);
 </script>
 
 <svelte:head>
@@ -239,6 +341,17 @@
 			<span>{pageError}</span>
 		</div>
 	{/if}
+
+	<MonitoringPanel
+		serverId={serverId}
+		data={monitoringData}
+		attempt={monitoringAttempt}
+		{canRefresh}
+		{onRefresh}
+		{onReloadMonitoring}
+		{onRetryMonitoring}
+		{onDeactivate}
+	/>
 
 	{#if loading && !server}
 		<Card.Root>

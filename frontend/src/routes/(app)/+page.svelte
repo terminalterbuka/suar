@@ -1,110 +1,296 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
-	import { onMount } from 'svelte';
-	import { RefreshCw } from '@lucide/svelte';
-	import * as Card from '$lib/components/ui/card';
-	import { Badge } from '$lib/components/ui/badge';
+	import { afterNavigate, goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import { onDestroy, onMount } from 'svelte';
+	import { AlertCircle, Loader2, RefreshCw } from '@lucide/svelte';
 	import { Button } from '$lib/components/ui/button';
-	import { ApiError, getHealth, getVersion, type HealthReport, type VersionInfo } from '$lib/api/client';
+	import FleetPagination from '$lib/components/fleet/FleetPagination.svelte';
+	import FleetSummary from '$lib/components/fleet/FleetSummary.svelte';
+	import FleetTable from '$lib/components/fleet/FleetTable.svelte';
+	import FleetToolbar from '$lib/components/fleet/FleetToolbar.svelte';
+	import {
+		ApiError,
+		getFleetOverview,
+		listGroups,
+		listTags,
+		type Group,
+		type Tag
+	} from '$lib/api/client';
+	import type {
+		FleetFilters,
+		FleetOverviewResponse,
+		FleetQueryParams,
+		FreshnessFilter,
+		HealthFilter
+	} from '$lib/fleet/types';
 
-	let health = $state<HealthReport | null>(null);
-	let version = $state<VersionInfo | null>(null);
-	let error = $state<string | null>(null);
+	const healthOptions: HealthFilter[] = ['all', 'online', 'degraded', 'offline', 'unknown'];
+	const freshnessOptions: FreshnessFilter[] = ['all', 'fresh', 'stale', 'unknown'];
+	const sortOptions = ['name', 'id', 'health', 'checkedAt'];
+	const dirOptions = ['asc', 'desc'];
+
+	let response = $state<FleetOverviewResponse | null>(null);
+	let current = $state<FleetQueryParams>({});
+	let groups = $state<Group[]>([]);
+	let tags = $state<Tag[]>([]);
+	let searchValue = $state('');
 	let loading = $state(false);
+	let error = $state<string | null>(null);
+	let now = $state(new Date());
 
-	async function refresh() {
-		loading = true;
-		error = null;
-		try {
-			[health, version] = await Promise.all([getHealth(), getVersion()]);
-		} catch (e) {
-			health = null;
-			version = null;
-			// An expired session is the backend's decision; hand over to login.
-			if (e instanceof ApiError && e.status === 401) {
-				await goto('/login?reason=expired');
-				return;
-			}
-			error = e instanceof ApiError ? e.message : 'Unexpected error';
-		} finally {
-			loading = false;
+	let requestSeq = 0;
+	let requestController: AbortController | null = null;
+	let optionsController: AbortController | null = null;
+	let searchTimer: ReturnType<typeof setTimeout> | null = null;
+
+	const pageSizeOptions = [25, 50, 100];
+
+	function positive(value: string | null): number | undefined {
+		if (value === null) return undefined;
+		const parsed = Number(value);
+		return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+	}
+
+	function supportedPageSize(value: string | null): number | undefined {
+		const parsed = positive(value);
+		return parsed !== undefined && pageSizeOptions.includes(parsed) ? parsed : undefined;
+	}
+
+	function paramsFromUrl(url: URL): FleetQueryParams {
+		const sp = url.searchParams;
+		const q = sp.get('q')?.trim();
+		const health = sp.get('health');
+		const freshness = sp.get('freshness');
+		const sort = sp.get('sort');
+		const dir = sp.get('dir');
+		return {
+			q: q ? q : undefined,
+			groupId: positive(sp.get('groupId')),
+			tagId: positive(sp.get('tagId')),
+			health: healthOptions.includes(health as HealthFilter) ? (health as HealthFilter) : undefined,
+			freshness: freshnessOptions.includes(freshness as FreshnessFilter)
+				? (freshness as FreshnessFilter)
+				: undefined,
+			sort: sortOptions.includes(sort ?? '') ? (sort as FleetQueryParams['sort']) : undefined,
+			dir: dirOptions.includes(dir ?? '') ? (dir as FleetQueryParams['dir']) : undefined,
+			page: positive(sp.get('page')),
+			pageSize: supportedPageSize(sp.get('pageSize'))
+		};
+	}
+
+	function put(url: URL, key: string, value: string | number | null | undefined, fallback: string | number | null) {
+		if (value === undefined || value === null || value === '' || value === fallback) {
+			url.searchParams.delete(key);
+		} else {
+			url.searchParams.set(key, String(value));
 		}
 	}
 
-	onMount(refresh);
+	function urlFor(params: FleetQueryParams): URL {
+		const url = new URL(page.url);
+		put(url, 'q', params.q, '');
+		put(url, 'groupId', params.groupId, null);
+		put(url, 'tagId', params.tagId, null);
+		put(url, 'health', params.health, 'all');
+		put(url, 'freshness', params.freshness, 'all');
+		put(url, 'sort', params.sort, 'name');
+		put(url, 'dir', params.dir, 'asc');
+		put(url, 'page', params.page, 1);
+		put(url, 'pageSize', params.pageSize, 25);
+		return url;
+	}
+
+	function navigate(patch: Partial<FleetQueryParams>, replace = false) {
+		// A pending debounced search must not overwrite a newer navigation.
+		// The debounce callback clears its own handle before calling navigate,
+		// so this does not cancel the navigation it just initiated.
+		resetSearchTimer();
+		const merged: FleetQueryParams = { ...current, ...patch };
+		if (!('page' in patch)) merged.page = 1;
+		current = merged;
+		goto(urlFor(merged), replace ? { replaceState: true, noScroll: true } : { noScroll: true });
+	}
+
+	async function load() {
+		// Back/forward navigation reaches load without going through navigate.
+		resetSearchTimer();
+		const seq = ++requestSeq;
+		requestController?.abort();
+		const controller = new AbortController();
+		requestController = controller;
+		const params = paramsFromUrl(page.url);
+		current = params;
+		loading = true;
+		error = null;
+		response = null;
+		try {
+			const result = await getFleetOverview(params, undefined, { signal: controller.signal });
+			if (seq !== requestSeq) return;
+			response = result;
+			searchValue = result.filters.q;
+			now = new Date();
+		} catch (e) {
+			if (seq !== requestSeq) return;
+			if (e instanceof ApiError && e.code === 'aborted') return;
+			error = e instanceof ApiError ? e.message : 'Failed to load fleet overview.';
+		} finally {
+			if (seq === requestSeq) loading = false;
+		}
+	}
+
+	function resetSearchTimer() {
+		if (searchTimer !== null) clearTimeout(searchTimer);
+		searchTimer = null;
+	}
+
+	function onSearchInput(value: string) {
+		searchValue = Array.from(value).slice(0, 128).join('');
+		resetSearchTimer();
+		searchTimer = setTimeout(() => {
+			searchTimer = null;
+			navigate({ q: searchValue.trim() }, true);
+		}, 300);
+	}
+
+	function onSearchSubmit() {
+		resetSearchTimer();
+		navigate({ q: searchValue.trim() }, true);
+	}
+
+	function onFilterChange(key: 'groupId' | 'tagId' | 'health' | 'freshness', value: string) {
+		if (key === 'groupId' || key === 'tagId') {
+			navigate({ [key]: value === '' ? undefined : Number(value) }, true);
+			return;
+		}
+		if (key === 'health') {
+			navigate({ health: value as HealthFilter }, true);
+			return;
+		}
+		navigate({ freshness: value as FreshnessFilter }, true);
+	}
+
+	function onSortChange(key: 'sort' | 'dir', value: string) {
+		if (key === 'sort') navigate({ sort: value as FleetQueryParams['sort'] });
+		else navigate({ dir: value as FleetQueryParams['dir'] });
+	}
+
+	function onReset() {
+		searchValue = '';
+		navigate({
+			q: '', groupId: undefined, tagId: undefined, health: 'all', freshness: 'all'
+		}, true);
+	}
+
+	onMount(() => {
+		const controller = new AbortController();
+		optionsController = controller;
+		Promise.all([
+			listGroups(undefined, { signal: controller.signal }),
+			listTags(undefined, { signal: controller.signal })
+		])
+			.then(([g, t]) => {
+				if (controller.signal.aborted) return;
+				groups = g;
+				tags = t;
+			})
+			.catch(() => {
+				groups = [];
+				tags = [];
+			});
+	});
+
+	afterNavigate(load);
+
+	onDestroy(() => {
+		requestSeq++;
+		requestController?.abort();
+		optionsController?.abort();
+		resetSearchTimer();
+	});
+
+	const hasFilters = $derived(
+		(response?.filters.q ?? '') !== '' ||
+			response?.filters.groupId != null ||
+			response?.filters.tagId != null ||
+			(response?.filters.health ?? 'all') !== 'all' ||
+			(response?.filters.freshness ?? 'all') !== 'all'
+	);
 </script>
 
-<div class="mx-auto max-w-5xl space-y-6">
-	<div class="flex items-center justify-between gap-4">
+<svelte:head>
+	<title>Fleet · Suar</title>
+</svelte:head>
+
+<div class="mx-auto max-w-6xl space-y-4">
+	<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
 		<div>
-			<h1 class="text-2xl font-semibold tracking-tight">Dashboard</h1>
-			<p class="text-sm text-muted-foreground">Suar service status.</p>
+			<h1 class="text-2xl font-semibold tracking-tight">Fleet</h1>
+			<p class="mt-1 text-sm text-muted-foreground">Operational overview of managed servers.</p>
 		</div>
-		<Button variant="outline" size="sm" onclick={refresh} disabled={loading}>
-			<RefreshCw class={loading ? 'animate-spin' : ''} aria-hidden="true" />
-			Refresh
+		<Button variant="outline" size="sm" onclick={load} disabled={loading}>
+			{#if loading}
+				<Loader2 class="size-4 animate-spin" aria-hidden="true" />
+			{:else}
+				<RefreshCw class="size-4" aria-hidden="true" />
+			{/if}
+			Reload
 		</Button>
 	</div>
 
 	{#if error}
 		<div
 			role="alert"
-			class="rounded-md border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+			class="flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
 		>
-			{error}
+			<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+			<span>{error}</span>
+			<Button type="button" size="sm" variant="outline" onclick={load}>Retry</Button>
 		</div>
 	{/if}
 
-	<div class="grid gap-4 md:grid-cols-2">
-		<Card.Root>
-			<Card.Header>
-				<Card.Title>Service health</Card.Title>
-				<Card.Description>Backend and dependency checks</Card.Description>
-				<Card.Action>
-					{#if health}
-						<Badge variant={health.status === 'ok' ? 'default' : 'destructive'}>{health.status}</Badge>
-					{:else}
-						<Badge variant="outline">{loading ? 'checking' : 'unknown'}</Badge>
-					{/if}
-				</Card.Action>
-			</Card.Header>
-			<Card.Content>
-				{#if health && Object.keys(health.checks).length}
-					<ul class="space-y-2 text-sm">
-						{#each Object.entries(health.checks) as [name, check] (name)}
-							<li class="flex items-center justify-between">
-								<span class="capitalize">{name}</span>
-								<Badge variant={check.status === 'ok' ? 'secondary' : 'destructive'}>{check.status}</Badge>
-							</li>
-						{/each}
-					</ul>
-				{:else}
-					<p class="text-sm text-muted-foreground">No check results.</p>
-				{/if}
-			</Card.Content>
-		</Card.Root>
+	{#if loading && !response}
+		<div
+			role="status"
+			aria-live="polite"
+			aria-busy="true"
+			class="rounded-md border bg-card px-4 py-12 text-center text-sm text-muted-foreground"
+		>
+			Loading fleet overview…
+		</div>
+	{:else if response}
+		<FleetSummary summary={response.summary} />
+		<FleetToolbar
+			{groups}
+			{tags}
+			filters={response.filters}
+			{searchValue}
+			onSearchInput={onSearchInput}
+			onSearchSubmit={onSearchSubmit}
+			onFilterChange={onFilterChange}
+			onSortChange={onSortChange}
+			onReset={onReset}
+		/>
 
-		<Card.Root>
-			<Card.Header>
-				<Card.Title>Build</Card.Title>
-				<Card.Description>Running Suar version</Card.Description>
-			</Card.Header>
-			<Card.Content>
-				{#if version}
-					<dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
-						<dt class="text-muted-foreground">Version</dt>
-						<dd class="font-mono">v{version.version}</dd>
-						<dt class="text-muted-foreground">Commit</dt>
-						<dd class="truncate font-mono">{version.commit}</dd>
-						<dt class="text-muted-foreground">Built</dt>
-						<dd class="font-mono">{version.buildDate}</dd>
-						<dt class="text-muted-foreground">Go</dt>
-						<dd class="font-mono">{version.goVersion}</dd>
-					</dl>
+		{#if response.servers.length === 0}
+			<div class="rounded-md border bg-card px-6 py-12 text-center">
+				{#if hasFilters}
+					<p class="text-sm font-medium">No servers match these filters</p>
+					<p class="mt-1 text-sm text-muted-foreground">Try widening the current filters.</p>
+					<div class="mt-4"><Button size="sm" variant="outline" onclick={onReset}>Clear filters</Button></div>
 				{:else}
-					<p class="text-sm text-muted-foreground">Version information unavailable.</p>
+					<p class="text-sm font-medium">No servers registered</p>
+					<p class="mt-1 text-sm text-muted-foreground">
+						Register a server under Servers to see it here.
+					</p>
 				{/if}
-			</Card.Content>
-		</Card.Root>
-	</div>
+			</div>
+		{:else}
+			<FleetTable rows={response.servers} {now} />
+			<FleetPagination
+				pagination={response.pagination}
+				onPage={(p) => navigate({ page: p })}
+				onPageSize={(size) => navigate({ pageSize: size })}
+			/>
+		{/if}
+	{/if}
 </div>

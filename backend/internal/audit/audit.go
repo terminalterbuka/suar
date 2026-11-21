@@ -20,11 +20,29 @@ const (
 	ActionSessionOpen  = "terminal.session.open"
 	ActionSessionClose = "terminal.session.close"
 
+	ActionGroupCreated         = "server_group.created"
+	ActionGroupUpdated         = "server_group.updated"
+	ActionGroupDeleted         = "server_group.deleted"
+	ActionGroupMembersReplaced = "server_group.members_replaced"
+	ActionTagCreated           = "server_tag.created"
+	ActionTagUpdated           = "server_tag.updated"
+	ActionTagDeleted           = "server_tag.deleted"
+	ActionServerGroupsReplaced = "server.groups_replaced"
+	ActionServerTagsReplaced   = "server.tags_replaced"
+
+	ActionMonitoringRefreshRequested = "monitoring.refresh.requested"
+	ActionMonitoringRefreshCompleted = "monitoring.refresh.completed"
+	ActionMonitoringRefreshFailed    = "monitoring.refresh.failed"
+
 	// OutcomeInterrupted marks a synthetic close for a session whose
 	// backend died before it could close it normally.
 	OutcomeInterrupted = "interrupted"
+	OutcomeSuccess     = "success"
+	OutcomeFailed      = "failed"
 
-	ResourceTypeServer = "server"
+	ResourceTypeServer      = "server"
+	ResourceTypeServerGroup = "server_group"
+	ResourceTypeServerTag   = "server_tag"
 
 	// CloseReasonServerRestart is the close reason written by startup
 	// recovery.
@@ -55,6 +73,19 @@ func NewStore(db *sql.DB) *Store { return &Store{db: db} }
 // Insert records one event. Callers generate the correlation ID; a close
 // event reuses the correlation ID of its open.
 func (s *Store) Insert(ctx context.Context, e Event) error {
+	return s.InsertTx(ctx, nil, e)
+}
+
+// InsertTx records one event using tx when provided. A nil tx uses the
+// store's database directly. InsertTx never commits or rolls back a caller
+// transaction.
+func (s *Store) InsertTx(ctx context.Context, tx *sql.Tx, e Event) error {
+	var exec interface {
+		ExecContext(context.Context, string, ...any) (sql.Result, error)
+	} = s.db
+	if tx != nil {
+		exec = tx
+	}
 	var metadata any
 	if len(e.Metadata) > 0 {
 		data, err := json.Marshal(e.Metadata)
@@ -66,7 +97,7 @@ func (s *Store) Insert(ctx context.Context, e Event) error {
 	if e.CreatedAt.IsZero() {
 		e.CreatedAt = time.Now().UTC()
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO audit_events
+	_, err := exec.ExecContext(ctx, `INSERT INTO audit_events
 		(user_id, action, resource_type, resource_id, outcome, correlation_id, metadata, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.UserID, e.Action, e.ResourceType, e.ResourceID, e.Outcome,

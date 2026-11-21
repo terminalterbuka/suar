@@ -1,0 +1,224 @@
+// Transport DTOs for the Phase 5 read APIs. Field names and nullability mirror
+// the Go DTOs exactly; no derived or invented fields belong here.
+
+export type Health = 'online' | 'degraded' | 'offline' | 'unknown';
+export type Freshness = 'fresh' | 'stale' | 'unknown';
+export type FleetSort = 'name' | 'id' | 'health' | 'checkedAt';
+export type SortDirection = 'asc' | 'desc';
+export type HealthFilter = Health | 'all';
+export type FreshnessFilter = Freshness | 'all';
+
+export interface FleetQueryParams {
+	q?: string;
+	groupId?: number;
+	tagId?: number;
+	health?: HealthFilter;
+	freshness?: FreshnessFilter;
+	sort?: FleetSort;
+	dir?: SortDirection;
+	page?: number;
+	pageSize?: number;
+}
+
+export interface OrgRef {
+	id: number;
+	name: string;
+}
+
+export interface FleetSummary {
+	total: number;
+	online: number;
+	degraded: number;
+	offline: number;
+	unknown: number;
+	stale: number;
+}
+
+export interface FleetRow {
+	id: number;
+	name: string;
+	hostname: string;
+	port: number;
+	username: string;
+	authMethod: string;
+	status: 'unknown' | 'reachable' | 'unreachable';
+	hostKeyStatus: 'untrusted' | 'trusted' | 'changed';
+	os: string | null;
+	architecture: string | null;
+	remoteHostname: string | null;
+	groups: OrgRef[];
+	tags: OrgRef[];
+	health: Health;
+	freshness: Freshness;
+	checkedAt: string | null;
+	lastSuccessAt: string | null;
+	latencyMs: number | null;
+	cpuPercent: number | null;
+	memoryUsedPercent: number | null;
+	load1: number | null;
+	diskUsedPercent: number | null;
+	errorCode: string | null;
+}
+
+export interface FleetPagination {
+	page: number;
+	pageSize: number;
+	total: number;
+	totalPages: number;
+}
+
+export interface FleetFilters {
+	q: string;
+	groupId: number | null;
+	tagId: number | null;
+	health: HealthFilter;
+	freshness: FreshnessFilter;
+	sort: FleetSort;
+	dir: SortDirection;
+	page: number;
+	pageSize: number;
+}
+
+export interface FleetOverviewResponse {
+	summary: FleetSummary;
+	servers: FleetRow[];
+	pagination: FleetPagination;
+	filters: FleetFilters;
+}
+
+export interface ServerOverviewResponse {
+	id: number;
+	name: string;
+	hostname: string;
+	port: number;
+	username: string;
+	authMethod: string;
+	credentialStatus: 'unset' | 'ok' | 'unavailable';
+	hostKeyStatus: 'untrusted' | 'trusted' | 'changed';
+	status: 'unknown' | 'reachable' | 'unreachable';
+	os: string | null;
+	kernel: string | null;
+	architecture: string | null;
+	remoteHostname: string | null;
+	lastTestedAt: string | null;
+	createdAt: string;
+	updatedAt: string;
+	groups: OrgRef[];
+	tags: OrgRef[];
+	health: Health;
+	freshness: Freshness;
+	checkedAt: string | null;
+	lastSuccessAt: string | null;
+	latencyMs: number | null;
+	cpuPercent: number | null;
+	memoryUsedPercent: number | null;
+	errorCode: string | null;
+	staleAfterSeconds: number;
+	staleAfterMs: number;
+}
+
+export interface DiskRoot {
+	filesystem: string;
+	mountPoint: string;
+	totalBytes: number;
+	usedBytes: number;
+	availableBytes: number;
+	usedPercent: number;
+}
+
+export interface MonitoringDisk {
+	root: DiskRoot | null;
+}
+
+export interface MonitoringCapabilityEntry {
+	capability: string;
+	available: boolean;
+	version: string | null;
+}
+
+export interface MonitoringCapabilityError {
+	capability: string;
+	code: string;
+}
+
+export interface MonitoringCapabilityData {
+	collectedAt: string;
+	capabilities: MonitoringCapabilityEntry[];
+	errors: MonitoringCapabilityError[];
+}
+
+export type CollectorState = 'not_run' | 'ok' | 'unavailable' | 'unsupported' | 'failed' | 'timeout';
+
+export interface CollectorResult {
+	state: CollectorState;
+	durationMs?: number;
+	code?: string;
+}
+
+export type CollectorStatus = Record<string, CollectorResult>;
+
+export interface MonitoringSystem {
+	detectedHostname: string | null;
+	osId: string | null;
+	osName: string | null;
+	osVersion: string | null;
+	kernelVersion: string | null;
+	architecture: string | null;
+}
+
+export interface MonitoringLoad {
+	load1: number | null;
+	load5: number | null;
+	load15: number | null;
+}
+
+export interface MonitoringMemory {
+	totalBytes: number | null;
+	availableBytes: number | null;
+	usedPercent: number | null;
+}
+
+export interface MonitoringSnapshot {
+	operationalStatus: Health;
+	checkedAt: string | null;
+	lastSuccessAt: string | null;
+	latencyMs: number | null;
+	system: MonitoringSystem;
+	uptimeSeconds: number | null;
+	load: MonitoringLoad;
+	cpuPercent: number | null;
+	memory: MonitoringMemory;
+	disk: MonitoringDisk | null;
+	capabilityData: MonitoringCapabilityData | null;
+	collectors: CollectorStatus | null;
+	errorCode: string | null;
+}
+
+export interface ServerMonitoringResponse {
+	serverId: number;
+	freshness: Freshness;
+	staleAfterSeconds: number;
+	staleAfterMs: number;
+	snapshot: MonitoringSnapshot | null;
+}
+
+export interface Group {
+	id: number;
+	name: string;
+	description: string | null;
+	createdAt: string;
+	updatedAt: string;
+}
+
+export interface Tag {
+	id: number;
+	name: string;
+	createdAt: string;
+}
+
+export interface RefreshAccepted {
+	jobId: string;
+	serverId: number;
+	state: 'accepted';
+	joinedExisting: boolean;
+}

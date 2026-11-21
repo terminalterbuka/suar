@@ -90,25 +90,16 @@ func (e ErrDuplicate) Error() string {
 	return fmt.Sprintf("duplicate %s", e.Constraint)
 }
 
-// isUniqueViolation reports whether err is a SQLite UNIQUE failure. The
-// driver surfaces it as constraint violation text; matching on the
-// message keeps this portable across drivers.
-func isUniqueViolation(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "UNIQUE constraint failed") ||
-		strings.Contains(msg, "constraint failed: UNIQUE")
-}
-
-// classifyConstraint names which uniqueness was violated, for the error.
+// classifyConstraint maps a server insert UNIQUE failure to the existing
+// domain conflict name. The driver code is classified centrally in
+// classifyDBError; this helper only selects which server constraint lost.
 func classifyConstraint(err error) error {
 	if !isUniqueViolation(err) {
 		return err
 	}
+	msg := err.Error()
 	switch {
-	case strings.Contains(err.Error(), "servers_name_lower"):
+	case strings.Contains(msg, "servers_name_lower"):
 		return ErrDuplicate{Constraint: "name"}
 	default:
 		return ErrDuplicate{Constraint: "hostname/port"}
@@ -203,6 +194,33 @@ func (s *Store) List(ctx context.Context) ([]Server, error) {
 		out = append(out, s)
 	}
 	return out, rows.Err()
+}
+
+// ListAfter returns a bounded, ID-ordered batch of servers whose ID is
+// greater than afterID. It is used by the monitoring scheduler to enumerate
+// a large fleet incrementally without loading every server into memory.
+func (s *Store) ListAfter(ctx context.Context, afterID int64, limit int) ([]Server, error) {
+	if limit <= 0 {
+		return nil, fmt.Errorf("invalid batch limit %d", limit)
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+serverColumns+` FROM servers WHERE id > ? ORDER BY id ASC LIMIT ?`, afterID, limit)
+	if err != nil {
+		return nil, classifyDBError(err, "")
+	}
+	defer rows.Close()
+	out := []Server{}
+	for rows.Next() {
+		srv, err := scanServer(rows)
+		if err != nil {
+			return nil, classifyDBError(err, "")
+		}
+		out = append(out, srv)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyDBError(err, "")
+	}
+	return out, nil
 }
 
 // Update persists metadata changes supplied by the service. Only non-nil

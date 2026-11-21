@@ -138,6 +138,13 @@ func bytesEqual(a, b []byte) bool {
 	return true
 }
 
+// Internal phase markers let the monitoring classifier distinguish a dial
+// failure from a handshake failure without inspecting driver text.
+var (
+	errDialPhase      = errors.New("dial phase")
+	errHandshakePhase = errors.New("handshake phase")
+)
+
 // connect performs the whole connection attempt under one deadline:
 // context with absolute deadline → TCP dial → SetDeadline (same absolute
 // value) → NewClientConn (handshake + authentication in one process).
@@ -148,9 +155,18 @@ func bytesEqual(a, b []byte) bool {
 // The returned caller context is the one passed in.
 func (m *Manager) connect(ctx context.Context, req server.TestRequest, scanOnly bool,
 	authMethods []cryptossh.AuthMethod) (*cryptossh.Client, *keyContext, context.Context, error) {
+	return connectWith(ctx, req, scanOnly, authMethods, m.connectTimeout, m.now)
+}
+
+// connectWith owns one connection attempt with explicit budgets so a second,
+// monitoring-specific manager can reuse the exact same strict host-key and
+// cancellation discipline without sharing terminal timeouts.
+func connectWith(ctx context.Context, req server.TestRequest, scanOnly bool,
+	authMethods []cryptossh.AuthMethod, connectTimeout time.Duration,
+	now func() time.Time) (*cryptossh.Client, *keyContext, context.Context, error) {
 
 	callerCtx := ctx
-	deadline := m.now().Add(m.connectTimeout)
+	deadline := now().Add(connectTimeout)
 	if parentDeadline, ok := ctx.Deadline(); ok && parentDeadline.Before(deadline) {
 		deadline = parentDeadline
 	}
@@ -178,7 +194,7 @@ func (m *Manager) connect(ctx context.Context, req server.TestRequest, scanOnly 
 	var d net.Dialer
 	rawConn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(req.Host, fmt.Sprint(req.Port)))
 	if err != nil {
-		return nil, kc, callerCtx, annotate(err)
+		return nil, kc, callerCtx, fmt.Errorf("%w: %w", errDialPhase, annotate(err))
 	}
 	// Layered release: once the TCP connection exists, every failure path
 	// below must close it (and the client once it exists).
@@ -220,7 +236,7 @@ func (m *Manager) connect(ctx context.Context, req server.TestRequest, scanOnly 
 	}
 	conn, chans, reqs, err := cryptossh.NewClientConn(rawConn, net.JoinHostPort(req.Host, fmt.Sprint(req.Port)), config)
 	if err != nil {
-		return nil, kc, callerCtx, annotate(err)
+		return nil, kc, callerCtx, fmt.Errorf("%w: %w", errHandshakePhase, annotate(err))
 	}
 	// Setup completed within the budget. The deadline must not outlive
 	// it: later command sessions get their own per-command budgets and

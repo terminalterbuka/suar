@@ -31,7 +31,7 @@ Managed Linux Servers
 HTTP/WebSocket handlers. Request parsing, authentication context, validation and response formatting. No business logic.
 
 ### Application
-Use-case orchestration such as AddServer, TestServerConnection, DetectCapabilities, CreateTerminalSession and CollectMetrics. Authentication lives here as a service: credential verification, session issue/validate/revoke and bootstrap. Authorization policy lives beside it (`backend/internal/authz`): a centralized permission catalog and the role-to-permission matrix, consulted by the HTTP middleware rather than by handlers.
+Use-case orchestration such as AddServer, TestServerConnection, DetectCapabilities, CreateTerminalSession, CollectMetrics, OrganizationService (group/tag mutation plus audit in one transaction) and the Phase 4 monitoring Runner (fixed-command collector execution with typed failure classification). Authentication lives here as a service: credential verification, session issue/validate/revoke and bootstrap. Authorization policy lives beside it (`backend/internal/authz`): a centralized permission catalog and the role-to-permission matrix, consulted by the HTTP middleware rather than by handlers.
 
 ### Domain
 Core models and rules such as Server, Group, Credential, Capability, Job and AuditEvent. Users, roles, permissions and sessions are domain models too.
@@ -45,7 +45,17 @@ Separate interactive PTY sessions, non-interactive command execution and SFTP op
 ## Metrics
 `Scheduler -> Collector -> SSH command -> Parser -> Metric -> Storage`
 
-Metrics collection is independent from dashboard requests.
+Metrics collection is independent from dashboard requests. The scheduler is a
+single producer goroutine started by `monitoringRuntime.StartMonitoring` after
+the fixed worker pool is ready. Its first tick is immediate, then it polls
+every `SUAR_MONITORING_INTERVAL` (default 60s) with `±SUAR_MONITORING_JITTER_PERCENT`
+(default ±10%). Each tick enumerates servers incrementally with
+`Store.ListAfter`, skips servers with an active job (at most one job per
+server), and enqueues bounded scheduled work into a separate reservation
+bucket. Scheduled jobs persist the latest snapshot per server through the same
+worker path as on-demand refreshes, but do not write per-job audit events.
+On-demand refreshes keep their own bucket, cooldown and audit semantics.
+ADR-012 records the activation contract.
 
 ## Capability detection
 Detect OS, architecture, init system, systemd, Docker, Podman, SFTP, journalctl and rpm-ostree where applicable.
@@ -59,7 +69,7 @@ SQLite is the MVP database. Avoid SQLite-specific assumptions where practical so
 ## Deployment
 Container-first. Preferred workflow: `podman compose up -d`; Docker Compose must remain compatible. Host should not need Go, Node.js, npm or app-specific packages.
 
-## Implementation status (v0.4.1)
+## Implementation status (v0.4.1 released; v0.5.0 implemented, unreleased until a release is authorized and tagged)
 Implemented foundation, authentication core, RBAC enforcement and server management, mapped to the layers above:
 
 - Transport: `backend/internal/httpapi` — Go `net/http` router (no framework), thin handlers,
@@ -79,12 +89,23 @@ Implemented foundation, authentication core, RBAC enforcement and server managem
   credential, PATCH rules (an `auth_method` change requires a new matching credential),
   credential status and the host-key trust orchestration. It depends on `Scanner`/
   `Connector`/`Vault` interfaces, not on SSH or crypto; the package is ssh-free.
+  `OrganizationService` owns group/tag mutation transactions, no-op detection and
+  audit insertion through `audit.Store.InsertTx`; store methods accept `*sql.Tx`
+  and never commit or roll back a caller transaction. `MonitorRequest` performs
+  pre-Dial prerequisite checks and returns typed prerequisite failures.
+  `backend/internal/monitoring` implements the collector runner, fixed command
+  allowlist, bounded parsers and typed failure classification. It depends only on
+  the neutral contracts in `internal/server` and never imports `internal/ssh`.
+  `backend/internal/ssh` provides `ssh.Monitor`, an implementation of those
+  contracts with a separate connection but the same vault and host-key trust.
 - Domain: `backend/internal/server` domain models (`Server` keeps credential
   ciphertext in memory; HTTP DTOs structurally omit it).
 - Infrastructure: `backend/internal/database` — SQLite via pure-Go `modernc.org/sqlite`
   (no CGO, static binary), embedded forward-only migrations (0001 foundation,
-  0002 users/sessions, 0003 servers/capabilities); `backend/internal/config` including
-  session TTL, cookie Secure mode and the `SUAR_SSH_*_TIMEOUT` budgets.
+  0002 users/sessions, 0003 servers/capabilities, 0004 audit events,
+  0005 fleet organization and monitoring snapshots); `backend/internal/config` including
+  session TTL, cookie Secure mode, the `SUAR_SSH_*_TIMEOUT` budgets and the
+  `SUAR_MONITORING_*` collection budgets.
   `backend/internal/vault` — AES-256-GCM credential encryption with AAD bound to the
   server ID and key loading from env/secret file (`LoadKey` soft-fails when no key is
   configured). `backend/internal/ssh` — connectivity manager: one overall connect
@@ -105,6 +126,36 @@ Implemented foundation, authentication core, RBAC enforcement and server managem
 One process, one container, one SQLite file. Authorization is enforced server-side;
 the shell shows the signed-in user's role and permissions feed navigation.
 The interactive terminal (v0.4.0) is a WebSocket PTY with a strict audited
-lifecycle (ADR-011). Metrics, jobs, alerts, audit UI, SFTP and background-log
-streaming are not yet implemented; SSH connectivity (dial, auth, host-key trust,
-read-only capability detection) is, via `backend/internal/ssh`.
+lifecycle (ADR-011). SSH connectivity (dial, auth, host-key trust, read-only
+capability detection) is via `backend/internal/ssh`. Monitoring collection,
+scheduled polling and snapshot persistence are implemented but unreleased;
+alerts, audit UI, SFTP and background-log streaming are still future work.
+
+Gate 5 adds a read model for fleet and server overviews. `internal/server/fleet.go`
+owns the query/domain types and the single `FreshnessOf` classification;
+`fleet_store.go` owns bounded SQL (no ciphertext columns, `EXISTS` membership,
+one shared predicate for count/summary/rows); `fleet_service.go` owns the
+bounded read transaction and clock; `internal/httpapi/fleet.go` only parses
+parameters and projects DTOs. Health and freshness stay independent dimensions.
+
+Phase 6 consumes that read model with a Fleet Overview route (`/`) and a Server
+Detail route (`/servers/{id}`). The frontend keeps transport in
+`src/lib/api/client.ts`, pure presentation helpers in `src/lib/fleet/format.ts`,
+and monitoring lifecycle state in `src/lib/monitoring/`. Fleet and monitoring
+data are loaded through independent domains with their own generation guards;
+an accepted refresh is a POST that schedules one bounded GET reload, never a
+job-status poll. Connectivity (`status`), monitoring health (`health`) and
+snapshot freshness (`freshness`) stay separate in the UI. The shell and Fleet
+components use semantic navigation, labelled status indicators, a polite live
+summary, and reduced-motion CSS; mobile rows keep connectivity and last-check
+information visible inside the server cell rather than hiding those columns.
+
+Production startup builds the monitoring runtime, then starts workers before
+the scheduler so no scheduled job can be enqueued before a consumer exists.
+Shutdown reverses this: monitoring shutdown begins and new refreshes are
+rejected, the scheduler context is canceled and the producer is joined, HTTP
+handlers drain, reservations are awaited, the job queue is closed, workers are
+drained within `SUAR_SHUTDOWN_TIMEOUT`, terminals are stopped, and the database
+is closed last. If any wait exceeds its budget the database is intentionally
+left unclosed. With `SUAR_MONITORING_ENABLED=false`, no scheduler, workers or
+refresh routes are constructed.

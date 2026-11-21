@@ -1,6 +1,26 @@
 // Thin typed client for the Suar REST API (/api/v1).
 // Business rules live in the backend; this module only transports data.
 
+import type {
+	FleetOverviewResponse,
+	FleetQueryParams,
+	Group,
+	RefreshAccepted,
+	ServerMonitoringResponse,
+	ServerOverviewResponse,
+	Tag
+} from '$lib/fleet/types';
+
+export type {
+	FleetOverviewResponse,
+	FleetQueryParams,
+	Group,
+	RefreshAccepted,
+	ServerMonitoringResponse,
+	ServerOverviewResponse,
+	Tag
+} from '$lib/fleet/types';
+
 export const API_BASE = '/api/v1';
 
 export type CheckStatus = 'ok' | 'unavailable';
@@ -42,7 +62,8 @@ export class ApiError extends Error {
 	constructor(
 		readonly status: number,
 		readonly code: string,
-		message: string
+		message: string,
+		readonly retryAfterSeconds?: number
 	) {
 		super(message);
 		this.name = 'ApiError';
@@ -50,6 +71,25 @@ export class ApiError extends Error {
 }
 
 type Fetch = typeof fetch;
+
+// Only finite, non-negative numbers are usable retry hints. Anything else is
+// dropped without changing the HTTP error itself.
+function parseRetryAfter(value: unknown): number | undefined {
+	if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
+	return value;
+}
+
+export interface RequestOptions {
+	signal?: AbortSignal;
+}
+
+function initForOptions(options?: RequestOptions): RequestInit | undefined {
+	return options?.signal ? { signal: options.signal } : undefined;
+}
+
+function wasAborted(error: unknown): boolean {
+	return typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError';
+}
 
 async function request<T>(
 	path: string,
@@ -63,15 +103,23 @@ async function request<T>(
 			...init,
 			headers: { Accept: 'application/json', ...init?.headers }
 		});
-	} catch {
+	} catch (err) {
+		if (wasAborted(err)) throw new ApiError(0, 'aborted', 'Request cancelled');
 		throw new ApiError(0, 'network_error', 'Unable to reach the Suar API');
 	}
 
 	const body: unknown = await res.json().catch(() => null);
 
 	if (!res.ok && !acceptStatus.includes(res.status)) {
-		const err = (body as { error?: { code?: string; message?: string } } | null)?.error;
-		throw new ApiError(res.status, err?.code ?? 'http_error', err?.message ?? `HTTP ${res.status}`);
+		const envelope =
+			typeof body === 'object' && body !== null && 'error' in body ? body.error : undefined;
+		const err = typeof envelope === 'object' && envelope !== null ? envelope : undefined;
+		const code = err && 'code' in err && typeof err.code === 'string' ? err.code : 'http_error';
+		const message =
+			err && 'message' in err && typeof err.message === 'string' ? err.message : `HTTP ${res.status}`;
+		const retry =
+			err && 'retryAfterSeconds' in err ? parseRetryAfter(err.retryAfterSeconds) : undefined;
+		throw new ApiError(res.status, code, message, retry);
 	}
 	return body as T;
 }
@@ -198,8 +246,14 @@ export async function listServers(fetchFn: Fetch = fetch): Promise<ServerRespons
 }
 
 /** Fetches one server by ID. */
-export function getServer(id: number, fetchFn: Fetch = fetch): Promise<ServerResponse> {
-	return request<ServerResponse>(`/servers/${id}`, fetchFn);
+export function getServer(
+	id: number,
+	fetchFn: Fetch = fetch,
+	options?: RequestOptions
+): Promise<ServerResponse> {
+	return request<ServerResponse>(`/servers/${encodeURIComponent(id)}`, fetchFn, {
+		init: initForOptions(options)
+	});
 }
 
 /** Registers a new server. */
@@ -278,4 +332,84 @@ export async function getServerCapabilities(
 ): Promise<Capability[]> {
 	const res = await request<{ capabilities: Capability[] }>(`/servers/${id}/capabilities`, fetchFn);
 	return res.capabilities ?? [];
+}
+
+function buildFleetQuery(params: FleetQueryParams): string {
+	const query = new URLSearchParams();
+	const values: Array<[string, string | number | undefined]> = [
+		['q', params.q],
+		['groupId', params.groupId],
+		['tagId', params.tagId],
+		['health', params.health],
+		['freshness', params.freshness],
+		['sort', params.sort],
+		['dir', params.dir],
+		['page', params.page],
+		['pageSize', params.pageSize]
+	];
+	for (const [key, value] of values) {
+		if (value === undefined || value === '') continue;
+		query.set(key, String(value));
+	}
+	const encoded = query.toString();
+	return encoded ? `?${encoded}` : '';
+}
+
+export function getFleetOverview(
+	params: FleetQueryParams = {},
+	fetchFn: Fetch = fetch,
+	options?: RequestOptions
+): Promise<FleetOverviewResponse> {
+	return request<FleetOverviewResponse>(`/fleet/overview${buildFleetQuery(params)}`, fetchFn, {
+		init: initForOptions(options)
+	});
+}
+
+export function getServerOverview(
+	id: number,
+	fetchFn: Fetch = fetch,
+	options?: RequestOptions
+): Promise<ServerOverviewResponse> {
+	return request<ServerOverviewResponse>(
+		`/servers/${encodeURIComponent(id)}/overview`,
+		fetchFn,
+		{ init: initForOptions(options) }
+	);
+}
+
+export function getMonitoring(
+	id: number,
+	fetchFn: Fetch = fetch,
+	options?: RequestOptions
+): Promise<ServerMonitoringResponse> {
+	return request<ServerMonitoringResponse>(
+		`/servers/${encodeURIComponent(id)}/monitoring`,
+		fetchFn,
+		{ init: initForOptions(options) }
+	);
+}
+
+export function listGroups(
+	fetchFn: Fetch = fetch,
+	options?: RequestOptions
+): Promise<Group[]> {
+	return request<{ groups: Group[] }>('/server-groups', fetchFn, {
+		init: initForOptions(options)
+	}).then((res) => res.groups ?? []);
+}
+
+export function listTags(fetchFn: Fetch = fetch, options?: RequestOptions): Promise<Tag[]> {
+	return request<{ tags: Tag[] }>('/server-tags', fetchFn, {
+		init: initForOptions(options)
+	}).then((res) => res.tags ?? []);
+}
+
+export async function refreshMonitoring(id: number, fetchFn: Fetch = fetch): Promise<RefreshAccepted> {
+	return request<RefreshAccepted>(`/servers/${encodeURIComponent(id)}/monitoring/refresh`, fetchFn, {
+		init: {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: '{}'
+		}
+	});
 }

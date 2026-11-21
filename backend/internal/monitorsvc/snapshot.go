@@ -1,0 +1,140 @@
+package monitorsvc
+
+import (
+	"errors"
+	"fmt"
+	"time"
+
+	"suar/internal/monitoring"
+	"suar/internal/server"
+)
+
+// ErrSnapshotMapping marks an invalid, non-persistable evaluation result.
+var ErrSnapshotMapping = errors.New("snapshot mapping failure")
+
+const (
+	jobCodeSnapshotMapping  = "snapshot_mapping_failed"
+	jobCodeSnapshotPersist  = "snapshot_persist_failed"
+	jobCodeSnapshotIdentity = "snapshot_server_mismatch"
+	jobCodeServerGone       = "server_not_found"
+)
+
+// BuildSnapshotPatch converts one completed evaluation into a Phase 2 patch.
+// It never mutates the result, and an error means the caller must not invoke
+// the store: invalid data is rejected, never converted to PatchUnchanged.
+func BuildSnapshotPatch(serverID int64, res monitoring.EvaluationResult) (server.MonitoringSnapshotPatch, error) {
+	if serverID <= 0 {
+		return server.MonitoringSnapshotPatch{}, fmt.Errorf("%w: invalid server id", ErrSnapshotMapping)
+	}
+	if res.ServerID != serverID {
+		return server.MonitoringSnapshotPatch{}, fmt.Errorf("%w: result server %d != job server %d",
+			ErrSnapshotMapping, res.ServerID, serverID)
+	}
+	if res.LatencyMS < 0 {
+		return server.MonitoringSnapshotPatch{}, fmt.Errorf("%w: negative latency %d", ErrSnapshotMapping, res.LatencyMS)
+	}
+	if res.CheckedAt.IsZero() || res.CheckedAt.Location() != time.UTC {
+		return server.MonitoringSnapshotPatch{}, fmt.Errorf("%w: checkedAt must be non-zero UTC", ErrSnapshotMapping)
+	}
+	if err := validateStageStatus(res.ErrorStage, res.OperationalStatus); err != nil {
+		return server.MonitoringSnapshotPatch{}, err
+	}
+	if err := validateResultError(res.ErrorStage, res.ErrorCode); err != nil {
+		return server.MonitoringSnapshotPatch{}, err
+	}
+	if res.CollectorStatus == nil {
+		return server.MonitoringSnapshotPatch{}, fmt.Errorf("%w: nil collector status", ErrSnapshotMapping)
+	}
+	if res.DiskData != nil && res.DiskData.Root == nil {
+		return server.MonitoringSnapshotPatch{}, fmt.Errorf("%w: disk root is required", ErrSnapshotMapping)
+	}
+
+	errorPatch := server.Clear[string]()
+	switch res.ErrorStage {
+	case server.ErrorStageSSHFailure:
+		errorPatch = server.SetValue(*res.ErrorCode)
+	case server.ErrorStageCollectorEvaluation:
+		if res.ErrorCode != nil {
+			errorPatch = server.SetValue(*res.ErrorCode)
+		}
+	}
+
+	lastSuccess := server.Keep[time.Time]()
+	if res.ErrorStage == server.ErrorStageFullSuccess && res.OperationalStatus == "online" {
+		lastSuccess = server.SetValue(res.CheckedAt)
+	}
+
+	patch := server.MonitoringSnapshotPatch{
+		ServerID:             serverID,
+		OperationalStatus:    res.OperationalStatus,
+		CheckedAt:            res.CheckedAt,
+		LastSuccessAt:        lastSuccess,
+		LatencyMS:            server.SetValue(res.LatencyMS),
+		DetectedHostname:     patchPointer(res.Hostname),
+		OSID:                 patchPointer(res.OSID),
+		OSName:               patchPointer(res.OSName),
+		OSVersion:            patchPointer(res.OSVersion),
+		KernelVersion:        patchPointer(res.Kernel),
+		Architecture:         patchPointer(res.Architecture),
+		UptimeSeconds:        patchPointer(res.UptimeSeconds),
+		Load1:                patchPointer(res.Load1),
+		Load5:                patchPointer(res.Load5),
+		Load15:               patchPointer(res.Load15),
+		CPUPercent:           patchPointer(res.CPUPercent),
+		MemoryTotalBytes:     patchPointer(res.MemoryTotalBytes),
+		MemoryAvailableBytes: patchPointer(res.MemoryAvailableBytes),
+		MemoryUsedPercent:    patchPointer(res.MemoryUsedPercent),
+		DiskData:             patchPointer(res.DiskData),
+		CapabilityData:       patchPointer(res.CapabilityData),
+		CollectorStatus:      server.SetValue(res.CollectorStatus),
+		ErrorCode:            errorPatch,
+		ErrorCodeStage:       res.ErrorStage,
+	}
+	if err := patch.Validate(); err != nil {
+		return server.MonitoringSnapshotPatch{}, fmt.Errorf("%w: %v", ErrSnapshotMapping, err)
+	}
+	return patch, nil
+}
+
+func patchPointer[T any](value *T) server.Patch[T] {
+	if value == nil {
+		return server.Keep[T]()
+	}
+	return server.SetValue(*value)
+}
+
+func validateStageStatus(stage server.ErrorCodeStage, status string) error {
+	want := ""
+	switch stage {
+	case server.ErrorStageSSHFailure:
+		want = "offline"
+	case server.ErrorStageCollectorEvaluation:
+		want = "degraded"
+	case server.ErrorStageFullSuccess:
+		want = "online"
+	default:
+		return fmt.Errorf("%w: unknown error stage %d", ErrSnapshotMapping, stage)
+	}
+	if status != want {
+		return fmt.Errorf("%w: stage %d requires status %q, got %q", ErrSnapshotMapping, stage, want, status)
+	}
+	return nil
+}
+
+func validateResultError(stage server.ErrorCodeStage, code *string) error {
+	switch stage {
+	case server.ErrorStageSSHFailure:
+		if code == nil || !server.IsSSHErrorCode(*code) {
+			return fmt.Errorf("%w: SSH failure requires a known SSH code", ErrSnapshotMapping)
+		}
+	case server.ErrorStageCollectorEvaluation:
+		if code != nil && !server.IsSummaryErrorCode(*code) {
+			return fmt.Errorf("%w: unknown summary code %q", ErrSnapshotMapping, *code)
+		}
+	case server.ErrorStageFullSuccess:
+		if code != nil {
+			return fmt.Errorf("%w: full success must not carry an error code", ErrSnapshotMapping)
+		}
+	}
+	return nil
+}

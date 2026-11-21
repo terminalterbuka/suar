@@ -35,6 +35,14 @@ type Deps struct {
 	// Servers, if non-nil, enables the server inventory endpoints. Every
 	// one of them sits behind requirePermission.
 	Servers ServerService
+	// Organization, if non-nil, enables group, tag and membership endpoints.
+	Organization OrganizationService
+	// Monitoring, if non-nil (and Auth is set), enables the on-demand
+	// monitoring refresh endpoint.
+	Monitoring MonitoringService
+	// Fleet, if non-nil (and Auth is set), enables the fleet, server
+	// overview and monitoring read endpoints.
+	Fleet FleetService
 	// Terminal, if non-nil (and Servers is set), enables the interactive
 	// terminal WebSocket endpoint with its own origin policy and
 	// lifecycle.
@@ -54,6 +62,15 @@ func NewHandler(d Deps) http.Handler {
 	}
 	if d.Servers != nil && d.Auth != nil {
 		registerServerRoutes(mux, d)
+	}
+	if d.Organization != nil && d.Auth != nil {
+		registerOrganizationRoutes(mux, d)
+	}
+	if d.Monitoring != nil && d.Auth != nil {
+		registerMonitoringRoutes(mux, d)
+	}
+	if d.Fleet != nil && d.Auth != nil {
+		registerFleetRoutes(mux, d)
 	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")

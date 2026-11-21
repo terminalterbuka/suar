@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -109,8 +110,8 @@ func TestUpgradeFromV012Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 3 || applied[0] != 2 || applied[1] != 3 || applied[2] != 4 {
-		t.Fatalf("applied = %v, want [2 3 4]", applied)
+	if len(applied) != 4 || applied[0] != 2 || applied[1] != 3 || applied[2] != 4 || applied[3] != 5 {
+		t.Fatalf("applied = %v, want [2 3 4 5]", applied)
 	}
 
 	// Authentication tables are usable and the baseline table is untouched.
@@ -158,11 +159,11 @@ func TestUpgradeFromV021Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 2 || applied[0] != 3 || applied[1] != 4 {
-		t.Fatalf("applied = %v, want [3 4]", applied)
+	if len(applied) != 3 || applied[0] != 3 || applied[1] != 4 || applied[2] != 5 {
+		t.Fatalf("applied = %v, want [3 4 5]", applied)
 	}
-	if v, _ := CurrentVersion(ctx, db); v != 4 {
-		t.Fatalf("current version = %d, want 4", v)
+	if v, _ := CurrentVersion(ctx, db); v != 5 {
+		t.Fatalf("current version = %d, want 5", v)
 	}
 	// Pre-existing data survives.
 	var n int
@@ -219,5 +220,58 @@ func TestLoadMigrationsValidatesNames(t *testing.T) {
 				t.Fatal("expected error")
 			}
 		})
+	}
+}
+
+func TestReadOnlyTransactionDoesNotBlockWriter(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "readwrite.db")
+	reader, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if _, err := Migrate(ctx, reader, Migrations()); err != nil {
+		t.Fatal(err)
+	}
+	_, err = reader.ExecContext(ctx,
+		`INSERT INTO app_settings (key, value, updated_at) VALUES ('k', 'v', '2026-01-01T00:00:00Z')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var value string
+	if err := tx.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key = 'k'`).Scan(&value); err != nil {
+		t.Fatal(err)
+	}
+	if value != "v" {
+		t.Fatalf("read value = %q, want v", value)
+	}
+
+	writer, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(1500)&_txlock=immediate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	writer.SetMaxOpenConns(1)
+	var journal string
+	if err := writer.QueryRow(`PRAGMA journal_mode`).Scan(&journal); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.EqualFold(journal, "wal") {
+		t.Fatalf("journal_mode = %q, want wal", journal)
+	}
+	_, err = writer.ExecContext(ctx,
+		`INSERT INTO app_settings (key, value, updated_at) VALUES ('k2', 'v2', '2026-01-01T00:00:00Z')`)
+	if err != nil {
+		t.Fatalf("writer blocked by reader transaction: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
 	}
 }

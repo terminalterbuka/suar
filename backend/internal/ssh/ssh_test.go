@@ -38,6 +38,11 @@ type fakeSSHServer struct {
 	// largeOutput makes "hostname" emit an oversized payload.
 	largeOutput bool
 
+	// Monitoring-scenario knobs.
+	monitorReplies map[string]monitorReply
+	rejectExec     bool
+	connections    int
+
 	// PTY scenario knobs (terminal tests).
 	rejectPTY bool // pty-req is refused
 	hangPTY   bool // pty-req is never answered
@@ -53,6 +58,12 @@ type fakeSSHServer struct {
 	ptyRequests   []ptyRequest
 	windowChanges []windowChange
 	shellsStarted int
+}
+
+type monitorReply struct {
+	out    string
+	exit   int
+	noExit bool
 }
 
 // ptyRequest captures a pty-req: term name and requested dimensions.
@@ -164,6 +175,9 @@ func (s *fakeSSHServer) acceptLoop(ln net.Listener) {
 		if err != nil {
 			return
 		}
+		s.mu.Lock()
+		s.connections++
+		s.mu.Unlock()
 		go s.handleConn(conn)
 	}
 }
@@ -263,12 +277,28 @@ func (s *fakeSSHServer) handleSession(_ *cryptossh.ServerConn, ch cryptossh.Chan
 }
 
 func (s *fakeSSHServer) handleExec(ch cryptossh.Channel, req *cryptossh.Request) {
-	_ = req.Reply(true, nil)
-
 	cmd := execPayload(req.Payload)
 	s.mu.Lock()
+	reject := s.rejectExec
+	reply, hasReply := s.monitorReplies[cmd]
 	hang := s.hangCommands[cmd]
 	s.mu.Unlock()
+	if reject {
+		_ = req.Reply(false, nil)
+		_ = ch.Close()
+		return
+	}
+	_ = req.Reply(true, nil)
+	if hasReply {
+		if reply.out != "" {
+			_, _ = ch.Write([]byte(reply.out))
+		}
+		if !reply.noExit {
+			sendExitStatus(ch, reply.exit)
+		}
+		_ = ch.Close()
+		return
+	}
 	if hang {
 		// Never reply: the client must free itself via timeout.
 		select {}

@@ -66,32 +66,51 @@ func serve() error {
 	info := version.Get()
 	log.Info("starting Suar", "version", info.Version, "commit", info.Commit, "config", cfg)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// signalCtx only triggers shutdown orchestration. It must not be used as
+	// the parent of HTTP request contexts or long-lived runtime contexts.
+	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	db, err := database.Open(ctx, cfg.DatabasePath)
+	startupCtx, cancelStartup := context.WithCancel(context.Background())
+	defer cancelStartup()
+
+	db, err := database.Open(startupCtx, cfg.DatabasePath)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	// The database is closed explicitly after every DB user has stopped. The
+	// defer is only a safety net for early returns before that point.
+	dbClosed := false
+	closeDB := func() error {
+		if dbClosed {
+			return nil
+		}
+		dbClosed = true
+		return db.Close()
+	}
+	defer func() { _ = closeDB() }()
+	// Used only when handlers are still active: mark the handle as dealt with
+	// so the safety-net defer cannot close the DB prematurely. The process is
+	// exiting anyway, so the OS reclaims the descriptor.
+	skipDBClose := func() { dbClosed = true }
 
-	applied, err := database.Migrate(ctx, db, database.Migrations())
+	applied, err := database.Migrate(startupCtx, db, database.Migrations())
 	if err != nil {
 		return fmt.Errorf("migrate database: %w", err)
 	}
-	schema, _ := database.CurrentVersion(ctx, db)
+	schema, _ := database.CurrentVersion(startupCtx, db)
 	log.Info("database ready", "schema_version", schema, "applied", applied)
 
 	authSvc := auth.NewService(auth.NewStore(db), cfg.SessionTTL, log)
 	// Bootstrap credentials come straight from the environment; they are
 	// never logged, and repeated startups against an initialized database
 	// are a no-op.
-	if err := authSvc.Bootstrap(ctx, os.Getenv(auth.EnvBootstrapUsername), os.Getenv(auth.EnvBootstrapPassword)); err != nil {
+	if err := authSvc.Bootstrap(startupCtx, os.Getenv(auth.EnvBootstrapUsername), os.Getenv(auth.EnvBootstrapPassword)); err != nil {
 		return fmt.Errorf("bootstrap administrator: %w", err)
 	}
 
 	// Periodically purge expired sessions so they do not accumulate.
-	cleanupCtx, cancelCleanup := context.WithCancel(ctx)
+	cleanupCtx, cancelCleanup := context.WithCancel(context.Background())
 	defer cancelCleanup()
 	go cleanupExpiredSessions(cleanupCtx, log, authSvc)
 
@@ -113,7 +132,7 @@ func serve() error {
 	// recovery closes sessions whose backend died mid-session with a
 	// synthetic "interrupted" close event.
 	auditStore := audit.NewStore(db)
-	recovered, err := auditStore.CloseInterruptedSessions(ctx, time.Now().UTC())
+	recovered, err := auditStore.CloseInterruptedSessions(startupCtx, time.Now().UTC())
 	if err != nil {
 		return fmt.Errorf("audit startup recovery: %w", err)
 	}
@@ -131,25 +150,31 @@ func serve() error {
 		Log:              log,
 	})
 	terminalDialer := &sshTerminalDialer{servers: serverSvc, mgr: sshMgr}
+	organizationSvc := server.NewOrganizationService(serverStore, auditStore)
+	fleetSvc := server.NewFleetService(serverStore, serverSvc, cfg.MonitoringStaleAfter)
+	// Build the monitoring runtime and activate it before the HTTP server
+	// accepts requests. StartMonitoring starts workers first, then the
+	// scheduler, so scheduled jobs can never be enqueued before a worker is
+	// ready to consume them.
+	monRuntime := newMonitoringRuntime(cfg, serverSvc, serverStore, auditStore)
+	monRuntime.StartMonitoring()
 
 	handler := httpapi.NewHandler(httpapi.Deps{
 		Log:          log,
 		Health:       health.NewService(log, map[string]health.Pinger{"database": db}),
 		Auth:         authSvc,
 		Servers:      serverSvc,
+		Organization: organizationSvc,
+		Monitoring:   monRuntime.HTTPService(),
+		Fleet:        fleetSvc,
 		Terminal:     &httpapi.TerminalDeps{Registry: registry, Dialer: terminalDialer, TrustedOrigin: cfg.TrustedOrigin, Development: cfg.IsDevelopment()},
 		SessionTTL:   cfg.SessionTTL,
 		CookieSecure: cfg.CookieSecure,
 		WebDir:       cfg.WebDir,
 	})
 
-	srv := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		BaseContext:       func(net.Listener) context.Context { return ctx },
-	}
+	httpLife := newHTTPLifecycle(cfg.HTTPAddr, handler, 10*time.Second, 120*time.Second)
+	srv := httpLife.Server
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -160,21 +185,36 @@ func serve() error {
 		close(errCh)
 	}()
 
+	var serveErr error
 	select {
 	case err := <-errCh:
-		return fmt.Errorf("http server: %w", err)
-	case <-ctx.Done():
+		serveErr = fmt.Errorf("http server: %w", err)
+	case <-signalCtx.Done():
 	}
 
 	log.Info("shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
-	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("graceful shutdown: %w", err)
+	shutdownErr := runShutdown(shutdownDeps{
+		HTTP:             httpLife,
+		Timeout:          cfg.ShutdownTimeout,
+		BeginShutdown:    monRuntime.BeginShutdown,
+		CancelCleanup:    cancelCleanup,
+		StopScheduler:    monRuntime.StopScheduler,
+		WaitReservations: monRuntime.WaitReservations,
+		CloseQueue:       monRuntime.CloseQueue,
+		StopMonitoring:   monRuntime.Stop,
+		KillTerminal:     registry.KillAll,
+		CloseDB:          closeDB,
+		SkipDBClose:      skipDBClose,
+	})
+	if serveErr != nil {
+		if shutdownErr != nil {
+			return errors.Join(serveErr, shutdownErr)
+		}
+		return serveErr
 	}
-	// Hijacked WebSocket terminal connections are not affected by
-	// Shutdown; close them explicitly with the server_shutdown code.
-	registry.KillAll()
+	if shutdownErr != nil {
+		return shutdownErr
+	}
 	log.Info("shutdown complete")
 	return nil
 }
@@ -189,21 +229,21 @@ func newLogger(cfg config.Config) *slog.Logger {
 
 // cleanupExpiredSessions deletes expired sessions on an hourly timer until
 // the context is cancelled.
-func cleanupExpiredSessions(ctx context.Context, log *slog.Logger, svc *auth.Service) {
+func cleanupExpiredSessions(signalCtx context.Context, log *slog.Logger, svc *auth.Service) {
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-ctx.Done():
+		case <-signalCtx.Done():
 			return
 		case <-ticker.C:
-			deleted, err := svc.CleanupExpired(ctx)
+			deleted, err := svc.CleanupExpired(signalCtx)
 			if err != nil {
-				log.WarnContext(ctx, "expired session cleanup failed", "error", err)
+				log.WarnContext(signalCtx, "expired session cleanup failed", "error", err)
 				continue
 			}
 			if deleted > 0 {
-				log.InfoContext(ctx, "expired sessions purged", "count", deleted)
+				log.InfoContext(signalCtx, "expired sessions purged", "count", deleted)
 			}
 		}
 	}

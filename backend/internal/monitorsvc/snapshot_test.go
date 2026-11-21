@@ -1,0 +1,182 @@
+package monitorsvc
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"suar/internal/monitoring"
+	"suar/internal/server"
+)
+
+func testCheckedAt() time.Time {
+	return time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+}
+
+func allOKStatus() server.CollectorStatus {
+	out := server.CollectorStatus{}
+	for _, name := range monitoring.AllCollectors {
+		out[string(name)] = server.CollectorResult{State: monitoring.StateOK}
+	}
+	return out
+}
+
+func fullSuccessResult(serverID int64) monitoring.EvaluationResult {
+	uptime := int64(12345)
+	pct := 42.5
+	return monitoring.EvaluationResult{
+		ServerID:          serverID,
+		OperationalStatus: "online",
+		CheckedAt:         testCheckedAt(),
+		LatencyMS:         250,
+		UptimeSeconds:     &uptime,
+		CPUPercent:        &pct,
+		CollectorStatus:   allOKStatus(),
+		ErrorStage:        server.ErrorStageFullSuccess,
+	}
+}
+
+func TestBuildSnapshotPatchFullSuccess(t *testing.T) {
+	res := fullSuccessResult(7)
+	patch, err := BuildSnapshotPatch(7, res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patch.ServerID != 7 || patch.OperationalStatus != "online" || !patch.CheckedAt.Equal(res.CheckedAt) {
+		t.Fatalf("identity/status = %+v", patch)
+	}
+	if patch.LastSuccessAt.Op != server.PatchSet || !patch.LastSuccessAt.Value.Equal(res.CheckedAt) {
+		t.Fatalf("lastSuccess = %+v", patch.LastSuccessAt)
+	}
+	if patch.ErrorCode.Op != server.PatchClear || patch.ErrorCodeStage != server.ErrorStageFullSuccess {
+		t.Fatalf("error = %+v stage=%d", patch.ErrorCode, patch.ErrorCodeStage)
+	}
+	if patch.UptimeSeconds.Op != server.PatchSet || patch.UptimeSeconds.Value != 12345 {
+		t.Fatal("uptime not set")
+	}
+	if patch.MemoryTotalBytes.Op != server.PatchUnchanged {
+		t.Fatal("nil metric must be PatchUnchanged, not cleared")
+	}
+	if patch.CollectorStatus.Op != server.PatchSet || len(patch.CollectorStatus.Value) != len(monitoring.AllCollectors) {
+		t.Fatalf("collector status = %+v", patch.CollectorStatus)
+	}
+}
+
+func TestBuildSnapshotPatchOfflineSSHFailure(t *testing.T) {
+	res := fullSuccessResult(8)
+	res.OperationalStatus = "offline"
+	res.ErrorStage = server.ErrorStageSSHFailure
+	code := "ssh_error"
+	res.ErrorCode = &code
+	res.CPUPercent = nil
+
+	patch, err := BuildSnapshotPatch(8, res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patch.OperationalStatus != "offline" || patch.ErrorCode.Op != server.PatchSet ||
+		patch.ErrorCode.Value != "ssh_error" {
+		t.Fatalf("offline patch = %+v", patch)
+	}
+	if patch.LastSuccessAt.Op != server.PatchUnchanged {
+		t.Fatal("lastSuccess must not move on SSH failure")
+	}
+	if patch.CPUPercent.Op != server.PatchUnchanged {
+		t.Fatal("missing metric must preserve previous value")
+	}
+}
+
+func TestBuildSnapshotPatchDegradedCollectorFailure(t *testing.T) {
+	res := fullSuccessResult(9)
+	res.OperationalStatus = "degraded"
+	res.ErrorStage = server.ErrorStageCollectorEvaluation
+	summary := monitoring.SummaryFailed
+	res.ErrorCode = &summary
+	failedCode := commandFailedCode()
+	res.CollectorStatus["disk"] = server.CollectorResult{State: monitoring.StateFailed, Code: &failedCode}
+
+	patch, err := BuildSnapshotPatch(9, res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patch.OperationalStatus != "degraded" || patch.ErrorCode.Value != monitoring.SummaryFailed {
+		t.Fatalf("degraded patch = %+v", patch)
+	}
+	if patch.LastSuccessAt.Op != server.PatchUnchanged {
+		t.Fatal("lastSuccess must not move on collector failure")
+	}
+	if patch.DiskData.Op != server.PatchUnchanged {
+		t.Fatal("failed optional disk must not clear previous disk")
+	}
+}
+
+func commandFailedCode() string { return "command_failed" }
+
+func TestBuildSnapshotPatchRejectsInvalidResults(t *testing.T) {
+	valid := fullSuccessResult(10)
+	cases := []struct {
+		name   string
+		server int64
+		mutate func(*monitoring.EvaluationResult)
+	}{
+		{"identity", 11, func(r *monitoring.EvaluationResult) {}},
+		{"stage status mismatch", 10, func(r *monitoring.EvaluationResult) {
+			r.OperationalStatus = "online"
+			r.ErrorStage = server.ErrorStageSSHFailure
+			code := "ssh_error"
+			r.ErrorCode = &code
+		}},
+		{"negative latency", 10, func(r *monitoring.EvaluationResult) { r.LatencyMS = -1 }},
+		{"zero checkedAt", 10, func(r *monitoring.EvaluationResult) { r.CheckedAt = time.Time{} }},
+		{"non UTC checkedAt", 10, func(r *monitoring.EvaluationResult) {
+			r.CheckedAt = time.Date(2026, 2, 1, 12, 0, 0, 0, time.FixedZone("x", 3600))
+		}},
+		{"full success with code", 10, func(r *monitoring.EvaluationResult) {
+			code := "oops"
+			r.ErrorCode = &code
+		}},
+		{"nil collector status", 10, func(r *monitoring.EvaluationResult) { r.CollectorStatus = nil }},
+		{"disk root nil", 10, func(r *monitoring.EvaluationResult) { r.DiskData = &server.DiskData{} }},
+		{"invalid disk", 10, func(r *monitoring.EvaluationResult) {
+			r.DiskData = &server.DiskData{Root: &server.DiskRoot{
+				Filesystem: "x", MountPoint: "/", TotalBytes: -1,
+			}}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := valid
+			res.CollectorStatus = allOKStatus()
+			tc.mutate(&res)
+			_, err := BuildSnapshotPatch(tc.server, res)
+			if !errors.Is(err, ErrSnapshotMapping) {
+				t.Fatalf("err = %v, want ErrSnapshotMapping", err)
+			}
+		})
+	}
+}
+
+func TestBuildSnapshotPatchPreservesCapabilityContract(t *testing.T) {
+	res := fullSuccessResult(12)
+	res.CapabilityData = &server.CapabilityData{
+		CollectedAt:  "2026-02-01T12:00:00Z",
+		Capabilities: []server.CapabilityEntry{},
+		Errors:       []server.CapabilityError{},
+	}
+	patch, err := BuildSnapshotPatch(12, res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patch.CapabilityData.Op != server.PatchSet {
+		t.Fatal("capability data not set")
+	}
+	data, err := json.Marshal(patch.CapabilityData.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"capabilities":[]`) || !strings.Contains(string(data), `"errors":[]`) {
+		t.Fatalf("capability JSON = %s", data)
+	}
+}

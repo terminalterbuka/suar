@@ -1,0 +1,771 @@
+// Database access for the latest per-server monitoring snapshot.
+//
+// This file implements persistence only. Collector evaluation, error
+// classification and patch construction belong to a later phase. The store
+// validates patches, applies them mechanically, serializes typed JSON and
+// writes one row per server.
+package server
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+)
+
+var (
+	// ErrNoSnapshot is returned when a server has no stored snapshot.
+	ErrNoSnapshot = errors.New("monitoring snapshot not found")
+	// ErrInvalidPatchOperation is returned for an unknown PatchOp.
+	ErrInvalidPatchOperation = errors.New("invalid patch operation")
+	// ErrInvalidErrorCode is returned when error_code is invalid for its stage.
+	ErrInvalidErrorCode = errors.New("invalid snapshot error code")
+	// ErrInvalidErrorCodeStage is returned for an unknown ErrorCodeStage.
+	ErrInvalidErrorCodeStage = errors.New("invalid error code stage")
+	// ErrInvalidDiskData is returned for an invalid DiskData patch value.
+	ErrInvalidDiskData = errors.New("invalid disk data")
+)
+
+// PatchOp is a three-state patch operation.
+type PatchOp uint8
+
+const (
+	PatchUnchanged PatchOp = iota
+	PatchSet
+	PatchClear
+)
+
+// Patch carries an explicit operation. Value is ignored unless Op is Set.
+type Patch[T any] struct {
+	Op    PatchOp
+	Value T
+}
+
+func Keep[T any]() Patch[T]        { return Patch[T]{Op: PatchUnchanged} }
+func SetValue[T any](v T) Patch[T] { return Patch[T]{Op: PatchSet, Value: v} }
+func Clear[T any]() Patch[T]       { return Patch[T]{Op: PatchClear} }
+
+func applyPatch[T any](current *T, patch Patch[T]) *T {
+	switch patch.Op {
+	case PatchUnchanged:
+		return current
+	case PatchSet:
+		value := patch.Value
+		return &value
+	case PatchClear:
+		return nil
+	default:
+		return current
+	}
+}
+
+func validatePatchOp[T any](field string, patch Patch[T]) error {
+	switch patch.Op {
+	case PatchUnchanged, PatchSet, PatchClear:
+		return nil
+	default:
+		return fmt.Errorf("%w: %s", ErrInvalidPatchOperation, field)
+	}
+}
+
+// ErrorCodeStage identifies which error_code allowlist applies.
+type ErrorCodeStage uint8
+
+const (
+	ErrorStageSSHFailure ErrorCodeStage = iota + 1
+	ErrorStageCollectorEvaluation
+	ErrorStageFullSuccess
+)
+
+var sshErrorCodes = map[string]struct{}{
+	"credential_missing": {},
+	"credential_invalid": {},
+	"auth_failed":        {},
+	"host_key_untrusted": {},
+	"host_key_changed":   {},
+	"host_key_invalid":   {},
+	"dns_failed":         {},
+	"connection_refused": {},
+	"unreachable":        {},
+	"connection_timeout": {},
+	"handshake_failed":   {},
+	"ssh_timeout":        {},
+	"ssh_error":          {},
+}
+
+var requiredSummaryCodes = map[string]struct{}{
+	"required_collector_failed":      {},
+	"required_collector_timeout":     {},
+	"collector_not_run":              {},
+	"unsupported_required_collector": {},
+}
+
+var capabilityIdentifiers = map[string]struct{}{
+	"systemctl":  {},
+	"docker":     {},
+	"podman":     {},
+	"journalctl": {},
+	"sftp":       {},
+	"rpm-ostree": {},
+}
+
+var collectorNames = map[string]struct{}{
+	"uptime":       {},
+	"cpu":          {},
+	"memory":       {},
+	"load":         {},
+	"disk":         {},
+	"os_release":   {},
+	"uname":        {},
+	"capabilities": {},
+}
+
+var collectorStates = map[string]struct{}{
+	"not_run":     {},
+	"ok":          {},
+	"unavailable": {},
+	"unsupported": {},
+	"failed":      {},
+	"timeout":     {},
+}
+
+var operationalStatuses = map[string]struct{}{
+	"unknown":  {},
+	"online":   {},
+	"degraded": {},
+	"offline":  {},
+}
+
+// DiskData is the bounded root-filesystem snapshot.
+type DiskData struct {
+	Root *DiskRoot `json:"root"`
+}
+
+// DiskRoot is one root filesystem measurement.
+type DiskRoot struct {
+	Filesystem     string  `json:"filesystem"`
+	MountPoint     string  `json:"mountPoint"`
+	TotalBytes     int64   `json:"totalBytes"`
+	UsedBytes      int64   `json:"usedBytes"`
+	AvailableBytes int64   `json:"availableBytes"`
+	UsedPercent    float64 `json:"usedPercent"`
+}
+
+// CapabilityEntry is one detected capability.
+type CapabilityEntry struct {
+	Capability string  `json:"capability"`
+	Available  bool    `json:"available"`
+	Version    *string `json:"version"`
+}
+
+// CapabilityError is one sanitized optional capability failure.
+type CapabilityError struct {
+	Capability string `json:"capability"`
+	Code       string `json:"code"`
+}
+
+// CapabilityData is the latest optional capability result.
+type CapabilityData struct {
+	CollectedAt  string            `json:"collectedAt"`
+	Capabilities []CapabilityEntry `json:"capabilities"`
+	Errors       []CapabilityError `json:"errors"`
+}
+
+func (c *CapabilityData) normalize() {
+	if c.Capabilities == nil {
+		c.Capabilities = []CapabilityEntry{}
+	}
+	if c.Errors == nil {
+		c.Errors = []CapabilityError{}
+	}
+}
+
+// CollectorResult is one collector outcome.
+type CollectorResult struct {
+	State      string  `json:"state"`
+	DurationMS *int64  `json:"durationMs,omitempty"`
+	Code       *string `json:"code,omitempty"`
+}
+
+// CollectorStatus maps collector names to their outcome.
+type CollectorStatus map[string]CollectorResult
+
+func (c *CollectorStatus) normalize() {
+	if *c == nil {
+		*c = CollectorStatus{}
+	}
+}
+
+// MonitoringSnapshot is the typed latest snapshot for one server.
+type MonitoringSnapshot struct {
+	ServerID             int64
+	OperationalStatus    string
+	CheckedAt            *time.Time
+	LastSuccessAt        *time.Time
+	LatencyMS            *int64
+	DetectedHostname     *string
+	OSID                 *string
+	OSName               *string
+	OSVersion            *string
+	KernelVersion        *string
+	Architecture         *string
+	UptimeSeconds        *int64
+	Load1                *float64
+	Load5                *float64
+	Load15               *float64
+	CPUPercent           *float64
+	MemoryTotalBytes     *int64
+	MemoryAvailableBytes *int64
+	MemoryUsedPercent    *float64
+	DiskData             *DiskData
+	CapabilityData       *CapabilityData
+	CollectorStatus      *CollectorStatus
+	ErrorCode            *string
+	UpdatedAt            time.Time
+}
+
+// MonitoringSnapshotPatch is an explicit set of changes to one snapshot.
+// OperationalStatus and CheckedAt are required for every persisted attempt.
+type MonitoringSnapshotPatch struct {
+	ServerID             int64
+	OperationalStatus    string
+	CheckedAt            time.Time
+	LastSuccessAt        Patch[time.Time]
+	LatencyMS            Patch[int64]
+	DetectedHostname     Patch[string]
+	OSID                 Patch[string]
+	OSName               Patch[string]
+	OSVersion            Patch[string]
+	KernelVersion        Patch[string]
+	Architecture         Patch[string]
+	UptimeSeconds        Patch[int64]
+	Load1                Patch[float64]
+	Load5                Patch[float64]
+	Load15               Patch[float64]
+	CPUPercent           Patch[float64]
+	MemoryTotalBytes     Patch[int64]
+	MemoryAvailableBytes Patch[int64]
+	MemoryUsedPercent    Patch[float64]
+	DiskData             Patch[DiskData]
+	CapabilityData       Patch[CapabilityData]
+	CollectorStatus      Patch[CollectorStatus]
+	ErrorCode            Patch[string]
+	ErrorCodeStage       ErrorCodeStage
+}
+
+// Validate checks every patch before SQL or an internal transaction.
+func (p MonitoringSnapshotPatch) Validate() error {
+	patches := []struct {
+		name string
+		op   PatchOp
+	}{
+		{"lastSuccessAt", p.LastSuccessAt.Op},
+		{"latencyMs", p.LatencyMS.Op},
+		{"detectedHostname", p.DetectedHostname.Op},
+		{"osId", p.OSID.Op},
+		{"osName", p.OSName.Op},
+		{"osVersion", p.OSVersion.Op},
+		{"kernelVersion", p.KernelVersion.Op},
+		{"architecture", p.Architecture.Op},
+		{"uptimeSeconds", p.UptimeSeconds.Op},
+		{"load1", p.Load1.Op},
+		{"load5", p.Load5.Op},
+		{"load15", p.Load15.Op},
+		{"cpuPercent", p.CPUPercent.Op},
+		{"memoryTotalBytes", p.MemoryTotalBytes.Op},
+		{"memoryAvailableBytes", p.MemoryAvailableBytes.Op},
+		{"memoryUsedPercent", p.MemoryUsedPercent.Op},
+		{"diskData", p.DiskData.Op},
+		{"capabilityData", p.CapabilityData.Op},
+		{"collectorStatus", p.CollectorStatus.Op},
+		{"errorCode", p.ErrorCode.Op},
+	}
+	for _, item := range patches {
+		switch item.op {
+		case PatchUnchanged, PatchSet, PatchClear:
+		default:
+			return fmt.Errorf("%w: %s", ErrInvalidPatchOperation, item.name)
+		}
+	}
+
+	if p.ServerID <= 0 {
+		return fmt.Errorf("%w: invalid server id", ErrNoServer)
+	}
+	if p.CheckedAt.IsZero() {
+		return fmt.Errorf("checkedAt is required")
+	}
+	if _, ok := operationalStatuses[p.OperationalStatus]; !ok {
+		return fmt.Errorf("invalid operational status %q", p.OperationalStatus)
+	}
+	if err := validateErrorCodePatch(p.ErrorCode, p.ErrorCodeStage); err != nil {
+		return err
+	}
+	if p.DiskData.Op == PatchSet {
+		value := p.DiskData.Value
+		if err := validateDiskData(&value); err != nil {
+			return err
+		}
+	}
+	if p.CapabilityData.Op == PatchSet {
+		value := p.CapabilityData.Value
+		if err := validateCapabilityData(&value); err != nil {
+			return err
+		}
+	}
+	if p.CollectorStatus.Op == PatchSet {
+		value := p.CollectorStatus.Value
+		if err := validateCollectorStatus(&value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateErrorCodePatch(patch Patch[string], stage ErrorCodeStage) error {
+	switch stage {
+	case ErrorStageSSHFailure:
+		if patch.Op != PatchSet {
+			return ErrInvalidErrorCode
+		}
+		if _, ok := sshErrorCodes[patch.Value]; !ok {
+			return ErrInvalidErrorCode
+		}
+		return nil
+	case ErrorStageCollectorEvaluation:
+		if patch.Op == PatchClear {
+			return nil
+		}
+		if patch.Op == PatchSet {
+			if _, ok := requiredSummaryCodes[patch.Value]; ok {
+				return nil
+			}
+		}
+		return ErrInvalidErrorCode
+	case ErrorStageFullSuccess:
+		if patch.Op != PatchClear {
+			return ErrInvalidErrorCode
+		}
+		return nil
+	default:
+		return ErrInvalidErrorCodeStage
+	}
+}
+
+// IsSummaryErrorCode reports whether code belongs to the collector-evaluation
+// summary allowlist. It is additive to the Phase 2 contract.
+func IsSummaryErrorCode(code string) bool {
+	_, ok := requiredSummaryCodes[code]
+	return ok
+}
+
+func isSanitizedCode(code string) bool {
+	if code == "" || len(code) > 64 {
+		return false
+	}
+	for _, r := range code {
+		ok := r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '.'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func validateDiskData(d *DiskData) error {
+	if d == nil {
+		return fmt.Errorf("%w: nil disk data", ErrInvalidDiskData)
+	}
+	if d.Root == nil {
+		return fmt.Errorf("%w: disk root is required", ErrInvalidDiskData)
+	}
+	root := d.Root
+	if root.MountPoint == "" || root.Filesystem == "" {
+		return fmt.Errorf("disk root mountPoint and filesystem are required")
+	}
+	if root.TotalBytes < 0 || root.UsedBytes < 0 || root.AvailableBytes < 0 {
+		return fmt.Errorf("disk byte values must be non-negative")
+	}
+	if root.UsedPercent < 0 || root.UsedPercent > 100 {
+		return fmt.Errorf("disk usedPercent must be between 0 and 100")
+	}
+	return nil
+}
+
+func validateCapabilityData(c *CapabilityData) error {
+	if c == nil {
+		return nil
+	}
+	c.normalize()
+	parsed, err := time.Parse(time.RFC3339, c.CollectedAt)
+	if err != nil {
+		return fmt.Errorf("capability collectedAt must be RFC3339 UTC")
+	}
+	if parsed.Location() != time.UTC {
+		return fmt.Errorf("capability collectedAt must be UTC")
+	}
+	for _, entry := range c.Capabilities {
+		if _, ok := capabilityIdentifiers[entry.Capability]; !ok {
+			return fmt.Errorf("unknown capability %q", entry.Capability)
+		}
+	}
+	for _, item := range c.Errors {
+		if _, ok := capabilityIdentifiers[item.Capability]; !ok {
+			return fmt.Errorf("unknown capability %q in errors", item.Capability)
+		}
+		if !isSanitizedCode(item.Code) {
+			return fmt.Errorf("unsanitized capability error code")
+		}
+	}
+	return nil
+}
+
+func validateCollectorStatus(status *CollectorStatus) error {
+	if status == nil {
+		return nil
+	}
+	status.normalize()
+	for name, result := range *status {
+		if _, ok := collectorNames[name]; !ok {
+			return fmt.Errorf("unknown collector %q", name)
+		}
+		if _, ok := collectorStates[result.State]; !ok {
+			return fmt.Errorf("unknown collector state %q", result.State)
+		}
+		if result.DurationMS != nil && *result.DurationMS < 0 {
+			return fmt.Errorf("collector %s has negative durationMs", name)
+		}
+		switch result.State {
+		case "failed", "timeout":
+			if result.Code == nil || !isSanitizedCode(*result.Code) {
+				return fmt.Errorf("collector %s requires a sanitized code", name)
+			}
+		case "unsupported":
+			if result.Code != nil && !isSanitizedCode(*result.Code) {
+				return fmt.Errorf("collector %s has an unsanitized code", name)
+			}
+		default:
+			if result.Code != nil {
+				return fmt.Errorf("collector %s must not carry a code in state %s", name, result.State)
+			}
+		}
+	}
+	return nil
+}
+
+func marshalDiskData(v *DiskData) (any, error) {
+	if v == nil {
+		return nil, nil
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return string(data), nil
+}
+
+func marshalCapabilityData(v *CapabilityData) (any, error) {
+	if v == nil {
+		return nil, nil
+	}
+	v.normalize()
+	data, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return string(data), nil
+}
+
+func marshalCollectorStatus(v *CollectorStatus) (any, error) {
+	if v == nil {
+		return nil, nil
+	}
+	v.normalize()
+	data, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return string(data), nil
+}
+
+func decodeNullableString(value sql.NullString) *string {
+	if !value.Valid {
+		return nil
+	}
+	v := value.String
+	return &v
+}
+
+const monitoringSnapshotColumns = `server_id, operational_status, checked_at, last_success_at,
+	latency_ms, detected_hostname, os_id, os_name, os_version, kernel_version,
+	architecture, uptime_seconds, load_1, load_5, load_15, cpu_percent,
+	memory_total_bytes, memory_available_bytes, memory_used_percent,
+	disk_data, capability_data, collector_status, error_code, updated_at`
+
+func scanMonitoringSnapshot(row interface{ Scan(...any) error }) (MonitoringSnapshot, error) {
+	var s MonitoringSnapshot
+	var checked, updated string
+	var lastSuccess sql.NullString
+	var latency, uptime, memoryTotal, memoryAvailable sql.NullInt64
+	var load1, load5, load15, cpu, memoryUsed sql.NullFloat64
+	var detected, osID, osName, osVersion, kernel, architecture, errorCode sql.NullString
+	var diskData, capabilityData, collectorStatus sql.NullString
+
+	err := row.Scan(&s.ServerID, &s.OperationalStatus, &checked, &lastSuccess,
+		&latency, &detected, &osID, &osName, &osVersion, &kernel,
+		&architecture, &uptime, &load1, &load5, &load15, &cpu,
+		&memoryTotal, &memoryAvailable, &memoryUsed,
+		&diskData, &capabilityData, &collectorStatus, &errorCode, &updated)
+	if err != nil {
+		return MonitoringSnapshot{}, err
+	}
+
+	if checked != "" {
+		t, err := toTime(checked)
+		if err != nil {
+			return MonitoringSnapshot{}, err
+		}
+		s.CheckedAt = &t
+	}
+	if lastSuccess.Valid && lastSuccess.String != "" {
+		t, err := toTime(lastSuccess.String)
+		if err != nil {
+			return MonitoringSnapshot{}, err
+		}
+		s.LastSuccessAt = &t
+	}
+	if latency.Valid {
+		v := latency.Int64
+		s.LatencyMS = &v
+	}
+	if uptime.Valid {
+		v := uptime.Int64
+		s.UptimeSeconds = &v
+	}
+	if load1.Valid {
+		v := load1.Float64
+		s.Load1 = &v
+	}
+	if load5.Valid {
+		v := load5.Float64
+		s.Load5 = &v
+	}
+	if load15.Valid {
+		v := load15.Float64
+		s.Load15 = &v
+	}
+	if cpu.Valid {
+		v := cpu.Float64
+		s.CPUPercent = &v
+	}
+	if memoryTotal.Valid {
+		v := memoryTotal.Int64
+		s.MemoryTotalBytes = &v
+	}
+	if memoryAvailable.Valid {
+		v := memoryAvailable.Int64
+		s.MemoryAvailableBytes = &v
+	}
+	if memoryUsed.Valid {
+		v := memoryUsed.Float64
+		s.MemoryUsedPercent = &v
+	}
+	s.DetectedHostname = decodeNullableString(detected)
+	s.OSID = decodeNullableString(osID)
+	s.OSName = decodeNullableString(osName)
+	s.OSVersion = decodeNullableString(osVersion)
+	s.KernelVersion = decodeNullableString(kernel)
+	s.Architecture = decodeNullableString(architecture)
+	s.ErrorCode = decodeNullableString(errorCode)
+
+	if diskData.Valid {
+		value := DiskData{}
+		if err := json.Unmarshal([]byte(diskData.String), &value); err != nil {
+			return MonitoringSnapshot{}, fmt.Errorf("decode disk_data: %w", err)
+		}
+		s.DiskData = &value
+	}
+	if capabilityData.Valid {
+		value := CapabilityData{}
+		if err := json.Unmarshal([]byte(capabilityData.String), &value); err != nil {
+			return MonitoringSnapshot{}, fmt.Errorf("decode capability_data: %w", err)
+		}
+		value.normalize()
+		s.CapabilityData = &value
+	}
+	if collectorStatus.Valid {
+		value := CollectorStatus{}
+		if err := json.Unmarshal([]byte(collectorStatus.String), &value); err != nil {
+			return MonitoringSnapshot{}, fmt.Errorf("decode collector_status: %w", err)
+		}
+		value.normalize()
+		s.CollectorStatus = &value
+	}
+	s.UpdatedAt, err = toTime(updated)
+	if err != nil {
+		return MonitoringSnapshot{}, err
+	}
+	return s, nil
+}
+
+func (s *Store) getMonitoringSnapshotExec(ctx context.Context, exec dbExecer, serverID int64) (MonitoringSnapshot, error) {
+	snapshot, err := scanMonitoringSnapshot(exec.QueryRowContext(ctx,
+		`SELECT `+monitoringSnapshotColumns+` FROM server_monitoring_snapshots WHERE server_id = ?`, serverID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return MonitoringSnapshot{}, ErrNoSnapshot
+	}
+	return snapshot, err
+}
+
+// GetMonitoringSnapshot returns the latest snapshot for one server.
+func (s *Store) GetMonitoringSnapshot(ctx context.Context, serverID int64) (MonitoringSnapshot, error) {
+	return s.getMonitoringSnapshotExec(ctx, s.db, serverID)
+}
+
+func (s *Store) runMonitoringTx(ctx context.Context, tx *sql.Tx, fn func(dbExecer) error) error {
+	if tx != nil {
+		return fn(tx)
+	}
+	own, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin monitoring transaction: %w", err)
+	}
+	defer func() { _ = own.Rollback() }()
+	if err := fn(own); err != nil {
+		return err
+	}
+	if err := own.Commit(); err != nil {
+		return fmt.Errorf("commit monitoring transaction: %w", err)
+	}
+	return nil
+}
+
+// UpsertMonitoringSnapshot validates the patch, applies it to the current
+// snapshot and writes exactly one row for the server.
+func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch MonitoringSnapshotPatch) error {
+	if err := patch.Validate(); err != nil {
+		return err
+	}
+	return s.runMonitoringTx(ctx, tx, func(exec dbExecer) error {
+		if err := s.ensureExists(ctx, exec, "servers", patch.ServerID); err != nil {
+			return err
+		}
+		current, err := s.getMonitoringSnapshotExec(ctx, exec, patch.ServerID)
+		if errors.Is(err, ErrNoSnapshot) {
+			current = MonitoringSnapshot{ServerID: patch.ServerID}
+		} else if err != nil {
+			return err
+		}
+
+		current.OperationalStatus = patch.OperationalStatus
+		checkedAt := patch.CheckedAt
+		current.CheckedAt = &checkedAt
+		current.LastSuccessAt = applyPatch(current.LastSuccessAt, patch.LastSuccessAt)
+		current.LatencyMS = applyPatch(current.LatencyMS, patch.LatencyMS)
+		current.DetectedHostname = applyPatch(current.DetectedHostname, patch.DetectedHostname)
+		current.OSID = applyPatch(current.OSID, patch.OSID)
+		current.OSName = applyPatch(current.OSName, patch.OSName)
+		current.OSVersion = applyPatch(current.OSVersion, patch.OSVersion)
+		current.KernelVersion = applyPatch(current.KernelVersion, patch.KernelVersion)
+		current.Architecture = applyPatch(current.Architecture, patch.Architecture)
+		current.UptimeSeconds = applyPatch(current.UptimeSeconds, patch.UptimeSeconds)
+		current.Load1 = applyPatch(current.Load1, patch.Load1)
+		current.Load5 = applyPatch(current.Load5, patch.Load5)
+		current.Load15 = applyPatch(current.Load15, patch.Load15)
+		current.CPUPercent = applyPatch(current.CPUPercent, patch.CPUPercent)
+		current.MemoryTotalBytes = applyPatch(current.MemoryTotalBytes, patch.MemoryTotalBytes)
+		current.MemoryAvailableBytes = applyPatch(current.MemoryAvailableBytes, patch.MemoryAvailableBytes)
+		current.MemoryUsedPercent = applyPatch(current.MemoryUsedPercent, patch.MemoryUsedPercent)
+		current.DiskData = applyPatch(current.DiskData, patch.DiskData)
+		current.CapabilityData = applyPatch(current.CapabilityData, patch.CapabilityData)
+		current.CollectorStatus = applyPatch(current.CollectorStatus, patch.CollectorStatus)
+		current.ErrorCode = applyPatch(current.ErrorCode, patch.ErrorCode)
+		current.UpdatedAt = s.clock()
+
+		diskJSON, err := marshalDiskData(current.DiskData)
+		if err != nil {
+			return err
+		}
+		capabilityJSON, err := marshalCapabilityData(current.CapabilityData)
+		if err != nil {
+			return err
+		}
+		statusJSON, err := marshalCollectorStatus(current.CollectorStatus)
+		if err != nil {
+			return err
+		}
+
+		_, err = exec.ExecContext(ctx, `INSERT INTO server_monitoring_snapshots (
+			server_id, operational_status, checked_at, last_success_at, latency_ms,
+			detected_hostname, os_id, os_name, os_version, kernel_version,
+			architecture, uptime_seconds, load_1, load_5, load_15, cpu_percent,
+			memory_total_bytes, memory_available_bytes, memory_used_percent,
+			disk_data, capability_data, collector_status, error_code, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(server_id) DO UPDATE SET
+			operational_status = excluded.operational_status,
+			checked_at = excluded.checked_at,
+			last_success_at = excluded.last_success_at,
+			latency_ms = excluded.latency_ms,
+			detected_hostname = excluded.detected_hostname,
+			os_id = excluded.os_id,
+			os_name = excluded.os_name,
+			os_version = excluded.os_version,
+			kernel_version = excluded.kernel_version,
+			architecture = excluded.architecture,
+			uptime_seconds = excluded.uptime_seconds,
+			load_1 = excluded.load_1,
+			load_5 = excluded.load_5,
+			load_15 = excluded.load_15,
+			cpu_percent = excluded.cpu_percent,
+			memory_total_bytes = excluded.memory_total_bytes,
+			memory_available_bytes = excluded.memory_available_bytes,
+			memory_used_percent = excluded.memory_used_percent,
+			disk_data = excluded.disk_data,
+			capability_data = excluded.capability_data,
+			collector_status = excluded.collector_status,
+			error_code = excluded.error_code,
+			updated_at = excluded.updated_at`,
+			current.ServerID, current.OperationalStatus, nullTime(*current.CheckedAt),
+			nullTimePtr(current.LastSuccessAt), nullIntPtr(current.LatencyMS),
+			nullStringPtr(current.DetectedHostname), nullStringPtr(current.OSID),
+			nullStringPtr(current.OSName), nullStringPtr(current.OSVersion),
+			nullStringPtr(current.KernelVersion), nullStringPtr(current.Architecture),
+			nullIntPtr(current.UptimeSeconds), nullFloatPtr(current.Load1),
+			nullFloatPtr(current.Load5), nullFloatPtr(current.Load15),
+			nullFloatPtr(current.CPUPercent), nullIntPtr(current.MemoryTotalBytes),
+			nullIntPtr(current.MemoryAvailableBytes), nullFloatPtr(current.MemoryUsedPercent),
+			diskJSON, capabilityJSON, statusJSON, nullStringPtr(current.ErrorCode),
+			fromTime(current.UpdatedAt))
+		return err
+	})
+}
+
+func nullTimePtr(v *time.Time) any {
+	if v == nil {
+		return nil
+	}
+	return fromTime(*v)
+}
+
+func nullIntPtr(v *int64) any {
+	if v == nil {
+		return nil
+	}
+	return *v
+}
+
+func nullFloatPtr(v *float64) any {
+	if v == nil {
+		return nil
+	}
+	return *v
+}
+
+func nullStringPtr(v *string) any {
+	if v == nil {
+		return nil
+	}
+	return *v
+}

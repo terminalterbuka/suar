@@ -127,3 +127,15 @@
 		@apply font-sans;
 	}
 }
+
+/* Respect the system preference for reduced motion. Spinners remain visible
+   as static icons and loading/error text is unchanged, only movement stops. */
+@media (prefers-reduced-motion: reduce) {
+	.animate-spin {
+		animation: none !important;
+	}
+	.transition-colors,
+	.transition-all {
+		transition: none !important;
+	}
+}

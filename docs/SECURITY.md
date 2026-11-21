@@ -66,7 +66,8 @@ Permissions use a `<resource>.<action>` identifier scheme and are part of the AP
 contract (they appear in `/auth/me` responses):
 
 `servers.read`, `servers.create`, `servers.update`, `servers.delete`,
-`servers.connect`, `users.manage`, `settings.manage`.
+`servers.connect`, `monitoring.refresh`, `servers.organize`,
+`users.manage`, `settings.manage`.
 
 The catalog is written for the roadmap ahead: defining a permission does not mean
 its feature exists. A permission only has effect once an endpoint is registered
@@ -82,6 +83,8 @@ The current product policy, held in one place (`authz.rolePermissions`):
 | `servers.update` | Allow | Allow | Deny |
 | `servers.delete` | Allow | Deny | Deny |
 | `servers.connect` | Allow | Allow | Deny |
+| `monitoring.refresh` | Allow | Allow | Deny |
+| `servers.organize` | Allow | Allow | Deny |
 | `users.manage` | Allow | Deny | Deny |
 | `settings.manage` | Allow | Deny | Deny |
 
@@ -143,6 +146,15 @@ with the inventory readable while every credential operation returns
 - Remote process termination after a command timeout is best-effort: closing
   the session frees the local wait but does not guarantee the remote process
   dies. All commands in v0.3.0 are read-only detection commands.
+- Phase 4 monitoring uses a separate `ssh.Monitor` with its own connect and
+  collection budgets but the same vault, credential AAD and strict host-key
+  verification. One collection opens one connection and runs fixed commands
+  sequentially on separate channels. Each collector gets one aggregate output
+  budget (64 KiB stdout + 64 KiB stderr); truncation fails the collector and
+  partial output is never parsed. SSH `exec` may still be interpreted by the
+  remote login shell — the safety property is fixed constants with no user
+  input, not shell-free execution. Typed failure reasons are used throughout;
+  raw driver errors and command strings never reach responses or stored data.
 
 ## Host Keys (v0.3.0)
 
@@ -216,6 +228,14 @@ Reboot, shutdown, service stop/restart, container removal and file deletion shou
 
 ## Audit
 Important actions record actor, action, target, timestamp and outcome. Never store secrets in audit metadata.
+
+Organization mutations (`server_group.*`, `server_tag.*`, `server.groups_replaced`,
+`server.tags_replaced`) are audit-fail-closed: the domain mutation and audit
+insert share one SQLite transaction. No-op replacements and no-op PATCH updates
+produce no audit event. Audit metadata carries only action, name and counts;
+it never contains membership ID lists, credentials, tokens, host keys or raw
+error details. Actor identity comes from the authenticated request context,
+never from the request body.
 
 ## Logging
 Never log passwords, private keys, passphrases, credential ciphertext, session

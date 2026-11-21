@@ -1,0 +1,297 @@
+// Fleet SQL. Every method takes a dbExecer so the caller owns the read
+// transaction; no method reaches for s.db directly.
+package server
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"strings"
+	"time"
+)
+
+// fleetColumns deliberately excludes credential_ciphertext and raw host_key.
+const fleetColumns = `s.id, s.name, s.hostname, s.port, s.username, s.auth_method,
+	CASE WHEN s.host_key IS NULL OR s.host_key = '' THEN 'untrusted' ELSE 'trusted' END,
+	s.status, s.os, s.architecture, s.remote_hostname,
+	m.server_id, m.operational_status, m.checked_at, m.last_success_at,
+	m.latency_ms, m.cpu_percent, m.memory_used_percent, m.load_1,
+	m.disk_data, m.error_code`
+
+const fleetFrom = ` FROM servers s LEFT JOIN server_monitoring_snapshots m ON m.server_id = s.id`
+
+func escapeLike(v string) string {
+	var b strings.Builder
+	b.Grow(len(v))
+	for _, r := range v {
+		switch r {
+		case '\\', '%', '_':
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func fleetWhere(q FleetQuery, cutoff string) (string, []any) {
+	clauses := make([]string, 0, 6)
+	args := make([]any, 0, 7)
+	if q.Q != "" {
+		pattern := "%" + escapeLike(strings.ToLower(q.Q)) + "%"
+		clauses = append(clauses, `(LOWER(s.name) LIKE ? ESCAPE '\' OR LOWER(s.hostname) LIKE ? ESCAPE '\' OR LOWER(s.username) LIKE ? ESCAPE '\' OR LOWER(s.remote_hostname) LIKE ? ESCAPE '\')`)
+		args = append(args, pattern, pattern, pattern, pattern)
+	}
+	if q.GroupID > 0 {
+		clauses = append(clauses, `EXISTS (SELECT 1 FROM server_group_members gm WHERE gm.server_id = s.id AND gm.group_id = ?)`)
+		args = append(args, q.GroupID)
+	}
+	if q.TagID > 0 {
+		clauses = append(clauses, `EXISTS (SELECT 1 FROM server_tag_members tm WHERE tm.server_id = s.id AND tm.tag_id = ?)`)
+		args = append(args, q.TagID)
+	}
+	if q.Health != HealthAll {
+		clauses = append(clauses, `COALESCE(m.operational_status, 'unknown') = ?`)
+		args = append(args, q.Health)
+	}
+	switch q.Freshness {
+	case string(FreshnessStale):
+		clauses = append(clauses, `(m.server_id IS NOT NULL AND m.checked_at IS NOT NULL AND m.checked_at <> '' AND m.checked_at <= ?)`)
+		args = append(args, cutoff)
+	case string(FreshnessFresh):
+		clauses = append(clauses, `(m.server_id IS NOT NULL AND m.checked_at IS NOT NULL AND m.checked_at <> '' AND m.checked_at > ?)`)
+		args = append(args, cutoff)
+	case string(FreshnessUnknown):
+		clauses = append(clauses, `(m.server_id IS NULL OR m.checked_at IS NULL OR m.checked_at = '')`)
+	}
+	return strings.Join(clauses, " AND "), args
+}
+
+func fleetOrderBy(q FleetQuery) string {
+	dir := "ASC"
+	if q.Dir == DirDesc {
+		dir = "DESC"
+	}
+	switch q.Sort {
+	case SortID:
+		return "s.id " + dir
+	case SortHealth:
+		return `CASE COALESCE(m.operational_status, 'unknown') WHEN 'online' THEN 0 WHEN 'degraded' THEN 1 WHEN 'offline' THEN 2 ELSE 3 END ` + dir + `, s.id ASC`
+	case SortCheckedAt:
+		return `(m.checked_at IS NULL OR m.checked_at = '') ASC, m.checked_at ` + dir + `, s.id ASC`
+	default:
+		return `LOWER(s.name) ` + dir + `, s.id ASC`
+	}
+}
+
+func stringPtr(v sql.NullString) *string {
+	if !v.Valid || v.String == "" {
+		return nil
+	}
+	s := v.String
+	return &s
+}
+
+func int64Ptr(v sql.NullInt64) *int64 {
+	if !v.Valid {
+		return nil
+	}
+	n := v.Int64
+	return &n
+}
+
+func float64Ptr(v sql.NullFloat64) *float64 {
+	if !v.Valid {
+		return nil
+	}
+	f := v.Float64
+	return &f
+}
+
+func parseTimePtr(v sql.NullString) (*time.Time, error) {
+	if !v.Valid || v.String == "" {
+		return nil, nil
+	}
+	t, err := toTime(v.String)
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter time.Duration) (FleetRow, error) {
+	var r FleetRow
+	var hostKeyStatus string
+	var osName, arch, remote sql.NullString
+	var snapshotID sql.NullInt64
+	var health, checked, lastSuccess, disk, errorCode sql.NullString
+	var latency sql.NullInt64
+	var cpu, memoryUsed, load1 sql.NullFloat64
+
+	err := row.Scan(&r.ID, &r.Name, &r.Hostname, &r.Port, &r.Username, &r.AuthMethod,
+		&hostKeyStatus, &r.Status, &osName, &arch, &remote,
+		&snapshotID, &health, &checked, &lastSuccess,
+		&latency, &cpu, &memoryUsed, &load1, &disk, &errorCode)
+	if err != nil {
+		return FleetRow{}, err
+	}
+
+	r.HostKeyStatus = hostKeyStatus
+	r.OS = stringPtr(osName)
+	r.Architecture = stringPtr(arch)
+	r.RemoteHostname = stringPtr(remote)
+	r.Health = HealthUnknown
+	if health.Valid && health.String != "" {
+		r.Health = health.String
+	}
+	if r.CheckedAt, err = parseTimePtr(checked); err != nil {
+		return FleetRow{}, err
+	}
+	if r.LastSuccessAt, err = parseTimePtr(lastSuccess); err != nil {
+		return FleetRow{}, err
+	}
+	r.LatencyMS = int64Ptr(latency)
+	r.CPUPercent = float64Ptr(cpu)
+	r.MemoryUsedPercent = float64Ptr(memoryUsed)
+	r.Load1 = float64Ptr(load1)
+	r.ErrorCode = stringPtr(errorCode)
+
+	var snapshot *MonitoringSnapshot
+	if snapshotID.Valid {
+		snapshot = &MonitoringSnapshot{CheckedAt: r.CheckedAt}
+	}
+	r.Freshness = FreshnessOf(snapshot, now, staleAfter)
+	if disk.Valid && disk.String != "" {
+		var data DiskData
+		if err := json.Unmarshal([]byte(disk.String), &data); err != nil {
+			return FleetRow{}, err
+		}
+		if data.Root != nil {
+			used := data.Root.UsedPercent
+			r.DiskUsedPercent = &used
+		}
+	}
+	return r, nil
+}
+
+func (s *Store) CountFleet(ctx context.Context, exec dbExecer, q FleetQuery, cutoff string) (int64, error) {
+	where, args := fleetWhere(q, cutoff)
+	query := `SELECT COUNT(*)` + fleetFrom
+	if where != "" {
+		query += ` WHERE ` + where
+	}
+	var n int64
+	err := exec.QueryRowContext(ctx, query, args...).Scan(&n)
+	return n, err
+}
+
+func (s *Store) SummarizeFleet(ctx context.Context, exec dbExecer, q FleetQuery, cutoff string) (FleetSummary, error) {
+	where, args := fleetWhere(q, cutoff)
+	query := `SELECT COUNT(*),
+		COALESCE(SUM(CASE WHEN COALESCE(m.operational_status, 'unknown') = 'online' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN COALESCE(m.operational_status, 'unknown') = 'degraded' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN COALESCE(m.operational_status, 'unknown') = 'offline' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN COALESCE(m.operational_status, 'unknown') = 'unknown' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN m.server_id IS NOT NULL AND m.checked_at IS NOT NULL AND m.checked_at <> '' AND m.checked_at <= ? THEN 1 ELSE 0 END), 0)` + fleetFrom
+	if where != "" {
+		query += ` WHERE ` + where
+	}
+	values := append([]any{cutoff}, args...)
+	var sum FleetSummary
+	err := exec.QueryRowContext(ctx, query, values...).Scan(
+		&sum.Total, &sum.Online, &sum.Degraded, &sum.Offline, &sum.Unknown, &sum.Stale)
+	return sum, err
+}
+
+func (s *Store) ListFleet(ctx context.Context, exec dbExecer, q FleetQuery, cutoff string, now time.Time, staleAfter time.Duration) ([]FleetRow, error) {
+	where, args := fleetWhere(q, cutoff)
+	query := `SELECT ` + fleetColumns + fleetFrom
+	if where != "" {
+		query += ` WHERE ` + where
+	}
+	query += ` ORDER BY ` + fleetOrderBy(q) + ` LIMIT ? OFFSET ?`
+	args = append(args, q.PageSize, (q.Page-1)*q.PageSize)
+	rows, err := exec.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []FleetRow{}
+	for rows.Next() {
+		row, err := scanFleetRow(rows, now, staleAfter)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// LoadFleetMemberships fills group and tag names for one page in two queries.
+func (s *Store) LoadFleetMemberships(ctx context.Context, exec dbExecer, rows []FleetRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	ids := make([]any, len(rows))
+	byID := make(map[int64]*FleetRow, len(rows))
+	for i := range rows {
+		ids[i] = rows[i].ID
+		rows[i].Groups = []OrgRef{}
+		rows[i].Tags = []OrgRef{}
+		byID[rows[i].ID] = &rows[i]
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	query := `SELECT gm.server_id, g.id, g.name FROM server_group_members gm
+		JOIN server_groups g ON g.id = gm.group_id
+		WHERE gm.server_id IN (` + placeholders + `) ORDER BY gm.server_id, g.name_key, g.id`
+	if err := s.scanOrgRefs(ctx, exec, query, ids, func(serverID int64, ref OrgRef) {
+		byID[serverID].Groups = append(byID[serverID].Groups, ref)
+	}); err != nil {
+		return err
+	}
+	query = `SELECT tm.server_id, t.id, t.name FROM server_tag_members tm
+		JOIN server_tags t ON t.id = tm.tag_id
+		WHERE tm.server_id IN (` + placeholders + `) ORDER BY tm.server_id, t.name_key, t.id`
+	return s.scanOrgRefs(ctx, exec, query, ids, func(serverID int64, ref OrgRef) {
+		byID[serverID].Tags = append(byID[serverID].Tags, ref)
+	})
+}
+
+// ServerOrgRefs returns group and tag names for one server.
+func (s *Store) ServerOrgRefs(ctx context.Context, exec dbExecer, serverID int64) ([]OrgRef, []OrgRef, error) {
+	query := `SELECT gm.server_id, g.id, g.name FROM server_group_members gm
+		JOIN server_groups g ON g.id = gm.group_id
+		WHERE gm.server_id = ? ORDER BY g.name_key, g.id`
+	groups := []OrgRef{}
+	if err := s.scanOrgRefs(ctx, exec, query, []any{serverID}, func(_ int64, ref OrgRef) {
+		groups = append(groups, ref)
+	}); err != nil {
+		return nil, nil, err
+	}
+	query = `SELECT tm.server_id, t.id, t.name FROM server_tag_members tm
+		JOIN server_tags t ON t.id = tm.tag_id
+		WHERE tm.server_id = ? ORDER BY t.name_key, t.id`
+	tags := []OrgRef{}
+	if err := s.scanOrgRefs(ctx, exec, query, []any{serverID}, func(_ int64, ref OrgRef) {
+		tags = append(tags, ref)
+	}); err != nil {
+		return nil, nil, err
+	}
+	return groups, tags, nil
+}
+
+func (s *Store) scanOrgRefs(ctx context.Context, exec dbExecer, query string, args []any, add func(int64, OrgRef)) error {
+	rows, err := exec.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var serverID, id int64
+		var name string
+		if err := rows.Scan(&serverID, &id, &name); err != nil {
+			return err
+		}
+		add(serverID, OrgRef{ID: id, Name: name})
+	}
+	return rows.Err()
+}

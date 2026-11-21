@@ -1,37 +1,34 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRawSnippet } from 'svelte';
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import {
 	ApiError,
 	getCurrentUser,
-	getHealth,
 	getVersion,
 	logout,
 	type CurrentUserWithPermissions,
-	type HealthReport,
 	type VersionInfo
 } from '$lib/api/client';
 import AppShell from './+layout.svelte';
-import Dashboard from './+page.svelte';
+import Fleet from './+page.svelte';
 import { load } from './+layout';
 import { goto } from '$app/navigation';
 
+let testUrl = new URL('http://suar.test/');
 vi.mock('$app/state', () => ({
 	page: { get url() { return testUrl; } }
 }));
-vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$app/navigation', () => ({ goto: vi.fn(), afterNavigate: vi.fn() }));
 vi.mock('$lib/api/client', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/api/client')>();
 	return {
 		...actual,
 		logout: vi.fn(),
-		getHealth: vi.fn(),
 		getVersion: vi.fn(),
 		getCurrentUser: vi.fn()
 	};
 });
 
-const testUrl = new URL('http://suar.test/');
 const user: CurrentUserWithPermissions = {
 	id: 1,
 	username: 'admin',
@@ -49,43 +46,54 @@ const user: CurrentUserWithPermissions = {
 };
 
 const children = createRawSnippet(() => ({
-	// createRawSnippet expects a render() that returns one root element.
 	render: () => '<p data-testid="shell-content">shell content</p>',
 	setup: () => {}
 }));
+
+function renderShell(pathname = '/', permissions = user.permissions) {
+	testUrl = new URL('http://suar.test' + pathname);
+	return render(AppShell, { data: { user: { ...user, permissions } }, children });
+}
+
+function mainNav() {
+	return screen.getByRole('navigation', { name: 'Main' });
+}
 
 beforeEach(() => {
 	vi.mocked(goto).mockReset();
 	vi.mocked(logout).mockReset();
 	vi.mocked(getVersion).mockReset();
-	vi.mocked(getHealth).mockReset();
 	vi.mocked(getCurrentUser).mockReset();
-	// Default so shell tests without explicit version mocks still resolve.
 	vi.mocked(getVersion).mockResolvedValue({ version: '9.9.9' } as VersionInfo);
+	testUrl = new URL('http://suar.test/');
 });
 
 describe('authenticated application shell', () => {
 	it('renders the username and role with the page content', () => {
-		render(AppShell, { data: { user }, children });
+		renderShell();
 		expect(screen.getAllByTestId('user-username').length).toBeGreaterThan(0);
 		expect(screen.getByTestId('user-role')).toHaveTextContent('admin');
 		expect(screen.getByTestId('shell-content')).toBeTruthy();
 	});
 
-	it('renders Servers nav link when user has servers.read permission', () => {
-		render(AppShell, { data: { user }, children });
-		expect(screen.getByRole('link', { name: /Servers/i })).toBeTruthy();
+	it('links Fleet, Servers and Settings to their routes', () => {
+		renderShell();
+		const nav = mainNav();
+		expect(within(nav).getByRole('link', { name: /Fleet/i })).toHaveAttribute('href', '/');
+		expect(within(nav).getByRole('link', { name: /Servers/i })).toHaveAttribute('href', '/servers');
+		expect(within(nav).getByRole('link', { name: /Settings/i })).toHaveAttribute('href', '/settings');
 	});
 
-	it('hides Servers nav link when user lacks servers.read permission', () => {
-		const viewerWithoutServers = { ...user, permissions: [] };
-		render(AppShell, { data: { user: viewerWithoutServers }, children });
-		expect(screen.queryByRole('link', { name: /Servers/i })).toBeNull();
+	it('hides Servers but keeps Fleet and Settings without servers.read', () => {
+		renderShell('/', []);
+		const nav = mainNav();
+		expect(within(nav).queryByRole('link', { name: /Servers/i })).toBeNull();
+		expect(within(nav).getByRole('link', { name: /Fleet/i })).toBeTruthy();
+		expect(within(nav).getByRole('link', { name: /Settings/i })).toBeTruthy();
 	});
 
 	it('shows the running version in the sidebar', async () => {
-		vi.mocked(getVersion).mockResolvedValue({ version: '9.9.9' } as VersionInfo);
-		render(AppShell, { data: { user }, children });
+		renderShell();
 		await waitFor(() => {
 			expect(screen.getByTestId('app-version')).toHaveTextContent('v9.9.9');
 		});
@@ -93,74 +101,79 @@ describe('authenticated application shell', () => {
 
 	it('signs out and returns to the login page', async () => {
 		vi.mocked(logout).mockResolvedValue(undefined);
-		render(AppShell, { data: { user }, children });
-
+		renderShell();
 		fireEvent.click(screen.getAllByRole('button', { name: 'Sign out' })[0]);
-		await waitFor(() => {
-			expect(vi.mocked(logout)).toHaveBeenCalled();
-		});
-		await waitFor(() => {
-			expect(vi.mocked(goto)).toHaveBeenCalledWith('/login', { replaceState: true });
-		});
+		await waitFor(() => expect(vi.mocked(logout)).toHaveBeenCalled());
+		await waitFor(() =>
+			expect(vi.mocked(goto)).toHaveBeenCalledWith('/login', { replaceState: true })
+		);
 	});
 
 	it('returns to the login page even when the logout request fails', async () => {
 		vi.mocked(logout).mockRejectedValue(new ApiError(0, 'network_error', 'offline'));
-		render(AppShell, { data: { user }, children });
-
+		renderShell();
 		fireEvent.click(screen.getAllByRole('button', { name: 'Sign out' })[0]);
-		await waitFor(() => {
-			expect(vi.mocked(goto)).toHaveBeenCalledWith('/login', { replaceState: true });
-		});
+		await waitFor(() =>
+			expect(vi.mocked(goto)).toHaveBeenCalledWith('/login', { replaceState: true })
+		);
 	});
 });
 
-describe('dashboard', () => {
-	it('renders service health once loaded', async () => {
-		vi.mocked(getVersion).mockResolvedValue({
-			name: 'Suar', version: '9.9.9', commit: 'abc', buildDate: 'x', goVersion: 'go'
-		});
-		const report: HealthReport = {
-			status: 'ok',
-			checks: { database: { status: 'ok' } },
-			time: '2026-01-01T00:00:00Z'
-		};
-		vi.mocked(getHealth).mockResolvedValue(report);
-		render(Dashboard);
+describe('active navigation state', () => {
+	const currentLabel = () => {
+		const nav = mainNav();
+		return Array.from(nav.querySelectorAll('[aria-current="page"]'))
+			.map((el) => el.textContent?.trim())
+			.join(',');
+	};
 
-		await waitFor(() => {
-			expect(screen.getByRole('heading', { name: 'Dashboard' })).toBeTruthy();
-		});
-		await waitFor(() => {
-			expect(screen.getByText('database')).toBeTruthy();
-		});
+	it('activates only Fleet on /', () => {
+		renderShell('/');
+		expect(currentLabel()).toBe('Fleet');
 	});
 
-	it('shows an error state when the API fails', async () => {
-		vi.mocked(getHealth).mockRejectedValue(new ApiError(503, 'unavailable', 'database down'));
-		vi.mocked(getVersion).mockRejectedValue(new ApiError(0, 'network_error', 'offline'));
-		render(Dashboard);
-
-		await waitFor(() => {
-			expect(screen.getByRole('alert')).toHaveTextContent('database down');
-		});
+	it('activates Servers on /servers', () => {
+		renderShell('/servers');
+		expect(currentLabel()).toBe('Servers');
 	});
 
-	it('redirects to the login page when the session has expired', async () => {
-		vi.mocked(getHealth).mockRejectedValue(new ApiError(401, 'unauthorized', 'authentication required'));
-		vi.mocked(getVersion).mockRejectedValue(new ApiError(401, 'unauthorized', 'authentication required'));
-		render(Dashboard);
+	it('activates Servers on a server detail route', () => {
+		renderShell('/servers/42');
+		expect(currentLabel()).toBe('Servers');
+	});
 
-		await waitFor(() => {
-			expect(vi.mocked(goto)).toHaveBeenCalledWith('/login?reason=expired');
-		});
+	it('activates Settings on its route', () => {
+		renderShell('/settings');
+		expect(currentLabel()).toBe('Settings');
+	});
+
+	it('does not match unrelated paths by substring', () => {
+		renderShell('/server-tools');
+		expect(currentLabel()).toBe('');
+	});
+
+	it('does not mark any link active on an unknown route', () => {
+		renderShell('/unknown');
+		expect(currentLabel()).toBe('');
+	});
+});
+
+describe('fleet placeholder', () => {
+	it('renders the Fleet heading without service health content', () => {
+		render(Fleet);
+		expect(screen.getByRole('heading', { name: 'Fleet' })).toBeTruthy();
+		expect(screen.queryByText('Service health')).toBeNull();
+	});
+
+	it('does not call the API just to fill the shell', () => {
+		render(Fleet);
+		expect(vi.mocked(getVersion)).not.toHaveBeenCalled();
 	});
 });
 
 describe('route-group guard (load)', () => {
 	it('returns the user with backend-computed permissions from /auth/me', async () => {
 		vi.mocked(getCurrentUser).mockResolvedValue(user);
-
 		await expect(load()).resolves.toEqual({ user });
 		expect(getCurrentUser).toHaveBeenCalledTimes(1);
 	});
@@ -169,7 +182,6 @@ describe('route-group guard (load)', () => {
 		vi.mocked(getCurrentUser).mockRejectedValue(
 			new ApiError(401, 'unauthorized', 'authentication required')
 		);
-
 		await expect(load()).rejects.toMatchObject({
 			status: 302,
 			location: '/login?reason=expired'
@@ -177,13 +189,9 @@ describe('route-group guard (load)', () => {
 	});
 
 	it('keeps permission state in memory only', async () => {
-		// Permissions are display state derived from the backend on every
-		// navigation; nothing about them may be written to browser storage.
 		const setItem = vi.spyOn(Storage.prototype, 'setItem');
 		vi.mocked(getCurrentUser).mockResolvedValue(user);
-
 		await load();
-
 		expect(setItem).not.toHaveBeenCalled();
 		setItem.mockRestore();
 	});

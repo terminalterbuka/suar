@@ -177,10 +177,12 @@ func TestMeIncludesEffectivePermissions(t *testing.T) {
 	}{
 		{auth.RoleAdmin, []authz.Permission{
 			authz.ServersRead, authz.ServersCreate, authz.ServersUpdate, authz.ServersDelete,
-			authz.ServersConnect, authz.UsersManage, authz.SettingsManage,
+			authz.ServersConnect, authz.MonitoringRefresh, authz.ServersOrganize,
+			authz.UsersManage, authz.SettingsManage,
 		}},
 		{auth.RoleOperator, []authz.Permission{
 			authz.ServersRead, authz.ServersCreate, authz.ServersUpdate, authz.ServersConnect,
+			authz.MonitoringRefresh, authz.ServersOrganize,
 		}},
 		{auth.RoleViewer, []authz.Permission{authz.ServersRead}},
 	}

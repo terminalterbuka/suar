@@ -1,0 +1,318 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"suar/internal/auth"
+	"suar/internal/database"
+	"suar/internal/server"
+)
+
+type fleetFixture struct {
+	handler  http.Handler
+	serverID int64
+	store    *server.Store
+}
+
+func newFleetFixture(t *testing.T, role auth.Role) *fleetFixture {
+	return newFleetFixtureWithStaleAfter(t, role, 2*time.Minute)
+}
+
+func newFleetFixtureWithStaleAfter(t *testing.T, role auth.Role, staleAfter time.Duration) *fleetFixture {
+	t.Helper()
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "fleet.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := database.Migrate(ctx, db, database.Migrations()); err != nil {
+		t.Fatal(err)
+	}
+	store := server.NewStore(db)
+	created, err := store.Create(ctx, nil, server.Server{
+		Name: "fleet-target", Hostname: "fleet.internal", Port: 22,
+		Username: "root", AuthMethod: server.AuthMethodPassword, Status: server.StatusUnknown,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fleet := server.NewFleetService(store, nil, staleAfter)
+	fleet.SetClock(func() time.Time { return time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC) })
+	authSvc := &fakeAuth{loginUser: auth.Identity{ID: 5, Username: "tester", Role: role}}
+	handler := NewHandler(Deps{
+		Log:   slog.New(slog.NewTextHandler(bytes.NewBuffer(nil), nil)),
+		Auth:  authSvc,
+		Fleet: fleet,
+	})
+	return &fleetFixture{handler: handler, serverID: created.ID, store: store}
+}
+
+func (f *fleetFixture) do(path string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "valid-token"})
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestFleetRBACAndResponse(t *testing.T) {
+	for _, tc := range []struct {
+		role   auth.Role
+		status int
+	}{
+		{auth.RoleAdmin, http.StatusOK},
+		{auth.RoleOperator, http.StatusOK},
+		{auth.RoleViewer, http.StatusOK},
+	} {
+		f := newFleetFixture(t, tc.role)
+		rec := f.do("/api/v1/fleet/overview")
+		if rec.Code != tc.status {
+			t.Fatalf("role %s status = %d: %s", tc.role, rec.Code, rec.Body.String())
+		}
+		if tc.status != http.StatusOK {
+			continue
+		}
+		var response fleetResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		if response.Summary.Total != 1 || response.Summary.Unknown != 1 ||
+			len(response.Servers) != 1 || response.Pagination.Total != 1 {
+			t.Fatalf("response = %+v", response)
+		}
+		if response.Servers[0].Freshness != "unknown" || response.Servers[0].Health != "unknown" {
+			t.Fatalf("row = %+v", response.Servers[0])
+		}
+		if response.Filters.Freshness != "all" || response.Filters.Sort != "name" || response.Filters.Dir != "asc" {
+			t.Fatalf("filters = %+v", response.Filters)
+		}
+		body := rec.Body.String()
+		for _, secret := range []string{"credentialCiphertext", "privateKey", "ciphertext"} {
+			if strings.Contains(body, secret) {
+				t.Fatalf("response leaked %q: %s", secret, body)
+			}
+		}
+	}
+
+	f := newFleetFixture(t, auth.RoleAdmin)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/fleet/overview", nil)
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated = %d", rec.Code)
+	}
+}
+
+func TestFleetQueryValidation(t *testing.T) {
+	bad := []string{
+		"/api/v1/fleet/overview?page=0",
+		"/api/v1/fleet/overview?page=100001",
+		"/api/v1/fleet/overview?page=abc",
+		"/api/v1/fleet/overview?pageSize=0",
+		"/api/v1/fleet/overview?pageSize=101",
+		"/api/v1/fleet/overview?groupId=0",
+		"/api/v1/fleet/overview?groupId=-1",
+		"/api/v1/fleet/overview?health=bogus",
+		"/api/v1/fleet/overview?freshness=bogus",
+		"/api/v1/fleet/overview?sort=bogus",
+		"/api/v1/fleet/overview?dir=sideways",
+		"/api/v1/fleet/overview?page=1&page=2",
+		"/api/v1/fleet/overview?groupId=1&groupId=2",
+		"/api/v1/fleet/overview?q=" + strings.Repeat("x", 129),
+		"/api/v1/fleet/overview?page=999999999999999999999999",
+	}
+	for _, path := range bad {
+		f := newFleetFixture(t, auth.RoleAdmin)
+		if rec := f.do(path); rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s = %d: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	good := []string{
+		"/api/v1/fleet/overview",
+		"/api/v1/fleet/overview?page=2&pageSize=100",
+		"/api/v1/fleet/overview?health=online&freshness=fresh&sort=checkedAt&dir=desc",
+		"/api/v1/fleet/overview?unknownParam=ignored",
+		"/api/v1/fleet/overview?q=" + strings.Repeat("x", 128),
+	}
+	for _, path := range good {
+		f := newFleetFixture(t, auth.RoleAdmin)
+		if rec := f.do(path); rec.Code != http.StatusOK {
+			t.Fatalf("%s = %d: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestFleetServerEndpoints(t *testing.T) {
+	f := newFleetFixture(t, auth.RoleAdmin)
+	id := f.serverID
+
+	monitoringPath := "/api/v1/servers/" + strconv.FormatInt(id, 10) + "/monitoring"
+	rec := f.do(monitoringPath)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("monitoring = %d", rec.Code)
+	}
+	var view monitoringDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.Snapshot != nil || view.Freshness != "unknown" || view.StaleAfterSeconds != 120 {
+		t.Fatalf("no snapshot view = %+v", view)
+	}
+
+	rec = f.do("/api/v1/servers/" + strconv.FormatInt(id, 10) + "/overview")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("overview = %d: %s", rec.Code, rec.Body.String())
+	}
+	var overview serverOverviewDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &overview); err != nil {
+		t.Fatal(err)
+	}
+	if overview.ID != id || overview.Health != "unknown" || overview.Freshness != "unknown" {
+		t.Fatalf("overview = %+v", overview)
+	}
+	if overview.Groups == nil || overview.Tags == nil {
+		t.Fatal("organization collections must be []")
+	}
+
+	rec = f.do("/api/v1/servers/999999/monitoring")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing server = %d", rec.Code)
+	}
+	rec = f.do("/api/v1/servers/not-a-number/overview")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("invalid id = %d", rec.Code)
+	}
+}
+
+func TestStaleAfterPrecisionInResponses(t *testing.T) {
+	for _, tc := range []struct {
+		configured time.Duration
+		ms         int64
+		seconds    int64
+	}{
+		{1500 * time.Millisecond, 1500, 1},
+		{2 * time.Second, 2000, 2},
+		{90 * time.Second, 90000, 90},
+	} {
+		f := newFleetFixtureWithStaleAfter(t, auth.RoleAdmin, tc.configured)
+		rec := f.do("/api/v1/servers/" + strconv.FormatInt(f.serverID, 10) + "/monitoring")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		wantMs := `"staleAfterMs":` + strconv.FormatInt(tc.ms, 10)
+		wantSeconds := `"staleAfterSeconds":` + strconv.FormatInt(tc.seconds, 10)
+		if !strings.Contains(body, wantMs) || !strings.Contains(body, wantSeconds) {
+			t.Fatalf("configured %v: body = %s, want %s and %s", tc.configured, body, wantMs, wantSeconds)
+		}
+	}
+}
+
+func TestMonitoringFullSnapshotSerialization(t *testing.T) {
+	f := newFleetFixture(t, auth.RoleAdmin)
+	code := "required_collector_failed"
+	failedCode := "collector_failed"
+	patch := server.MonitoringSnapshotPatch{
+		ServerID:             f.serverID,
+		OperationalStatus:    "degraded",
+		CheckedAt:            time.Date(2026, 11, 20, 11, 59, 0, 0, time.UTC),
+		LatencyMS:            server.SetValue[int64](42),
+		UptimeSeconds:        server.SetValue[int64](12345),
+		CPUPercent:           server.SetValue(12.5),
+		Load1:                server.SetValue(0.4),
+		MemoryTotalBytes:     server.SetValue[int64](1024),
+		MemoryAvailableBytes: server.SetValue[int64](512),
+		MemoryUsedPercent:    server.SetValue[float64](50),
+		ErrorCodeStage:       server.ErrorStageCollectorEvaluation,
+		ErrorCode:            server.SetValue(code),
+		DiskData: server.SetValue(server.DiskData{Root: &server.DiskRoot{
+			Filesystem: "ext4", MountPoint: "/", TotalBytes: 1024,
+			UsedBytes: 512, AvailableBytes: 512, UsedPercent: 50,
+		}}),
+		CapabilityData: server.SetValue(server.CapabilityData{
+			CollectedAt:  "2026-11-20T11:59:00Z",
+			Capabilities: []server.CapabilityEntry{{Capability: "systemctl", Available: true}},
+		}),
+		CollectorStatus: server.SetValue(server.CollectorStatus{
+			"cpu":  {State: "ok"},
+			"disk": {State: "failed", Code: &failedCode},
+		}),
+	}
+	if err := f.store.UpsertMonitoringSnapshot(context.Background(), nil, patch); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := f.do("/api/v1/servers/" + strconv.FormatInt(f.serverID, 10) + "/monitoring")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	var view map[string]any
+	if err := json.Unmarshal([]byte(body), &view); err != nil {
+		t.Fatal(err)
+	}
+	if view["freshness"] != "fresh" {
+		t.Fatalf("freshness = %v", view["freshness"])
+	}
+	snapshot, ok := view["snapshot"].(map[string]any)
+	if !ok {
+		t.Fatalf("snapshot missing or null: %s", body)
+	}
+	if snapshot["operationalStatus"] != "degraded" || snapshot["latencyMs"] != float64(42) {
+		t.Fatalf("snapshot summary = %+v", snapshot)
+	}
+	if snapshot["lastSuccessAt"] != nil {
+		t.Fatalf("absent lastSuccessAt must stay null, got %v", snapshot["lastSuccessAt"])
+	}
+	rawCheckedAt, exists := snapshot["checkedAt"]
+	if !exists {
+		t.Fatalf("checkedAt missing from serialized snapshot: %s", body)
+	}
+	checkedAtValue, isString := rawCheckedAt.(string)
+	if !isString {
+		t.Fatalf("checkedAt type = %T, want string", rawCheckedAt)
+	}
+	const wantCheckedAt = "2026-11-20T11:59:00Z"
+	if checkedAtValue != wantCheckedAt {
+		t.Fatalf("checkedAt = %q, want %q", checkedAtValue, wantCheckedAt)
+	}
+	parsedCheckedAt, err := time.Parse(time.RFC3339, checkedAtValue)
+	if err != nil {
+		t.Fatalf("checkedAt %q is not RFC3339: %v", checkedAtValue, err)
+	}
+	wantTime := time.Date(2026, 11, 20, 11, 59, 0, 0, time.UTC)
+	if !parsedCheckedAt.Equal(wantTime) {
+		t.Fatalf("parsed checkedAt = %v, want %v", parsedCheckedAt, wantTime)
+	}
+	collectors, ok := snapshot["collectors"].(map[string]any)
+	if !ok || collectors["cpu"] == nil || collectors["disk"] == nil {
+		t.Fatalf("collectors = %v", snapshot["collectors"])
+	}
+	disk, ok := snapshot["disk"].(map[string]any)
+	if !ok || disk["root"] == nil {
+		t.Fatalf("disk = %v", snapshot["disk"])
+	}
+	capability, ok := snapshot["capabilityData"].(map[string]any)
+	if !ok {
+		t.Fatalf("capabilityData = %v", snapshot["capabilityData"])
+	}
+	if errors, ok := capability["errors"].([]any); !ok || len(errors) != 0 {
+		t.Fatalf("capability errors must be []: %v", capability["errors"])
+	}
+	for _, secret := range []string{"credentialCiphertext", "privateKey", "password", "ciphertext", "stdout"} {
+		if strings.Contains(body, secret) {
+			t.Fatalf("response leaked %q: %s", secret, body)
+		}
+	}
+}

@@ -63,6 +63,11 @@ background-log streaming remain future work (planned WebSocket groups).
 ## v0.5.x — Monitoring
 CPU, memory, disk, load, uptime, metric collection and basic charts.
 
+- v0.5.0 (implemented, unreleased): Fleet Overview, server groups/tags,
+  latest-snapshot monitoring with scheduled and on-demand refresh, and
+  migration `0005_fleet_monitoring`. Snapshot-based only; no historical
+  metrics or alerting.
+
 ## v0.6.x — Files and Logs
 SFTP browser, upload/download, editing, journal logs, container logs and live follow.
 

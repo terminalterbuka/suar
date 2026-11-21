@@ -4,13 +4,19 @@ import {
 	createServer,
 	deleteServer,
 	getCurrentUser,
+	getFleetOverview,
 	getHealth,
+	getMonitoring,
 	getServer,
 	getServerCapabilities,
+	getServerOverview,
 	getVersion,
+	listGroups,
 	listServers,
+	listTags,
 	login,
 	logout,
+	refreshMonitoring,
 	revokeHostKey,
 	scanHostKey,
 	testServer,
@@ -231,5 +237,182 @@ describe('api client', () => {
 			await expect(getServerCapabilities(42, fetchFn)).resolves.toEqual(caps);
 			expect(fetchFn).toHaveBeenCalledWith('/api/v1/servers/42/capabilities', expect.anything());
 		});
+	});
+});
+
+describe('fleet and monitoring contract', () => {
+	const orgRef = { id: 1, name: 'prod' };
+	const fleetRow = {
+		id: 42,
+		name: 'prod-01',
+		hostname: 'prod-01.internal',
+		port: 22,
+		username: 'ubuntu',
+		authMethod: 'ssh_key',
+		status: 'reachable',
+		hostKeyStatus: 'trusted',
+		os: null,
+		architecture: null,
+		remoteHostname: null,
+		groups: [orgRef],
+		tags: [],
+		health: 'online',
+		freshness: 'fresh',
+		checkedAt: '2026-11-20T11:59:00Z',
+		lastSuccessAt: null,
+		latencyMs: 42,
+		cpuPercent: 12.5,
+		memoryUsedPercent: null,
+		load1: 0.4,
+		diskUsedPercent: null,
+		errorCode: null
+	};
+	const fleetResponse = {
+		summary: { total: 1, online: 1, degraded: 0, offline: 0, unknown: 0, stale: 0 },
+		servers: [fleetRow],
+		pagination: { page: 1, pageSize: 25, total: 1, totalPages: 1 },
+		filters: {
+			q: '', groupId: null, tagId: null, health: 'all', freshness: 'all',
+			sort: 'name', dir: 'asc', page: 1, pageSize: 25
+		}
+	};
+	const overview = {
+		id: 42, name: 'prod-01', hostname: 'prod-01.internal', port: 22,
+		username: 'ubuntu', authMethod: 'ssh_key', credentialStatus: 'ok',
+		hostKeyStatus: 'trusted', status: 'reachable', os: null, kernel: null,
+		architecture: null, remoteHostname: null, lastTestedAt: null,
+		createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-20T00:00:00Z',
+		groups: [orgRef], tags: [], health: 'online', freshness: 'stale',
+		checkedAt: '2026-11-20T11:00:00Z', lastSuccessAt: null, latencyMs: 42,
+		cpuPercent: 12.5, memoryUsedPercent: null, errorCode: null,
+		staleAfterSeconds: 120, staleAfterMs: 120000
+	};
+	const monitoring = {
+		serverId: 42, freshness: 'unknown', staleAfterSeconds: 120, staleAfterMs: 120000,
+		snapshot: null
+	};
+
+	it('getFleetOverview builds the full encoded query', async () => {
+		const fetchFn = vi.fn(async () => jsonResponse(200, fleetResponse));
+		await getFleetOverview(
+			{
+				q: 'web 01', groupId: 3, tagId: 4, health: 'online', freshness: 'stale',
+				sort: 'checkedAt', dir: 'desc', page: 2, pageSize: 50
+			},
+			fetchFn
+		);
+		expect(fetchFn).toHaveBeenCalledWith(
+			'/api/v1/fleet/overview?q=web+01&groupId=3&tagId=4&health=online&freshness=stale&sort=checkedAt&dir=desc&page=2&pageSize=50',
+			expect.anything()
+		);
+	});
+
+	it('getFleetOverview omits empty params and returns the DTO unchanged', async () => {
+		const fetchFn = vi.fn(async () => jsonResponse(200, fleetResponse));
+		await expect(getFleetOverview({}, fetchFn)).resolves.toEqual(fleetResponse);
+		expect(fetchFn).toHaveBeenCalledWith('/api/v1/fleet/overview', expect.anything());
+	});
+
+	it('getServerOverview and getMonitoring use safe server paths', async () => {
+		const overviewFetch = vi.fn(async () => jsonResponse(200, overview));
+		const monitoringFetch = vi.fn(async () => jsonResponse(200, monitoring));
+		await expect(getServerOverview(42, overviewFetch)).resolves.toEqual(overview);
+		await expect(getMonitoring(42, monitoringFetch)).resolves.toEqual(monitoring);
+		expect(overviewFetch).toHaveBeenCalledWith('/api/v1/servers/42/overview', expect.anything());
+		expect(monitoringFetch).toHaveBeenCalledWith('/api/v1/servers/42/monitoring', expect.anything());
+	});
+
+	it('listGroups and listTags unwrap their envelopes', async () => {
+		const group = { id: 1, name: 'prod', description: null, createdAt: 't', updatedAt: 't' };
+		const tag = { id: 2, name: 'linux', createdAt: 't' };
+		const groupFetch = vi.fn(async () => jsonResponse(200, { groups: [group] }));
+		const tagFetch = vi.fn(async () => jsonResponse(200, { tags: [tag] }));
+		await expect(listGroups(groupFetch)).resolves.toEqual([group]);
+		await expect(listTags(tagFetch)).resolves.toEqual([tag]);
+		expect(groupFetch).toHaveBeenCalledWith('/api/v1/server-groups', expect.anything());
+		expect(tagFetch).toHaveBeenCalledWith('/api/v1/server-tags', expect.anything());
+	});
+
+	it('refreshMonitoring posts an empty object and treats 202 as accepted', async () => {
+		const accepted = { jobId: 'abc', serverId: 42, state: 'accepted', joinedExisting: true };
+		const fetchFn = vi.fn(async () => jsonResponse(202, accepted));
+		await expect(refreshMonitoring(42, fetchFn)).resolves.toEqual(accepted);
+		expect(fetchFn).toHaveBeenCalledWith('/api/v1/servers/42/monitoring/refresh', expect.anything());
+		const init = (fetchFn.mock.calls.at(0) as unknown as [string, RequestInit] | undefined)?.[1];
+		if (!init) throw new Error('fetch was not called');
+		expect(init.method).toBe('POST');
+		expect(init.body).toBe('{}');
+	});
+});
+
+describe('retryAfterSeconds parsing', () => {
+	const cases: Array<{ name: string; input: unknown; expected: number | undefined }> = [
+		{ name: 'missing', input: undefined, expected: undefined },
+		{ name: 'string', input: '5', expected: undefined },
+		{ name: 'NaN', input: NaN, expected: undefined },
+		{ name: 'Infinity', input: Infinity, expected: undefined },
+		{ name: 'negative Infinity', input: -Infinity, expected: undefined },
+		{ name: 'negative', input: -1, expected: undefined },
+		{ name: 'null', input: null, expected: undefined },
+		{ name: 'object', input: {}, expected: undefined },
+		{ name: 'array', input: [2], expected: undefined },
+		{ name: 'zero', input: 0, expected: 0 },
+		{ name: 'integer', input: 2, expected: 2 },
+		{ name: 'fraction', input: 2.5, expected: 2.5 }
+	];
+
+	for (const tc of cases) {
+		it(`${tc.name} -> ${String(tc.expected)}`, async () => {
+			const error: Record<string, unknown> = { code: 'cooldown_active', message: 'refresh cooldown active' };
+			if (tc.input !== undefined) error.retryAfterSeconds = tc.input;
+			const fetchFn = vi.fn(async () => jsonResponse(409, { error }));
+			const thrown = await getVersion(fetchFn).catch((e: unknown) => e);
+			expect(thrown).toBeInstanceOf(ApiError);
+			expect(thrown).toMatchObject({
+				status: 409,
+				code: 'cooldown_active',
+				message: 'refresh cooldown active'
+			});
+			expect((thrown as ApiError).retryAfterSeconds).toBe(tc.expected);
+		});
+	}
+});
+
+describe('abort handling', () => {
+	it('forwards AbortSignal to fetch', async () => {
+		const controller = new AbortController();
+		const fetchFn = vi.fn(async () => jsonResponse(200, { id: 42 }));
+		await getServer(42, fetchFn, { signal: controller.signal });
+		const init = (fetchFn.mock.calls.at(0) as unknown as [string, RequestInit] | undefined)?.[1];
+		if (!init) throw new Error('fetch was not called');
+		expect(init.signal).toBe(controller.signal);
+	});
+
+	it('maps AbortError to code aborted, never network_error', async () => {
+		const fetchFn = vi.fn(async () => {
+			throw new DOMException('cancelled', 'AbortError');
+		});
+		const thrown = await getServer(42, fetchFn).catch((e: unknown) => e);
+		expect(thrown).toBeInstanceOf(ApiError);
+		expect(thrown).toMatchObject({ status: 0, code: 'aborted' });
+		expect((thrown as ApiError).code).not.toBe('network_error');
+	});
+
+	it('does not change HTTP error classification when a signal is present', async () => {
+		const controller = new AbortController();
+		const fetchFn = vi.fn(async () =>
+			jsonResponse(404, { error: { code: 'not_found', message: 'resource not found' } })
+		);
+		const thrown = await getServer(42, fetchFn, { signal: controller.signal }).catch((e: unknown) => e);
+		expect(thrown).toMatchObject({ status: 404, code: 'not_found' });
+		expect((thrown as ApiError).retryAfterSeconds).toBeUndefined();
+	});
+
+	it('keeps the old two-argument call working without a signal', async () => {
+		const fetchFn = vi.fn(async () => jsonResponse(200, { id: 7 }));
+		await expect(getServer(7, fetchFn)).resolves.toEqual({ id: 7 });
+		const init = (fetchFn.mock.calls.at(0) as unknown as [string, RequestInit] | undefined)?.[1];
+		if (!init) throw new Error('fetch was not called');
+		expect(init.signal).toBeUndefined();
 	});
 });

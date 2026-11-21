@@ -289,6 +289,162 @@ the same authorization error.
 API responses carry `Cache-Control: no-store`. All responses carry `X-Content-Type-Options`,
 `X-Frame-Options`, `Referrer-Policy` and `Cross-Origin-Opener-Policy` headers.
 
+## Implemented (v0.5.0 Phase 3)
+
+### Server groups
+Authorization: reads require `servers.read`; mutations require `servers.organize`.
+
+```text
+GET    /api/v1/server-groups
+POST   /api/v1/server-groups
+GET    /api/v1/server-groups/{id}
+PATCH  /api/v1/server-groups/{id}
+DELETE /api/v1/server-groups/{id}
+GET    /api/v1/server-groups/{id}/servers
+PUT    /api/v1/server-groups/{id}/servers
+```
+
+Create request:
+```json
+{"name":"production","description":"Production hosts"}
+```
+
+Membership replacement request:
+```json
+{"serverIds":[1,2,3]}
+```
+
+Empty arrays clear membership. Duplicate and non-positive IDs are rejected with
+`400 invalid_request`. Replacement is atomic and audit-fail-closed.
+
+### Server tags
+Reads require `servers.read`; mutations require `servers.organize`.
+
+```text
+GET    /api/v1/server-tags
+POST   /api/v1/server-tags
+GET    /api/v1/server-tags/{id}
+PATCH  /api/v1/server-tags/{id}
+DELETE /api/v1/server-tags/{id}
+GET    /api/v1/server-tags/{id}/servers
+```
+
+Tag name requests use `{"name":"prod"}`.
+
+### Server-centric membership
+
+```text
+GET    /api/v1/servers/{id}/groups
+PUT    /api/v1/servers/{id}/groups
+GET    /api/v1/servers/{id}/tags
+PUT    /api/v1/servers/{id}/tags
+```
+
+Requests use `{"groupIds":[...]}` or `{"tagIds":[...]}`. Responses use
+`serverId` plus the normalized, sorted ID array. Group-centric and
+server-centric replacements are full replacements of the same relation.
+
+### Organization error semantics
+
+| Condition | Status | Code |
+|---|---:|---|
+| Invalid request or duplicate IDs | 400 | `invalid_request` |
+| Missing group, tag, server or reference | 404 | `not_found` |
+| Duplicate group name | 409 | `group_conflict` |
+| Duplicate tag name | 409 | `tag_conflict` |
+| FK or concurrent conflict | 409 | `conflict` |
+| Audit or database failure | 500 | `internal_error` |
+
+### Monitoring refresh (Gate 4)
+
+On-demand monitoring refresh requires `monitoring.refresh` (admin and operator).
+The request body must be empty or a single empty JSON object (`{}`).
+
+```text
+POST /api/v1/servers/{id}/monitoring/refresh
+```
+
+Success returns `202 Accepted` with:
+```json
+{"jobId":"<id>","serverId":7,"state":"accepted","joinedExisting":false}
+```
+`state: "accepted"` confirms admission, not the final job or server health state.
+`joinedExisting: true` means the request attached to an active job for that server.
+
+| Condition | Status | Code |
+|---|---:|---|
+| Unauthenticated / forbidden | 401 / 403 | `unauthorized` / `forbidden` |
+| Invalid id or missing server | 404 | `not_found` |
+| Invalid request body | 400 | `invalid_request` |
+| Refresh cooldown active | 409 | `cooldown_active` |
+| Queue full | 429 | `queue_full` |
+| Shutting down | 503 | `shutting_down` |
+| Requested audit unavailable | 503 | `audit_unavailable` |
+| Internal invariant failure | 500 | `internal_error` |
+
+Cooldown errors include `retryAfterSeconds` in the error object.
+
+### Fleet and overview reads (Gate 5)
+
+All three endpoints require `servers.read` (admin, operator and viewer). They
+read the stored snapshot only; no SSH connection or refresh is started by a
+read. Snapshots are updated independently of dashboard requests by the
+scheduled monitoring producer (immediate first poll, then roughly every 60
+seconds ±10% by default), or on demand through the refresh endpoint below.
+A client that only reads these endpoints will still see snapshots change over
+time when monitoring is enabled.
+
+```text
+GET /api/v1/fleet/overview
+GET /api/v1/servers/{id}/overview
+GET /api/v1/servers/{id}/monitoring
+```
+
+Fleet query parameters:
+
+| Parameter | Default | Notes |
+|---|---|---|
+| `q` | empty | trimmed, max 128 runes, searches name/hostname/username/remoteHostname |
+| `groupId`, `tagId` | none | positive IDs, combined with AND |
+| `health` | `all` | `all\|online\|degraded\|offline\|unknown` |
+| `freshness` | `all` | `all\|fresh\|stale\|unknown` |
+| `sort` | `name` | `name\|id\|health\|checkedAt` |
+| `dir` | `asc` | `asc\|desc` |
+| `page` | `1` | 1–100000 |
+| `pageSize` | `25` | 1–100 |
+
+Unknown parameters are ignored; a duplicated known parameter returns 400.
+Summary is computed over all filtered servers before pagination. Health
+categories are exclusive; `stale` overlaps them and is not part of their sum.
+A server without a snapshot appears with health/freshness `unknown`.
+
+`status`, `health` and `freshness` are independent dimensions and are **not**
+interchangeable:
+- `status` is the server connectivity/reachability state recorded by the
+  inventory (`unknown`, `reachable`, `unreachable`).
+- `health` is the monitoring-derived operational state from the latest stored
+  snapshot (`unknown`, `online`, `degraded`, `offline`).
+- `freshness` describes the age/availability of that snapshot
+  (`unknown`, `fresh`, `stale`), not server health. A server can retain a
+  previously recorded `health` value while its snapshot is stale; staleness
+  never rewrites `health`.
+
+Monitoring response for a server without a snapshot:
+```json
+{"serverId":7,"freshness":"unknown","staleAfterSeconds":120,"staleAfterMs":120000,"snapshot":null}
+```
+
+`staleAfterMs` is the configured `SUAR_MONITORING_STALE_AFTER` in whole
+milliseconds and is the precise representation. `staleAfterSeconds` is the
+truncated whole-second value retained for compatibility; it must not be used
+for precise freshness calculations. The configuration accepts only
+millisecond-aligned durations. Backend freshness classification is
+authoritative.
+
+Freshness uses `checked_at` and `SUAR_MONITORING_STALE_AFTER`: no timestamp →
+`unknown`; age below the threshold → `fresh`; age at or above → `stale`;
+a future timestamp is `fresh`. Freshness never changes the stored health.
+
 ## Planned
 
 ## Servers
@@ -300,16 +456,6 @@ PATCH  /api/v1/servers/:id
 DELETE /api/v1/servers/:id
 POST   /api/v1/servers/:id/test
 GET    /api/v1/servers/:id/capabilities
-GET    /api/v1/servers/:id/metrics
-```
-
-## Groups
-```text
-GET    /api/v1/groups
-POST   /api/v1/groups
-GET    /api/v1/groups/:id
-PATCH  /api/v1/groups/:id
-DELETE /api/v1/groups/:id
 ```
 
 ## Activity
