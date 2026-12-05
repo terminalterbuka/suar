@@ -7,6 +7,7 @@
 		focusNonce = 0,
 		onStatusChange,
 		onClose,
+		onErrorFrame,
 		onEscape,
 		onStale
 	}: {
@@ -15,6 +16,7 @@
 		focusNonce?: number;
 		onStatusChange?: (status: TerminalStatus) => void;
 		onClose?: (info: TerminalCloseInfo) => void;
+		onErrorFrame?: (message: string) => void;
 		onEscape?: () => void;
 		onStale?: () => void;
 	} = $props();
@@ -40,6 +42,12 @@
 	</button>
 	<button data-testid="stub-error" onclick={() => onClose?.({ code: 1006, reason: '' })}>
 		stub error
+	</button>
+	<button
+		data-testid="stub-error-frame"
+		onclick={() => onErrorFrame?.('ssh_connect_failed')}
+	>
+		stub error frame
 	</button>
 	<button data-testid="stub-stale" onclick={() => onStale?.()}>stub stale</button>
 	<button data-testid="stub-escape" onclick={() => onEscape?.()}>stub escape</button>

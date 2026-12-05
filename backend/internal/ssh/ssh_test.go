@@ -28,10 +28,12 @@ type fakeSSHServer struct {
 		host cryptossh.Signer
 	}
 
-	mu            sync.Mutex
-	passwordCalls int
-	passwordOK    string
-	publicKeyOK   cryptossh.PublicKey
+	mu              sync.Mutex
+	passwordCalls   int
+	passwordOK      string
+	disablePassword bool
+	kbdInteractive  func(conn cryptossh.ConnMetadata, client cryptossh.KeyboardInteractiveChallenge) (*cryptossh.Permissions, error)
+	publicKeyOK     cryptossh.PublicKey
 
 	// hangCommands freeze the session when run.
 	hangCommands map[string]bool
@@ -185,15 +187,20 @@ func (s *fakeSSHServer) acceptLoop(ln net.Listener) {
 func (s *fakeSSHServer) serverConfig() *cryptossh.ServerConfig {
 	cfg := &cryptossh.ServerConfig{}
 	cfg.AddHostKey(s.keys.host)
-	cfg.PasswordCallback = func(conn cryptossh.ConnMetadata, password []byte) (*cryptossh.Permissions, error) {
-		s.mu.Lock()
-		s.passwordCalls++
-		ok := s.passwordOK != "" && string(password) == s.passwordOK
-		s.mu.Unlock()
-		if !ok {
-			return nil, fmt.Errorf("rejected")
+	if !s.disablePassword {
+		cfg.PasswordCallback = func(conn cryptossh.ConnMetadata, password []byte) (*cryptossh.Permissions, error) {
+			s.mu.Lock()
+			s.passwordCalls++
+			ok := s.passwordOK != "" && string(password) == s.passwordOK
+			s.mu.Unlock()
+			if !ok {
+				return nil, fmt.Errorf("rejected")
+			}
+			return &cryptossh.Permissions{}, nil
 		}
-		return &cryptossh.Permissions{}, nil
+	}
+	if s.kbdInteractive != nil {
+		cfg.KeyboardInteractiveCallback = s.kbdInteractive
 	}
 	cfg.PublicKeyCallback = func(conn cryptossh.ConnMetadata, key cryptossh.PublicKey) (*cryptossh.Permissions, error) {
 		s.mu.Lock()
@@ -793,5 +800,138 @@ func TestRunCommandOutputCap(t *testing.T) {
 
 	if _, err := m.runCommand(context.Background(), client, "hostname"); !errors.Is(err, errOutputCap) {
 		t.Fatalf("err = %v, want errOutputCap", err)
+	}
+}
+
+func TestKeyboardInteractivePasswordFallback(t *testing.T) {
+	t.Run("single non-echo password prompt succeeds and wrong password fails", func(t *testing.T) {
+		srv := startFakeSSHServer(t, func(s *fakeSSHServer) {
+			s.disablePassword = true
+			s.passwordOK = "secret"
+			s.kbdInteractive = func(conn cryptossh.ConnMetadata, client cryptossh.KeyboardInteractiveChallenge) (*cryptossh.Permissions, error) {
+				answers, err := client("", "", []string{"Password: "}, []bool{false})
+				if err != nil {
+					return nil, err
+				}
+				if len(answers) != 1 || answers[0] != s.passwordOK {
+					return nil, fmt.Errorf("rejected")
+				}
+				return &cryptossh.Permissions{}, nil
+			}
+		})
+		m := newManager(t, 5*time.Second, 2*time.Second)
+
+		res, err := m.Test(context.Background(), srv.authReq("secret"))
+		if err != nil {
+			t.Fatalf("Test valid: %v", err)
+		}
+		if !res.Reachable || res.Reason != server.OutcomeConnected {
+			t.Fatalf("valid res = %+v, want connected", res)
+		}
+
+		res, err = m.Test(context.Background(), srv.authReq("wrong"))
+		if err != nil {
+			t.Fatalf("Test wrong: %v", err)
+		}
+		if res.Reason != server.OutcomeAuthFailed || res.Reachable {
+			t.Fatalf("wrong res = %+v, want auth_failed", res)
+		}
+	})
+
+	t.Run("multi-question prompt rejected", func(t *testing.T) {
+		srv := startFakeSSHServer(t, func(s *fakeSSHServer) {
+			s.disablePassword = true
+			s.kbdInteractive = func(conn cryptossh.ConnMetadata, client cryptossh.KeyboardInteractiveChallenge) (*cryptossh.Permissions, error) {
+				_, err := client("", "", []string{"Password: ", "OTP: "}, []bool{false, false})
+				return nil, err
+			}
+		})
+		m := newManager(t, 5*time.Second, 2*time.Second)
+		res, err := m.Test(context.Background(), srv.authReq("secret"))
+		if err != nil {
+			t.Fatalf("Test: %v", err)
+		}
+		if res.Reason != server.OutcomeAuthFailed || res.Reachable {
+			t.Fatalf("res = %+v, want auth_failed", res)
+		}
+	})
+
+	t.Run("echo-enabled prompt rejected", func(t *testing.T) {
+		srv := startFakeSSHServer(t, func(s *fakeSSHServer) {
+			s.disablePassword = true
+			s.kbdInteractive = func(conn cryptossh.ConnMetadata, client cryptossh.KeyboardInteractiveChallenge) (*cryptossh.Permissions, error) {
+				_, err := client("", "", []string{"Password: "}, []bool{true})
+				return nil, err
+			}
+		})
+		m := newManager(t, 5*time.Second, 2*time.Second)
+		res, err := m.Test(context.Background(), srv.authReq("secret"))
+		if err != nil {
+			t.Fatalf("Test: %v", err)
+		}
+		if res.Reason != server.OutcomeAuthFailed || res.Reachable {
+			t.Fatalf("res = %+v, want auth_failed", res)
+		}
+	})
+
+	for _, prompt := range []string{"Verification code: ", "Enter OTP password: "} {
+		t.Run("mfa prompt rejected "+prompt, func(t *testing.T) {
+			p := prompt
+			srv := startFakeSSHServer(t, func(s *fakeSSHServer) {
+				s.disablePassword = true
+				s.kbdInteractive = func(conn cryptossh.ConnMetadata, client cryptossh.KeyboardInteractiveChallenge) (*cryptossh.Permissions, error) {
+					_, err := client("", "", []string{p}, []bool{false})
+					return nil, err
+				}
+			})
+			m := newManager(t, 5*time.Second, 2*time.Second)
+			res, err := m.Test(context.Background(), srv.authReq("secret"))
+			if err != nil {
+				t.Fatalf("Test: %v", err)
+			}
+			if res.Reason != server.OutcomeAuthFailed || res.Reachable {
+				t.Fatalf("prompt %q res = %+v, want auth_failed", p, res)
+			}
+		})
+	}
+
+	for _, round2 := range []string{"One-time code: ", "Password: "} {
+		t.Run("two-step PAM challenge round 2 rejected "+round2, func(t *testing.T) {
+			r2 := round2
+			var round1Answered, round2Rejected bool
+			done := make(chan struct{})
+			srv := startFakeSSHServer(t, func(s *fakeSSHServer) {
+				s.disablePassword = true
+				s.kbdInteractive = func(conn cryptossh.ConnMetadata, client cryptossh.KeyboardInteractiveChallenge) (*cryptossh.Permissions, error) {
+					defer close(done)
+					ans1, err := client("", "", []string{"Password: "}, []bool{false})
+					if err != nil || len(ans1) != 1 || ans1[0] != "secret" {
+						return nil, fmt.Errorf("round 1 failed: %v", err)
+					}
+					round1Answered = true
+					_, err = client("", "", []string{r2}, []bool{false})
+					if err != nil {
+						round2Rejected = true
+						return nil, err
+					}
+					return &cryptossh.Permissions{}, nil
+				}
+			})
+			m := newManager(t, 5*time.Second, 2*time.Second)
+			res, err := m.Test(context.Background(), srv.authReq("secret"))
+			if err != nil {
+				t.Fatalf("Test: %v", err)
+			}
+			<-done
+			if !round1Answered {
+				t.Fatal("round 1 password prompt was not answered")
+			}
+			if !round2Rejected {
+				t.Fatalf("round 2 prompt %q was not rejected", r2)
+			}
+			if res.Reason != server.OutcomeAuthFailed || res.Reachable {
+				t.Fatalf("res = %+v, want auth_failed", res)
+			}
+		})
 	}
 }

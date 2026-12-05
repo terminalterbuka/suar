@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	decodeServerFrame,
 	describeClose,
+	describeErrorFrame,
 	encodeInput,
 	encodeMessage,
 	encodeResize,
@@ -71,5 +72,24 @@ describe('terminal protocol', () => {
 				detail: 'The terminal connection ended.'
 			});
 		}
+	});
+
+	it('describes known ErrorFrame codes and masks unknown codes', () => {
+		expect(describeErrorFrame('ssh_connect_failed')).toEqual({
+			title: 'SSH connection failed',
+			detail:
+				'Suar could not establish an SSH connection to the server. Verify host reachability, host key trust, and credentials.'
+		});
+		expect(describeErrorFrame('pty_failed')).toEqual({
+			title: 'Shell allocation failed',
+			detail:
+				'The SSH connection succeeded, but the remote server could not allocate an interactive PTY shell.'
+		});
+		const unknown = describeErrorFrame('internal_panic_details');
+		expect(unknown).toEqual({
+			title: 'Session error',
+			detail: 'The terminal session failed before starting.'
+		});
+		expect(unknown.detail).not.toContain('internal_panic_details');
 	});
 });

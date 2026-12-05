@@ -136,6 +136,7 @@ describe('duration formatting', () => {
 		expect(formatDurationSeconds(59)).toBe('59s');
 		expect(formatDurationSeconds(60)).toBe('1m 0s');
 		expect(formatDurationSeconds(3661)).toBe('1h 1m');
+		expect(formatDurationSeconds(134206)).toBe('1d 13h 16m');
 	});
 
 	it('rejects negative and non-finite durations', () => {

@@ -476,6 +476,111 @@ func TestTerminalOriginMatrix(t *testing.T) {
 	}
 }
 
+// TestTerminalReverseProxyOrigin covers production deployments behind a
+// reverse proxy where the upstream Host header (e.g. suar:8080) differs from
+// the browser Origin (e.g. https://suar.example.com).
+func TestTerminalReverseProxyOrigin(t *testing.T) {
+	t.Run("production unconfigured fails closed", func(t *testing.T) {
+		fix := newTerminalFixture(t, auth.RoleAdmin)
+		fix.unconfigured = true
+		fix.rebuild()
+		fix.start(t)
+		fix.createTerminalServer(t, "web-01", true, true)
+
+		conn, resp, err := fix.dial(t, 1, "https://suar.example.com", "suar:8080")
+		if err == nil {
+			_ = conn.Close(websocket.StatusCode(1000), "")
+			t.Fatal("dial succeeded without SUAR_TRUSTED_ORIGIN")
+		}
+		if resp == nil || resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("resp = %v, want 403", resp)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		if !strings.Contains(string(body), "origin_unconfigured") {
+			t.Fatalf("error body = %s, want origin_unconfigured", body)
+		}
+	})
+
+	t.Run("reverse proxy trusted origin upgrades and relays PTY IO", func(t *testing.T) {
+		fix := newTerminalFixture(t, auth.RoleAdmin)
+		fix.trusted = "https://suar.example.com"
+		fix.rebuild()
+		fix.start(t)
+		fix.createTerminalServer(t, "web-01", true, true)
+
+		conn, resp, err := fix.dial(t, 1, "https://suar.example.com", "suar:8080")
+		if err != nil {
+			t.Fatalf("dial behind reverse proxy: %v", err)
+		}
+		defer func() { _ = conn.Close(websocket.StatusCode(1000), "") }()
+		if resp == nil || resp.StatusCode != http.StatusSwitchingProtocols {
+			t.Fatalf("status = %v, want 101", resp)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input","data":"uname\n"}`)); err != nil {
+			t.Fatalf("write input: %v", err)
+		}
+		pty := waitForPTY(t, fix.dialer, 5*time.Second)
+		waitForTerminal(t, 5*time.Second, "pty input", func() bool {
+			return pty.writeCount() == 1
+		})
+		pty.emit("Linux\n")
+		msgType, rdr, err := conn.Reader(ctx)
+		if err != nil {
+			t.Fatalf("read output: %v", err)
+		}
+		data, err := io.ReadAll(rdr)
+		if err != nil {
+			t.Fatalf("read output body: %v", err)
+		}
+		if msgType != websocket.MessageBinary || string(data) != "Linux\n" {
+			t.Fatalf("output = (%d, %q), want binary %q", msgType, data, "Linux\n")
+		}
+		pty.endWith(0)
+		expectTerminalClose(t, conn, terminal.CloseNormalExit, terminal.ReasonNormalExit)
+	})
+
+	t.Run("reverse proxy ipv6 trusted origin literal matches", func(t *testing.T) {
+		fix := newTerminalFixture(t, auth.RoleAdmin)
+		fix.trusted = "http://[::1]:8080"
+		fix.rebuild()
+		fix.start(t)
+		fix.createTerminalServer(t, "web-01", true, true)
+
+		conn, resp, err := fix.dial(t, 1, "http://[::1]:8080", "suar:8080")
+		if err != nil {
+			t.Fatalf("dial ipv6 origin behind reverse proxy: %v", err)
+		}
+		defer func() { _ = conn.Close(websocket.StatusCode(1000), "") }()
+		if resp == nil || resp.StatusCode != http.StatusSwitchingProtocols {
+			t.Fatalf("status = %v, want 101", resp)
+		}
+	})
+
+	t.Run("reverse proxy mismatched origins rejected", func(t *testing.T) {
+		for _, origin := range []string{"http://suar:8080", "https://evil.example.com"} {
+			t.Run(origin, func(t *testing.T) {
+				fix := newTerminalFixture(t, auth.RoleAdmin)
+				fix.trusted = "https://suar.example.com"
+				fix.rebuild()
+				fix.start(t)
+				fix.createTerminalServer(t, "web-01", true, true)
+
+				conn, resp, err := fix.dial(t, 1, origin, "suar:8080")
+				if err == nil {
+					_ = conn.Close(websocket.StatusCode(1000), "")
+					t.Fatalf("dial with mismatched origin %q succeeded", origin)
+				}
+				if resp == nil || resp.StatusCode != http.StatusForbidden {
+					t.Fatalf("origin %q status = %v, want 403", origin, resp)
+				}
+			})
+		}
+	})
+}
+
 // TestTerminalRBAC: 401 without a session cookie, 403 for a role
 // without servers.connect, upgrade for authorized roles.
 func TestTerminalRBAC(t *testing.T) {
@@ -627,10 +732,7 @@ func TestTerminalHappyPath(t *testing.T) {
 		[]byte(`{"type":"input","data":"ls\n"}`)); err != nil {
 		t.Fatalf("write input: %v", err)
 	}
-	pty := fix.dialer.latestPTY()
-	if pty == nil {
-		t.Fatal("no PTY allocated")
-	}
+	pty := waitForPTY(t, fix.dialer, 5*time.Second)
 	waitForTerminal(t, 5*time.Second, "pty input", func() bool {
 		return pty.writeCount() == 1
 	})
@@ -822,6 +924,30 @@ func expectTerminalClose(t *testing.T, conn *websocket.Conn, wantCode int, wantR
 			t.Fatalf("close reason = %q, want %q", ce.Reason, wantReason)
 		}
 		return
+	}
+}
+
+// waitForPTY waits for the asynchronous session setup to allocate a PTY.
+// The WebSocket handshake returns before the upgraded handler reaches
+// DialSession, so a direct latestPTY() read may legitimately observe nil.
+// The wait is bounded by both an explicit timeout and t.Context().
+func waitForPTY(t *testing.T, d *terminalDialer, timeout time.Duration) *terminalPTY {
+	t.Helper()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if pty := d.latestPTY(); pty != nil {
+			return pty
+		}
+		select {
+		case <-t.Context().Done():
+			t.Fatalf("waiting for PTY: test context cancelled: %v", t.Context().Err())
+		case <-ticker.C:
+		case <-timer.C:
+			t.Fatal("timed out waiting for PTY allocation")
+		}
 	}
 }
 

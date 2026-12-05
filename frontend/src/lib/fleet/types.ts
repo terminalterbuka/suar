@@ -58,6 +58,7 @@ export interface FleetRow {
 	load1: number | null;
 	diskUsedPercent: number | null;
 	errorCode: string | null;
+	metricValidity?: MetricValidity;
 }
 
 export interface FleetPagination {
@@ -119,6 +120,7 @@ export interface ServerOverviewResponse {
 
 export interface DiskRoot {
 	filesystem: string;
+	type?: string;
 	mountPoint: string;
 	totalBytes: number;
 	usedBytes: number;
@@ -126,8 +128,12 @@ export interface DiskRoot {
 	usedPercent: number;
 }
 
+export type DiskEntry = DiskRoot;
+
 export interface MonitoringDisk {
 	root: DiskRoot | null;
+	primary?: DiskRoot | null;
+	filesystems?: DiskEntry[];
 }
 
 export interface MonitoringCapabilityEntry {
@@ -157,7 +163,22 @@ export interface CollectorResult {
 
 export type CollectorStatus = Record<string, CollectorResult>;
 
+export interface MetricCheck {
+	available: boolean;
+	valid: boolean;
+	critical?: boolean;
+	reason?: string;
+}
+
+export interface MetricValidity {
+	valid: boolean;
+	criticalInvalid: boolean;
+	metrics: Record<string, MetricCheck>;
+	issues?: string[];
+}
+
 export interface MonitoringSystem {
+	logicalCpus?: number | null;
 	detectedHostname: string | null;
 	osId: string | null;
 	osName: string | null;
@@ -180,6 +201,7 @@ export interface MonitoringMemory {
 
 export interface MonitoringSnapshot {
 	operationalStatus: Health;
+	metricValidity: MetricValidity;
 	checkedAt: string | null;
 	lastSuccessAt: string | null;
 	latencyMs: number | null;

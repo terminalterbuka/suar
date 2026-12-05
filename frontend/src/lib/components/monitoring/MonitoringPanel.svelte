@@ -13,6 +13,7 @@
 		formatHealth,
 		formatPercent
 	} from '$lib/fleet/format';
+	import { evaluateMetricStatus, type EvaluatedMetricStatus } from '$lib/fleet/metric-validity';
 	import type { MonitoringAttempt, MonitoringData, MonitoringLoadResult, RefreshResult } from '$lib/monitoring/types';
 
 	let {
@@ -37,11 +38,15 @@
 
 	type Interaction = 'idle' | 'submitting' | 'accepted' | 'cooldown' | 'queue_full' | 'unavailable' | 'error';
 
+	const POLL_INTERVAL_MS = 2000;
+	const MAX_POLL_ATTEMPTS = 4;
+
 	let interaction = $state<Interaction>('idle');
 	let feedback = $state<string | null>(null);
 
 	let reloadTimer: ReturnType<typeof setTimeout> | null = null;
 	let cooldownTimer: ReturnType<typeof setTimeout> | null = null;
+	let reloadSeq = 0;
 	let deactivated = false;
 	let lastServerId: number | null = null;
 
@@ -61,22 +66,49 @@
 	const freshness = $derived(data?.monitoring.freshness ?? 'unknown');
 	const checkedAt = $derived(snapshot?.checkedAt ?? data?.overview.checkedAt ?? null);
 
+	function metricStatus(name: string): EvaluatedMetricStatus {
+		return evaluateMetricStatus(snapshot?.metricValidity, name).status;
+	}
+
+	function metricValue(name: string, formatted: string | null): string {
+		const evaluated = evaluateMetricStatus(snapshot?.metricValidity, name);
+		if (evaluated.status === 'unavailable') return '—';
+		if (evaluated.status === 'invalid') {
+			return evaluated.reason ? `Invalid metric: ${evaluated.reason}` : 'Invalid metric';
+		}
+		return formatted ?? '—';
+	}
+
+	function metricLabel(name: string, formatted: string | null): string {
+		const evaluated = evaluateMetricStatus(snapshot?.metricValidity, name);
+		if (evaluated.status === 'unavailable') return `${name}: data unavailable`;
+		if (evaluated.status === 'invalid') return `${name}: ${metricValue(name, formatted)}`;
+		return `${name}: ${formatted ?? 'data unavailable'}`;
+	}
+
 	function clearTimers() {
+		reloadSeq++;
 		if (reloadTimer !== null) clearTimeout(reloadTimer);
 		if (cooldownTimer !== null) clearTimeout(cooldownTimer);
 		reloadTimer = null;
 		cooldownTimer = null;
 	}
 
-	function scheduleReload() {
+	function scheduleReload(baselineCheckedAt: string | null, attemptNum = 1) {
 		if (reloadTimer !== null) clearTimeout(reloadTimer);
 		const startedFor = serverId;
+		const seq = ++reloadSeq;
 		reloadTimer = setTimeout(async () => {
 			reloadTimer = null;
-			if (deactivated || startedFor !== serverId) return;
-			await onReloadMonitoring();
-			if (!deactivated && startedFor === serverId && interaction === 'accepted') interaction = 'idle';
-		}, 2000);
+			if (deactivated || startedFor !== serverId || seq !== reloadSeq) return;
+			const res = await onReloadMonitoring();
+			if (deactivated || startedFor !== serverId || seq !== reloadSeq) return;
+			if (!res.ok || checkedAt !== baselineCheckedAt || attemptNum >= MAX_POLL_ATTEMPTS) {
+				if (interaction === 'accepted') interaction = 'idle';
+				return;
+			}
+			scheduleReload(baselineCheckedAt, attemptNum + 1);
+		}, POLL_INTERVAL_MS);
 	}
 
 	async function handleRefresh() {
@@ -87,11 +119,12 @@
 		const result = await onRefresh();
 		if (deactivated || startedFor !== serverId) return;
 		if (result.ok) {
+			const baselineCheckedAt = checkedAt;
 			interaction = 'accepted';
 			feedback = result.joinedExisting
 				? 'Refresh accepted — joined the in-progress check.'
 				: 'Refresh accepted — check queued. Monitoring data may update shortly.';
-			scheduleReload();
+			scheduleReload(baselineCheckedAt);
 			return;
 		}
 		const error = result.error;
@@ -158,7 +191,7 @@
 				{:else}
 					<RefreshCw class="size-4" aria-hidden="true" />
 				{/if}
-				Retry
+				{attempt.status === 'error' ? 'Retry' : 'Reload'}
 			</Button>
 			{#if canRefresh}
 				<Button type="button" size="sm" onclick={handleRefresh} disabled={interaction === 'submitting'}>
@@ -206,18 +239,77 @@
 				· Last success: {formatAbsoluteTime(data.overview.lastSuccessAt) ?? 'never'}
 			</p>
 
+			{#if snapshot?.metricValidity?.criticalInvalid}
+				<div role="alert" class="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
+					Some individual metrics are invalid. Do not rely on values marked as invalid.
+				</div>
+			{/if}
+
 			{#if !snapshot}
 				<p class="py-4 text-sm text-muted-foreground">No monitoring snapshot yet for this server.</p>
 			{:else}
 				<dl class="grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-4">
-					<div><dt class="text-xs text-muted-foreground">CPU</dt><dd>{formatPercent(snapshot.cpuPercent) ?? '—'}</dd></div>
-					<div><dt class="text-xs text-muted-foreground">Memory used</dt><dd>{formatPercent(snapshot.memory.usedPercent) ?? '—'}</dd></div>
-					<div><dt class="text-xs text-muted-foreground">Load 1</dt><dd>{snapshot.load.load1 ?? '—'}</dd></div>
-					<div><dt class="text-xs text-muted-foreground">Disk used</dt><dd>{formatPercent(snapshot.disk?.root?.usedPercent) ?? '—'}</dd></div>
-					<div><dt class="text-xs text-muted-foreground">Latency</dt><dd>{formatDurationMs(snapshot.latencyMs) ?? '—'}</dd></div>
-					<div><dt class="text-xs text-muted-foreground">Uptime</dt><dd>{formatDurationSeconds(snapshot.uptimeSeconds) ?? '—'}</dd></div>
-					<div class="col-span-2"><dt class="text-xs text-muted-foreground">Memory</dt><dd>{formatBytes(snapshot.memory.availableBytes) ?? '—'} available of {formatBytes(snapshot.memory.totalBytes) ?? '—'}</dd></div>
+					<div><dt class="text-xs text-muted-foreground">CPU</dt><dd class="tabular-nums" data-metric-status={metricStatus('cpu')} aria-label={metricLabel('cpu', formatPercent(snapshot.cpuPercent))}>{metricValue('cpu', formatPercent(snapshot.cpuPercent))}</dd></div>
+					<div><dt class="text-xs text-muted-foreground">Memory used</dt><dd class="tabular-nums" data-metric-status={metricStatus('memory')} aria-label={metricLabel('memory', formatPercent(snapshot.memory.usedPercent))}>{metricValue('memory', formatPercent(snapshot.memory.usedPercent))}</dd></div>
+					<div><dt class="text-xs text-muted-foreground">Load 1m</dt><dd class="tabular-nums" data-metric-status={metricStatus('load1')} aria-label={metricLabel('load1', snapshot.load.load1 === null ? null : String(snapshot.load.load1))}>{metricValue('load1', snapshot.load.load1 === null ? null : String(snapshot.load.load1))}{#if snapshot.system.logicalCpus}<span class="text-muted-foreground"> · {snapshot.system.logicalCpus} logical CPUs</span>{/if}</dd></div>
+					<div><dt class="text-xs text-muted-foreground">Load 5m</dt><dd class="tabular-nums" data-metric-status={metricStatus('load5')} aria-label={metricLabel('load5', snapshot.load.load5 === null ? null : String(snapshot.load.load5))}>{metricValue('load5', snapshot.load.load5 === null ? null : String(snapshot.load.load5))}</dd></div>
+					<div><dt class="text-xs text-muted-foreground">Load 15m</dt><dd class="tabular-nums" data-metric-status={metricStatus('load15')} aria-label={metricLabel('load15', snapshot.load.load15 === null ? null : String(snapshot.load.load15))}>{metricValue('load15', snapshot.load.load15 === null ? null : String(snapshot.load.load15))}</dd></div>
+					<div><dt class="text-xs text-muted-foreground">Disk used ({(snapshot.disk?.primary ?? snapshot.disk?.root)?.mountPoint ?? '—'})</dt><dd class="tabular-nums" data-metric-status={metricStatus('disk')} aria-label={metricLabel('disk', formatPercent((snapshot.disk?.primary ?? snapshot.disk?.root)?.usedPercent))}>{metricValue('disk', formatPercent((snapshot.disk?.primary ?? snapshot.disk?.root)?.usedPercent))}</dd></div>
+					<div><dt class="text-xs text-muted-foreground">Collection time</dt><dd class="tabular-nums">{formatDurationMs(snapshot.latencyMs) ?? '—'}</dd></div>
+					<div><dt class="text-xs text-muted-foreground">Uptime</dt><dd class="tabular-nums" data-metric-status={metricStatus('uptime')} aria-label={metricLabel('uptime', formatDurationSeconds(snapshot.uptimeSeconds))}>{metricValue('uptime', formatDurationSeconds(snapshot.uptimeSeconds))}</dd></div>
+					<div class="col-span-2"><dt class="text-xs text-muted-foreground">Memory</dt><dd class="tabular-nums" data-metric-status={metricStatus('memory')} aria-label={metricLabel('memory', `${formatBytes(snapshot.memory.availableBytes) ?? '—'} available of ${formatBytes(snapshot.memory.totalBytes) ?? '—'}`)}>{metricValue('memory', `${formatBytes(snapshot.memory.availableBytes) ?? '—'} available of ${formatBytes(snapshot.memory.totalBytes) ?? '—'}`)}</dd></div>
 				</dl>
+
+				{#if snapshot.disk?.filesystems && snapshot.disk.filesystems.length > 0}
+					{@const primaryDisk = snapshot.disk.primary}
+					<div>
+						<h3 class="text-xs font-semibold">Mounted filesystems</h3>
+						<div class="mt-1.5 overflow-hidden rounded-md border">
+							<table class="w-full table-fixed border-collapse text-xs">
+								<thead class="border-b bg-muted/40 text-[11px] text-muted-foreground">
+									<tr>
+										<th scope="col" class="w-[42%] px-2.5 py-1.5 text-left font-medium sm:w-[36%] md:w-[28%]">Mount</th>
+										<th scope="col" class="hidden px-2.5 py-1.5 text-left font-medium md:table-cell md:w-[24%]">Source</th>
+										<th scope="col" class="w-[36%] px-2.5 py-1.5 text-right font-medium sm:w-[30%] md:w-[24%]">Used / Total</th>
+										<th scope="col" class="hidden px-2.5 py-1.5 text-right font-medium sm:table-cell sm:w-[20%] md:w-[14%]">Available</th>
+										<th scope="col" class="w-[22%] px-2.5 py-1.5 text-right font-medium sm:w-[14%] md:w-[10%]">Use</th>
+									</tr>
+								</thead>
+								<tbody class="divide-y">
+									{#each snapshot.disk.filesystems as disk (disk.filesystem + ':' + disk.mountPoint)}
+										{@const isPrimary =
+											primaryDisk != null &&
+											primaryDisk.filesystem === disk.filesystem &&
+											primaryDisk.mountPoint === disk.mountPoint}
+										{@const sourceLabel = disk.type ? `${disk.filesystem} · ${disk.type}` : disk.filesystem}
+										<tr class={isPrimary ? 'bg-muted/20' : ''}>
+											<td class="px-2.5 py-1.5 align-middle">
+												<div class="flex min-w-0 items-center gap-1.5">
+													<span class="truncate font-mono" title={disk.mountPoint}>{disk.mountPoint}{disk.mountPoint === '/' ? ' (root)' : ''}</span>
+													{#if isPrimary}
+														<span class="shrink-0 rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-foreground">Primary</span>
+													{/if}
+												</div>
+											</td>
+											<td class="hidden px-2.5 py-1.5 align-middle md:table-cell">
+												<span class="block truncate font-mono text-muted-foreground" title={sourceLabel}>{sourceLabel}</span>
+											</td>
+											<td class="px-2.5 py-1.5 text-right align-middle font-mono tabular-nums whitespace-nowrap">
+												{formatBytes(disk.usedBytes) ?? '—'} / {formatBytes(disk.totalBytes) ?? '—'}
+											</td>
+											<td class="hidden px-2.5 py-1.5 text-right align-middle font-mono tabular-nums whitespace-nowrap text-muted-foreground sm:table-cell">
+												{formatBytes(disk.availableBytes) ?? '—'}
+											</td>
+											<td class="px-2.5 py-1.5 text-right align-middle font-mono font-medium tabular-nums whitespace-nowrap">
+												{formatPercent(disk.usedPercent) ?? '—'}
+											</td>
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+						</div>
+					</div>
+				{/if}
 
 				{#if snapshot.errorCode}
 					<p class="text-xs text-muted-foreground">Error code: <span class="font-mono">{snapshot.errorCode}</span></p>
@@ -242,16 +334,26 @@
 				{#if snapshot.capabilityData}
 					<div>
 						<h3 class="text-xs font-semibold">Monitoring capabilities</h3>
-						<ul class="mt-1 flex flex-wrap gap-2">
+						<ul class="mt-1.5 flex flex-wrap gap-2">
 							{#each snapshot.capabilityData.capabilities as cap (cap.capability)}
-								<li class="rounded-md border px-2 py-1 text-xs">
+								{@const capError = snapshot.capabilityData.errors.find((e) => e.capability === cap.capability)}
+								<li class="flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs">
 									<span class="font-mono">{cap.capability}</span>
-									<Badge variant={cap.available ? 'secondary' : 'outline'}>{cap.available ? 'Available' : 'Unavailable'}</Badge>
+									{#if cap.available}
+										<Badge variant="secondary">Available</Badge>
+										{#if cap.version}
+											<span class="font-mono text-[11px] tabular-nums text-muted-foreground">{cap.version}</span>
+										{/if}
+									{:else if capError}
+										<Badge variant="outline" class="border-destructive/50 text-destructive">Check failed</Badge>
+									{:else}
+										<Badge variant="outline" class="text-muted-foreground">Not installed</Badge>
+									{/if}
 								</li>
 							{/each}
 						</ul>
 						{#each snapshot.capabilityData.errors as err (err.capability)}
-							<p class="mt-1 text-xs text-muted-foreground">{err.capability}: <span class="font-mono">{err.code}</span></p>
+							<p class="mt-1 text-xs text-destructive">{err.capability}: <span class="font-mono">{err.code}</span></p>
 						{/each}
 					</div>
 				{/if}

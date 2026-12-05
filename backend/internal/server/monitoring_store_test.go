@@ -537,6 +537,115 @@ func TestDiskDataPatchContract(t *testing.T) {
 	}
 }
 
+func TestDiskDataRootAndPrimaryContract(t *testing.T) {
+	legacy := DiskData{Root: &DiskRoot{
+		Filesystem: "/dev/root", MountPoint: "/", TotalBytes: 100, UsedBytes: 60, AvailableBytes: 40, UsedPercent: 60,
+	}}
+	if err := validateDiskData(&legacy); err != nil {
+		t.Fatalf("legacy root-only snapshot rejected: %v", err)
+	}
+	noRoot := DiskData{Primary: &DiskRoot{
+		Filesystem: "/dev/sda4", Type: "xfs", MountPoint: "/var", TotalBytes: 1000, UsedBytes: 400, AvailableBytes: 600, UsedPercent: 40,
+	}}
+	if err := validateDiskData(&noRoot); err != nil {
+		t.Fatalf("root-unavailable snapshot rejected: %v", err)
+	}
+	if err := validateDiskData(&DiskData{}); !errors.Is(err, ErrInvalidDiskData) {
+		t.Fatalf("empty disk data err = %v, want ErrInvalidDiskData", err)
+	}
+
+	// The optional primary field survives the JSON round-trip used by the store.
+	raw, err := marshalDiskData(&noRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, ok := raw.(string)
+	if !ok {
+		t.Fatalf("marshalDiskData returned %T", raw)
+	}
+	var decoded DiskData
+	if err := json.Unmarshal([]byte(encoded), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Root != nil || decoded.Primary == nil || decoded.Primary.MountPoint != "/var" {
+		t.Fatalf("round-trip = %+v", decoded)
+	}
+}
+
+func TestDiskSnapshotPersistenceRootNullAndLegacy(t *testing.T) {
+	ctx := context.Background()
+	_, store := testDB(t)
+	srv, err := store.Create(ctx, nil, sampleServer("disk-compat"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+
+	cases := []struct {
+		name    string
+		disk    DiskData
+		wantErr bool
+	}{
+		{
+			name: "root-null-primary-present",
+			disk: DiskData{Primary: &DiskRoot{
+				Filesystem: "/dev/sda4", Type: "xfs", MountPoint: "/var", TotalBytes: 1000, UsedBytes: 400, AvailableBytes: 600, UsedPercent: 40,
+			}, Filesystems: []DiskEntry{{
+				Filesystem: "/dev/sda4", Type: "xfs", MountPoint: "/var", TotalBytes: 1000, UsedBytes: 400, AvailableBytes: 600, UsedPercent: 40,
+			}}},
+		},
+		{
+			name: "legacy-root-only",
+			disk: DiskData{Root: &DiskRoot{
+				Filesystem: "/dev/root", MountPoint: "/", TotalBytes: 100, UsedBytes: 60, AvailableBytes: 40, UsedPercent: 60,
+			}},
+		},
+		{
+			name: "both-present",
+			disk: DiskData{
+				Root:    &DiskRoot{Filesystem: "composefs", MountPoint: "/", TotalBytes: 10, UsedBytes: 10, AvailableBytes: 0, UsedPercent: 100},
+				Primary: &DiskRoot{Filesystem: "/dev/sda4", MountPoint: "/var", TotalBytes: 1000, UsedBytes: 400, AvailableBytes: 600, UsedPercent: 40},
+			},
+		},
+		{name: "neither-present", disk: DiskData{}, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			patch := successPatch(srv.ID, now)
+			patch.DiskData = SetValue(tc.disk)
+			err := store.UpsertMonitoringSnapshot(ctx, nil, patch)
+			if tc.wantErr {
+				if !errors.Is(err, ErrInvalidDiskData) {
+					t.Fatalf("upsert err = %v, want ErrInvalidDiskData", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := store.GetMonitoringSnapshot(ctx, srv.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.DiskData == nil {
+				t.Fatal("disk data lost after retrieval")
+			}
+			if (got.DiskData.Root == nil) != (tc.disk.Root == nil) {
+				t.Fatalf("root null semantics changed: got %+v, want %+v", got.DiskData.Root, tc.disk.Root)
+			}
+			if (got.DiskData.Primary == nil) != (tc.disk.Primary == nil) {
+				t.Fatalf("primary null semantics changed: got %+v, want %+v", got.DiskData.Primary, tc.disk.Primary)
+			}
+			if tc.disk.Root == nil && got.DiskData.Primary != nil && got.DiskData.Primary.MountPoint != tc.disk.Primary.MountPoint {
+				t.Fatalf("primary replaced: %+v", got.DiskData.Primary)
+			}
+			if tc.disk.Root != nil && got.DiskData.Root != nil && got.DiskData.Root.MountPoint != tc.disk.Root.MountPoint {
+				t.Fatalf("root changed: %+v", got.DiskData.Root)
+			}
+		})
+	}
+}
+
 func TestDiskDataInvalidRootRejectedBeforeSQL(t *testing.T) {
 	ctx := context.Background()
 	_, store := testDB(t)

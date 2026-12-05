@@ -11,14 +11,19 @@ import {
 } from '$lib/api/client';
 import AppShell from './+layout.svelte';
 import Fleet from './+page.svelte';
-import { load } from './+layout';
-import { goto } from '$app/navigation';
+import { load, type AppBootstrapIssue } from './+layout';
+import { markAuthenticatedSession } from '$lib/auth/session-marker';
+import { goto, invalidateAll } from '$app/navigation';
 
 let testUrl = new URL('http://suar.test/');
 vi.mock('$app/state', () => ({
 	page: { get url() { return testUrl; } }
 }));
-vi.mock('$app/navigation', () => ({ goto: vi.fn(), afterNavigate: vi.fn() }));
+vi.mock('$app/navigation', () => ({
+	goto: vi.fn(),
+	afterNavigate: vi.fn(),
+	invalidateAll: vi.fn()
+}));
 vi.mock('$lib/api/client', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/api/client')>();
 	return {
@@ -50,9 +55,16 @@ const children = createRawSnippet(() => ({
 	setup: () => {}
 }));
 
-function renderShell(pathname = '/', permissions = user.permissions) {
+function renderShell(
+	pathname = '/',
+	permissions = user.permissions,
+	bootstrapIssue: AppBootstrapIssue | null = null
+) {
 	testUrl = new URL('http://suar.test' + pathname);
-	return render(AppShell, { data: { user: { ...user, permissions } }, children });
+	return render(AppShell, {
+		data: { user: { ...user, permissions }, bootstrapIssue },
+		children
+	});
 }
 
 function mainNav() {
@@ -61,10 +73,12 @@ function mainNav() {
 
 beforeEach(() => {
 	vi.mocked(goto).mockReset();
+	vi.mocked(invalidateAll).mockReset().mockResolvedValue(undefined);
 	vi.mocked(logout).mockReset();
 	vi.mocked(getVersion).mockReset();
 	vi.mocked(getCurrentUser).mockReset();
 	vi.mocked(getVersion).mockResolvedValue({ version: '9.9.9' } as VersionInfo);
+	sessionStorage.clear();
 	testUrl = new URL('http://suar.test/');
 });
 
@@ -104,6 +118,7 @@ describe('authenticated application shell', () => {
 		renderShell();
 		fireEvent.click(screen.getAllByRole('button', { name: 'Sign out' })[0]);
 		await waitFor(() => expect(vi.mocked(logout)).toHaveBeenCalled());
+		expect(sessionStorage.getItem('suar:had-session')).toBeNull();
 		await waitFor(() =>
 			expect(vi.mocked(goto)).toHaveBeenCalledWith('/login', { replaceState: true })
 		);
@@ -174,11 +189,24 @@ describe('fleet placeholder', () => {
 describe('route-group guard (load)', () => {
 	it('returns the user with backend-computed permissions from /auth/me', async () => {
 		vi.mocked(getCurrentUser).mockResolvedValue(user);
-		await expect(load()).resolves.toEqual({ user });
+		await expect(load()).resolves.toEqual({ user, bootstrapIssue: null });
 		expect(getCurrentUser).toHaveBeenCalledTimes(1);
 	});
 
-	it('redirects to login with the expired reason on 401', async () => {
+	it('redirects an anonymous 401 to plain login without an expired reason', async () => {
+		sessionStorage.clear();
+		vi.mocked(getCurrentUser).mockRejectedValue(
+			new ApiError(401, 'unauthorized', 'authentication required')
+		);
+		await expect(load()).rejects.toMatchObject({
+			status: 302,
+			location: '/login'
+		});
+	});
+
+	it('redirects a previously authenticated 401 to login with the expired reason', async () => {
+		vi.mocked(getCurrentUser).mockResolvedValue(user);
+		markAuthenticatedSession(); // this tab authenticated earlier
 		vi.mocked(getCurrentUser).mockRejectedValue(
 			new ApiError(401, 'unauthorized', 'authentication required')
 		);
@@ -188,11 +216,60 @@ describe('route-group guard (load)', () => {
 		});
 	});
 
+	it('returns a controlled network bootstrap issue instead of redirecting or throwing', async () => {
+		sessionStorage.clear();
+		vi.mocked(getCurrentUser).mockRejectedValue(
+			new ApiError(0, 'network_error', 'Unable to reach the Suar API')
+		);
+		await expect(load()).resolves.toEqual({ user: null, bootstrapIssue: 'network' });
+	});
+
+	it('returns a controlled service bootstrap issue on 5xx errors', async () => {
+		vi.mocked(getCurrentUser).mockRejectedValue(
+			new ApiError(503, 'service_unavailable', 'database down')
+		);
+		await expect(load()).resolves.toEqual({ user: null, bootstrapIssue: 'service' });
+	});
+
+	it('returns an unexpected bootstrap issue on non-401 4xx errors', async () => {
+		vi.mocked(getCurrentUser).mockRejectedValue(
+			new ApiError(403, 'forbidden', 'access denied')
+		);
+		await expect(load()).resolves.toEqual({ user: null, bootstrapIssue: 'unexpected' });
+	});
+
+	it('re-throws non-ApiError errors to preserve SvelteKit redirects', async () => {
+		const boom = new Error('redirect or unexpected');
+		vi.mocked(getCurrentUser).mockRejectedValue(boom);
+		await expect(load()).rejects.toBe(boom);
+	});
+
 	it('keeps permission state in memory only', async () => {
 		const setItem = vi.spyOn(Storage.prototype, 'setItem');
 		vi.mocked(getCurrentUser).mockResolvedValue(user);
 		await load();
 		expect(setItem).not.toHaveBeenCalled();
 		setItem.mockRestore();
+	});
+});
+
+describe('bootstrap recovery card', () => {
+	it.each([
+		['network', /Connection unavailable/],
+		['service', /temporarily unavailable/],
+		['unexpected', /Unable to verify your session/]
+	] as const)('renders safe recovery UI for %s issue without shell content or version probe', async (issue, pattern) => {
+		render(AppShell, { data: { user: null, bootstrapIssue: issue }, children });
+
+		const alert = screen.getByTestId('app-bootstrap-error');
+		expect(alert.getAttribute('role')).toBe('alert');
+		expect(alert.textContent).toMatch(pattern);
+		expect(alert.textContent).not.toMatch(/503|403|\/api\/v1/);
+		expect(screen.queryByTestId('shell-content')).toBeNull();
+		expect(vi.mocked(getVersion)).not.toHaveBeenCalled();
+
+		expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+		expect(vi.mocked(invalidateAll)).toHaveBeenCalledTimes(1);
 	});
 });

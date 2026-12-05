@@ -316,3 +316,123 @@ func TestMonitoringFullSnapshotSerialization(t *testing.T) {
 		}
 	}
 }
+
+func TestFleetRowMetricValidityConsistency(t *testing.T) {
+	newPatch := func() server.MonitoringSnapshotPatch {
+		return server.MonitoringSnapshotPatch{
+			OperationalStatus:    "online",
+			CheckedAt:            time.Date(2026, 11, 20, 11, 59, 0, 0, time.UTC),
+			LatencyMS:            server.SetValue[int64](42),
+			UptimeSeconds:        server.SetValue[int64](12345),
+			ErrorCodeStage:       server.ErrorStageFullSuccess,
+			ErrorCode:            server.Clear[string](),
+			CPUPercent:           server.SetValue(12.5),
+			Load1:                server.SetValue(0.4),
+			MemoryTotalBytes:     server.SetValue[int64](1024),
+			MemoryAvailableBytes: server.SetValue[int64](512),
+			MemoryUsedPercent:    server.SetValue[float64](50),
+			DiskData: server.SetValue(server.DiskData{Root: &server.DiskRoot{
+				Filesystem: "ext4", MountPoint: "/", TotalBytes: 1024,
+				UsedBytes: 512, AvailableBytes: 512, UsedPercent: 50,
+			}}),
+		}
+	}
+
+	t.Run("valid values and zero", func(t *testing.T) {
+		f := newFleetFixture(t, auth.RoleAdmin)
+		patch := newPatch()
+		patch.ServerID = f.serverID
+		patch.CPUPercent = server.SetValue(0.0)
+		if err := f.store.UpsertMonitoringSnapshot(context.Background(), nil, patch); err != nil {
+			t.Fatal(err)
+		}
+		rec := f.do("/api/v1/fleet/overview")
+		var response fleetResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		row := response.Servers[0]
+		if !row.MetricValidity.Valid || row.MetricValidity.CriticalInvalid {
+			t.Fatalf("validity = %+v", row.MetricValidity)
+		}
+		if *row.CPUPercent != 0 || !row.MetricValidity.Metrics["cpu"].Valid {
+			t.Fatalf("zero cpu = %v, check = %+v", row.CPUPercent, row.MetricValidity.Metrics["cpu"])
+		}
+		for _, name := range []string{"cpu", "memory", "disk"} {
+			if !row.MetricValidity.Metrics[name].Critical {
+				t.Fatalf("%s must be critical: %+v", name, row.MetricValidity.Metrics[name])
+			}
+		}
+	})
+
+	t.Run("invalid critical metric forwards reason", func(t *testing.T) {
+		f := newFleetFixture(t, auth.RoleAdmin)
+		patch := newPatch()
+		patch.ServerID = f.serverID
+		patch.MemoryTotalBytes = server.SetValue[int64](0)
+		if err := f.store.UpsertMonitoringSnapshot(context.Background(), nil, patch); err != nil {
+			t.Fatal(err)
+		}
+		rec := f.do("/api/v1/fleet/overview")
+		var response fleetResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		row := response.Servers[0]
+		if row.MetricValidity.Valid || !row.MetricValidity.CriticalInvalid {
+			t.Fatalf("validity = %+v", row.MetricValidity)
+		}
+		mem := row.MetricValidity.Metrics["memory"]
+		if !mem.Available || mem.Valid || !strings.Contains(mem.Reason, "byte values") {
+			t.Fatalf("memory check = %+v", mem)
+		}
+	})
+
+	t.Run("unavailable metric and legacy compatibility", func(t *testing.T) {
+		f := newFleetFixture(t, auth.RoleAdmin)
+		rec := f.do("/api/v1/fleet/overview")
+		var response fleetResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		row := response.Servers[0]
+		if row.MetricValidity.Metrics["cpu"].Available || row.MetricValidity.CriticalInvalid {
+			t.Fatalf("unavailable validity = %+v", row.MetricValidity)
+		}
+		if !strings.Contains(rec.Body.String(), `"metricValidity"`) {
+			t.Fatal("fleet row must carry additive metricValidity field")
+		}
+	})
+}
+
+func TestFleetResponseDoesNotExposeInternalSnapshot(t *testing.T) {
+	f := newFleetFixture(t, auth.RoleAdmin)
+	patch := server.MonitoringSnapshotPatch{
+		ServerID:             f.serverID,
+		OperationalStatus:    "online",
+		CheckedAt:            time.Date(2026, 11, 20, 11, 59, 0, 0, time.UTC),
+		ErrorCodeStage:       server.ErrorStageFullSuccess,
+		ErrorCode:            server.Clear[string](),
+		CPUPercent:           server.SetValue(12.5),
+		MemoryTotalBytes:     server.SetValue[int64](1024),
+		MemoryAvailableBytes: server.SetValue[int64](512),
+		MemoryUsedPercent:    server.SetValue[float64](50),
+		DiskData: server.SetValue(server.DiskData{Root: &server.DiskRoot{
+			Filesystem: "ext4", MountPoint: "/", TotalBytes: 1024,
+			UsedBytes: 512, AvailableBytes: 512, UsedPercent: 50,
+		}}),
+	}
+	if err := f.store.UpsertMonitoringSnapshot(context.Background(), nil, patch); err != nil {
+		t.Fatal(err)
+	}
+	rec := f.do("/api/v1/fleet/overview")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	body := strings.ToLower(rec.Body.String())
+	for _, key := range []string{`"snapshot"`, `"snapshotid"`, `"internal"`, `"fleetrow"`} {
+		if strings.Contains(body, key) {
+			t.Fatalf("fleet response exposed internal field %s: %s", key, rec.Body.String())
+		}
+	}
+}

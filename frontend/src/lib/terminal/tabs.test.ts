@@ -34,6 +34,7 @@ describe('terminal tab state', () => {
 		expect(first.label).toBe('Session 1');
 		expect(first.status).toBe('connecting');
 		expect(first.closeInfo).toBeNull();
+		expect(first.errorFrameMessage).toBeNull();
 		expect(first.sessionKey).toBe(0);
 		expect(first.focusNonce).toBe(0);
 		expect(first.createdAt).toBe(100);
@@ -83,6 +84,7 @@ describe('terminal tab state', () => {
 		});
 		expect(statusText(handshake)).toBe('Failed');
 		expect(tabMessage(handshake)).toContain('session limit');
+		expect(tabMessage(handshake)).toContain('reverse-proxy policy');
 		expect(tabMessage(handshake)).not.toContain('1006');
 
 		const transport = tab('Session 1', {
@@ -97,12 +99,14 @@ describe('terminal tab state', () => {
 		const original = tab('Session 2', {
 			status: 'closed',
 			closeInfo: { code: 4006, reason: 'idle_timeout' },
+			errorFrameMessage: 'ssh_connect_failed',
 			sessionKey: 3,
 			focusNonce: 5
 		});
 		const [reconnected] = reconnectTab([original], original.id);
 		expect(reconnected.status).toBe('connecting');
 		expect(reconnected.closeInfo).toBeNull();
+		expect(reconnected.errorFrameMessage).toBeNull();
 		expect(reconnected.sessionKey).toBe(4);
 		expect(reconnected.focusNonce).toBe(6);
 		expect(requestTerminalFocus([reconnected], original.id)[0].focusNonce).toBe(7);

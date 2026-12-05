@@ -138,14 +138,33 @@ var operationalStatuses = map[string]struct{}{
 	"offline":  {},
 }
 
-// DiskData is the bounded root-filesystem snapshot.
+// DiskData is the bounded disk snapshot.
+//
+// Root keeps its original meaning: the filesystem mounted at "/" (nil when
+// no such mount was reported). Primary is an optional addition selecting the
+// main persistent capacity filesystem; it is never substituted for a missing
+// Root. Filesystems carries every relevant mounted filesystem.
 type DiskData struct {
-	Root *DiskRoot `json:"root"`
+	Root        *DiskRoot   `json:"root"`
+	Primary     *DiskRoot   `json:"primary,omitempty"`
+	Filesystems []DiskEntry `json:"filesystems,omitempty"`
 }
 
-// DiskRoot is one root filesystem measurement.
+// DiskRoot is one filesystem measurement.
 type DiskRoot struct {
 	Filesystem     string  `json:"filesystem"`
+	Type           string  `json:"type,omitempty"`
+	MountPoint     string  `json:"mountPoint"`
+	TotalBytes     int64   `json:"totalBytes"`
+	UsedBytes      int64   `json:"usedBytes"`
+	AvailableBytes int64   `json:"availableBytes"`
+	UsedPercent    float64 `json:"usedPercent"`
+}
+
+// DiskEntry is one retained mounted filesystem.
+type DiskEntry struct {
+	Filesystem     string  `json:"filesystem"`
+	Type           string  `json:"type,omitempty"`
 	MountPoint     string  `json:"mountPoint"`
 	TotalBytes     int64   `json:"totalBytes"`
 	UsedBytes      int64   `json:"usedBytes"`
@@ -171,6 +190,9 @@ type CapabilityData struct {
 	CollectedAt  string            `json:"collectedAt"`
 	Capabilities []CapabilityEntry `json:"capabilities"`
 	Errors       []CapabilityError `json:"errors"`
+	// CPUCount is the number of logical CPUs reported by /proc/stat. It is a
+	// host fact, collected alongside CPU metrics, not a capability verdict.
+	CPUCount *int `json:"cpuCount,omitempty"`
 }
 
 func (c *CapabilityData) normalize() {
@@ -377,18 +399,42 @@ func validateDiskData(d *DiskData) error {
 	if d == nil {
 		return fmt.Errorf("%w: nil disk data", ErrInvalidDiskData)
 	}
-	if d.Root == nil {
-		return fmt.Errorf("%w: disk root is required", ErrInvalidDiskData)
+	// Legacy snapshots carry Root only; new snapshots may lack "/" while
+	// still carrying Primary. Both may be absent only if there is no disk
+	// information at all, which is invalid.
+	if d.Root == nil && d.Primary == nil {
+		return fmt.Errorf("%w: disk root or primary is required", ErrInvalidDiskData)
 	}
-	root := d.Root
-	if root.MountPoint == "" || root.Filesystem == "" {
-		return fmt.Errorf("disk root mountPoint and filesystem are required")
+	if d.Root != nil {
+		if err := validateDiskMeasurement("disk root", d.Root.MountPoint, d.Root.Filesystem, d.Root.TotalBytes, d.Root.UsedBytes, d.Root.AvailableBytes, d.Root.UsedPercent); err != nil {
+			return err
+		}
 	}
-	if root.TotalBytes < 0 || root.UsedBytes < 0 || root.AvailableBytes < 0 {
-		return fmt.Errorf("disk byte values must be non-negative")
+	if d.Primary != nil {
+		if err := validateDiskMeasurement("disk primary", d.Primary.MountPoint, d.Primary.Filesystem, d.Primary.TotalBytes, d.Primary.UsedBytes, d.Primary.AvailableBytes, d.Primary.UsedPercent); err != nil {
+			return err
+		}
 	}
-	if root.UsedPercent < 0 || root.UsedPercent > 100 {
-		return fmt.Errorf("disk usedPercent must be between 0 and 100")
+	if len(d.Filesystems) > 128 {
+		return fmt.Errorf("disk filesystems exceed bound")
+	}
+	for _, e := range d.Filesystems {
+		if err := validateDiskMeasurement("disk filesystem", e.MountPoint, e.Filesystem, e.TotalBytes, e.UsedBytes, e.AvailableBytes, e.UsedPercent); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateDiskMeasurement(label, mount, fs string, total, used, available int64, pct float64) error {
+	if mount == "" || fs == "" {
+		return fmt.Errorf("%s mountPoint and filesystem are required", label)
+	}
+	if total < 0 || used < 0 || available < 0 || used > total || available > total {
+		return fmt.Errorf("%s byte values are invalid", label)
+	}
+	if pct < 0 || pct > 100 {
+		return fmt.Errorf("%s usedPercent must be between 0 and 100", label)
 	}
 	return nil
 }
@@ -401,6 +447,9 @@ func validateCapabilityData(c *CapabilityData) error {
 	parsed, err := time.Parse(time.RFC3339, c.CollectedAt)
 	if err != nil {
 		return fmt.Errorf("capability collectedAt must be RFC3339 UTC")
+	}
+	if c.CPUCount != nil && (*c.CPUCount < 0 || *c.CPUCount > 1<<16) {
+		return fmt.Errorf("capability cpuCount out of range")
 	}
 	if parsed.Location() != time.UTC {
 		return fmt.Errorf("capability collectedAt must be UTC")

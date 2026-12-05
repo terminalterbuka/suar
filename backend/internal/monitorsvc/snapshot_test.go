@@ -38,6 +38,67 @@ func fullSuccessResult(serverID int64) monitoring.EvaluationResult {
 	}
 }
 
+func TestBuildSnapshotPatchDiskRootPrimaryContract(t *testing.T) {
+	legacy := &server.DiskData{Root: &server.DiskRoot{
+		Filesystem: "/dev/root", MountPoint: "/", TotalBytes: 100, UsedBytes: 60, AvailableBytes: 40, UsedPercent: 60,
+	}}
+	modern := &server.DiskData{
+		Primary: &server.DiskRoot{
+			Filesystem: "/dev/sda4", Type: "xfs", MountPoint: "/var", TotalBytes: 1000, UsedBytes: 400, AvailableBytes: 600, UsedPercent: 40,
+		},
+		Filesystems: []server.DiskEntry{{
+			Filesystem: "/dev/sda4", Type: "xfs", MountPoint: "/var", TotalBytes: 1000, UsedBytes: 400, AvailableBytes: 600, UsedPercent: 40,
+		}},
+	}
+	both := &server.DiskData{
+		Root:    &server.DiskRoot{Filesystem: "composefs", MountPoint: "/", TotalBytes: 10, UsedBytes: 10, AvailableBytes: 0, UsedPercent: 100},
+		Primary: modern.Primary,
+	}
+	cases := []struct {
+		name    string
+		disk    *server.DiskData
+		wantErr bool
+	}{
+		{"root-null-primary-present", modern, false},
+		{"legacy-root-only", legacy, false},
+		{"both-present", both, false},
+		{"neither-present", &server.DiskData{}, true},
+		{"nil-disk", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := fullSuccessResult(42)
+			res.DiskData = tc.disk
+			patch, err := BuildSnapshotPatch(42, res)
+			if tc.wantErr {
+				if !errors.Is(err, ErrSnapshotMapping) {
+					t.Fatalf("err = %v, want ErrSnapshotMapping", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.disk == nil {
+				if patch.DiskData.Op != server.PatchUnchanged {
+					t.Fatalf("nil disk patch op = %v, want PatchUnchanged", patch.DiskData.Op)
+				}
+				return
+			}
+			if patch.DiskData.Op != server.PatchSet {
+				t.Fatalf("disk patch op = %v, want PatchSet", patch.DiskData.Op)
+			}
+			if patch.DiskData.Value.Root == nil && patch.DiskData.Value.Primary == nil {
+				t.Fatal("both root and primary lost")
+			}
+			// Never substitute primary for a missing root.
+			if tc.disk != nil && tc.disk.Root == nil && patch.DiskData.Value.Root != nil {
+				t.Fatalf("root was substituted: %+v", patch.DiskData.Value.Root)
+			}
+		})
+	}
+}
+
 func TestBuildSnapshotPatchFullSuccess(t *testing.T) {
 	res := fullSuccessResult(7)
 	patch, err := BuildSnapshotPatch(7, res)

@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { ApiError, login, type CurrentUser } from '$lib/api/client';
+import { ApiError, getCurrentUser, login, type CurrentUser } from '$lib/api/client';
 import LoginPage from './+page.svelte';
+import { load } from './+page';
 import { goto } from '$app/navigation';
 
 // The component reads the current URL through $app/state; a getter-backed
@@ -12,7 +13,7 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 vi.mock('$lib/api/client', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/api/client')>();
-	return { ...actual, login: vi.fn() };
+	return { ...actual, login: vi.fn(), getCurrentUser: vi.fn() };
 });
 
 const user: CurrentUser = { id: 1, username: 'admin', role: 'admin', createdAt: '2026-01-01T00:00:00Z' };
@@ -23,7 +24,9 @@ function fill(name: RegExp, value: string) {
 
 beforeEach(() => {
 	testUrl.searchParams.delete('reason');
+	sessionStorage.clear();
 	vi.mocked(login).mockReset();
+	vi.mocked(getCurrentUser).mockReset();
 	vi.mocked(goto).mockReset();
 });
 
@@ -58,6 +61,7 @@ describe('login page', () => {
 		});
 		await waitFor(() => {
 			expect(vi.mocked(goto)).toHaveBeenCalledWith('/', { replaceState: true });
+			expect(sessionStorage.getItem('suar:had-session')).toBe('1');
 		});
 	});
 
@@ -126,5 +130,57 @@ describe('login page', () => {
 		testUrl.searchParams.set('reason', 'expired');
 		render(LoginPage);
 		expect(screen.getByRole('status')).toHaveTextContent('Your session has ended.');
+	});
+});
+
+describe('login bootstrap error classification', () => {
+	it('treats 401 as anonymous without a bootstrap error', async () => {
+		vi.mocked(getCurrentUser).mockRejectedValue(new ApiError(401, 'unauthorized', 'authentication required'));
+		await expect(load()).resolves.toEqual({ bootstrapIssue: null });
+	});
+
+	it('treats network errors as connection problems', async () => {
+		vi.mocked(getCurrentUser).mockRejectedValue(new ApiError(0, 'network_error', 'Unable to reach the Suar API'));
+		await expect(load()).resolves.toEqual({ bootstrapIssue: 'network' });
+		const view = render(LoginPage, { data: { bootstrapIssue: 'network' } });
+		expect(screen.getByTestId('bootstrap-error').textContent).toContain('Connection unavailable');
+		expect(screen.queryByText(/session has ended/)).toBeNull();
+		expect((screen.getByRole('button', { name: 'Sign in' }) as HTMLButtonElement).disabled).toBe(false);
+		view.unmount();
+	});
+
+	it('treats 5xx as service unavailable', async () => {
+		vi.mocked(getCurrentUser).mockRejectedValue(new ApiError(503, 'internal_error', 'HTTP 503'));
+		await expect(load()).resolves.toEqual({ bootstrapIssue: 'service' });
+		const view = render(LoginPage, { data: { bootstrapIssue: 'service' } });
+		expect(screen.getByTestId('bootstrap-error').textContent).toContain('temporarily unavailable');
+		view.unmount();
+	});
+
+	it('reports unexpected API errors without swallowing them as anonymous', async () => {
+		vi.mocked(getCurrentUser).mockRejectedValue(new ApiError(400, 'invalid_request', 'bad request'));
+		await expect(load()).resolves.toEqual({ bootstrapIssue: 'unexpected' });
+	});
+
+	it('does not expose raw error details in the rendered message', () => {
+		const view = render(LoginPage, {
+			data: { bootstrapIssue: 'service' }
+		});
+		const text = screen.getByTestId('bootstrap-error').textContent ?? '';
+		expect(text).not.toContain('503');
+		expect(text).not.toContain('/api/');
+		view.unmount();
+	});
+
+	it('allows a valid login after a bootstrap failure and marks the session', async () => {
+		const view = render(LoginPage, { data: { bootstrapIssue: 'network' } });
+		vi.mocked(login).mockResolvedValue(user);
+		fill(/username/i, 'admin');
+		fill(/password/i, 'secret');
+		fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+		await waitFor(() => expect(vi.mocked(goto)).toHaveBeenCalledWith('/', { replaceState: true }));
+		expect(sessionStorage.getItem('suar:had-session')).toBe('1');
+		expect(screen.queryByTestId('bootstrap-error')).toBeNull();
+		view.unmount();
 	});
 });

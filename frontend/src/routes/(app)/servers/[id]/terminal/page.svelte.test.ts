@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import TerminalPage from './+page.svelte';
 import { getServer, type ServerResponse } from '$lib/api/client';
+import { goto } from '$app/navigation';
 
 const mockUser = {
 	id: 1,
@@ -53,6 +54,7 @@ const sampleServer: ServerResponse = {
 };
 
 beforeEach(() => {
+	vi.mocked(goto).mockReset();
 	vi.mocked(getServer).mockReset().mockResolvedValue(sampleServer);
 });
 
@@ -65,5 +67,49 @@ describe('terminal page', () => {
 			expect(screen.getByRole('button', { name: 'Back to server' })).toBeTruthy();
 			expect(screen.getByTestId('terminal-tabs')).toHaveAttribute('data-server-id', '42');
 		});
+		expect(screen.queryByTestId('terminal-preflight-blocked')).toBeNull();
+	});
+
+	it('blocks terminal when host key is untrusted and links to server configuration', async () => {
+		vi.mocked(getServer).mockResolvedValue({ ...sampleServer, hostKeyStatus: 'untrusted' });
+		render(TerminalPage);
+
+		const notice = await screen.findByTestId('terminal-preflight-blocked');
+		expect(notice.textContent).toContain('Host key not trusted');
+		expect(notice.textContent).toContain('untrusted');
+		expect(screen.queryByTestId('terminal-tabs')).toBeNull();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Go to server configuration' }));
+		expect(goto).toHaveBeenCalledWith('/servers/42');
+	});
+
+	it('blocks terminal when host key has changed', async () => {
+		vi.mocked(getServer).mockResolvedValue({ ...sampleServer, hostKeyStatus: 'changed' });
+		render(TerminalPage);
+
+		const notice = await screen.findByTestId('terminal-preflight-blocked');
+		expect(notice.textContent).toContain('Host key changed');
+		expect(notice.textContent).toContain('changed');
+		expect(screen.queryByTestId('terminal-tabs')).toBeNull();
+	});
+
+	it('blocks terminal when credentials are unset', async () => {
+		vi.mocked(getServer).mockResolvedValue({ ...sampleServer, credentialStatus: 'unset' });
+		render(TerminalPage);
+
+		const notice = await screen.findByTestId('terminal-preflight-blocked');
+		expect(notice.textContent).toContain('Credentials not configured');
+		expect(notice.textContent).toContain('unset');
+		expect(screen.queryByTestId('terminal-tabs')).toBeNull();
+	});
+
+	it('blocks terminal when credentials are unavailable', async () => {
+		vi.mocked(getServer).mockResolvedValue({ ...sampleServer, credentialStatus: 'unavailable' });
+		render(TerminalPage);
+
+		const notice = await screen.findByTestId('terminal-preflight-blocked');
+		expect(notice.textContent).toContain('Credentials unavailable');
+		expect(notice.textContent).toContain('vault encryption key');
+		expect(screen.queryByTestId('terminal-tabs')).toBeNull();
 	});
 });

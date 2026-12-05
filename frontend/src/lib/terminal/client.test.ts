@@ -51,6 +51,7 @@ function makeClient(overrides: Partial<ConstructorParameters<typeof TerminalClie
 		onOutput: vi.fn(),
 		onStatusChange: vi.fn(),
 		onClose: vi.fn(),
+		onErrorFrame: vi.fn(),
 		...overrides
 	};
 	const client = new TerminalClient('ws://host/api/v1/servers/1/terminal', {
@@ -69,6 +70,21 @@ describe('terminal client state machine', () => {
 		lastSocket().open();
 		expect(hooks.onStatusChange).toHaveBeenCalledWith('open');
 		expect(client.currentStatus).toBe('open');
+	});
+
+	it('forwards error control frames and ignores non-error control frames', () => {
+		const { client, hooks } = makeClient();
+		client.connect();
+		lastSocket().open();
+		lastSocket().message(JSON.stringify({ type: 'pong' }));
+		expect(hooks.onErrorFrame).not.toHaveBeenCalled();
+
+		lastSocket().message(JSON.stringify({ type: 'error', message: 'ssh_connect_failed' }));
+		expect(hooks.onErrorFrame).toHaveBeenCalledTimes(1);
+		expect(hooks.onErrorFrame).toHaveBeenCalledWith({
+			type: 'error',
+			message: 'ssh_connect_failed'
+		});
 	});
 
 	it('forwards binary frames as decoded output', () => {

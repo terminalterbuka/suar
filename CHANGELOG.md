@@ -1,5 +1,63 @@
 # Changelog
 
+## [v0.5.1] — 2026-12-05 — Monitoring Accuracy, Auth Bootstrap & SSH Terminal Fixes
+
+Patch release correcting monitoring metric accuracy and validity reporting,
+application auth bootstrap handling, and interactive SSH terminal WebSocket/auth
+readiness. No new features, no schema migration, and no change to existing API
+contracts; all new response fields are additive.
+
+### Fixed
+- **Auth & Bootstrap UX:**
+  - Differentiated first-time anonymous `401` responses from expired sessions
+    using a tab-scoped UX marker (`session-marker.ts`), and handled network/`5xx`
+    bootstrap failures cleanly in both `/login` and the authenticated `(app)`
+    layout shell with a safe recovery view (`Retry` / `Sign in`).
+- **Monitoring Accuracy & Validity:**
+  - Memory metrics are reported in bytes: `/proc/meminfo` values in kB (KiB) are
+    converted using the 1024 factor, with overflow and malformed input rejected.
+  - Disk discovery now reads all mounted filesystems, excludes additional
+    pseudo/read-only filesystems (`squashfs`, `iso9660`, `devpts`, `rpc_pipefs`),
+    preserves mount points containing spaces, avoids double-counting bind
+    mounts of the same device, and separates `root` from `primary`.
+  - Snapshots with `root: null` and a valid `primary` can be stored and read;
+    legacy `root`-only snapshots remain compatible.
+  - `collectCPU` now checks for missing exit status and non-zero exit codes on
+    both `/proc/stat` samples, consistent with other collectors.
+  - `collectCapabilities` treats `command -v` exit code `127` with empty stdout
+    (BusyBox `ash` / Alpine Linux) as "not installed" alongside exit code `1`,
+    eliminating false `capability_check_failed` warnings while preserving
+    fail-closed checks for missing exit status or unexpected exit codes.
+  - Server Detail `MonitoringPanel` always renders `Mounted filesystems` when at
+    least one valid mount exists (removing the `> 1` hiding condition) with
+    aligned `tabular-nums` usage/available/percentage columns, a clear `Primary`
+    badge, overflow-safe path truncation, and distinct `Not installed` vs
+    `Check failed` capability badges.
+  - Fleet Overview and Server Detail now share one fail-closed `metricValidity`
+    evaluator (`evaluateMetricStatus`): absent `metricValidity` keeps legacy
+    numeric rendering, while `null`, empty objects, or missing/invalid metric
+    entries render as unavailable (`—`) instead of reusing unvalidated numbers.
+  - Server Detail `MonitoringPanel` now labels the manual fetch action `Reload`
+    (switching to `Retry` only on error) and replaces the single `2000ms`
+    post-refresh fetch with bounded short polling (`4 × 2s`).
+- **SSH & Interactive Terminal:**
+  - WebSocket terminal upgrades now pass explicit `AcceptOptions.OriginPatterns`
+    derived from `SUAR_TRUSTED_ORIGIN` (with `path.Match` metacharacter
+    escaping) or loopback origins in development mode, enabling reverse-proxy
+    deployments where internal `Host` differs from the public `Origin` without
+    disabling origin verification (`wsOriginGate` remains fail-closed).
+  - Password-based SSH connections now support a conservative single-prompt,
+    non-echo `keyboard-interactive` fallback while rejecting echoed,
+    multi-question, and MFA/OTP prompts.
+  - Exposed `SUAR_TRUSTED_ORIGIN`, `SUAR_CREDENTIAL_KEY`, and
+    `SUAR_CREDENTIAL_KEY_FILE` cleanly in `compose.yaml`, `.env.example`, and
+    `docs/DEPLOYMENT.md` (preserving unset vault behavior and container hardening).
+  - Terminal UI now handles structured `ErrorFrame` messages (`ssh_connect_failed`,
+    `pty_failed`), adds server host-key/credential preflight checks before
+    opening WebSockets, and improves generic handshake `1006` guidance.
+  - Terminal `TestTerminalHappyPath` now waits for asynchronous PTY allocation,
+    removing an intermittent `no PTY allocated` test failure.
+
 ## [v0.5.0] — Fleet Overview & Scheduled Monitoring
 
 Unreleased. Phase 5 and Phase 6 add a fleet-wide read model, server

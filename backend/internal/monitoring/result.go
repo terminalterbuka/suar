@@ -29,6 +29,7 @@ type EvaluationResult struct {
 	OperationalStatus string
 	CheckedAt         time.Time
 	LatencyMS         int64
+	LogicalCPUCount   *int
 
 	Hostname     *string
 	OSID         *string

@@ -16,6 +16,7 @@
 		focusNonce?: number;
 		onStatusChange?: (status: TerminalStatus) => void;
 		onClose?: (info: TerminalCloseInfo) => void;
+		onErrorFrame?: (message: string) => void;
 		/**
 		 * Ctrl+Shift+E leaves the terminal (Tab is shell input). The parent
 		 * moves focus to the active tab button; WCAG 2.1.2.
@@ -32,6 +33,7 @@
 		focusNonce = 0,
 		onStatusChange,
 		onClose,
+		onErrorFrame,
 		onEscape,
 		onStale
 	}: Props = $props();
@@ -81,6 +83,10 @@
 				if (disposed) return;
 				closeInfo = info;
 				onClose?.(info);
+			},
+			onErrorFrame: (frame) => {
+				if (disposed) return;
+				onErrorFrame?.(frame.message);
 			}
 		});
 		client.connect();

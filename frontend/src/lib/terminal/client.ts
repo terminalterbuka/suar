@@ -5,7 +5,7 @@
 // session with a fresh reservation, audit record and lifecycle.
 // The state machine here only transports frames and reports status.
 
-import { decodeServerFrame, encodeInput, encodeResize } from './protocol';
+import { decodeServerFrame, encodeInput, encodeResize, type ErrorFrame } from './protocol';
 
 export type TerminalStatus = 'connecting' | 'open' | 'closed';
 
@@ -18,6 +18,7 @@ export interface TerminalClientHooks {
 	onOutput: (data: string) => void;
 	onStatusChange: (status: TerminalStatus) => void;
 	onClose: (info: TerminalCloseInfo) => void;
+	onErrorFrame?: (frame: ErrorFrame) => void;
 }
 
 export type WebSocketLike = Pick<WebSocket, 'send' | 'close'> & {
@@ -147,10 +148,10 @@ export class TerminalClient {
 
 	private handleMessage(event: MessageEvent): void {
 		if (typeof event.data === 'string') {
-			// Validate/decode the control frame (exit/closed/error/pong);
-			// the close handshake itself is driven by the WebSocket
-			// close event, so nothing else is done with it here.
-			decodeServerFrame(event.data);
+			const frame = decodeServerFrame(event.data);
+			if (frame?.type === 'error') {
+				this.hooks.onErrorFrame?.(frame);
+			}
 			return;
 		}
 		// Binary frame: raw PTY output toward the terminal renderer.

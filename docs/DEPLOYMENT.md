@@ -117,9 +117,9 @@ explicitly; behind a TLS reverse proxy the default is correct.
 
 ### Credential vault key
 Without a vault key the server inventory stays readable and manageable, but
-every credential operation returns `503 key_unavailable` — connectivity tests
-against servers with stored credentials do not run. Provide exactly one key
-source in production:
+every credential operation returns `503 key_unavailable` — connectivity tests,
+monitoring polls, and interactive terminal sessions against servers with stored
+credentials cannot run. Provide exactly one key source in production:
 
 - `SUAR_CREDENTIAL_KEY_FILE`: preferred. Deploy a 32-byte base64 key as a
   container secret (Docker/Podman compose secrets, mounted read-only). The
@@ -128,11 +128,14 @@ source in production:
 - `SUAR_CREDENTIAL_KEY`: inline base64. Keep it in a compose `.env` file or a
   secret, never in shell history or commit history.
 
-Setting both variables is a startup error. Generating a key:
-`openssl rand -base64 32`. The key is read once at startup and never logged;
-rotating it (or losing it) makes stored credentials `unavailable` — the
-remedy is re-entering credentials per server, so keep the key in your
-deployment secret store with a backup.
+Setting both variables — or setting either variable to an empty string (`""`) —
+is a startup error. `compose.yaml` passes `SUAR_CREDENTIAL_KEY` and
+`SUAR_CREDENTIAL_KEY_FILE` through only when defined in the host/compose
+environment so leaving them unset keeps the vault optional until configured.
+Generating a key: `openssl rand -base64 32`. The key is read once at startup and
+never logged; rotating it (or losing it) makes stored credentials
+`unavailable` — the remedy is re-entering credentials per server, so keep the
+key in your deployment secret store with a backup.
 
 ## Health
 `GET /api/v1/health` returns `200` when all checks pass and `503` otherwise; suitable for
@@ -140,13 +143,21 @@ reverse-proxy and orchestrator probes.
 
 ## Terminal WebSocket behind a reverse proxy
 The interactive terminal upgrades `GET /api/v1/servers/{id}/terminal` to a
-WebSocket. The proxy must forward the `Upgrade` and `Connection` headers and
-must present a `Host` whose host part matches `SUAR_TRUSTED_ORIGIN`'s host:
-the origin gate compares the browser `Origin` byte-for-byte against
-`SUAR_TRUSTED_ORIGIN`, and coder/websocket additionally requires the Origin
-host to equal the request Host. Do not enable `changeOrigin`-style Host
-rewriting for this route unless the rewritten host still matches the
-configured origin.
+WebSocket. In production, `SUAR_TRUSTED_ORIGIN` **must** be set to the exact
+browser origin (scheme, host, and any non-default port, with no trailing slash,
+for example `https://suar.example.com`); leaving it unset fails closed with HTTP
+403 (`origin_unconfigured`).
+
+The reverse proxy must:
+- Forward the `Upgrade` and `Connection` headers (`Upgrade: websocket`,
+  `Connection: upgrade`) for WebSocket upgrades.
+- Preserve the browser `Origin` header untouched so it matches
+  `SUAR_TRUSTED_ORIGIN` byte-for-byte.
+- Pass `Host` (for example `proxy_set_header Host $host;`). Even when an
+  upstream proxy or tunnel rewrites `Host` to an internal service address such
+  as `suar:8080`, Suar's WebSocket origin gate and `AcceptOptions` validate
+  against `SUAR_TRUSTED_ORIGIN` rather than requiring `Origin` to match the
+  internal `Host`.
 
 Nginx (per location):
 ```nginx

@@ -133,7 +133,7 @@ func happyScript() map[string][]scriptStep {
 		"cat /proc/stat":      {{stdout: []byte("cpu 10 0 5 85 0 0 0 0\n")}, {stdout: []byte("cpu 20 0 10 170 0 0 0 0\n")}},
 		"cat /proc/meminfo":   {{stdout: []byte("MemTotal: 1000 kB\nMemAvailable: 250 kB\n")}},
 		"cat /proc/loadavg":   {{stdout: []byte("0.10 0.20 0.30 1/100 123\n")}},
-		"df -Pk /":            {{stdout: []byte("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/root 1000 600 400 60% /\n")}},
+		"df -PTk":             {{stdout: []byte("Filesystem Type 1024-blocks Used Available Capacity Mounted on\n/dev/root ext4 1000 600 400 60% /\n")}},
 		"cat /etc/os-release": {{stdout: []byte("ID=ubuntu\nPRETTY_NAME=\"Ubuntu 24.04\"\nVERSION_ID=\"24.04\"\n")}},
 		"uname -s -r -m":      {{stdout: []byte("Linux 6.1.0 x86_64\n")}},
 	}
@@ -166,7 +166,7 @@ func TestRunnerSuccess(t *testing.T) {
 
 func TestRunnerRequiredFailureDegrades(t *testing.T) {
 	script := happyScript()
-	script["df -Pk /"] = []scriptStep{{stdout: []byte("garbage")}}
+	script["df -PTk"] = []scriptStep{{stdout: []byte("garbage")}}
 	r := testRunner(newFakeSession(script))
 	res, err := r.Collect(context.Background(), 7, allRequired())
 	if err != nil {
@@ -306,6 +306,45 @@ func TestRunnerCapabilitiesSemantics(t *testing.T) {
 	}
 }
 
+func TestRunnerCapabilitiesBusyBoxAndUnexpectedExitCodes(t *testing.T) {
+	script := map[string][]scriptStep{
+		// BusyBox ash exits 127 with empty stdout when command -v cannot find a binary.
+		"command -v systemctl":  {{code: 127}},
+		"command -v docker":     {{code: 1}},
+		"command -v podman":     {{code: 127}},
+		"command -v journalctl": {{code: 2}},
+		"command -v sftp":       {{code: 126}},
+		"command -v rpm-ostree": {{code: 127, stdout: []byte("/unexpected\n")}},
+	}
+	r := testRunner(newFakeSession(script))
+	res, err := r.Collect(context.Background(), 7, []CollectorName{CollectorCapabilities})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CapabilityData == nil {
+		t.Fatal("no capability data")
+	}
+	for _, capEntry := range res.CapabilityData.Capabilities {
+		if capEntry.Available {
+			t.Fatalf("expected all capabilities unavailable, got %+v", capEntry)
+		}
+	}
+	gotErrs := map[string]string{}
+	for _, e := range res.CapabilityData.Errors {
+		gotErrs[e.Capability] = e.Code
+	}
+	for _, clean := range []string{"systemctl", "docker", "podman"} {
+		if code, ok := gotErrs[clean]; ok {
+			t.Fatalf("clean missing capability %s recorded error %q", clean, code)
+		}
+	}
+	for _, failed := range []string{"journalctl", "sftp", "rpm-ostree"} {
+		if gotErrs[failed] != "capability_check_failed" {
+			t.Fatalf("error[%s] = %q, want capability_check_failed", failed, gotErrs[failed])
+		}
+	}
+}
+
 func TestRunnerTruncationSkipsParser(t *testing.T) {
 	script := happyScript()
 	script["cat /proc/uptime"] = []scriptStep{{flood: true}}
@@ -427,6 +466,55 @@ func TestRunnerCheckedAtOnFailurePaths(t *testing.T) {
 			res := tc.run(clock.Now)
 			if !res.CheckedAt.Equal(finish) || res.LatencyMS != 120 {
 				t.Fatalf("%s: CheckedAt=%v LatencyMS=%d", tc.name, res.CheckedAt, res.LatencyMS)
+			}
+		})
+	}
+}
+
+func TestRunnerCPUExitFailures(t *testing.T) {
+	validSample1 := scriptStep{stdout: []byte("cpu 10 0 5 85 0 0 0 0\n")}
+	cases := []struct {
+		name     string
+		steps    []scriptStep
+		wantCode string
+	}{
+		{
+			name:     "first sample non-zero exit",
+			steps:    []scriptStep{{stdout: []byte("cpu 10 0 5 85 0 0 0 0\n"), code: 1}},
+			wantCode: "command_failed",
+		},
+		{
+			name:     "first sample missing exit status",
+			steps:    []scriptStep{{stdout: []byte("cpu 10 0 5 85 0 0 0 0\n"), missing: true}},
+			wantCode: "exit_status_missing",
+		},
+		{
+			name:     "second sample non-zero exit",
+			steps:    []scriptStep{validSample1, {stdout: []byte("cpu 20 0 10 170 0 0 0 0\n"), code: 2}},
+			wantCode: "command_failed",
+		},
+		{
+			name:     "second sample missing exit status",
+			steps:    []scriptStep{validSample1, {stdout: []byte("cpu 20 0 10 170 0 0 0 0\n"), missing: true}},
+			wantCode: "exit_status_missing",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			script := happyScript()
+			script["cat /proc/stat"] = tc.steps
+			r := testRunner(newFakeSession(script))
+			res, err := r.Collect(context.Background(), 7, []CollectorName{CollectorCPU})
+			if err != nil {
+				t.Fatalf("Collect: %v", err)
+			}
+			st := res.CollectorStatus[string(CollectorCPU)]
+			if st.State != StateFailed || st.Code == nil || *st.Code != tc.wantCode {
+				t.Fatalf("cpu status = %+v, want state=failed code=%q", st, tc.wantCode)
+			}
+			if res.CPUPercent != nil {
+				t.Fatalf("CPUPercent = %v, want nil on failed sample", *res.CPUPercent)
 			}
 		})
 	}

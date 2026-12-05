@@ -2,7 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
-	import { AlertCircle, ArrowLeft, Loader2, ShieldAlert, Terminal as TerminalIcon } from '@lucide/svelte';
+	import { AlertCircle, ArrowLeft, Key, Loader2, ShieldAlert, Terminal as TerminalIcon } from '@lucide/svelte';
 	import * as Card from '$lib/components/ui/card';
 	import { Button } from '$lib/components/ui/button';
 	import { ApiError, getServer, type ServerResponse } from '$lib/api/client';
@@ -87,6 +87,58 @@
 					<div class="flex items-center gap-2 py-8 text-sm text-muted-foreground">
 						<AlertCircle class="size-4" aria-hidden="true" />
 						<span>You do not have permission to open terminal sessions.</span>
+					</div>
+				{:else if server.hostKeyStatus !== 'trusted'}
+					{@const configPath = `/servers/${server.id}`}
+					<div
+						role="alert"
+						data-testid="terminal-preflight-blocked"
+						class="flex flex-col items-start gap-3 rounded-md border border-destructive/30 bg-destructive/5 p-4 text-sm"
+					>
+						<div class="flex items-start gap-2.5">
+							<ShieldAlert class="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden="true" />
+							<div class="space-y-1">
+								<p class="font-medium text-foreground">
+									{server.hostKeyStatus === 'changed'
+										? 'Host key changed'
+										: 'Host key not trusted'}
+								</p>
+								<p class="text-xs text-muted-foreground">
+									{server.hostKeyStatus === 'changed'
+										? 'The server host key has changed since it was last approved. Review and re-approve the host key before opening a terminal session.'
+										: 'The server host key is untrusted. Scan and approve the host key before opening a terminal session.'}
+								</p>
+							</div>
+						</div>
+						<Button variant="outline" size="sm" onclick={() => goto(configPath)}>
+							Go to server configuration
+						</Button>
+					</div>
+				{:else if server.credentialStatus !== 'ok'}
+					{@const configPath = `/servers/${server.id}`}
+					<div
+						role="alert"
+						data-testid="terminal-preflight-blocked"
+						class="flex flex-col items-start gap-3 rounded-md border border-border bg-muted/30 p-4 text-sm"
+					>
+						<div class="flex items-start gap-2.5">
+							<Key class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+							<div class="space-y-1">
+								<p class="font-medium text-foreground">
+									{server.credentialStatus === 'unset'
+										? 'Credentials not configured'
+										: 'Credentials unavailable'}
+								</p>
+								<p class="text-xs text-muted-foreground">
+									{server.credentialStatus === 'unset'
+										? 'Server credentials are unset. Configure authentication credentials before opening a terminal session.'
+										: 'Stored credentials are unavailable because the vault encryption key is unavailable or cannot decrypt them.'}
+								</p>
+							</div>
+						</div>
+						<Button variant="outline" size="sm" onclick={() => goto(configPath)}>
+							Go to server configuration
+						</Button>
 					</div>
 				{:else}
 					<TerminalTabs {serverId} />

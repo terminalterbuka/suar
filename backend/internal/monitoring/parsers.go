@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"suar/internal/server"
 )
@@ -13,7 +15,10 @@ import (
 // ErrParse marks malformed remote output. Raw output never accompanies it.
 var ErrParse = errors.New("parse failure")
 
-const maxParsedLines = 1024
+const (
+	maxParsedLines = 1024
+	kiB            = int64(1024)
+)
 
 func parseLines(out []byte) [][]byte {
 	if len(out) == 0 {
@@ -86,32 +91,52 @@ func parseLoad(out []byte) (float64, float64, float64, error) {
 	return l1, l5, l15, nil
 }
 
-func parseMeminfo(out []byte) (total int64, available int64, usedPercent float64, err error) {
+// parseMeminfo converts /proc/meminfo KiB values into bytes. Both MemTotal
+// and MemAvailable are required: a missing MemAvailable would report a
+// misleading 100% used value, so the collector must fail instead.
+func parseMeminfo(out []byte) (totalBytes int64, availableBytes int64, usedPercent float64, err error) {
+	var totalKiB, availableKiB int64
+	var haveTotal, haveAvailable bool
 	for _, line := range parseLines(out) {
 		f := fields(line)
-		if len(f) < 2 {
+		if len(f) < 3 {
 			continue
 		}
+		var target *int64
 		switch f[0] {
 		case "MemTotal:":
-			total, err = parseInt(f[1])
+			target, haveTotal = &totalKiB, true
 		case "MemAvailable:":
-			available, err = parseInt(f[1])
+			target, haveAvailable = &availableKiB, true
+		default:
+			continue
 		}
-		if err != nil {
-			return 0, 0, 0, err
+		// /proc/meminfo reports kB, which the kernel defines as KiB (1024 bytes).
+		if f[2] != "kB" {
+			return 0, 0, 0, fmt.Errorf("%w: meminfo unit", ErrParse)
 		}
+		v, parseErr := parseInt(f[1])
+		if parseErr != nil {
+			return 0, 0, 0, parseErr
+		}
+		*target = v
 	}
-	if total <= 0 || available < 0 || available > total {
+	if !haveTotal || !haveAvailable || totalKiB <= 0 || availableKiB < 0 || availableKiB > totalKiB {
 		return 0, 0, 0, fmt.Errorf("%w: meminfo", ErrParse)
 	}
-	used := total - available
-	return total, available, clampPercent(float64(used) / float64(total) * 100), nil
+	if totalKiB > math.MaxInt64/kiB {
+		return 0, 0, 0, fmt.Errorf("%w: meminfo overflow", ErrParse)
+	}
+	totalBytes = totalKiB * kiB
+	availableBytes = availableKiB * kiB
+	used := totalBytes - availableBytes
+	return totalBytes, availableBytes, clampPercent(float64(used) / float64(totalBytes) * 100), nil
 }
 
 type statSample struct {
 	total uint64
 	idle  uint64
+	cpus  int
 }
 
 func parseStat(out []byte) (statSample, error) {
@@ -131,6 +156,9 @@ func parseStat(out []byte) (statSample, error) {
 		}
 		sample.total += v
 	}
+	// f[4] is the "idle" field. iowait (f[5]) is deliberately not folded into
+	// idle here: this collector defines busy time as all non-idle ticks. The
+	// distinction is documented in docs/API.md and is stable across samples.
 	idle, err := strconv.ParseUint(f[4], 10, 64)
 	if err != nil {
 		return statSample{}, fmt.Errorf("%w: idle counter", ErrParse)
@@ -138,6 +166,17 @@ func parseStat(out []byte) (statSample, error) {
 	sample.idle = idle
 	if sample.total == 0 {
 		return statSample{}, fmt.Errorf("%w: empty cpu counters", ErrParse)
+	}
+	// Count per-CPU lines from the same /proc/stat output so no extra remote
+	// command is needed. Only "cpuN" lines count, not the aggregate "cpu" line.
+	for _, line := range lines[1:] {
+		f := fields(line)
+		if len(f) < 2 || !strings.HasPrefix(f[0], "cpu") {
+			continue
+		}
+		if _, err := strconv.Atoi(strings.TrimPrefix(f[0], "cpu")); err == nil {
+			sample.cpus++
+		}
 	}
 	return sample, nil
 }
@@ -164,48 +203,173 @@ func clampPercent(v float64) float64 {
 	return v
 }
 
+// parseDisk reads a full `df -PTk` listing. It keeps every relevant mounted
+// filesystem (including "/" and persistent storage such as /var) and excludes
+// pseudo-filesystems explicitly. Root is the filesystem mounted at "/";
+// Primary is the largest physical filesystem (one representative per device)
+// and may differ from Root.
 func parseDisk(out []byte) (*server.DiskData, error) {
 	lines := parseLines(out)
 	if len(lines) < 2 {
 		return nil, fmt.Errorf("%w: df output", ErrParse)
 	}
-	data := fields(lines[1])
-	if len(data) < 5 {
-		return nil, fmt.Errorf("%w: df fields", ErrParse)
+	header := fields(lines[0])
+	hasType := len(header) >= 2 && header[1] == "Type"
+
+	entries := make([]server.DiskEntry, 0, len(lines)-1)
+	for _, line := range lines[1:] {
+		f := fields(line)
+		want := 6
+		if hasType {
+			want = 7
+		}
+		if len(f) < want {
+			continue
+		}
+		fs, typ := f[0], ""
+		i := 1
+		if hasType {
+			typ, i = f[1], 2
+		}
+		totalKiB, err := parseInt(f[i])
+		if err != nil {
+			continue
+		}
+		usedKiB, err := parseInt(f[i+1])
+		if err != nil {
+			continue
+		}
+		availableKiB, err := parseInt(f[i+2])
+		if err != nil {
+			continue
+		}
+		mount := extractFieldTail(line, i+4)
+		if mount == "" {
+			continue
+		}
+		if isPseudoFilesystem(strings.ToLower(typ), strings.ToLower(fs), mount) {
+			continue
+		}
+		if totalKiB <= 0 || usedKiB > totalKiB || availableKiB > totalKiB || totalKiB > (1<<50)/kiB {
+			continue
+		}
+		total, used, available := totalKiB*kiB, usedKiB*kiB, availableKiB*kiB
+		entries = append(entries, server.DiskEntry{
+			Filesystem:     fs,
+			Type:           typ,
+			MountPoint:     mount,
+			TotalBytes:     total,
+			UsedBytes:      used,
+			AvailableBytes: available,
+			UsedPercent:    clampPercent(float64(used) / float64(total) * 100),
+		})
 	}
-	total, err := parseInt(data[1])
-	if err != nil {
-		return nil, err
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("%w: no usable df rows", ErrParse)
 	}
-	used, err := parseInt(data[2])
-	if err != nil {
-		return nil, err
-	}
-	available, err := parseInt(data[3])
-	if err != nil {
-		return nil, err
-	}
-	if used > total || available > total || total > 1<<50 {
-		return nil, fmt.Errorf("%w: df sizes", ErrParse)
-	}
-	pct := float64(used) / float64(total) * 100
-	if raw := strings.TrimSuffix(data[4], "%"); raw != data[4] {
-		if v, err := parseFloat(raw); err == nil {
-			pct = v
+
+	// Root keeps the original contract: the filesystem actually mounted at
+	// "/". It is never replaced by the primary capacity filesystem.
+	var root *server.DiskRoot
+	for _, e := range entries {
+		if e.MountPoint == "/" {
+			r := diskRoot(e)
+			root = &r
+			break
 		}
 	}
-	mount := "/"
-	if len(data) >= 6 {
-		mount = data[5]
+
+	// Primary is selected from one representative per physical filesystem so
+	// bind/subdirectory mounts of the same device are not treated as separate
+	// capacity resources. The largest representative wins; ties prefer the
+	// conventional persistent mount points.
+	representatives := make(map[string]server.DiskEntry)
+	for _, e := range entries {
+		key := diskPhysicalKey(e)
+		cur, exists := representatives[key]
+		if !exists || mountPreference(e.MountPoint) < mountPreference(cur.MountPoint) {
+			representatives[key] = e
+		}
 	}
-	return &server.DiskData{Root: &server.DiskRoot{
-		Filesystem:     data[0],
-		MountPoint:     mount,
-		TotalBytes:     total * 1024,
-		UsedBytes:      used * 1024,
-		AvailableBytes: available * 1024,
-		UsedPercent:    clampPercent(pct),
-	}}, nil
+	var primary server.DiskEntry
+	for _, e := range representatives {
+		if primary.Filesystem == "" || e.TotalBytes > primary.TotalBytes ||
+			(e.TotalBytes == primary.TotalBytes && mountPreference(e.MountPoint) < mountPreference(primary.MountPoint)) {
+			primary = e
+		}
+	}
+	p := diskRoot(primary)
+	return &server.DiskData{Root: root, Primary: &p, Filesystems: entries}, nil
+}
+
+func diskRoot(e server.DiskEntry) server.DiskRoot {
+	return server.DiskRoot{
+		Filesystem:     e.Filesystem,
+		Type:           e.Type,
+		MountPoint:     e.MountPoint,
+		TotalBytes:     e.TotalBytes,
+		UsedBytes:      e.UsedBytes,
+		AvailableBytes: e.AvailableBytes,
+		UsedPercent:    e.UsedPercent,
+	}
+}
+
+func diskPhysicalKey(e server.DiskEntry) string {
+	return fmt.Sprintf("%s|%d|%d|%d", e.Filesystem, e.TotalBytes, e.UsedBytes, e.AvailableBytes)
+}
+
+// mountPreference ranks persistent data mounts above generic ones when
+// choosing a representative for a physical filesystem.
+func mountPreference(mount string) int {
+	switch mount {
+	case "/var":
+		return 0
+	case "/":
+		return 1
+	case "/var/lib", "/var/lib/containers/storage/overlay":
+		return 2
+	default:
+		return 3
+	}
+}
+
+// extractFieldTail skips skipFields whitespace-delimited fields in line and
+// returns the remainder with any trailing carriage return stripped, preserving
+// spaces inside mount points.
+func extractFieldTail(line []byte, skipFields int) string {
+	s := strings.TrimRight(string(line), "\r")
+	for range skipFields {
+		s = strings.TrimLeftFunc(s, unicode.IsSpace)
+		i := strings.IndexFunc(s, unicode.IsSpace)
+		if i < 0 {
+			return ""
+		}
+		s = s[i:]
+	}
+	return strings.TrimLeftFunc(s, unicode.IsSpace)
+}
+
+// isPseudoFilesystem filters mounts that do not represent persistent host
+// storage. The root filesystem is never filtered by mount point, even when
+// it is an immutable overlay/composefs mount.
+func isPseudoFilesystem(typ, fs, mount string) bool {
+	switch typ {
+	case "tmpfs", "devtmpfs", "proc", "sysfs", "cgroup", "cgroup2",
+		"securityfs", "debugfs", "tracefs", "bpf", "pstore", "efivarfs",
+		"mqueue", "hugetlbfs", "configfs", "fusectl", "binfmt_misc",
+		"autofs", "nsfs", "ramfs", "rootfs",
+		"squashfs", "iso9660", "devpts", "rpc_pipefs":
+		return true
+	}
+	if fs == "none" {
+		return true
+	}
+	for _, prefix := range []string{"/dev/", "/proc", "/sys", "/run/"} {
+		if strings.HasPrefix(mount, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func osReleaseValue(out []byte, key string) string {

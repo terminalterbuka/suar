@@ -434,6 +434,57 @@ Monitoring response for a server without a snapshot:
 {"serverId":7,"freshness":"unknown","staleAfterSeconds":120,"staleAfterMs":120000,"snapshot":null}
 ```
 
+`snapshot.latencyMs` is the **collection time**, not network latency or RTT.
+It is measured in milliseconds from the start of the monitoring request
+(before the SSH target is built) until all collectors finish, including SSH
+dial/handshake/authentication, command execution, the CPU sampling interval,
+output retrieval and parsing. The field name is retained for compatibility.
+
+`memory.totalBytes` and `memory.availableBytes` are expressed in **bytes**.
+The collector reads `MemTotal` and `MemAvailable` from `/proc/meminfo`, whose
+values are reported in kB (KiB, 1024 bytes), and converts them to bytes before
+persistence. `memory.usedPercent` is computed as
+`((totalBytes - availableBytes) / totalBytes) * 100`. `availableBytes` must
+not exceed `totalBytes`. A missing metric is reported as `null`, which is not
+the same as a measured zero. Structural validity checks only verify ranges
+and internal consistency; they cannot detect a unit error in an older snapshot
+whose byte fields were stored as KiB values.
+
+`cpuPercent` is an instantaneous utilization over two `/proc/stat` samples
+separated by the configured 300 ms sampling gap. Short windows can vary
+noticeably on an otherwise idle host; the value is not a smoothed average.
+The collector counts only the `idle` field as idle; `iowait` is treated as
+busy time. Go's `time.Now()` source carries a monotonic reading, so the
+sampling duration is not affected by wall-clock adjustments.
+
+`snapshot.metricValidity` is computed on read from the stored snapshot and is
+not persisted. Each entry distinguishes an unavailable metric (`available:
+false`) from a structurally invalid one (`available: true, valid: false`);
+`criticalInvalid` is set only when a **critical** metric (`cpu`, `memory`,
+`disk`) is available but structurally invalid. Load (1/5/15m) and uptime are
+non-critical: their invalid values remain in `issues` and per-metric checks
+but do not raise the global critical banner. Unavailable metrics never raise
+it. Structural validity checks
+ranges and internal consistency — it is not a claim that a valid-shaped value
+is operationally correct. A collector may report `ok` while a metric fails
+these checks.
+
+`snapshot.system.logicalCpus` is the number of logical CPUs counted from the
+same `/proc/stat` sample used for CPU utilization. It is a host fact and is
+absent when the sample did not include per-CPU lines. `capabilityData`
+entries report **binary presence on PATH** (`command -v`), not service
+readiness, functional availability, or configuration correctness.
+
+A stored snapshot contains a `disk` object with bounded fields. `root` keeps
+its original meaning: the filesystem mounted at `/`, or `null` when no such
+mount was reported. `primary` is optional and identifies the main persistent
+capacity filesystem (the largest physical filesystem, with one representative
+per device); it may differ from `root` on immutable/composefs-based systems.
+`filesystems` lists every retained mount with its source, type, mount point and
+byte counters. Fleet `diskUsedPercent` reports `primary` when present and
+falls back to `root` for older snapshots; it never substitutes `primary` for a
+missing `root` in the snapshot itself.
+
 `staleAfterMs` is the configured `SUAR_MONITORING_STALE_AFTER` in whole
 milliseconds and is the precise representation. `staleAfterSeconds` is the
 truncated whole-second value retained for compatibility; it must not be used

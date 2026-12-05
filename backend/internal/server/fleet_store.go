@@ -16,7 +16,8 @@ const fleetColumns = `s.id, s.name, s.hostname, s.port, s.username, s.auth_metho
 	s.status, s.os, s.architecture, s.remote_hostname,
 	m.server_id, m.operational_status, m.checked_at, m.last_success_at,
 	m.latency_ms, m.cpu_percent, m.memory_used_percent, m.load_1,
-	m.disk_data, m.error_code`
+	m.memory_total_bytes, m.memory_available_bytes, m.uptime_seconds,
+	m.load_5, m.load_15, m.disk_data, m.error_code`
 
 const fleetFrom = ` FROM servers s LEFT JOIN server_monitoring_snapshots m ON m.server_id = s.id`
 
@@ -125,12 +126,15 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 	var snapshotID sql.NullInt64
 	var health, checked, lastSuccess, disk, errorCode sql.NullString
 	var latency sql.NullInt64
-	var cpu, memoryUsed, load1 sql.NullFloat64
+	var memoryTotal, memoryAvailable, uptime sql.NullInt64
+	var cpu, memoryUsed, load1, load5, load15 sql.NullFloat64
 
 	err := row.Scan(&r.ID, &r.Name, &r.Hostname, &r.Port, &r.Username, &r.AuthMethod,
 		&hostKeyStatus, &r.Status, &osName, &arch, &remote,
 		&snapshotID, &health, &checked, &lastSuccess,
-		&latency, &cpu, &memoryUsed, &load1, &disk, &errorCode)
+		&latency, &cpu, &memoryUsed, &load1,
+		&memoryTotal, &memoryAvailable, &uptime, &load5, &load15,
+		&disk, &errorCode)
 	if err != nil {
 		return FleetRow{}, err
 	}
@@ -155,18 +159,33 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 	r.Load1 = float64Ptr(load1)
 	r.ErrorCode = stringPtr(errorCode)
 
-	var snapshot *MonitoringSnapshot
 	if snapshotID.Valid {
-		snapshot = &MonitoringSnapshot{CheckedAt: r.CheckedAt}
+		r.Snapshot = &MonitoringSnapshot{
+			CheckedAt: r.CheckedAt, LastSuccessAt: r.LastSuccessAt,
+			LatencyMS: int64Ptr(latency), CPUPercent: float64Ptr(cpu),
+			MemoryTotalBytes: int64Ptr(memoryTotal), MemoryAvailableBytes: int64Ptr(memoryAvailable),
+			MemoryUsedPercent: float64Ptr(memoryUsed), UptimeSeconds: int64Ptr(uptime),
+			Load1: float64Ptr(load1), Load5: float64Ptr(load5), Load15: float64Ptr(load15),
+		}
 	}
-	r.Freshness = FreshnessOf(snapshot, now, staleAfter)
+	r.Freshness = FreshnessOf(r.Snapshot, now, staleAfter)
 	if disk.Valid && disk.String != "" {
 		var data DiskData
 		if err := json.Unmarshal([]byte(disk.String), &data); err != nil {
 			return FleetRow{}, err
 		}
-		if data.Root != nil {
-			used := data.Root.UsedPercent
+		if r.Snapshot != nil {
+			r.Snapshot.DiskData = &data
+		}
+		// Report the primary persistent capacity when the snapshot provides
+		// it; legacy snapshots only carry Root, so fall back to that field
+		// instead of changing their historical meaning.
+		disk := data.Primary
+		if disk == nil {
+			disk = data.Root
+		}
+		if disk != nil {
+			used := disk.UsedPercent
 			r.DiskUsedPercent = &used
 		}
 	}

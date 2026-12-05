@@ -432,3 +432,193 @@ describe('Gate F accessibility and responsive hardening', () => {
 		expect(screen.queryByText('Fleet summary: 1 servers')).toBeNull();
 	});
 });
+
+describe('fleet metric validity', () => {
+	it('renders valid and zero metrics as normal values', async () => {
+		const response = makeResponse();
+		response.servers[0].cpuPercent = 0;
+		response.servers[0].metricValidity = {
+			valid: true,
+			criticalInvalid: false,
+			metrics: {
+				cpu: { available: true, valid: true, critical: true },
+				memory: { available: true, valid: true, critical: true },
+				disk: { available: true, valid: true, critical: true }
+			}
+		};
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(response);
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('0% CPU')).toBeTruthy());
+		expect(screen.getByText('55.5% Memory')).toBeTruthy();
+		expect(screen.getByText('60% Disk')).toBeTruthy();
+		expect(screen.queryByText(/Invalid/)).toBeNull();
+	});
+
+	it('does not show unavailable as zero and exposes accessible status', async () => {
+		const response = makeResponse();
+		response.servers[0].cpuPercent = null;
+		response.servers[0].metricValidity = {
+			valid: true,
+			criticalInvalid: false,
+			metrics: { cpu: { available: false, valid: false, critical: true, reason: 'unavailable' } }
+		};
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(response);
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('— CPU')).toBeTruthy());
+		const el = screen.getByText('— CPU');
+		expect(el.getAttribute('data-metric-status')).toBe('unavailable');
+		expect(el.getAttribute('aria-label')).toContain('data unavailable');
+	});
+
+	it('does not render an invalid critical metric as a number', async () => {
+		const response = makeResponse();
+		response.servers[0].memoryUsedPercent = 140;
+		response.servers[0].metricValidity = {
+			valid: false,
+			criticalInvalid: true,
+			metrics: { memory: { available: true, valid: false, critical: true, reason: 'byte values inconsistent' } }
+		};
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(response);
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('Invalid Memory')).toBeTruthy());
+		expect(screen.queryByText('140% Memory')).toBeNull();
+		const el = screen.getByText('Invalid Memory');
+		expect(el.getAttribute('data-metric-status')).toBe('invalid');
+		expect(el.getAttribute('aria-label')).toContain('byte values inconsistent');
+	});
+
+	it('keeps long reasons out of the visible table text', async () => {
+		const response = makeResponse();
+		response.servers[0].metricValidity = {
+			valid: false,
+			criticalInvalid: true,
+			metrics: { disk: { available: true, valid: false, critical: true, reason: 'x'.repeat(400) } }
+		};
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(response);
+		render(Fleet);
+		await navigateTo();
+		const el = await screen.findByText('Invalid Disk');
+		expect(el.textContent!.length).toBeLessThan(32);
+		expect(el.getAttribute('aria-label')!.length).toBeGreaterThan(400);
+	});
+
+	it('falls back to legacy numeric rendering without metricValidity', async () => {
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(makeResponse());
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('12.5% CPU')).toBeTruthy());
+		expect(screen.queryByText(/Invalid/)).toBeNull();
+	});
+});
+
+describe('fleet validity fail-closed hardening', () => {
+	it('does not fall back to numbers when validity exists but CPU entry is missing', async () => {
+		const response = makeResponse();
+		response.servers[0].metricValidity = { valid: true, criticalInvalid: false, metrics: {} };
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(response);
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('— CPU')).toBeTruthy());
+		expect(screen.queryByText('12.5% CPU')).toBeNull();
+		expect(screen.getByText('— CPU').getAttribute('data-metric-status')).toBe('unavailable');
+	});
+
+	it('fails closed for missing memory and disk entries', async () => {
+		const response = makeResponse();
+		response.servers[0].metricValidity = {
+			valid: true, criticalInvalid: false,
+			metrics: { cpu: { available: true, valid: true, critical: true } }
+		};
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(response);
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('— Memory')).toBeTruthy());
+		expect(screen.getByText('— Disk')).toBeTruthy();
+		expect(screen.queryByText('55.5% Memory')).toBeNull();
+		expect(screen.queryByText('60% Disk')).toBeNull();
+	});
+
+	it('fails closed for null and malformed validity entries', async () => {
+		const response = makeResponse();
+		response.servers[0].metricValidity = {
+			valid: true, criticalInvalid: false,
+			metrics: {
+				cpu: null as never,
+				memory: { available: 'yes' } as never
+			}
+		};
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(response);
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('— CPU')).toBeTruthy());
+		expect(screen.getByText('— Memory')).toBeTruthy();
+		expect(screen.queryByText('12.5% CPU')).toBeNull();
+	});
+
+	it('keeps valid zero, unavailable, invalid and long-reason behavior', async () => {
+		const response = makeResponse();
+		response.servers[0].cpuPercent = 0;
+		response.servers[0].metricValidity = {
+			valid: false, criticalInvalid: true,
+			metrics: {
+				cpu: { available: true, valid: true, critical: true },
+				memory: { available: false, valid: false, critical: true, reason: 'unavailable' },
+				disk: { available: true, valid: false, critical: true, reason: 'x'.repeat(400) }
+			}
+		};
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(response);
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('0% CPU')).toBeTruthy());
+		expect(screen.getByText('— Memory')).toBeTruthy();
+		const invalid = screen.getByText('Invalid Disk');
+		expect(invalid.textContent!.length).toBeLessThan(32);
+		expect(invalid.getAttribute('aria-label')).toContain('x'.repeat(400));
+	});
+});
+
+describe('fleet metricValidity null contract', () => {
+	it('fails closed when metricValidity is explicitly null', async () => {
+		const response = makeResponse();
+		response.servers[0].metricValidity = null as never;
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(response);
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('— CPU')).toBeTruthy());
+		expect(screen.getByText('— Memory')).toBeTruthy();
+		expect(screen.getByText('— Disk')).toBeTruthy();
+		expect(screen.queryByText('12.5% CPU')).toBeNull();
+		for (const label of ['— CPU', '— Memory', '— Disk']) {
+			const el = screen.getByText(label);
+			expect(el.getAttribute('data-metric-status')).toBe('unavailable');
+			expect(el.getAttribute('aria-label')).toContain('status unavailable');
+		}
+	});
+
+	it('fails closed when metrics is null', async () => {
+		const response = makeResponse();
+		response.servers[0].metricValidity = { valid: true, criticalInvalid: false, metrics: null as never };
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(response);
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('— CPU')).toBeTruthy());
+		expect(screen.getByText('— Memory')).toBeTruthy();
+		expect(screen.getByText('— Disk')).toBeTruthy();
+		expect(screen.queryByText('55.5% Memory')).toBeNull();
+		expect(screen.getByText('— CPU').getAttribute('aria-label')).toContain('status unavailable');
+	});
+
+	it('fails closed for an empty validity object', async () => {
+		const response = makeResponse();
+		response.servers[0].metricValidity = {} as never;
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(response);
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('— CPU')).toBeTruthy());
+		expect(screen.getByText('— Disk')).toBeTruthy();
+		expect(screen.queryByText('60% Disk')).toBeNull();
+	});
+});

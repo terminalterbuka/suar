@@ -60,6 +60,19 @@ function monitoring(cpuPercent: number | null = 12.5): ServerMonitoringResponse 
 		serverId: 42, freshness: 'fresh', staleAfterSeconds: 120, staleAfterMs: 120000,
 		snapshot: {
 			operationalStatus: 'online',
+			metricValidity: {
+				valid: true,
+				criticalInvalid: false,
+				metrics: {
+					cpu: { available: true, valid: true, critical: true },
+					memory: { available: true, valid: true, critical: true },
+					disk: { available: true, valid: true, critical: true },
+					load1: { available: true, valid: true },
+					load5: { available: true, valid: true },
+					load15: { available: true, valid: true },
+					uptime: { available: true, valid: true }
+				}
+			},
 			checkedAt: '2026-11-20T11:59:00Z', lastSuccessAt: '2026-11-20T11:59:00Z',
 			latencyMs: 42,
 			system: {
@@ -130,10 +143,10 @@ describe('independent data lifecycles', () => {
 		expect(screen.getByRole('heading', { name: 'Monitoring' })).toBeTruthy();
 	});
 
-	it('monitoring retry does not reload management', async () => {
+	it('monitoring reload does not reload management', async () => {
 		await renderDetail();
 		const before = vi.mocked(getServer).mock.calls.length;
-		fireEvent.click(screen.getAllByRole('button', { name: 'Retry' })[0]);
+		fireEvent.click(screen.getAllByRole('button', { name: 'Reload' })[0]);
 		await waitFor(() => expect(vi.mocked(getServerOverview)).toHaveBeenCalledTimes(2));
 		expect(vi.mocked(getServer).mock.calls.length).toBe(before);
 	});
@@ -145,11 +158,18 @@ describe('independent data lifecycles', () => {
 		expect(screen.getByText('12.5%')).toBeTruthy();
 	});
 
-	it('initial failure leaves monitoring data null', async () => {
+	it('initial failure leaves monitoring data null and renders Retry label', async () => {
 		vi.mocked(getMonitoring).mockRejectedValue(new ApiError(500, 'internal_error', 'snapshot unavailable'));
 		render(ServerDetail);
 		await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('snapshot unavailable'));
 		expect(screen.queryByText('12.5%')).toBeNull();
+		expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull();
+
+		vi.mocked(getMonitoring).mockResolvedValueOnce(monitoring());
+		fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+		await waitFor(() => expect(screen.getByText('12.5%')).toBeTruthy());
+		expect(screen.getByRole('button', { name: 'Reload' })).toBeTruthy();
 	});
 
 	it('aborted requests are not shown as user-facing failures', async () => {
@@ -193,7 +213,7 @@ describe('stale response protection', () => {
 		render(ServerDetail);
 		await waitFor(() => expect(screen.getAllByText('web-prod-01').length).toBeGreaterThan(0));
 		vi.mocked(getMonitoring).mockResolvedValue(monitoring(77));
-		fireEvent.click(screen.getAllByRole('button', { name: 'Retry' })[0]);
+		fireEvent.click(screen.getAllByRole('button', { name: 'Reload' })[0]);
 		await waitFor(() => expect(screen.getByText('77%')).toBeTruthy());
 		first(monitoring(11));
 		await waitFor(() => expect(screen.queryByText('11%')).toBeNull());
@@ -272,10 +292,26 @@ describe('monitoring presentation', () => {
 	});
 
 	it('represents collector and capability states', async () => {
+		const data = monitoring();
+		data.snapshot!.capabilityData = {
+			collectedAt: '2026-11-20T12:00:00Z',
+			capabilities: [
+				{ capability: 'systemctl', available: false, version: null },
+				{ capability: 'docker', available: true, version: '27.3.1' },
+				{ capability: 'podman', available: false, version: null }
+			],
+			errors: [{ capability: 'podman', code: 'capability_check_failed' }]
+		};
+		vi.mocked(getMonitoring).mockResolvedValueOnce(data);
 		await renderDetail();
 		expect(screen.queryByText('Not run')).toBeNull();
 		expect(screen.getByText('Unsupported')).toBeTruthy();
 		expect(screen.getByText('systemctl')).toBeTruthy();
+		expect(screen.getByText('Not installed')).toBeTruthy();
+		expect(screen.getByText('Available')).toBeTruthy();
+		expect(screen.getByText('27.3.1')).toBeTruthy();
+		expect(screen.getByText('Check failed')).toBeTruthy();
+		expect(screen.getByText('capability_check_failed')).toBeTruthy();
 	});
 
 	it('preserves existing management actions', async () => {
@@ -448,14 +484,14 @@ describe('E-2 management stale-response protection', () => {
 });
 
 describe('G-T1 UI RBAC for on-demand refresh', () => {
-	it('hides Refresh from a viewer but keeps Retry and never posts a refresh', async () => {
+	it('hides Refresh from a viewer but keeps Reload and never posts a refresh', async () => {
 		setPermissions(['servers.read']);
 		await renderDetail();
 		expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
-		const retry = screen.getByRole('button', { name: 'Retry' });
-		expect(retry).toBeTruthy();
+		const reload = screen.getByRole('button', { name: 'Reload' });
+		expect(reload).toBeTruthy();
 
-		fireEvent.click(retry);
+		fireEvent.click(reload);
 		await waitFor(() => expect(vi.mocked(getServerOverview)).toHaveBeenCalledTimes(2));
 		expect(vi.mocked(refreshMonitoring)).not.toHaveBeenCalled();
 	});
@@ -485,15 +521,295 @@ describe('G-T2 snapshot retention with a failing monitoring GET', () => {
 			new ApiError(500, 'internal_error', 'snapshot read failed')
 		);
 
-		fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+		fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
 		await waitFor(() =>
 			expect(screen.getByText(/Latest refresh check failed/)).toBeTruthy()
 		);
+		expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
 
 		expect(screen.getByText('12.5%')).toBeTruthy();
 		expect(screen.getByLabelText('Health: Online')).toBeTruthy();
 		expect(screen.queryByLabelText('Health: Offline')).toBeNull();
 		expect(vi.mocked(getServerOverview)).toHaveBeenCalledTimes(2);
 		expect(vi.mocked(getMonitoring)).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe('per-metric validity UX', () => {
+	it('renders valid values without an invalid marker', async () => {
+		const data = monitoring();
+		data.snapshot!.metricValidity = {
+			valid: true,
+			criticalInvalid: false,
+			metrics: { cpu: { available: true, valid: true, critical: true } }
+		};
+		vi.mocked(getMonitoring).mockResolvedValueOnce(data);
+		await renderDetail();
+		expect(screen.getByText('12.5%')).toBeTruthy();
+		expect(screen.queryByText(/Invalid metric/)).toBeNull();
+	});
+
+	it('shows unavailable as dash with accessible label, not invalid', async () => {
+		const data = monitoring();
+		data.snapshot!.cpuPercent = null;
+		data.snapshot!.metricValidity = {
+			valid: true,
+			criticalInvalid: false,
+			metrics: { cpu: { available: false, valid: false, critical: true, reason: 'unavailable' } }
+		};
+		vi.mocked(getMonitoring).mockResolvedValueOnce(data);
+		await renderDetail();
+		const cpu = document.querySelector('[data-metric-status="unavailable"]') as HTMLElement;
+		expect(cpu).toBeTruthy();
+		expect(cpu.textContent).toBe('—');
+		expect(cpu.getAttribute('aria-label')).toContain('data unavailable');
+		expect(screen.queryByText(/Invalid metric/)).toBeNull();
+	});
+
+	it('shows invalid value as explicit text with reason and ARIA label', async () => {
+		const data = monitoring();
+		data.snapshot!.metricValidity = {
+			valid: false,
+			criticalInvalid: true,
+			metrics: { cpu: { available: true, valid: false, critical: true, reason: 'percent out of range' } }
+		};
+		vi.mocked(getMonitoring).mockResolvedValueOnce(data);
+		await renderDetail();
+		expect(screen.getByText('Invalid metric: percent out of range')).toBeTruthy();
+		expect(screen.queryByText('12.5%')).toBeNull();
+		const cpu = document.querySelector('[data-metric-status="invalid"]') as HTMLElement;
+		expect(cpu?.getAttribute('aria-label')).toContain('Invalid metric');
+		expect(screen.getByText(/marked as invalid/)).toBeTruthy();
+	});
+
+	it('does not raise critical banner for non-critical invalid metrics', async () => {
+		const data = monitoring();
+		data.snapshot!.metricValidity = {
+			valid: false,
+			criticalInvalid: false,
+			metrics: { load1: { available: true, valid: false, critical: false, reason: 'negative value' } }
+		};
+		vi.mocked(getMonitoring).mockResolvedValueOnce(data);
+		await renderDetail();
+		expect(screen.getByText('Invalid metric: negative value')).toBeTruthy();
+		expect(screen.queryByText(/marked as invalid/)).toBeNull();
+	});
+
+	it('keeps zero as a valid value', async () => {
+		const data = monitoring(0);
+		data.snapshot!.metricValidity = {
+			valid: true,
+			criticalInvalid: false,
+			metrics: { cpu: { available: true, valid: true, critical: true } }
+		};
+		vi.mocked(getMonitoring).mockResolvedValueOnce(data);
+		await renderDetail();
+		expect(screen.getByText('0%')).toBeTruthy();
+		expect(screen.queryByText(/Invalid metric/)).toBeNull();
+	});
+
+	it('renders legacy snapshots without metricValidity', async () => {
+		const data = monitoring();
+		delete (data.snapshot as unknown as Record<string, unknown>).metricValidity;
+		vi.mocked(getMonitoring).mockResolvedValueOnce(data);
+		await renderDetail();
+		expect(screen.getByText('12.5%')).toBeTruthy();
+		expect(screen.queryByText(/marked as invalid/)).toBeNull();
+	});
+
+	it('keeps disk root/primary/filesystems semantics intact', async () => {
+		const data = monitoring();
+		data.snapshot!.disk = {
+			root: { filesystem: 'composefs', mountPoint: '/', totalBytes: 8704000, usedBytes: 8704000, availableBytes: 0, usedPercent: 100 },
+			primary: { filesystem: '/dev/sda4', mountPoint: '/var', totalBytes: 1000, usedBytes: 400, availableBytes: 600, usedPercent: 40 },
+			filesystems: [
+				{ filesystem: 'composefs', mountPoint: '/', totalBytes: 8704000, usedBytes: 8704000, availableBytes: 0, usedPercent: 100 },
+				{ filesystem: '/dev/sda4', mountPoint: '/var', totalBytes: 1000, usedBytes: 400, availableBytes: 600, usedPercent: 40 }
+			]
+		};
+		vi.mocked(getMonitoring).mockResolvedValueOnce(data);
+		await renderDetail();
+		expect(screen.getByText('/ (root)')).toBeTruthy();
+		expect(screen.getByText('/var')).toBeTruthy();
+		expect(screen.getByText('Disk used (/var)')).toBeTruthy();
+	});
+
+	it('uses the actual primary mountpoint when it is /etc, not a /var assumption', async () => {
+		const data = monitoring();
+		data.snapshot!.disk = {
+			root: { filesystem: 'composefs', mountPoint: '/', totalBytes: 8704000, usedBytes: 8704000, availableBytes: 0, usedPercent: 100 },
+			primary: { filesystem: '/dev/sda4', type: 'xfs', mountPoint: '/etc', totalBytes: 85294297088, usedBytes: 38771908608, availableBytes: 46522388480, usedPercent: 45 },
+			filesystems: [
+				{ filesystem: 'composefs', mountPoint: '/', totalBytes: 8704000, usedBytes: 8704000, availableBytes: 0, usedPercent: 100 },
+				{ filesystem: '/dev/sda4', type: 'xfs', mountPoint: '/etc', totalBytes: 85294297088, usedBytes: 38771908608, availableBytes: 46522388480, usedPercent: 45 }
+			]
+		};
+		vi.mocked(getMonitoring).mockResolvedValueOnce(data);
+		await renderDetail();
+		expect(screen.getByText('Disk used (/etc)')).toBeTruthy();
+		expect(screen.queryByText('Disk used (/var)')).toBeNull();
+		expect(screen.getByText('/etc')).toBeTruthy();
+		expect(screen.getByText('/ (root)')).toBeTruthy();
+	});
+
+	it('falls back to root mountpoint when primary is unavailable', async () => {
+		const data = monitoring();
+		data.snapshot!.disk = {
+			root: { filesystem: '/dev/root', mountPoint: '/', totalBytes: 1000, usedBytes: 600, availableBytes: 400, usedPercent: 60 }
+		};
+		vi.mocked(getMonitoring).mockResolvedValueOnce(data);
+		await renderDetail();
+		expect(screen.getByText('Disk used (/)')).toBeTruthy();
+		expect(screen.queryByText('Disk used (/var)')).toBeNull();
+	});
+
+	it('renders Mounted filesystems even when only 1 filesystem is reported and marks primary cleanly', async () => {
+		const data = monitoring();
+		data.snapshot!.disk = {
+			root: { filesystem: 'overlay', type: 'overlay', mountPoint: '/', totalBytes: 1024 * 1024 * 1024, usedBytes: 256 * 1024 * 1024, availableBytes: 768 * 1024 * 1024, usedPercent: 25 },
+			primary: { filesystem: 'overlay', type: 'overlay', mountPoint: '/', totalBytes: 1024 * 1024 * 1024, usedBytes: 256 * 1024 * 1024, availableBytes: 768 * 1024 * 1024, usedPercent: 25 },
+			filesystems: [
+				{ filesystem: 'overlay', type: 'overlay', mountPoint: '/', totalBytes: 1024 * 1024 * 1024, usedBytes: 256 * 1024 * 1024, availableBytes: 768 * 1024 * 1024, usedPercent: 25 }
+			]
+		};
+		vi.mocked(getMonitoring).mockResolvedValueOnce(data);
+		await renderDetail();
+		expect(screen.getByText('Mounted filesystems')).toBeTruthy();
+		expect(screen.getByText('/ (root)')).toBeTruthy();
+		expect(screen.getByText('Primary')).toBeTruthy();
+		expect(screen.getByText('overlay · overlay')).toBeTruthy();
+		expect(screen.getByText('256 MiB / 1 GiB')).toBeTruthy();
+		expect(screen.getByText('768 MiB')).toBeTruthy();
+		expect(screen.getAllByText('25%').length).toBeGreaterThanOrEqual(2);
+	});
+});
+
+describe('monitoring semantics', () => {
+	it('labels collection time and shows logical CPU context', async () => {
+		const data = monitoring();
+		data.snapshot!.system.logicalCpus = 2;
+		vi.mocked(getMonitoring).mockResolvedValueOnce(data);
+		await renderDetail();
+		expect(screen.getByText('Collection time')).toBeTruthy();
+		expect(screen.queryByText('Latency')).toBeNull();
+		expect(screen.getByText('Load 1m')).toBeTruthy();
+		expect(screen.getByText(/2 logical CPUs/)).toBeTruthy();
+	});
+
+	it('warns when a critical metric is structurally invalid', async () => {
+		const data = monitoring();
+		data.snapshot!.metricValidity = {
+			valid: false,
+			criticalInvalid: true,
+			metrics: { memory: { available: true, valid: false } },
+			issues: ['memory: byte values inconsistent']
+		};
+		vi.mocked(getMonitoring).mockResolvedValueOnce(data);
+		await renderDetail();
+		await waitFor(() =>
+			expect(screen.getByText(/marked as invalid/)).toBeTruthy()
+		);
+	});
+});
+
+describe('monitoring fail-closed metricValidity', () => {
+	it('fails closed to unavailable when metricValidity is null', async () => {
+		const data = monitoring();
+		data.snapshot!.metricValidity = null as never;
+		vi.mocked(getMonitoring).mockResolvedValueOnce(data);
+		await renderDetail();
+		expect(screen.queryByText('12.5%')).toBeNull();
+		expect(document.querySelectorAll('[data-metric-status="unavailable"]').length).toBeGreaterThan(0);
+	});
+
+	it('fails closed to unavailable when metricValidity is empty or missing metric entries', async () => {
+		const data = monitoring();
+		data.snapshot!.metricValidity = {} as never;
+		vi.mocked(getMonitoring).mockResolvedValueOnce(data);
+		await renderDetail();
+		expect(screen.queryByText('12.5%')).toBeNull();
+		expect(document.querySelectorAll('[data-metric-status="unavailable"]').length).toBeGreaterThan(0);
+	});
+
+	it('fails closed to unavailable for malformed metric check entries', async () => {
+		const data = monitoring();
+		data.snapshot!.metricValidity = {
+			valid: true,
+			criticalInvalid: false,
+			metrics: {
+				cpu: null as never,
+				memory: { available: 'yes' } as never
+			}
+		};
+		vi.mocked(getMonitoring).mockResolvedValueOnce(data);
+		await renderDetail();
+		expect(screen.queryByText('12.5%')).toBeNull();
+		expect(document.querySelectorAll('[data-metric-status="unavailable"]').length).toBeGreaterThan(0);
+	});
+});
+
+describe('monitoring bounded refresh polling', () => {
+	it('stops polling early as soon as checkedAt advances', async () => {
+		vi.useFakeTimers();
+		await renderDetail();
+		const getBefore = vi.mocked(getMonitoring).mock.calls.length;
+
+		fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+		await waitFor(() => expect(vi.mocked(refreshMonitoring)).toHaveBeenCalledTimes(1));
+
+		// Attempt 1 returns unchanged checkedAt -> schedules attempt 2.
+		vi.advanceTimersByTime(2000);
+		await waitFor(() => expect(vi.mocked(getMonitoring).mock.calls.length).toBe(getBefore + 1));
+
+		// Attempt 2 returns an updated checkedAt -> stops polling and returns interaction to idle.
+		const updated = monitoring(44);
+		updated.snapshot!.checkedAt = '2026-11-20T12:00:00Z';
+		vi.mocked(getMonitoring).mockResolvedValueOnce(updated);
+		vi.advanceTimersByTime(2000);
+		await waitFor(() => expect(screen.getByText('44%')).toBeTruthy());
+		expect(document.querySelector('[data-interaction="idle"]')).toBeTruthy();
+
+		vi.advanceTimersByTime(6000);
+		await tick();
+		expect(vi.mocked(getMonitoring).mock.calls.length).toBe(getBefore + 2);
+	});
+
+	it('caps polling at 4 attempts when checkedAt does not advance', async () => {
+		vi.useFakeTimers();
+		await renderDetail();
+		const getBefore = vi.mocked(getMonitoring).mock.calls.length;
+
+		fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+		await waitFor(() => expect(vi.mocked(refreshMonitoring)).toHaveBeenCalledTimes(1));
+
+		for (let attempt = 1; attempt <= 4; attempt += 1) {
+			vi.advanceTimersByTime(2000);
+			await waitFor(() => expect(vi.mocked(getMonitoring).mock.calls.length).toBe(getBefore + attempt));
+			await Promise.resolve();
+			await tick();
+		}
+
+		await waitFor(() => expect(document.querySelector('[data-interaction="idle"]')).toBeTruthy());
+		vi.advanceTimersByTime(6000);
+		await tick();
+		expect(vi.mocked(getMonitoring).mock.calls.length).toBe(getBefore + 4);
+	});
+
+	it('stops polling immediately if a poll reload fails', async () => {
+		vi.useFakeTimers();
+		await renderDetail();
+		const getBefore = vi.mocked(getMonitoring).mock.calls.length;
+
+		fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+		await waitFor(() => expect(vi.mocked(refreshMonitoring)).toHaveBeenCalledTimes(1));
+
+		vi.mocked(getMonitoring).mockRejectedValueOnce(new ApiError(503, 'unavailable', 'down'));
+		vi.advanceTimersByTime(2000);
+		await waitFor(() => expect(vi.mocked(getMonitoring).mock.calls.length).toBe(getBefore + 1));
+		await waitFor(() => expect(document.querySelector('[data-interaction="idle"]')).toBeTruthy());
+
+		vi.advanceTimersByTime(6000);
+		await tick();
+		expect(vi.mocked(getMonitoring).mock.calls.length).toBe(getBefore + 1);
 	});
 });

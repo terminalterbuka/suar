@@ -197,15 +197,20 @@ describe('terminal view lifecycle', () => {
 	it('releases every resource exactly once on unmount and blocks late callbacks', async () => {
 		const onStatusChange = vi.fn();
 		const onClose = vi.fn();
+		const onErrorFrame = vi.fn();
 		const removeSpy = vi.spyOn(window, 'removeEventListener');
 		const { unmount } = render(TerminalView, {
 			serverId: 1,
 			onStatusChange,
-			onClose
+			onClose,
+			onErrorFrame
 		});
 
 		await waitFor(() => expect(state.terms).toHaveLength(1));
 		const hooks = state.clients[0].hooks;
+		hooks.onErrorFrame({ type: 'error', message: 'pty_failed' });
+		expect(onErrorFrame).toHaveBeenCalledWith('pty_failed');
+		onErrorFrame.mockClear();
 		unmount();
 
 		expect(state.terms[0].disposeCount).toBe(1);
@@ -220,8 +225,10 @@ describe('terminal view lifecycle', () => {
 		hooks.onOutput('late');
 		hooks.onStatusChange('open');
 		hooks.onClose({ code: 4000, reason: 'exit' });
+		hooks.onErrorFrame({ type: 'error', message: 'ssh_connect_failed' });
 		expect(onStatusChange).not.toHaveBeenCalled();
 		expect(onClose).not.toHaveBeenCalled();
+		expect(onErrorFrame).not.toHaveBeenCalled();
 		removeSpy.mockRestore();
 	});
 

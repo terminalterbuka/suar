@@ -120,6 +120,9 @@ func (r *Runner) finish(res *EvaluationResult, started time.Time) {
 	}
 	res.CheckedAt = finished
 	res.LatencyMS = latency
+	if res.LogicalCPUCount != nil && res.CapabilityData != nil {
+		res.CapabilityData.CPUCount = res.LogicalCPUCount
+	}
 
 	if res.ErrorStage == server.ErrorStageSSHFailure {
 		return
@@ -177,12 +180,8 @@ func (r *Runner) runCollector(root, ctx context.Context, name CollectorName,
 	if err != nil {
 		return durationOf(r.now, start), classifyExecutionError(root, ctx, err)
 	}
-	if result.ExitStatusMissing {
-		setResult(res, name, StateFailed, durationOf(r.now, start), "exit_status_missing")
-		return durationOf(r.now, start), classifiedFailure{kind: failureNone}
-	}
-	if result.ExitCode != 0 {
-		setResult(res, name, StateFailed, durationOf(r.now, start), "command_failed")
+	if code, failed := commandExitFailure(result); failed {
+		setResult(res, name, StateFailed, durationOf(r.now, start), code)
 		return durationOf(r.now, start), classifiedFailure{kind: failureNone}
 	}
 	if err := r.applyParsed(name, result.Stdout, res); err != nil {
@@ -192,6 +191,16 @@ func (r *Runner) runCollector(root, ctx context.Context, name CollectorName,
 	return durationOf(r.now, start), classifiedFailure{kind: failureNone}
 }
 
+func commandExitFailure(res server.CommandResult) (string, bool) {
+	if res.ExitStatusMissing {
+		return "exit_status_missing", true
+	}
+	if res.ExitCode != 0 {
+		return "command_failed", true
+	}
+	return "", false
+}
+
 func (r *Runner) collectCPU(root, ctx context.Context, session server.MonitorSession,
 	res *EvaluationResult, budget *server.OutputBudget, start time.Time) (int64, classifiedFailure) {
 	cmd := fixedCommands[CollectorCPU]
@@ -199,10 +208,17 @@ func (r *Runner) collectCPU(root, ctx context.Context, session server.MonitorSes
 	if err != nil {
 		return durationOf(r.now, start), classifyExecutionError(root, ctx, err)
 	}
+	if code, failed := commandExitFailure(first); failed {
+		setResult(res, CollectorCPU, StateFailed, durationOf(r.now, start), code)
+		return durationOf(r.now, start), classifiedFailure{kind: failureNone}
+	}
 	a, err := parseStat(first.Stdout)
 	if err != nil {
 		setResult(res, CollectorCPU, StateFailed, durationOf(r.now, start), failureCode(err))
 		return durationOf(r.now, start), classifiedFailure{kind: failureNone}
+	}
+	if a.cpus > 0 {
+		res.LogicalCPUCount = &a.cpus
 	}
 
 	timer := time.NewTimer(r.limits.CPUSampleGap)
@@ -216,6 +232,10 @@ func (r *Runner) collectCPU(root, ctx context.Context, session server.MonitorSes
 	second, err := r.exec(ctx, session, cmd, budget)
 	if err != nil {
 		return durationOf(r.now, start), classifyExecutionError(root, ctx, err)
+	}
+	if code, failed := commandExitFailure(second); failed {
+		setResult(res, CollectorCPU, StateFailed, durationOf(r.now, start), code)
+		return durationOf(r.now, start), classifiedFailure{kind: failureNone}
 	}
 	b, err := parseStat(second.Stdout)
 	if err != nil {
@@ -264,8 +284,8 @@ func (r *Runner) collectCapabilities(root, ctx context.Context, session server.M
 					data.Errors = append(data.Errors, capabilityError(name, "version_unavailable"))
 				}
 			}
-		case result.ExitCode == 1 && len(bytes.TrimSpace(result.Stdout)) == 0:
-			// Expected "not installed" answer from command -v.
+		case (result.ExitCode == 1 || result.ExitCode == 127) && len(bytes.TrimSpace(result.Stdout)) == 0:
+			// Expected "not installed" answer from command -v (1 on POSIX/bash, 127 on BusyBox ash).
 		default:
 			data.Errors = append(data.Errors, capabilityError(name, "capability_check_failed"))
 		}

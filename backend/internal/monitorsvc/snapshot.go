@@ -45,8 +45,12 @@ func BuildSnapshotPatch(serverID int64, res monitoring.EvaluationResult) (server
 	if res.CollectorStatus == nil {
 		return server.MonitoringSnapshotPatch{}, fmt.Errorf("%w: nil collector status", ErrSnapshotMapping)
 	}
-	if res.DiskData != nil && res.DiskData.Root == nil {
-		return server.MonitoringSnapshotPatch{}, fmt.Errorf("%w: disk root is required", ErrSnapshotMapping)
+	// DiskData follows the AB-M1-R contract: root is the filesystem mounted
+	// at "/" and may be null when no such mount was reported, provided the
+	// primary capacity filesystem is present. Legacy root-only snapshots stay
+	// valid; snapshots with neither representation remain invalid.
+	if res.DiskData != nil && res.DiskData.Root == nil && res.DiskData.Primary == nil {
+		return server.MonitoringSnapshotPatch{}, fmt.Errorf("%w: disk root or primary is required", ErrSnapshotMapping)
 	}
 
 	errorPatch := server.Clear[string]()

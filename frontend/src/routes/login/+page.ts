@@ -4,14 +4,33 @@ export const ssr = false;
 export const prerender = false;
 
 import { redirect } from '@sveltejs/kit';
-import { getCurrentUser } from '$lib/api/client';
+import { ApiError, getCurrentUser } from '$lib/api/client';
+import { markAuthenticatedSession } from '$lib/auth/session-marker';
 
-export const load = async (): Promise<Record<string, never>> => {
-	const authenticated = await getCurrentUser()
-		.then(() => true)
-		.catch(() => false);
-	if (authenticated) {
+export type LoginBootstrapIssue = 'network' | 'service' | 'unexpected';
+
+export interface LoginPageData {
+	bootstrapIssue: LoginBootstrapIssue | null;
+}
+
+// The bootstrap check distinguishes anonymous visitors from infrastructure
+// problems. A 401 is normal for a fresh visitor; a network failure or 5xx is
+// reported to the user instead of being silently treated as "not logged in".
+export const load = async (): Promise<LoginPageData> => {
+	try {
+		await getCurrentUser();
+		// A valid session proves prior authentication, so a later 401 may
+		// legitimately be labelled as expired. The marker is UX-only.
+		markAuthenticatedSession();
 		redirect(302, '/');
+	} catch (err) {
+		if (err instanceof ApiError) {
+			if (err.status === 401) return { bootstrapIssue: null };
+			if (err.status === 0) return { bootstrapIssue: 'network' };
+			if (err.status >= 500) return { bootstrapIssue: 'service' };
+			return { bootstrapIssue: 'unexpected' };
+		}
+		// SvelteKit's redirect is thrown as a non-ApiError; never swallow it.
+		throw err;
 	}
-	return {};
 };

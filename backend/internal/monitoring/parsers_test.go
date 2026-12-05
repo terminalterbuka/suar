@@ -15,7 +15,7 @@ func TestParsersValid(t *testing.T) {
 		t.Fatalf("load = %v %v %v, %v", l1, l5, l15, err)
 	}
 	total, available, used, err := parseMeminfo([]byte("MemTotal: 1000 kB\nMemAvailable: 250 kB\n"))
-	if err != nil || total != 1000 || available != 250 || used != 75 {
+	if err != nil || total != 1000*1024 || available != 250*1024 || used != 75 {
 		t.Fatalf("mem = %d %d %v, %v", total, available, used, err)
 	}
 	a, err := parseStat([]byte("cpu 10 0 5 85 0 0 0 0\n"))
@@ -30,8 +30,8 @@ func TestParsersValid(t *testing.T) {
 	if err != nil || pct != 15 {
 		t.Fatalf("cpu = %v, %v", pct, err)
 	}
-	disk, err := parseDisk([]byte("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/root 1000 600 400 60% /\n"))
-	if err != nil || disk.Root.TotalBytes != 1024000 || disk.Root.MountPoint != "/" || disk.Root.UsedPercent != 60 {
+	disk, err := parseDisk([]byte("Filesystem Type 1024-blocks Used Available Capacity Mounted on\n/dev/root ext4 1000 600 400 60% /\n"))
+	if err != nil || disk.Root.TotalBytes != 1024000 || disk.Root.MountPoint != "/" || disk.Root.UsedPercent != 60 || disk.Root.Type != "ext4" || len(disk.Filesystems) != 1 {
 		t.Fatalf("disk = %+v, %v", disk, err)
 	}
 	kernel, arch, err := parseUname([]byte("Linux 6.1.0 x86_64\n"))
@@ -73,6 +73,18 @@ func TestParsersMalformedAndEmpty(t *testing.T) {
 	}
 }
 
+func TestParseStatLogicalCPUCount(t *testing.T) {
+	in := []byte("cpu 10 0 5 85 0 0 0 0 0 0\ncpu0 5 0 2 40 0 0 0 0 0 0\ncpu1 5 0 3 45 0 0 0 0 0 0\nintr 10\n")
+	s, err := parseStat(in)
+	if err != nil || s.cpus != 2 {
+		t.Fatalf("stat = %+v, %v; want 2 logical cpus", s, err)
+	}
+	aggregateOnly, err := parseStat([]byte("cpu 10 0 5 85 0 0 0 0 0 0\n"))
+	if err != nil || aggregateOnly.cpus != 0 {
+		t.Fatalf("aggregate-only cpus = %d, %v; want 0 (unavailable)", aggregateOnly.cpus, err)
+	}
+}
+
 func TestCPUDeltaInvalid(t *testing.T) {
 	a := statSample{total: 100, idle: 80}
 	if _, err := cpuPercent(a, statSample{total: 100, idle: 80}); !errors.Is(err, ErrParse) {
@@ -91,5 +103,32 @@ func TestParsersRejectOversizedLineCount(t *testing.T) {
 	_, _, _, err := parseLoad(large)
 	if !errors.Is(err, ErrParse) {
 		t.Fatalf("oversized input = %v", err)
+	}
+}
+
+func TestParseDiskPseudoFilesystemsAndMountSpaces(t *testing.T) {
+	dfOut := strings.Join([]string{
+		"Filesystem Type 1024-blocks Used Available Capacity Mounted on",
+		"/dev/loop0 squashfs 1000 1000 0 100% /snap/core/1",
+		"/dev/sr0 iso9660 2000 2000 0 100% /media/cdrom",
+		"devpts devpts 0 0 0 - /dev/pts",
+		"sunrpc rpc_pipefs 0 0 0 - /var/lib/nfs/rpc_pipefs",
+		"/dev/sda1 ext4 10000 4000 6000 40% /",
+		"/dev/sdb1 ext4 20000 5000 15000 25% /mnt/my drive\r",
+	}, "\n") + "\n"
+
+	disk, err := parseDisk([]byte(dfOut))
+	if err != nil {
+		t.Fatalf("parseDisk: %v", err)
+	}
+	if len(disk.Filesystems) != 2 {
+		t.Fatalf("filesystems = %+v, want 2 entries", disk.Filesystems)
+	}
+	if disk.Filesystems[0].MountPoint != "/" || disk.Filesystems[1].MountPoint != "/mnt/my drive" {
+		t.Fatalf("mount points = %q, %q; want \"/\", \"/mnt/my drive\"",
+			disk.Filesystems[0].MountPoint, disk.Filesystems[1].MountPoint)
+	}
+	if disk.Primary == nil || disk.Primary.MountPoint != "/mnt/my drive" {
+		t.Fatalf("primary = %+v, want /mnt/my drive", disk.Primary)
 	}
 }

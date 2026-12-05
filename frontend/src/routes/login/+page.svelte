@@ -5,6 +5,10 @@
 	import * as Card from '$lib/components/ui/card';
 	import { Button } from '$lib/components/ui/button';
 	import { ApiError, login } from '$lib/api/client';
+	import { markAuthenticatedSession } from '$lib/auth/session-marker';
+	import type { LoginPageData } from './+page';
+
+	let { data }: { data?: LoginPageData } = $props();
 
 	let username = $state('');
 	let password = $state('');
@@ -12,6 +16,21 @@
 	let usernameError = $state<string | null>(null);
 	let passwordError = $state<string | null>(null);
 	let formError = $state<string | null>(null);
+	// Override is null once the user retries; undefined means use load data.
+	let bootstrapOverride = $state<import('./+page').LoginBootstrapIssue | null | undefined>(undefined);
+	const bootstrapIssue = $derived(
+		bootstrapOverride === undefined ? (data?.bootstrapIssue ?? null) : bootstrapOverride
+	);
+
+	const bootstrapMessage = $derived(
+		bootstrapIssue === 'network'
+			? 'Connection unavailable. Check your connection and try again.'
+			: bootstrapIssue === 'service'
+				? 'The service is temporarily unavailable. Please try again shortly.'
+				: bootstrapIssue === 'unexpected'
+					? 'Unable to check your session. Please try again.'
+					: null
+	);
 
 	// Set when the (app) layout bounce arrives with ?reason=expired.
 	const sessionExpired = $derived(page.url.searchParams.get('reason') === 'expired');
@@ -25,12 +44,14 @@
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
 		formError = null;
+		bootstrapOverride = null;
 		if (!validate()) {
 			return;
 		}
 		submitting = true;
 		try {
 			await login(username.trim(), password);
+			markAuthenticatedSession();
 			await goto('/', { replaceState: true });
 		} catch (e) {
 			if (e instanceof ApiError) {
@@ -63,6 +84,11 @@
 				<Card.Description>Use your Suar account.</Card.Description>
 			</Card.Header>
 			<Card.Content>
+				{#if bootstrapMessage}
+					<div role="alert" data-testid="bootstrap-error" class="mb-4 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+						{bootstrapMessage}
+					</div>
+				{/if}
 				{#if sessionExpired}
 					<p role="status" class="mb-4 rounded-md border px-3 py-2 text-sm text-muted-foreground">
 						Your session has ended. Sign in again to continue.

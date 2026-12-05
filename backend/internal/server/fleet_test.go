@@ -248,6 +248,54 @@ func TestFleetStoreQueryCountIsConstant(t *testing.T) {
 	}
 }
 
+func TestFleetDiskUsedPercentUsesPrimaryWithLegacyFallback(t *testing.T) {
+	s := newFleetStore(t)
+	svc := NewFleetService(s, nil, 2*time.Minute)
+	svc.SetClock(func() time.Time { return fleetBase })
+
+	modern := addFleetServer(t, s, "modern-disk", StatusUnknown)
+	legacy := addFleetServer(t, s, "legacy-disk", StatusUnknown)
+	checked := fleetBase.Add(-time.Minute)
+	for id, data := range map[int64]DiskData{
+		modern: {
+			Root:    &DiskRoot{Filesystem: "composefs", MountPoint: "/", TotalBytes: 100, UsedBytes: 100, AvailableBytes: 0, UsedPercent: 100},
+			Primary: &DiskRoot{Filesystem: "/dev/sda4", Type: "xfs", MountPoint: "/var", TotalBytes: 1000, UsedBytes: 400, AvailableBytes: 600, UsedPercent: 40},
+		},
+		legacy: {
+			Root: &DiskRoot{Filesystem: "/dev/root", MountPoint: "/", TotalBytes: 100, UsedBytes: 60, AvailableBytes: 40, UsedPercent: 60},
+		},
+	} {
+		patch := MonitoringSnapshotPatch{
+			ServerID:          id,
+			OperationalStatus: "online",
+			CheckedAt:         checked,
+			ErrorCodeStage:    ErrorStageFullSuccess,
+			ErrorCode:         Clear[string](),
+			DiskData:          SetValue(data),
+		}
+		if err := s.UpsertMonitoringSnapshot(context.Background(), nil, patch); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	page, err := svc.Overview(context.Background(), NormalizeFleetQuery(FleetQuery{Page: 1, PageSize: 10}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]*float64{}
+	for _, row := range page.Servers {
+		got[row.Name] = row.DiskUsedPercent
+	}
+	assertPct := func(name string, want float64) {
+		v, ok := got[name]
+		if !ok || v == nil || *v != want {
+			t.Fatalf("%s diskUsedPercent = %v, want %v", name, v, want)
+		}
+	}
+	assertPct("modern-disk", 40)
+	assertPct("legacy-disk", 60)
+}
+
 func TestFleetDetailWithSnapshotAndCollectorFailure(t *testing.T) {
 	s := newFleetStore(t)
 	svc := NewFleetService(s, nil, 2*time.Minute)

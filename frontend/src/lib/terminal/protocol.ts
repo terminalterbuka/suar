@@ -145,3 +145,26 @@ export function describeClose(code: number, reason: string): { title: string; de
 	}
 	return { title: 'Disconnected', detail: 'The connection to Suar was lost.' };
 }
+
+/** Human text for a structured pre-shell ErrorFrame; unknown codes never echo raw text. */
+export function describeErrorFrame(message: string): { title: string; detail: string } {
+	switch (message) {
+		case 'ssh_connect_failed':
+			return {
+				title: 'SSH connection failed',
+				detail:
+					'Suar could not establish an SSH connection to the server. Verify host reachability, host key trust, and credentials.'
+			};
+		case 'pty_failed':
+			return {
+				title: 'Shell allocation failed',
+				detail:
+					'The SSH connection succeeded, but the remote server could not allocate an interactive PTY shell.'
+			};
+		default:
+			return {
+				title: 'Session error',
+				detail: 'The terminal session failed before starting.'
+			};
+	}
+}

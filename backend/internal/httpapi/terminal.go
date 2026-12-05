@@ -80,6 +80,46 @@ func wsOriginAllowed(r *http.Request, trusted string, development bool) bool {
 	return false
 }
 
+// escapePathPattern escapes path.Match metacharacters so coder/websocket's
+// OriginPatterns performs literal matching (including IPv6 literals like
+// [::1]:8080).
+func escapePathPattern(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\', '*', '?', '[', ']':
+			b.WriteByte('\\')
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// wsAcceptOptions configures coder/websocket's origin check to align with
+// wsOriginGate without disabling origin verification.
+func wsAcceptOptions(td *TerminalDeps) *websocket.AcceptOptions {
+	if td == nil {
+		return nil
+	}
+	if td.TrustedOrigin != "" {
+		return &websocket.AcceptOptions{
+			OriginPatterns: []string{escapePathPattern(td.TrustedOrigin)},
+		}
+	}
+	if td.Development {
+		return &websocket.AcceptOptions{
+			OriginPatterns: []string{
+				"http://localhost", "http://localhost:*",
+				"http://127.0.0.1", "http://127.0.0.1:*",
+				"https://localhost", "https://localhost:*",
+				"https://127.0.0.1", "https://127.0.0.1:*",
+			},
+		}
+	}
+	return nil
+}
+
 // wsConn adapts coder/websocket to the terminal.Conn contract.
 //
 // coder/websocket treats cancellation of the context passed to Read,
@@ -247,7 +287,7 @@ func handleTerminal(d Deps) http.HandlerFunc {
 		conn := &wsConn{}
 		upgradeErr := session.Upgrade(conn, func() error {
 			var err error
-			wsc, err = websocket.Accept(w, r, nil)
+			wsc, err = websocket.Accept(w, r, wsAcceptOptions(td))
 			if err != nil {
 				return err
 			}

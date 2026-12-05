@@ -97,7 +97,8 @@ export function formatDurationSeconds(value: number | null | undefined): string 
 	if (!finite(value) || value < 0) return null;
 	if (value < 60) return `${Math.floor(value)}s`;
 	if (value < 3600) return `${Math.floor(value / 60)}m ${Math.floor(value % 60)}s`;
-	return `${Math.floor(value / 3600)}h ${Math.floor((value % 3600) / 60)}m`;
+	if (value < 86400) return `${Math.floor(value / 3600)}h ${Math.floor((value % 3600) / 60)}m`;
+	return `${Math.floor(value / 86400)}d ${Math.floor((value % 86400) / 3600)}h ${Math.floor((value % 3600) / 60)}m`;
 }
 
 const BYTE_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];

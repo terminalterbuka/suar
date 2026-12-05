@@ -43,29 +43,30 @@ type fleetSummaryDTO struct {
 }
 
 type fleetRowDTO struct {
-	ID                int64       `json:"id"`
-	Name              string      `json:"name"`
-	Hostname          string      `json:"hostname"`
-	Port              int         `json:"port"`
-	Username          string      `json:"username"`
-	AuthMethod        string      `json:"authMethod"`
-	Status            string      `json:"status"`
-	HostKeyStatus     string      `json:"hostKeyStatus"`
-	OS                *string     `json:"os"`
-	Architecture      *string     `json:"architecture"`
-	RemoteHostname    *string     `json:"remoteHostname"`
-	Groups            []orgRefDTO `json:"groups"`
-	Tags              []orgRefDTO `json:"tags"`
-	Health            string      `json:"health"`
-	Freshness         string      `json:"freshness"`
-	CheckedAt         *string     `json:"checkedAt"`
-	LastSuccessAt     *string     `json:"lastSuccessAt"`
-	LatencyMS         *int64      `json:"latencyMs"`
-	CPUPercent        *float64    `json:"cpuPercent"`
-	MemoryUsedPercent *float64    `json:"memoryUsedPercent"`
-	Load1             *float64    `json:"load1"`
-	DiskUsedPercent   *float64    `json:"diskUsedPercent"`
-	ErrorCode         *string     `json:"errorCode"`
+	ID                int64             `json:"id"`
+	Name              string            `json:"name"`
+	Hostname          string            `json:"hostname"`
+	Port              int               `json:"port"`
+	Username          string            `json:"username"`
+	AuthMethod        string            `json:"authMethod"`
+	Status            string            `json:"status"`
+	HostKeyStatus     string            `json:"hostKeyStatus"`
+	OS                *string           `json:"os"`
+	Architecture      *string           `json:"architecture"`
+	RemoteHostname    *string           `json:"remoteHostname"`
+	Groups            []orgRefDTO       `json:"groups"`
+	Tags              []orgRefDTO       `json:"tags"`
+	Health            string            `json:"health"`
+	Freshness         string            `json:"freshness"`
+	CheckedAt         *string           `json:"checkedAt"`
+	LastSuccessAt     *string           `json:"lastSuccessAt"`
+	LatencyMS         *int64            `json:"latencyMs"`
+	CPUPercent        *float64          `json:"cpuPercent"`
+	MemoryUsedPercent *float64          `json:"memoryUsedPercent"`
+	Load1             *float64          `json:"load1"`
+	DiskUsedPercent   *float64          `json:"diskUsedPercent"`
+	ErrorCode         *string           `json:"errorCode"`
+	MetricValidity    metricValidityDTO `json:"metricValidity"`
 }
 
 type fleetPaginationDTO struct {
@@ -106,6 +107,7 @@ func toFleetRowDTO(row server.FleetRow) fleetRowDTO {
 		LatencyMS: row.LatencyMS, CPUPercent: row.CPUPercent,
 		MemoryUsedPercent: row.MemoryUsedPercent, Load1: row.Load1,
 		DiskUsedPercent: row.DiskUsedPercent, ErrorCode: row.ErrorCode,
+		MetricValidity: evaluateMetricValidity(row.Snapshot),
 	}
 }
 
@@ -321,6 +323,7 @@ type monitoringDTO struct {
 
 type monitoringSnapshotDTO struct {
 	OperationalStatus string                  `json:"operationalStatus"`
+	MetricValidity    metricValidityDTO       `json:"metricValidity"`
 	CheckedAt         *string                 `json:"checkedAt"`
 	LastSuccessAt     *string                 `json:"lastSuccessAt"`
 	LatencyMS         *int64                  `json:"latencyMs"`
@@ -336,6 +339,7 @@ type monitoringSnapshotDTO struct {
 }
 
 type monitoringSystemDTO struct {
+	LogicalCPUs      *int    `json:"logicalCpus,omitempty"`
 	DetectedHostname *string `json:"detectedHostname"`
 	OSID             *string `json:"osId"`
 	OSName           *string `json:"osName"`
@@ -366,11 +370,18 @@ func toMonitoringDTO(v server.MonitoringView) monitoringDTO {
 		return out
 	}
 	s := v.Snapshot
+	var logicalCPUs *int
+	if s.CapabilityData != nil && s.CapabilityData.CPUCount != nil {
+		v := *s.CapabilityData.CPUCount
+		logicalCPUs = &v
+	}
 	out.Snapshot = &monitoringSnapshotDTO{
 		OperationalStatus: s.OperationalStatus,
+		MetricValidity:    evaluateMetricValidity(s),
 		CheckedAt:         timeOrNilTime(s.CheckedAt), LastSuccessAt: timeOrNilTime(s.LastSuccessAt),
 		LatencyMS: s.LatencyMS,
 		System: monitoringSystemDTO{
+			LogicalCPUs:      logicalCPUs,
 			DetectedHostname: s.DetectedHostname, OSID: s.OSID, OSName: s.OSName,
 			OSVersion: s.OSVersion, KernelVersion: s.KernelVersion, Architecture: s.Architecture,
 		},

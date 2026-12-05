@@ -171,6 +171,9 @@ type FleetRow struct {
 	Load1             *float64
 	DiskUsedPercent   *float64
 	ErrorCode         *string
+	// Snapshot carries the same-row monitoring values needed to compute
+	// metric validity with the shared evaluator; it is not serialized.
+	Snapshot *MonitoringSnapshot
 }
 
 type FleetSummary struct {

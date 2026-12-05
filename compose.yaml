@@ -18,15 +18,22 @@ services:
     ports:
       - "${SUAR_BIND:-127.0.0.1}:${SUAR_PORT:-8080}:8080"
     environment:
-      SUAR_ENV: ${SUAR_ENV:-production}
-      SUAR_LOG_LEVEL: ${SUAR_LOG_LEVEL:-info}
+      - SUAR_ENV=${SUAR_ENV:-production}
+      - SUAR_LOG_LEVEL=${SUAR_LOG_LEVEL:-info}
       # First-run administrator. Leave empty to be prompted by startup failure
       # on an empty database; once users exist these are ignored.
-      SUAR_BOOTSTRAP_ADMIN_USERNAME: ${SUAR_BOOTSTRAP_ADMIN_USERNAME:-}
-      SUAR_BOOTSTRAP_ADMIN_PASSWORD: ${SUAR_BOOTSTRAP_ADMIN_PASSWORD:-}
+      - SUAR_BOOTSTRAP_ADMIN_USERNAME=${SUAR_BOOTSTRAP_ADMIN_USERNAME:-}
+      - SUAR_BOOTSTRAP_ADMIN_PASSWORD=${SUAR_BOOTSTRAP_ADMIN_PASSWORD:-}
       # Session cookie Secure flag: auto = true in production, false in
       # development. Set false only for plain-HTTP deployments.
-      SUAR_COOKIE_SECURE: ${SUAR_COOKIE_SECURE:-}
+      - SUAR_COOKIE_SECURE=${SUAR_COOKIE_SECURE:-}
+      # Exact browser origin allowed to open terminal WebSockets (required in
+      # production; unset fails closed).
+      - SUAR_TRUSTED_ORIGIN=${SUAR_TRUSTED_ORIGIN:-}
+      # Credential vault key: set at most one. Passed without :- so unset
+      # variables stay absent (an empty string fails vault startup).
+      - SUAR_CREDENTIAL_KEY
+      - SUAR_CREDENTIAL_KEY_FILE
     volumes:
       - suar-data:/data
     read_only: true

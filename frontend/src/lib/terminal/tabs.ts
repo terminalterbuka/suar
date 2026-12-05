@@ -19,6 +19,7 @@ export interface TerminalTab {
 	label: string;
 	status: TabStatus;
 	closeInfo: TerminalCloseInfo | null;
+	errorFrameMessage?: string | null;
 	sessionKey: number;
 	focusNonce: number;
 	createdAt: number;
@@ -35,6 +36,7 @@ export function createTab(sequence: number, now = Date.now()): TerminalTab {
 		label: `Session ${sequence}`,
 		status: 'connecting',
 		closeInfo: null,
+		errorFrameMessage: null,
 		sessionKey: 0,
 		focusNonce: 0,
 		createdAt: now
@@ -98,7 +100,7 @@ export function tabMessage(tab: TerminalTab): string {
 	if (tab.status === 'error') {
 		return tab.closeInfo?.reason === TabErrorReason.transport
 			? 'The connection to Suar was lost. Close or retry this tab.'
-			: 'Unable to open the session. The server may be unavailable or at its session limit. Close or retry this tab.';
+			: 'Unable to open the session. Check server readiness, session limits, or origin and reverse-proxy policy. Close or retry this tab.';
 	}
 	return '';
 }
@@ -119,6 +121,7 @@ export function reconnectTab(tabs: TerminalTab[], id: string): TerminalTab[] {
 					...tab,
 					status: 'connecting' as const,
 					closeInfo: null,
+					errorFrameMessage: null,
 					sessionKey: tab.sessionKey + 1,
 					focusNonce: tab.focusNonce + 1
 				}

@@ -4,7 +4,7 @@
 	import { Button } from '$lib/components/ui/button';
 	import TerminalView from '$lib/terminal/TerminalView.svelte';
 	import type { TerminalCloseInfo, TerminalStatus } from '$lib/terminal/client';
-	import { describeClose } from '$lib/terminal/protocol';
+	import { describeClose, describeErrorFrame } from '$lib/terminal/protocol';
 	import {
 		addTab,
 		classifyClose,
@@ -142,7 +142,8 @@
 		if (!tab) return;
 		tabs = updateTab(tabs, id, {
 			status,
-			closeInfo: status === 'connecting' ? null : tab.closeInfo
+			closeInfo: status === 'connecting' ? null : tab.closeInfo,
+			errorFrameMessage: status === 'connecting' ? null : tab.errorFrameMessage
 		});
 	}
 
@@ -154,6 +155,11 @@
 			status: classification.status,
 			closeInfo: classification.closeInfo
 		});
+	}
+
+	function onErrorFrame(id: string, message: string): void {
+		if (!tabById(id)) return;
+		tabs = updateTab(tabs, id, { errorFrameMessage: message });
 	}
 
 	function onStale(id: string): void {
@@ -183,6 +189,10 @@
 	}
 
 	function detailFor(tab: TerminalTab): string {
+		if ((tab.status === 'closed' || tab.status === 'error') && tab.errorFrameMessage) {
+			const info = describeErrorFrame(tab.errorFrameMessage);
+			return `${info.title} — ${info.detail}`;
+		}
 		if (tab.status === 'error') return tabMessage(tab);
 		if (!tab.closeInfo) return '';
 		const info = describeClose(tab.closeInfo.code, tab.closeInfo.reason);
@@ -267,6 +277,7 @@
 						focusNonce={tab.focusNonce}
 						onStatusChange={(status) => onStatusChange(tab.id, status)}
 						onClose={(info) => onClose(tab.id, info)}
+						onErrorFrame={(message) => onErrorFrame(tab.id, message)}
 						onEscape={() => focusTabButton(activeId ?? tab.id)}
 						onStale={() => onStale(tab.id)}
 					/>

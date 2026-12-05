@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	cryptossh "golang.org/x/crypto/ssh"
 
@@ -23,7 +24,10 @@ const maxCommandOutput = 64 << 10 // 64 KiB
 func authMethods(cred server.CredentialPayload) ([]cryptossh.AuthMethod, error) {
 	switch cred.Type {
 	case server.AuthMethodPassword:
-		return []cryptossh.AuthMethod{cryptossh.Password(cred.Password)}, nil
+		return []cryptossh.AuthMethod{
+			cryptossh.Password(cred.Password),
+			cryptossh.KeyboardInteractive(passwordKeyboardInteractive(cred.Password)),
+		}, nil
 	case server.AuthMethodSSHKey:
 		key, err := parsePrivateKey(cred.PrivateKeyPEM, cred.Passphrase)
 		if err != nil {
@@ -37,6 +41,53 @@ func authMethods(cred server.CredentialPayload) ([]cryptossh.AuthMethod, error) 
 	default:
 		return nil, fmt.Errorf("unknown credential type %q", cred.Type)
 	}
+}
+
+var errKeyboardInteractiveRejected = errors.New("keyboard-interactive challenge not supported")
+
+var mfaIndicators = []string{
+	"otp",
+	"totp",
+	"mfa",
+	"2fa",
+	"two-factor",
+	"verification",
+	"authenticator",
+	"token",
+	"duo",
+	"yubikey",
+	"push",
+	"passcode",
+	"one-time",
+	"security code",
+	"pin",
+	"challenge",
+}
+
+// passwordKeyboardInteractive answers at most one non-echo password-only
+// keyboard-interactive prompt per connection attempt. Multi-question, echoed,
+// and MFA/OTP challenges are rejected.
+func passwordKeyboardInteractive(password string) cryptossh.KeyboardInteractiveChallenge {
+	answered := false
+	return func(name, instruction string, questions []string, echos []bool) ([]string, error) {
+		_ = name
+		if answered || len(questions) != 1 || len(echos) != 1 || echos[0] || !isPasswordPrompt(questions[0], instruction) {
+			return nil, fmt.Errorf("ssh: unable to authenticate: %w", errKeyboardInteractiveRejected)
+		}
+		answered = true
+		return []string{password}, nil
+	}
+}
+
+func isPasswordPrompt(question, instruction string) bool {
+	q := strings.ToLower(strings.TrimSpace(question))
+	inst := strings.ToLower(strings.TrimSpace(instruction))
+	for _, indicator := range mfaIndicators {
+		if strings.Contains(q, indicator) || strings.Contains(inst, indicator) {
+			return false
+		}
+	}
+	return strings.Contains(q, "password")
 }
 
 // parsePrivateKey parses PEM/OpenSSH private keys, with an optional

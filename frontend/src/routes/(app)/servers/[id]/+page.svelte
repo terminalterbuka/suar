@@ -723,9 +723,9 @@ import type {
 			<Card.Header>
 				<div class="flex items-center gap-2">
 					<Terminal class="size-5 text-muted-foreground" aria-hidden="true" />
-					<Card.Title>Capabilities</Card.Title>
+					<Card.Title>Detected commands</Card.Title>
 				</div>
-				<Card.Description>Remote services and tools detected during connectivity tests</Card.Description>
+				<Card.Description>Commands found on PATH by `command -v`; this is not a service readiness check</Card.Description>
 			</Card.Header>
 			<Card.Content>
 				{#if capabilities.length === 0}

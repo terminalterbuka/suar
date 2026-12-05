@@ -209,4 +209,17 @@ describe('terminal tabs', () => {
 		expect(screen.getByText('No terminal sessions are open.')).toBeTruthy();
 		expect(document.activeElement).toBe(screen.getByRole('button', { name: 'New tab' }));
 	});
+
+	it('displays ErrorFrame details when a session fails with an ErrorFrame and clears on reconnect', async () => {
+		render(TerminalTabs, { serverId: 1 });
+		await waitFor(() => expect(stubs()).toHaveLength(1));
+
+		await fireEvent.click(screen.getByTestId('stub-error-frame'));
+		await fireEvent.click(screen.getByTestId('stub-error'));
+		expect(screen.getByText(/SSH connection failed/)).toBeTruthy();
+		expect(screen.getByText(/Verify host reachability, host key trust, and credentials/)).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+		expect(screen.queryByText(/SSH connection failed/)).toBeNull();
+	});
 });

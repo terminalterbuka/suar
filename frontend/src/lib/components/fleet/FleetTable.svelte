@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { formatAbsoluteTime, formatConnectivity, formatPercent, formatRelativeTime } from '$lib/fleet/format';
+	import { evaluateMetricStatus, type EvaluatedMetricStatus } from '$lib/fleet/metric-validity';
 	import type { FleetRow } from '$lib/fleet/types';
 	import StatusIndicators from './StatusIndicators.svelte';
 
@@ -8,6 +9,21 @@
 	function firstContext(refs: { id: number; name: string }[]): string {
 		if (refs.length === 0) return '—';
 		return refs.length > 1 ? `${refs[0].name} +${refs.length - 1}` : refs[0].name;
+	}
+
+	function fleetMetric(row: FleetRow, name: string, label: string, value: number | null) {
+		const formatted = formatPercent(value) ?? '—';
+		const evaluated = evaluateMetricStatus(row.metricValidity, name);
+		if (evaluated.status === 'unavailable') {
+			const check = row.metricValidity?.metrics?.[name];
+			const detail = check && check.available === false ? 'data unavailable' : 'status unavailable';
+			return { text: `— ${label}`, aria: `${label}: ${detail}`, status: evaluated.status as EvaluatedMetricStatus };
+		}
+		if (evaluated.status === 'invalid') {
+			const reason = evaluated.reason ? `: ${evaluated.reason}` : '';
+			return { text: `Invalid ${label}`, aria: `${label}: invalid${reason}`, status: evaluated.status as EvaluatedMetricStatus };
+		}
+		return { text: `${formatted} ${label}`, aria: `${label}: ${formatted}`, status: evaluated.status as EvaluatedMetricStatus };
 	}
 </script>
 
@@ -69,8 +85,14 @@
 					<td class="px-3 py-2">
 						<div class="flex flex-wrap items-center gap-1.5">
 							<StatusIndicators kind="freshness" value={row.freshness} checkedAt={row.checkedAt} />
-							<span class="text-[11px] text-muted-foreground">
-								{formatPercent(row.cpuPercent) ?? '—'} CPU
+							<span class="text-[11px] tabular-nums text-muted-foreground" data-metric-status={fleetMetric(row, 'cpu', 'CPU', row.cpuPercent).status} aria-label={fleetMetric(row, 'cpu', 'CPU', row.cpuPercent).aria}>
+								{fleetMetric(row, 'cpu', 'CPU', row.cpuPercent).text}
+							</span>
+							<span class="text-[11px] tabular-nums text-muted-foreground" data-metric-status={fleetMetric(row, 'memory', 'Memory', row.memoryUsedPercent).status} aria-label={fleetMetric(row, 'memory', 'Memory', row.memoryUsedPercent).aria}>
+								{fleetMetric(row, 'memory', 'Memory', row.memoryUsedPercent).text}
+							</span>
+							<span class="text-[11px] tabular-nums text-muted-foreground" data-metric-status={fleetMetric(row, 'disk', 'Disk', row.diskUsedPercent).status} aria-label={fleetMetric(row, 'disk', 'Disk', row.diskUsedPercent).aria}>
+								{fleetMetric(row, 'disk', 'Disk', row.diskUsedPercent).text}
 							</span>
 						</div>
 					</td>

@@ -43,7 +43,7 @@ var fixedCommands = map[CollectorName]FixedCommand{
 	CollectorCPU:       {"cat", []string{"/proc/stat"}},
 	CollectorMemory:    {"cat", []string{"/proc/meminfo"}},
 	CollectorLoad:      {"cat", []string{"/proc/loadavg"}},
-	CollectorDisk:      {"df", []string{"-Pk", "/"}},
+	CollectorDisk:      {"df", []string{"-PTk"}},
 	CollectorOSRelease: {"cat", []string{"/etc/os-release"}},
 	CollectorUname:     {"uname", []string{"-s", "-r", "-m"}},
 }
