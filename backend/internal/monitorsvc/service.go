@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"suar/internal/audit"
+	"suar/internal/monitoring"
 	"suar/internal/server"
 )
 
@@ -31,9 +32,10 @@ type Service struct {
 
 	mu sync.Mutex
 
-	inflight  map[int64]*job
-	cooldowns map[int64]time.Time
-	lastJob   map[int64]JobView
+	inflight         map[int64]*job
+	cooldowns        map[int64]time.Time
+	lastJob          map[int64]JobView
+	lastCapabilities map[int64]time.Time
 
 	slotsScheduled chan struct{}
 	slotsOnDemand  chan struct{}
@@ -72,6 +74,9 @@ func NewService(opts Options, monitorCtx context.Context, cancelMonitor context.
 	if opts.Jitter == nil {
 		opts.Jitter = randJitterSource{}
 	}
+	if opts.CapabilitiesInterval <= 0 {
+		opts.CapabilitiesInterval = 15 * time.Minute
+	}
 	if monitorCtx == nil {
 		monitorCtx = context.Background()
 	}
@@ -87,22 +92,23 @@ func NewService(opts Options, monitorCtx context.Context, cancelMonitor context.
 	scheduledCap := opts.QueueSize - onDemand
 
 	s := &Service{
-		opts:           opts,
-		serverGetter:   opts.Getter,
-		snapshotStore:  opts.SnapshotStore,
-		auditWriter:    opts.AuditWriter,
-		now:            opts.Clock,
-		monitorCtx:     monitorCtx,
-		cancelMonitor:  cancelMonitor,
-		schedCtx:       schedCtx,
-		cancelSched:    cancelSched,
-		inflight:       make(map[int64]*job),
-		cooldowns:      make(map[int64]time.Time),
-		lastJob:        make(map[int64]JobView),
-		slotsScheduled: make(chan struct{}, scheduledCap),
-		slotsOnDemand:  make(chan struct{}, onDemand),
-		jobs:           make(chan *job, opts.QueueSize),
-		wake:           make(chan struct{}, 1),
+		opts:             opts,
+		serverGetter:     opts.Getter,
+		snapshotStore:    opts.SnapshotStore,
+		auditWriter:      opts.AuditWriter,
+		now:              opts.Clock,
+		monitorCtx:       monitorCtx,
+		cancelMonitor:    cancelMonitor,
+		schedCtx:         schedCtx,
+		cancelSched:      cancelSched,
+		inflight:         make(map[int64]*job),
+		cooldowns:        make(map[int64]time.Time),
+		lastJob:          make(map[int64]JobView),
+		lastCapabilities: make(map[int64]time.Time),
+		slotsScheduled:   make(chan struct{}, scheduledCap),
+		slotsOnDemand:    make(chan struct{}, onDemand),
+		jobs:             make(chan *job, opts.QueueSize),
+		wake:             make(chan struct{}, 1),
 	}
 	for i := 0; i < scheduledCap; i++ {
 		s.slotsScheduled <- struct{}{}
@@ -346,6 +352,28 @@ func (s *Service) newScheduledJobLocked(serverID int64) *job {
 	return j
 }
 
+func (s *Service) collectorsForJob(j *job) []monitoring.CollectorName {
+	if j == nil || j.source == sourceOnDemand {
+		return monitoring.AllCollectors
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	last, ok := s.lastCapabilities[j.serverID]
+	if !ok || s.now().Sub(last) >= s.opts.CapabilitiesInterval {
+		return monitoring.AllCollectors
+	}
+	return monitoring.RoutineCollectors
+}
+
+func (s *Service) recordCapabilitiesCollected(serverID int64, res monitoring.EvaluationResult) {
+	if res.CapabilityData == nil {
+		return
+	}
+	s.mu.Lock()
+	s.lastCapabilities[serverID] = s.now()
+	s.mu.Unlock()
+}
+
 func (s *Service) LastJob(serverID int64) (JobView, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -396,6 +424,9 @@ func (s *Service) CleanupExpired(ctx context.Context) {
 	for id := range s.lastJob {
 		candidates[id] = struct{}{}
 	}
+	for id := range s.lastCapabilities {
+		candidates[id] = struct{}{}
+	}
 	s.mu.Unlock()
 
 	deleted := make(map[int64]struct{})
@@ -421,6 +452,11 @@ func (s *Service) CleanupExpired(ctx context.Context) {
 		expired := view.FinishedAt == nil || now.Sub(*view.FinishedAt) >= 5*time.Minute
 		if serverGone || expired {
 			delete(s.lastJob, id)
+		}
+	}
+	for id := range s.lastCapabilities {
+		if _, serverGone := deleted[id]; serverGone {
+			delete(s.lastCapabilities, id)
 		}
 	}
 	// Keep lastJob bounded even when nothing has expired.

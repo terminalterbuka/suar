@@ -43,8 +43,10 @@
 		type TestResultResponse
 	} from '$lib/api/client';
 	import { hasPermission } from '$lib/auth/permissions';
-import MonitoringPanel from '$lib/components/monitoring/MonitoringPanel.svelte';
-import { monitoringStateAfterFailure, monitoringStateAfterSuccess } from '$lib/monitoring/state';
+	import ServerOrganizationCard from '$lib/components/fleet/ServerOrganizationCard.svelte';
+	import MonitoringPanel from '$lib/components/monitoring/MonitoringPanel.svelte';
+	import type { MonitoringSystem } from '$lib/fleet/types';
+	import { monitoringStateAfterFailure, monitoringStateAfterSuccess } from '$lib/monitoring/state';
 import type {
 	MonitoringAttempt,
 	MonitoringData,
@@ -54,9 +56,10 @@ import type {
 } from '$lib/monitoring/types';
 
 	const serverId = $derived(Number(page.params.id));
-	const canUpdate = $derived(hasPermission(page.data.user, 'servers.update'));
-	const canDelete = $derived(hasPermission(page.data.user, 'servers.delete'));
-	const canConnect = $derived(hasPermission(page.data.user, 'servers.connect'));
+	const canUpdate = $derived(hasPermission(page.data?.user, 'servers.update'));
+	const canDelete = $derived(hasPermission(page.data?.user, 'servers.delete'));
+	const canConnect = $derived(hasPermission(page.data?.user, 'servers.connect'));
+	const canOrganize = $derived(hasPermission(page.data?.user, 'servers.organize'));
 
 	let server = $state<ServerResponse | null>(null);
 	let capabilities = $state<Capability[]>([]);
@@ -95,7 +98,40 @@ import type {
 	let monitoringController: AbortController | null = null;
 	let deactivated = false;
 
-	const canRefresh = $derived(hasPermission(page.data.user, 'monitoring.refresh'));
+	const canRefresh = $derived(hasPermission(page.data?.user, 'monitoring.refresh'));
+
+	function nonEmpty(value: string | null | undefined): string | null {
+		return value && value.trim() ? value : null;
+	}
+
+	function formatSystemOs(system: MonitoringSystem | null | undefined): string | null {
+		const name = nonEmpty(system?.osName);
+		const version = nonEmpty(system?.osVersion);
+		if (name && version) {
+			return name.includes(version) ? name : `${name} ${version}`;
+		}
+		return name ?? nonEmpty(system?.osId);
+	}
+
+	const snapshotSystem = $derived(monitoringData?.monitoring.snapshot?.system ?? null);
+	const displayOS = $derived(
+		nonEmpty(server?.os) ?? formatSystemOs(snapshotSystem) ?? nonEmpty(monitoringData?.overview?.os)
+	);
+	const displayKernel = $derived(
+		nonEmpty(server?.kernel) ??
+			nonEmpty(snapshotSystem?.kernelVersion) ??
+			nonEmpty(monitoringData?.overview?.kernel)
+	);
+	const displayArch = $derived(
+		nonEmpty(server?.architecture) ??
+			nonEmpty(snapshotSystem?.architecture) ??
+			nonEmpty(monitoringData?.overview?.architecture)
+	);
+	const displayHostname = $derived(
+		nonEmpty(server?.remoteHostname) ??
+			nonEmpty(snapshotSystem?.detectedHostname) ??
+			nonEmpty(monitoringData?.overview?.remoteHostname)
+	);
 
 	function abortError(): ApiError {
 		return new ApiError(0, 'aborted', 'Request cancelled');
@@ -459,16 +495,16 @@ import type {
 				<Card.Content>
 					<dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
 						<dt class="text-muted-foreground">Operating System</dt>
-						<dd class="font-medium">{server.os ?? 'Not detected'}</dd>
+						<dd class="font-medium">{displayOS ?? 'Not detected'}</dd>
 
 						<dt class="text-muted-foreground">Kernel</dt>
-						<dd class="font-mono text-xs">{server.kernel ?? 'Not detected'}</dd>
+						<dd class="font-mono text-xs">{displayKernel ?? 'Not detected'}</dd>
 
 						<dt class="text-muted-foreground">Architecture</dt>
-						<dd class="font-mono text-xs">{server.architecture ?? 'Not detected'}</dd>
+						<dd class="font-mono text-xs">{displayArch ?? 'Not detected'}</dd>
 
 						<dt class="text-muted-foreground">Remote Hostname</dt>
-						<dd class="font-mono text-xs">{server.remoteHostname ?? 'Not detected'}</dd>
+						<dd class="font-mono text-xs">{displayHostname ?? 'Not detected'}</dd>
 
 						<dt class="text-muted-foreground">Last Tested</dt>
 						<dd class="text-xs text-muted-foreground">
@@ -599,6 +635,16 @@ import type {
 				</Card.Content>
 			</Card.Root>
 		</div>
+
+		<ServerOrganizationCard
+			serverId={serverId}
+			groups={monitoringData?.overview.groups ?? []}
+			tags={monitoringData?.overview.tags ?? []}
+			overviewLoaded={Boolean(monitoringData?.overview)}
+			loadingOverview={monitoringAttempt.status === 'loading' && !monitoringData}
+			{canOrganize}
+			onSaved={onReloadMonitoring}
+		/>
 
 		<!-- Host Key Verification Card -->
 		<Card.Root>

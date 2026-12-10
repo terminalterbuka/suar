@@ -16,17 +16,25 @@ const (
 	CollectorDisk         CollectorName = "disk"
 	CollectorOSRelease    CollectorName = "os_release"
 	CollectorUname        CollectorName = "uname"
+	CollectorHostname     CollectorName = "hostname"
 	CollectorCapabilities CollectorName = "capabilities"
 )
 
 // AllCollectors is the canonical execution order.
 var AllCollectors = []CollectorName{
 	CollectorUptime, CollectorCPU, CollectorMemory, CollectorLoad,
-	CollectorDisk, CollectorOSRelease, CollectorUname, CollectorCapabilities,
+	CollectorDisk, CollectorOSRelease, CollectorUname, CollectorHostname,
+	CollectorCapabilities,
+}
+
+// RoutineCollectors are all collectors except capabilities.
+var RoutineCollectors = []CollectorName{
+	CollectorUptime, CollectorCPU, CollectorMemory, CollectorLoad,
+	CollectorDisk, CollectorOSRelease, CollectorUname, CollectorHostname,
 }
 
 // RequiredCollectors are the collectors whose state drives the error summary.
-// capabilities is optional.
+// hostname and capabilities are optional.
 var RequiredCollectors = []CollectorName{
 	CollectorUptime, CollectorCPU, CollectorMemory, CollectorLoad,
 	CollectorDisk, CollectorOSRelease, CollectorUname,
@@ -46,6 +54,7 @@ var fixedCommands = map[CollectorName]FixedCommand{
 	CollectorDisk:      {"df", []string{"-PTk"}},
 	CollectorOSRelease: {"cat", []string{"/etc/os-release"}},
 	CollectorUname:     {"uname", []string{"-s", "-r", "-m"}},
+	CollectorHostname:  {"cat", []string{"/proc/sys/kernel/hostname"}},
 }
 
 // Capability names mirror the agreed allowlist in internal/server.

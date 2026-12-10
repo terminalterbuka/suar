@@ -2,12 +2,14 @@
 	import { afterNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onDestroy, onMount } from 'svelte';
-	import { AlertCircle, Loader2, RefreshCw } from '@lucide/svelte';
+	import { AlertCircle, FolderTree, Loader2, RefreshCw } from '@lucide/svelte';
 	import { Button } from '$lib/components/ui/button';
 	import FleetPagination from '$lib/components/fleet/FleetPagination.svelte';
 	import FleetSummary from '$lib/components/fleet/FleetSummary.svelte';
 	import FleetTable from '$lib/components/fleet/FleetTable.svelte';
 	import FleetToolbar from '$lib/components/fleet/FleetToolbar.svelte';
+	import OrganizationManager from '$lib/components/fleet/OrganizationManager.svelte';
+	import { hasPermission } from '$lib/auth/permissions';
 	import {
 		ApiError,
 		getFleetOverview,
@@ -17,12 +19,13 @@
 		type Tag
 	} from '$lib/api/client';
 	import type {
-		FleetFilters,
 		FleetOverviewResponse,
 		FleetQueryParams,
 		FreshnessFilter,
 		HealthFilter
 	} from '$lib/fleet/types';
+
+	const AUTO_REFRESH_INTERVAL_MS = 30_000;
 
 	const healthOptions: HealthFilter[] = ['all', 'online', 'degraded', 'offline', 'unknown'];
 	const freshnessOptions: FreshnessFilter[] = ['all', 'fresh', 'stale', 'unknown'];
@@ -35,13 +38,23 @@
 	let tags = $state<Tag[]>([]);
 	let searchValue = $state('');
 	let loading = $state(false);
+	let backgroundRefreshing = $state(false);
 	let error = $state<string | null>(null);
 	let now = $state(new Date());
+	let autoRefresh = $state(true);
+	let tabHidden = $state(typeof document !== 'undefined' ? document.hidden : false);
+	let managerOpen = $state(false);
 
 	let requestSeq = 0;
 	let requestController: AbortController | null = null;
 	let optionsController: AbortController | null = null;
 	let searchTimer: ReturnType<typeof setTimeout> | null = null;
+	let refreshTimer: ReturnType<typeof setInterval> | null = null;
+	let visibilityHandler: (() => void) | null = null;
+	let destroyed = false;
+
+	const canConnect = $derived(hasPermission(page.data?.user, 'servers.connect'));
+	const canOrganize = $derived(hasPermission(page.data?.user, 'servers.organize'));
 
 	const pageSizeOptions = [25, 50, 100];
 
@@ -111,31 +124,51 @@
 		goto(urlFor(merged), replace ? { replaceState: true, noScroll: true } : { noScroll: true });
 	}
 
-	async function load() {
-		// Back/forward navigation reaches load without going through navigate.
-		resetSearchTimer();
+	async function fetchFleet(options: { background?: boolean } = {}) {
+		const background = options.background ?? false;
+		if (background && (destroyed || loading || backgroundRefreshing || managerOpen || document.hidden)) {
+			return;
+		}
+		if (!background) {
+			// Back/forward navigation reaches load without going through navigate.
+			resetSearchTimer();
+			requestController?.abort();
+		}
 		const seq = ++requestSeq;
-		requestController?.abort();
 		const controller = new AbortController();
 		requestController = controller;
 		const params = paramsFromUrl(page.url);
-		current = params;
-		loading = true;
-		error = null;
-		response = null;
+		if (background) {
+			backgroundRefreshing = true;
+		} else {
+			current = params;
+			loading = true;
+			error = null;
+			response = null;
+		}
 		try {
 			const result = await getFleetOverview(params, undefined, { signal: controller.signal });
 			if (seq !== requestSeq) return;
 			response = result;
-			searchValue = result.filters.q;
+			error = null;
+			if (!background) {
+				searchValue = result.filters.q;
+			}
 			now = new Date();
 		} catch (e) {
 			if (seq !== requestSeq) return;
 			if (e instanceof ApiError && e.code === 'aborted') return;
 			error = e instanceof ApiError ? e.message : 'Failed to load fleet overview.';
 		} finally {
-			if (seq === requestSeq) loading = false;
+			if (seq === requestSeq) {
+				loading = false;
+				backgroundRefreshing = false;
+			}
 		}
+	}
+
+	function load() {
+		return fetchFleet({ background: false });
 	}
 
 	function resetSearchTimer() {
@@ -181,31 +214,80 @@
 		}, true);
 	}
 
-	onMount(() => {
+	async function loadOptions(): Promise<{ groups: Group[]; tags: Tag[] } | null> {
+		optionsController?.abort();
 		const controller = new AbortController();
 		optionsController = controller;
-		Promise.all([
-			listGroups(undefined, { signal: controller.signal }),
-			listTags(undefined, { signal: controller.signal })
-		])
-			.then(([g, t]) => {
-				if (controller.signal.aborted) return;
-				groups = g;
-				tags = t;
-			})
-			.catch(() => {
-				groups = [];
-				tags = [];
-			});
+		try {
+			const [g, t] = await Promise.all([
+				listGroups(undefined, { signal: controller.signal }),
+				listTags(undefined, { signal: controller.signal })
+			]);
+			if (controller.signal.aborted || destroyed) return null;
+			groups = g;
+			tags = t;
+			return { groups: g, tags: t };
+		} catch {
+			if (controller.signal.aborted || destroyed) return null;
+			groups = [];
+			tags = [];
+			return null;
+		}
+	}
+
+	async function handleOrganizationChanged() {
+		const updated = await loadOptions();
+		if (destroyed) return;
+		const groupDeleted =
+			current.groupId !== undefined &&
+			updated !== null &&
+			!updated.groups.some((g) => g.id === current.groupId);
+		const tagDeleted =
+			current.tagId !== undefined &&
+			updated !== null &&
+			!updated.tags.some((t) => t.id === current.tagId);
+		if (groupDeleted || tagDeleted) {
+			navigate(
+				{
+					...(groupDeleted ? { groupId: undefined } : {}),
+					...(tagDeleted ? { tagId: undefined } : {})
+				},
+				true
+			);
+			return;
+		}
+		await fetchFleet({ background: true });
+	}
+
+	onMount(() => {
+		void loadOptions();
+		tabHidden = document.hidden;
+		visibilityHandler = () => {
+			tabHidden = document.hidden;
+		};
+		document.addEventListener('visibilitychange', visibilityHandler);
+		refreshTimer = setInterval(() => {
+			if (!autoRefresh || document.hidden || loading || backgroundRefreshing || managerOpen) return;
+			void fetchFleet({ background: true });
+		}, AUTO_REFRESH_INTERVAL_MS);
 	});
 
 	afterNavigate(load);
 
 	onDestroy(() => {
+		destroyed = true;
 		requestSeq++;
 		requestController?.abort();
 		optionsController?.abort();
 		resetSearchTimer();
+		if (refreshTimer !== null) {
+			clearInterval(refreshTimer);
+			refreshTimer = null;
+		}
+		if (visibilityHandler) {
+			document.removeEventListener('visibilitychange', visibilityHandler);
+			visibilityHandler = null;
+		}
 	});
 
 	const hasFilters = $derived(
@@ -227,14 +309,34 @@
 			<h1 class="text-2xl font-semibold tracking-tight">Fleet</h1>
 			<p class="mt-1 text-sm text-muted-foreground">Operational overview of managed servers.</p>
 		</div>
-		<Button variant="outline" size="sm" onclick={load} disabled={loading}>
-			{#if loading}
-				<Loader2 class="size-4 animate-spin" aria-hidden="true" />
-			{:else}
-				<RefreshCw class="size-4" aria-hidden="true" />
+		<div class="flex flex-wrap items-center gap-2">
+			{#if canOrganize}
+				<Button type="button" variant="outline" size="sm" onclick={() => (managerOpen = true)}>
+					<FolderTree class="size-4" aria-hidden="true" />
+					Manage groups &amp; tags
+				</Button>
 			{/if}
-			Reload
-		</Button>
+			<Button
+				type="button"
+				variant="outline"
+				size="sm"
+				aria-pressed={autoRefresh}
+				onclick={() => (autoRefresh = !autoRefresh)}
+			>
+				<span>{autoRefresh ? 'Auto 30s' : 'Auto off'}</span>
+				{#if autoRefresh && tabHidden}
+					<span class="text-[11px] text-muted-foreground">Paused</span>
+				{/if}
+			</Button>
+			<Button variant="outline" size="sm" onclick={load} disabled={loading}>
+				{#if loading}
+					<Loader2 class="size-4 animate-spin" aria-hidden="true" />
+				{:else}
+					<RefreshCw class="size-4" aria-hidden="true" />
+				{/if}
+				Reload
+			</Button>
+		</div>
 	</div>
 
 	{#if error}
@@ -285,7 +387,7 @@
 				{/if}
 			</div>
 		{:else}
-			<FleetTable rows={response.servers} {now} />
+			<FleetTable rows={response.servers} {now} {canConnect} />
 			<FleetPagination
 				pagination={response.pagination}
 				onPage={(p) => navigate({ page: p })}
@@ -294,3 +396,13 @@
 		{/if}
 	{/if}
 </div>
+
+{#if canOrganize}
+	<OrganizationManager
+		open={managerOpen}
+		{groups}
+		{tags}
+		onClose={() => (managerOpen = false)}
+		onChanged={handleOrganizationChanged}
+	/>
+{/if}

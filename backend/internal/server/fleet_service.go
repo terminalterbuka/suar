@@ -156,6 +156,10 @@ func (s *FleetService) ServerOverview(ctx context.Context, id int64) (ServerOver
 			StaleAfter: s.staleAfter,
 		}
 		if snapshot != nil {
+			out.OS = preferNonEmpty(snapshot.OSName, out.OS)
+			out.Kernel = preferNonEmpty(snapshot.KernelVersion, out.Kernel)
+			out.Architecture = preferNonEmpty(snapshot.Architecture, out.Architecture)
+			out.RemoteHostname = preferNonEmpty(snapshot.DetectedHostname, out.RemoteHostname)
 			out.CheckedAt = snapshot.CheckedAt
 			out.LastSuccessAt = snapshot.LastSuccessAt
 			out.LatencyMS = snapshot.LatencyMS
@@ -212,6 +216,18 @@ func stringOrNil(v string) *string {
 	}
 	s := v
 	return &s
+}
+
+func preferNonEmpty(primary, fallback *string) *string {
+	if primary != nil && *primary != "" {
+		v := *primary
+		return &v
+	}
+	if fallback != nil && *fallback != "" {
+		v := *fallback
+		return &v
+	}
+	return nil
 }
 
 func timeOrNilPtr(v time.Time) *time.Time {

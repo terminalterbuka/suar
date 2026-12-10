@@ -351,6 +351,12 @@ func (r *Runner) applyParsed(name CollectorName, out []byte, res *EvaluationResu
 		}
 		res.Kernel = nullable(kernel)
 		res.Architecture = nullable(arch)
+	case CollectorHostname:
+		h, err := parseHostname(out)
+		if err != nil {
+			return err
+		}
+		res.Hostname = nullable(h)
 	}
 	return nil
 }

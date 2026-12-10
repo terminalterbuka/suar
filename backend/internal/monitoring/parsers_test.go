@@ -132,3 +132,43 @@ func TestParseDiskPseudoFilesystemsAndMountSpaces(t *testing.T) {
 		t.Fatalf("primary = %+v, want /mnt/my drive", disk.Primary)
 	}
 }
+
+func TestParseHostname(t *testing.T) {
+	valid := []struct {
+		name string
+		in   []byte
+		want string
+	}{
+		{"simple", []byte("web-01\n"), "web-01"},
+		{"trim-whitespace-and-leading-blank", []byte("\n  \t web-01.example.com \r\nignored-second-line\n"), "web-01.example.com"},
+		{"max-length-253", []byte(strings.Repeat("a", 253) + "\n"), strings.Repeat("a", 253)},
+	}
+	for _, tc := range valid {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseHostname(tc.in)
+			if err != nil || got != tc.want {
+				t.Fatalf("parseHostname = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+
+	invalid := []struct {
+		name string
+		in   []byte
+	}{
+		{"nil", nil},
+		{"empty", []byte("")},
+		{"whitespace-only", []byte("   \r\n\t\n")},
+		{"internal-space", []byte("bad host\n")},
+		{"internal-tab", []byte("bad\thost\n")},
+		{"control-char", []byte("bad\x00host\n")},
+		{"oversized-254", []byte(strings.Repeat("a", 254) + "\n")},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := parseHostname(tc.in); !errors.Is(err, ErrParse) || got != "" {
+				t.Fatalf("parseHostname(%q) = %q, %v; want ErrParse", tc.in, got, err)
+			}
+		})
+	}
+}

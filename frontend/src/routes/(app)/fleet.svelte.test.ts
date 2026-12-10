@@ -1,12 +1,18 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import {
 	ApiError,
+	createGroup,
+	createTag,
+	deleteGroup,
+	deleteTag,
 	getFleetOverview,
 	listGroups,
 	listTags,
+	updateGroup,
+	updateTag,
 	type FleetOverviewResponse
 } from '$lib/api/client';
 import type { FleetQueryParams } from '$lib/fleet/types';
@@ -15,11 +21,15 @@ import { goto } from '$app/navigation';
 
 const mocks = vi.hoisted(() => ({
 	url: new URL('http://suar.test/'),
-	afterNavigate: null as null | (() => void | Promise<void>)
+	afterNavigate: null as null | (() => void | Promise<void>),
+	user: undefined as undefined | { permissions: string[] }
 }));
 
 vi.mock('$app/state', () => ({
-	page: { get url() { return mocks.url; } }
+	page: {
+		get url() { return mocks.url; },
+		get data() { return mocks.user ? { user: mocks.user } : undefined; }
+	}
 }));
 vi.mock('$app/navigation', () => ({
 	goto: vi.fn(),
@@ -27,7 +37,18 @@ vi.mock('$app/navigation', () => ({
 }));
 vi.mock('$lib/api/client', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/api/client')>();
-	return { ...actual, getFleetOverview: vi.fn(), listGroups: vi.fn(), listTags: vi.fn() };
+	return {
+		...actual,
+		getFleetOverview: vi.fn(),
+		listGroups: vi.fn(),
+		listTags: vi.fn(),
+		createGroup: vi.fn(),
+		updateGroup: vi.fn(),
+		deleteGroup: vi.fn(),
+		createTag: vi.fn(),
+		updateTag: vi.fn(),
+		deleteTag: vi.fn()
+	};
 });
 
 function makeResponse(overrides: Partial<FleetOverviewResponse> = {}): FleetOverviewResponse {
@@ -89,8 +110,15 @@ beforeEach(() => {
 	vi.mocked(getFleetOverview).mockReset();
 	vi.mocked(listGroups).mockReset();
 	vi.mocked(listTags).mockReset();
+	vi.mocked(createGroup).mockReset();
+	vi.mocked(updateGroup).mockReset();
+	vi.mocked(deleteGroup).mockReset();
+	vi.mocked(createTag).mockReset();
+	vi.mocked(updateTag).mockReset();
+	vi.mocked(deleteTag).mockReset();
 	mocks.afterNavigate = null;
 	mocks.url = new URL('http://suar.test/');
+	mocks.user = undefined;
 	vi.mocked(listGroups).mockResolvedValue([{ id: 1, name: 'prod', description: null, createdAt: 't', updatedAt: 't' }]);
 	vi.mocked(listTags).mockResolvedValue([{ id: 2, name: 'linux', createdAt: 't' }]);
 	vi.mocked(getFleetOverview).mockResolvedValue(makeResponse());
@@ -620,5 +648,300 @@ describe('fleet metricValidity null contract', () => {
 		await waitFor(() => expect(screen.getByText('— CPU')).toBeTruthy());
 		expect(screen.getByText('— Disk')).toBeTruthy();
 		expect(screen.queryByText('60% Disk')).toBeNull();
+	});
+});
+
+describe('fleet table metrics column & terminal quick action', () => {
+	it('separates Metrics from Freshness and renders Load and Latency', async () => {
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('web-01')).toBeTruthy());
+
+		expect(screen.getByRole('columnheader', { name: 'Freshness' })).toBeTruthy();
+		expect(screen.getByRole('columnheader', { name: 'Metrics' })).toBeTruthy();
+
+		const freshnessCell = screen.getByLabelText('Freshness: Fresh').closest('td');
+		expect(freshnessCell?.textContent).not.toContain('CPU');
+		expect(screen.getByText('0.4 Load')).toBeTruthy();
+		expect(screen.getByText('42 ms')).toBeTruthy();
+	});
+
+	it('gates Load by metricValidity and handles invalid load1', async () => {
+		const response = makeResponse();
+		response.servers[0].metricValidity = {
+			valid: false,
+			criticalInvalid: false,
+			metrics: {
+				cpu: { available: true, valid: true, critical: true },
+				memory: { available: true, valid: true, critical: true },
+				disk: { available: true, valid: true, critical: true },
+				load1: { available: true, valid: false, reason: 'negative load' }
+			}
+		};
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(response);
+		render(Fleet);
+		await navigateTo();
+		const loadEl = await screen.findByText('Invalid Load');
+		expect(loadEl.getAttribute('data-metric-status')).toBe('invalid');
+		expect(loadEl.getAttribute('aria-label')).toContain('negative load');
+	});
+
+	it('shows Terminal quick link only when user has servers.connect', async () => {
+		const view = render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('web-01')).toBeTruthy());
+		expect(screen.queryByRole('link', { name: 'Terminal' })).toBeNull();
+		view.unmount();
+
+		mocks.user = { permissions: ['servers.read', 'servers.connect'] };
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByRole('link', { name: 'Terminal' })).toBeTruthy());
+		expect(screen.getByRole('link', { name: 'Terminal' })).toHaveAttribute('href', '/servers/7/terminal');
+		expect(screen.getByRole('link', { name: 'Details' })).toHaveAttribute('href', '/servers/7');
+	});
+});
+
+describe('fleet tab-aware auto-refresh', () => {
+	let hiddenState = false;
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		hiddenState = false;
+		Object.defineProperty(document, 'hidden', {
+			configurable: true,
+			get: () => hiddenState
+		});
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		Object.defineProperty(document, 'hidden', {
+			configurable: true,
+			get: () => false
+		});
+	});
+
+	it('refreshes in the background every 30s without clearing rows or search input', async () => {
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('web-01')).toBeTruthy());
+
+		const searchInput = screen.getByLabelText('Search servers') as HTMLInputElement;
+		fireEvent.input(searchInput, { target: { value: 'draft' } });
+
+		const updated = makeResponse({
+			servers: [{ ...makeResponse().servers[0], id: 7, name: 'web-01-updated' }]
+		});
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(updated);
+
+		await vi.advanceTimersByTimeAsync(30_000);
+		await waitFor(() => expect(screen.getByText('web-01-updated')).toBeTruthy());
+		expect(searchInput.value).toBe('draft');
+		expect(listGroups).toHaveBeenCalledTimes(1);
+		expect(listTags).toHaveBeenCalledTimes(1);
+	});
+
+	it('pauses when tab is hidden or Auto toggle is turned off', async () => {
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('web-01')).toBeTruthy());
+
+		hiddenState = true;
+		document.dispatchEvent(new Event('visibilitychange'));
+		await tick();
+		expect(screen.getByText('Paused')).toBeTruthy();
+
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(vi.mocked(getFleetOverview)).toHaveBeenCalledTimes(1);
+
+		hiddenState = false;
+		document.dispatchEvent(new Event('visibilitychange'));
+		await tick();
+		expect(screen.queryByText('Paused')).toBeNull();
+
+		const toggle = screen.getByRole('button', { name: /Auto 30s/ });
+		expect(toggle.getAttribute('aria-pressed')).toBe('true');
+		fireEvent.click(toggle);
+		await tick();
+		expect(screen.getByRole('button', { name: 'Auto off' }).getAttribute('aria-pressed')).toBe('false');
+
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(vi.mocked(getFleetOverview)).toHaveBeenCalledTimes(1);
+	});
+
+	it('cleans up interval and visibility listener on unmount', async () => {
+		const removeSpy = vi.spyOn(document, 'removeEventListener');
+		const view = render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('web-01')).toBeTruthy());
+		view.unmount();
+
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(vi.mocked(getFleetOverview)).toHaveBeenCalledTimes(1);
+		expect(removeSpy).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+		removeSpy.mockRestore();
+	});
+});
+
+describe('fleet organization manager', () => {
+	it('hides Manage groups & tags without servers.organize permission', async () => {
+		mocks.user = { permissions: ['servers.read'] };
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('web-01')).toBeTruthy());
+		expect(screen.queryByRole('button', { name: /Manage groups/ })).toBeNull();
+	});
+
+	it('supports groups and tags CRUD, error display, and clears deleted active filter', async () => {
+		mocks.user = { permissions: ['servers.read', 'servers.organize'] };
+		vi.mocked(createGroup).mockResolvedValue({
+			id: 10, name: 'db', description: 'Databases', createdAt: 't', updatedAt: 't'
+		});
+		vi.mocked(updateGroup).mockResolvedValue({
+			id: 1, name: 'production', description: 'Primary', createdAt: 't', updatedAt: 't'
+		});
+		vi.mocked(deleteGroup).mockResolvedValue(undefined);
+		vi.mocked(createTag).mockResolvedValue({ id: 20, name: 'arm64', createdAt: 't' });
+		vi.mocked(updateTag).mockResolvedValue({ id: 2, name: 'ubuntu', createdAt: 't' });
+		vi.mocked(deleteTag).mockResolvedValue(undefined);
+
+		render(Fleet);
+		await navigateTo('?groupId=1');
+		await waitFor(() => expect(screen.getByText('web-01')).toBeTruthy());
+
+		fireEvent.click(screen.getByRole('button', { name: /Manage groups/ }));
+		const dialog = screen.getByRole('dialog');
+		expect(dialog).toHaveAttribute('aria-modal', 'true');
+
+		// Create group
+		vi.mocked(listGroups).mockResolvedValue([
+			{ id: 1, name: 'prod', description: null, createdAt: 't', updatedAt: 't' },
+			{ id: 10, name: 'db', description: 'Databases', createdAt: 't', updatedAt: 't' }
+		]);
+		await fireEvent.input(screen.getByLabelText('New group name'), { target: { value: 'db' } });
+		await fireEvent.input(screen.getByLabelText('New group description'), { target: { value: 'Databases' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add group' }));
+		await waitFor(() => expect(createGroup).toHaveBeenCalledWith({ name: 'db', description: 'Databases' }));
+		await waitFor(() => expect(within(dialog).getByText('Databases')).toBeTruthy());
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Edit group prod' })).not.toBeDisabled());
+
+		// Edit group
+		vi.mocked(listGroups).mockResolvedValue([
+			{ id: 1, name: 'production', description: 'Primary', createdAt: 't', updatedAt: 't' },
+			{ id: 10, name: 'db', description: 'Databases', createdAt: 't', updatedAt: 't' }
+		]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Edit group prod' }));
+		await fireEvent.input(screen.getByLabelText('Edit group name'), { target: { value: 'production' } });
+		await fireEvent.input(screen.getByLabelText('Edit group description'), { target: { value: 'Primary' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		await waitFor(() => expect(updateGroup).toHaveBeenCalledWith(1, { name: 'production', description: 'Primary' }));
+		await waitFor(() => expect(within(dialog).getByText('production')).toBeTruthy());
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Rename tag linux' })).not.toBeDisabled());
+
+		// Create & rename tag
+		vi.mocked(listTags).mockResolvedValue([
+			{ id: 2, name: 'linux', createdAt: 't' },
+			{ id: 20, name: 'arm64', createdAt: 't' }
+		]);
+		await fireEvent.input(screen.getByLabelText('New tag name'), { target: { value: 'arm64' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Add tag' }));
+		await waitFor(() => expect(createTag).toHaveBeenCalledWith({ name: 'arm64' }));
+		await waitFor(() => expect(within(dialog).getByText('arm64')).toBeTruthy());
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Rename tag linux' })).not.toBeDisabled());
+
+		vi.mocked(listTags).mockResolvedValue([
+			{ id: 2, name: 'ubuntu', createdAt: 't' },
+			{ id: 20, name: 'arm64', createdAt: 't' }
+		]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Rename tag linux' }));
+		await fireEvent.input(screen.getByLabelText('Edit tag name'), { target: { value: 'ubuntu' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+		await waitFor(() => expect(updateTag).toHaveBeenCalledWith(2, { name: 'ubuntu' }));
+		await waitFor(() => expect(within(dialog).getByText('ubuntu')).toBeTruthy());
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Delete tag ubuntu' })).not.toBeDisabled());
+
+		// API error display on tag delete
+		vi.mocked(deleteTag).mockRejectedValueOnce(new ApiError(409, 'conflict', 'tag in use'));
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete tag ubuntu' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+		await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('tag in use'));
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+		// Delete currently-filtered group (id=1) -> clears groupId from URL
+		vi.mocked(listGroups).mockResolvedValue([
+			{ id: 10, name: 'db', description: 'Databases', createdAt: 't', updatedAt: 't' }
+		]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete group production' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+		await waitFor(() => expect(deleteGroup).toHaveBeenCalledWith(1));
+		await waitFor(() => expect(vi.mocked(goto)).toHaveBeenCalled());
+		expect(lastGotoUrl().searchParams.has('groupId')).toBe(false);
+
+		// Escape closes dialog
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+	});
+});
+
+describe('fleet category dropdown synchronization', () => {
+	it('displays active Group and Tag labels even when options resolve asynchronously after URL filters', async () => {
+		let resolveGroups!: (value: Array<{ id: number; name: string; description: string | null; createdAt: string; updatedAt: string }>) => void;
+		let resolveTags!: (value: Array<{ id: number; name: string; createdAt: string }>) => void;
+		vi.mocked(listGroups).mockReturnValue(new Promise((r) => { resolveGroups = r; }));
+		vi.mocked(listTags).mockReturnValue(new Promise((r) => { resolveTags = r; }));
+		vi.mocked(getFleetOverview).mockResolvedValue(makeResponse({
+			filters: {
+				q: '', groupId: 1, tagId: 2, health: 'all', freshness: 'all',
+				sort: 'name', dir: 'asc', page: 1, pageSize: 25
+			}
+		}));
+
+		render(Fleet);
+		await navigateTo('?groupId=1&tagId=2');
+
+		const groupSelect = await screen.findByLabelText('Group') as HTMLSelectElement;
+		const tagSelect = screen.getByLabelText('Tag') as HTMLSelectElement;
+
+		resolveGroups([{ id: 1, name: 'production', description: null, createdAt: 't', updatedAt: 't' }]);
+		resolveTags([{ id: 2, name: 'alpine', createdAt: 't' }]);
+
+		await waitFor(() => expect(groupSelect.value).toBe('1'));
+		expect(groupSelect.selectedOptions[0]?.textContent).toBe('production');
+		expect(tagSelect.value).toBe('2');
+		expect(tagSelect.selectedOptions[0]?.textContent).toBe('alpine');
+	});
+
+	it('resets Group and Tag dropdowns cleanly back to All groups and All tags', async () => {
+		vi.mocked(listGroups).mockResolvedValue([{ id: 1, name: 'production', description: null, createdAt: 't', updatedAt: 't' }]);
+		vi.mocked(listTags).mockResolvedValue([{ id: 2, name: 'alpine', createdAt: 't' }]);
+		vi.mocked(getFleetOverview)
+			.mockResolvedValueOnce(makeResponse({
+				filters: {
+					q: '', groupId: 1, tagId: 2, health: 'all', freshness: 'all',
+					sort: 'name', dir: 'asc', page: 1, pageSize: 25
+				}
+			}))
+			.mockResolvedValueOnce(makeResponse());
+
+		render(Fleet);
+		await navigateTo('?groupId=1&tagId=2');
+
+		const groupSelect = await screen.findByLabelText('Group') as HTMLSelectElement;
+		const tagSelect = screen.getByLabelText('Tag') as HTMLSelectElement;
+		await waitFor(() => expect(groupSelect.value).toBe('1'));
+		expect(tagSelect.value).toBe('2');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+		await navigateTo('');
+
+		await waitFor(() => {
+			const resetGroupSelect = screen.getByLabelText('Group') as HTMLSelectElement;
+			const resetTagSelect = screen.getByLabelText('Tag') as HTMLSelectElement;
+			expect(resetGroupSelect.value).toBe('');
+			expect(resetGroupSelect.selectedOptions[0]?.textContent).toBe('All groups');
+			expect(resetTagSelect.value).toBe('');
+			expect(resetTagSelect.selectedOptions[0]?.textContent).toBe('All tags');
+		});
 	});
 });

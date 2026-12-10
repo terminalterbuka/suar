@@ -383,3 +383,109 @@ func TestOverviewRollsBackOnFailureAndPropagatesCancellation(t *testing.T) {
 		t.Fatal("connection was not released: read transaction was not rolled back")
 	}
 }
+
+func TestFleetOverviewAndServerOverviewSurfaceSnapshotSystemMetadata(t *testing.T) {
+	s := newFleetStore(t)
+	svc := NewFleetService(s, nil, 2*time.Minute)
+	svc.SetClock(func() time.Time { return fleetBase })
+	ctx := context.Background()
+
+	// Create server with empty OS, Kernel, Architecture, RemoteHostname (before manual Test Connection).
+	srv, err := s.Create(ctx, nil, Server{
+		Name: "fresh-node", Hostname: "10.0.0.10", Port: 22,
+		Username: "root", AuthMethod: "password", Status: StatusUnknown,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a second server with stale metadata on the servers row to verify snapshot precedence.
+	staleSrv, err := s.Create(ctx, nil, Server{
+		Name: "stale-node", Hostname: "10.0.0.11", Port: 22,
+		Username: "root", AuthMethod: "password", Status: StatusReachable,
+		OS: "Old OS", Kernel: "5.0.0", Architecture: "i386", RemoteHostname: "old-host.local",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checked := fleetBase.Add(-30 * time.Second)
+	for _, tc := range []struct {
+		id       int64
+		osName   string
+		kernel   string
+		arch     string
+		hostname string
+	}{
+		{srv.ID, "Ubuntu 24.04 LTS", "6.8.0-generic", "x86_64", "detected-fresh.internal"},
+		{staleSrv.ID, "Debian 13", "6.12.0", "arm64", "detected-updated.internal"},
+	} {
+		patch := MonitoringSnapshotPatch{
+			ServerID:          tc.id,
+			OperationalStatus: "online",
+			CheckedAt:         checked,
+			OSName:            SetValue(tc.osName),
+			KernelVersion:     SetValue(tc.kernel),
+			Architecture:      SetValue(tc.arch),
+			DetectedHostname:  SetValue(tc.hostname),
+			ErrorCodeStage:    ErrorStageFullSuccess,
+			ErrorCode:         Clear[string](),
+		}
+		if err := s.UpsertMonitoringSnapshot(ctx, nil, patch); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Overview must surface snapshot OS, Architecture, RemoteHostname.
+	page, err := svc.Overview(ctx, NormalizeFleetQuery(FleetQuery{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Servers) != 2 {
+		t.Fatalf("rows = %d, want 2", len(page.Servers))
+	}
+	byID := map[int64]FleetRow{}
+	for _, row := range page.Servers {
+		byID[row.ID] = row
+	}
+	assertPtr := func(field string, got *string, want string) {
+		t.Helper()
+		if got == nil || *got != want {
+			t.Fatalf("%s = %v, want %q", field, got, want)
+		}
+	}
+	assertPtr("fresh row OS", byID[srv.ID].OS, "Ubuntu 24.04 LTS")
+	assertPtr("fresh row Arch", byID[srv.ID].Architecture, "x86_64")
+	assertPtr("fresh row RemoteHostname", byID[srv.ID].RemoteHostname, "detected-fresh.internal")
+	assertPtr("stale row OS", byID[staleSrv.ID].OS, "Debian 13")
+	assertPtr("stale row Arch", byID[staleSrv.ID].Architecture, "arm64")
+	assertPtr("stale row RemoteHostname", byID[staleSrv.ID].RemoteHostname, "detected-updated.internal")
+
+	// ServerOverview must coalesce OS, Kernel, Architecture, RemoteHostname from snapshot.
+	ov, err := svc.ServerOverview(ctx, srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPtr("ServerOverview OS", ov.OS, "Ubuntu 24.04 LTS")
+	assertPtr("ServerOverview Kernel", ov.Kernel, "6.8.0-generic")
+	assertPtr("ServerOverview Arch", ov.Architecture, "x86_64")
+	assertPtr("ServerOverview RemoteHostname", ov.RemoteHostname, "detected-fresh.internal")
+
+	staleOv, err := svc.ServerOverview(ctx, staleSrv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPtr("stale ServerOverview OS", staleOv.OS, "Debian 13")
+	assertPtr("stale ServerOverview Kernel", staleOv.Kernel, "6.12.0")
+	assertPtr("stale ServerOverview Arch", staleOv.Architecture, "arm64")
+	assertPtr("stale ServerOverview RemoteHostname", staleOv.RemoteHostname, "detected-updated.internal")
+
+	// Search q must match m.detected_hostname even when s.remote_hostname is empty.
+	searchPage, err := svc.Overview(ctx, NormalizeFleetQuery(FleetQuery{Q: "detected-fresh"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if searchPage.Summary.Total != 1 || len(searchPage.Servers) != 1 || searchPage.Servers[0].ID != srv.ID {
+		t.Fatalf("search detected_hostname = %+v, want server %d", searchPage, srv.ID)
+	}
+}

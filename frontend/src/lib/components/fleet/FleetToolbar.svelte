@@ -34,8 +34,30 @@
 			filters.freshness !== 'all'
 	);
 
+	const selectedGroupValue = $derived(filters.groupId === null ? '' : String(filters.groupId));
+	const selectedTagValue = $derived(filters.tagId === null ? '' : String(filters.tagId));
+
+	let groupSelectEl = $state<HTMLSelectElement | null>(null);
+	let tagSelectEl = $state<HTMLSelectElement | null>(null);
+
+	$effect(() => {
+		const target = selectedGroupValue;
+		const ready = target === '' || groups.some((g) => String(g.id) === target);
+		if (groupSelectEl) {
+			groupSelectEl.value = ready ? target : '';
+		}
+	});
+
+	$effect(() => {
+		const target = selectedTagValue;
+		const ready = target === '' || tags.some((t) => String(t.id) === target);
+		if (tagSelectEl) {
+			tagSelectEl.value = ready ? target : '';
+		}
+	});
+
 	const selectClass =
-		'h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground focus-visible:ring-2 focus-visible:ring-ring';
+		'h-8 min-w-[7rem] max-w-[13rem] truncate rounded-md border border-input bg-background px-2.5 text-xs text-foreground transition-colors hover:border-ring/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 </script>
 
 <div class="space-y-3 rounded-md border bg-card p-3">
@@ -66,27 +88,29 @@
 	<div class="flex flex-wrap items-center gap-2">
 		<label class="sr-only" for="fleet-group">Group</label>
 		<select
+			bind:this={groupSelectEl}
 			id="fleet-group"
 			class={selectClass}
-			value={filters.groupId === null ? '' : String(filters.groupId)}
+			value={selectedGroupValue}
 			onchange={(event) => onFilterChange('groupId', event.currentTarget.value)}
 		>
 			<option value="">All groups</option>
 			{#each groups as group (group.id)}
-				<option value={group.id}>{group.name}</option>
+				<option value={String(group.id)}>{group.name}</option>
 			{/each}
 		</select>
 
 		<label class="sr-only" for="fleet-tag">Tag</label>
 		<select
+			bind:this={tagSelectEl}
 			id="fleet-tag"
 			class={selectClass}
-			value={filters.tagId === null ? '' : String(filters.tagId)}
+			value={selectedTagValue}
 			onchange={(event) => onFilterChange('tagId', event.currentTarget.value)}
 		>
 			<option value="">All tags</option>
 			{#each tags as tag (tag.id)}
-				<option value={tag.id}>{tag.name}</option>
+				<option value={String(tag.id)}>{tag.name}</option>
 			{/each}
 		</select>
 

@@ -1,18 +1,35 @@
 <script lang="ts">
-	import { formatAbsoluteTime, formatConnectivity, formatPercent, formatRelativeTime } from '$lib/fleet/format';
+	import {
+		formatAbsoluteTime,
+		formatConnectivity,
+		formatDurationMs,
+		formatPercent,
+		formatRelativeTime
+	} from '$lib/fleet/format';
 	import { evaluateMetricStatus, type EvaluatedMetricStatus } from '$lib/fleet/metric-validity';
 	import type { FleetRow } from '$lib/fleet/types';
 	import StatusIndicators from './StatusIndicators.svelte';
 
-	let { rows, now }: { rows: FleetRow[]; now: Date } = $props();
+	let { rows, now, canConnect = false }: { rows: FleetRow[]; now: Date; canConnect?: boolean } = $props();
 
 	function firstContext(refs: { id: number; name: string }[]): string {
 		if (refs.length === 0) return '—';
 		return refs.length > 1 ? `${refs[0].name} +${refs.length - 1}` : refs[0].name;
 	}
 
-	function fleetMetric(row: FleetRow, name: string, label: string, value: number | null) {
-		const formatted = formatPercent(value) ?? '—';
+	function formatLoad(value: number | null): string | null {
+		if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+		const rounded = Math.round(value * 100) / 100;
+		return Number.isFinite(rounded) ? String(rounded) : null;
+	}
+
+	function fleetMetric(
+		row: FleetRow,
+		name: string,
+		label: string,
+		value: number | null,
+		formatValue: (v: number | null) => string | null
+	) {
 		const evaluated = evaluateMetricStatus(row.metricValidity, name);
 		if (evaluated.status === 'unavailable') {
 			const check = row.metricValidity?.metrics?.[name];
@@ -23,6 +40,7 @@
 			const reason = evaluated.reason ? `: ${evaluated.reason}` : '';
 			return { text: `Invalid ${label}`, aria: `${label}: invalid${reason}`, status: evaluated.status as EvaluatedMetricStatus };
 		}
+		const formatted = formatValue(value) ?? '—';
 		return { text: `${formatted} ${label}`, aria: `${label}: ${formatted}`, status: evaluated.status as EvaluatedMetricStatus };
 	}
 </script>
@@ -36,6 +54,7 @@
 				<th scope="col" class="hidden px-3 py-2 font-medium sm:table-cell">Connectivity</th>
 				<th scope="col" class="px-3 py-2 font-medium">Health</th>
 				<th scope="col" class="px-3 py-2 font-medium">Freshness</th>
+				<th scope="col" class="px-3 py-2 font-medium">Metrics</th>
 				<th scope="col" class="hidden px-3 py-2 font-medium lg:table-cell">Context</th>
 				<th scope="col" class="hidden px-3 py-2 font-medium md:table-cell">Last check</th>
 				<th scope="col" class="px-3 py-2 text-right font-medium">Actions</th>
@@ -43,6 +62,13 @@
 		</thead>
 		<tbody class="divide-y">
 			{#each rows as row (row.id)}
+				{@const metrics = [
+					fleetMetric(row, 'cpu', 'CPU', row.cpuPercent, formatPercent),
+					fleetMetric(row, 'memory', 'Memory', row.memoryUsedPercent, formatPercent),
+					fleetMetric(row, 'disk', 'Disk', row.diskUsedPercent, formatPercent),
+					fleetMetric(row, 'load1', 'Load', row.load1, formatLoad)
+				]}
+				{@const latency = formatDurationMs(row.latencyMs)}
 				<tr class="hover:bg-muted/20">
 					<td class="px-3 py-2">
 						<a
@@ -83,16 +109,17 @@
 						<StatusIndicators kind="health" value={row.health} />
 					</td>
 					<td class="px-3 py-2">
-						<div class="flex flex-wrap items-center gap-1.5">
-							<StatusIndicators kind="freshness" value={row.freshness} checkedAt={row.checkedAt} />
-							<span class="text-[11px] tabular-nums text-muted-foreground" data-metric-status={fleetMetric(row, 'cpu', 'CPU', row.cpuPercent).status} aria-label={fleetMetric(row, 'cpu', 'CPU', row.cpuPercent).aria}>
-								{fleetMetric(row, 'cpu', 'CPU', row.cpuPercent).text}
-							</span>
-							<span class="text-[11px] tabular-nums text-muted-foreground" data-metric-status={fleetMetric(row, 'memory', 'Memory', row.memoryUsedPercent).status} aria-label={fleetMetric(row, 'memory', 'Memory', row.memoryUsedPercent).aria}>
-								{fleetMetric(row, 'memory', 'Memory', row.memoryUsedPercent).text}
-							</span>
-							<span class="text-[11px] tabular-nums text-muted-foreground" data-metric-status={fleetMetric(row, 'disk', 'Disk', row.diskUsedPercent).status} aria-label={fleetMetric(row, 'disk', 'Disk', row.diskUsedPercent).aria}>
-								{fleetMetric(row, 'disk', 'Disk', row.diskUsedPercent).text}
+						<StatusIndicators kind="freshness" value={row.freshness} checkedAt={row.checkedAt} />
+					</td>
+					<td class="px-3 py-2">
+						<div class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums text-muted-foreground">
+							{#each metrics as m}
+								<span data-metric-status={m.status} aria-label={m.aria}>
+									{m.text}
+								</span>
+							{/each}
+							<span aria-label={latency ? `Latency: ${latency}` : 'Latency: unavailable'} title="Collection latency">
+								{latency ?? '— Latency'}
 							</span>
 						</div>
 					</td>
@@ -107,13 +134,23 @@
 							{formatRelativeTime(row.checkedAt, now) ?? '—'}
 						</time>
 					</td>
-					<td class="px-3 py-2 text-right">
-						<a
-							href={`/servers/${row.id}`}
-							class="text-xs font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-						>
-							Details
-						</a>
+					<td class="px-3 py-2 text-right whitespace-nowrap">
+						<div class="inline-flex items-center justify-end gap-3">
+							{#if canConnect}
+								<a
+									href={`/servers/${row.id}/terminal`}
+									class="text-xs font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+								>
+									Terminal
+								</a>
+							{/if}
+							<a
+								href={`/servers/${row.id}`}
+								class="text-xs font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+							>
+								Details
+							</a>
+						</div>
 					</td>
 				</tr>
 			{/each}

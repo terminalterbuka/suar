@@ -32,6 +32,14 @@ database in the named volume `suar-data` (mounted at `/data`) and publishes the 
 - Podman builds OCI images by default, which drop `HEALTHCHECK`; `scripts/build-image.sh`
   uses `--format docker`. The compose file declares the health check for both runtimes.
 
+## Automated release workflow
+Pushing a `v*` Git tag triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml) to verify, publish the container image to GHCR, and create the GitHub Release:
+
+- **Prerequisites:** `VERSION`, `frontend/package.json`, and the top `CHANGELOG.md` entry (`## [vX.Y.Z]`) must agree (`scripts/check-version.sh`), and `CHANGELOG.md` must contain a non-empty section for the tag (`scripts/extract-changelog.sh`).
+- **Tag-vs-`VERSION` guard (`verify` job):** requires `GITHUB_REF_NAME` to match strict SemVer `vMAJOR.MINOR.PATCH` and equal `v$(cat VERSION)`, validates version/changelog consistency, and runs backend (`gofmt`, `go vet`, `go test -count=1 -race`, `go build`) and frontend (`npm ci`, `npm run check`, `npm test`, `npm run build`) checks before publishing.
+- **Single SemVer GHCR tag (`publish` job):** builds `./Dockerfile` for `linux/amd64` with `COMMIT` and `BUILD_DATE` build args and OCI labels, pushing only `ghcr.io/<owner>/<repo>:<version>` (no `:latest` tag is published).
+- **Immutable digest in GitHub Release:** idempotently creates the GitHub Release for `v<version>` using the extracted `CHANGELOG.md` notes plus the `Docker image` reference, `Immutable OCI digest` (`sha256:...`), and `Platform: linux/amd64`.
+
 ## Configuration
 All settings are environment variables:
 

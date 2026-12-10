@@ -15,6 +15,7 @@ export type {
 	FleetOverviewResponse,
 	FleetQueryParams,
 	Group,
+	OrgRef,
 	RefreshAccepted,
 	ServerMonitoringResponse,
 	ServerOverviewResponse,
@@ -389,6 +390,20 @@ export function getMonitoring(
 	);
 }
 
+export interface CreateGroupInput {
+	name: string;
+	description?: string | null;
+}
+
+export interface UpdateGroupInput {
+	name?: string;
+	description?: string | null;
+}
+
+export interface TagInput {
+	name: string;
+}
+
 export function listGroups(
 	fetchFn: Fetch = fetch,
 	options?: RequestOptions
@@ -398,10 +413,104 @@ export function listGroups(
 	}).then((res) => res.groups ?? []);
 }
 
+export function createGroup(input: CreateGroupInput, fetchFn: Fetch = fetch): Promise<Group> {
+	return request<Group>('/server-groups', fetchFn, {
+		init: {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(input)
+		}
+	});
+}
+
+export function updateGroup(
+	id: number,
+	input: UpdateGroupInput,
+	fetchFn: Fetch = fetch
+): Promise<Group> {
+	return request<Group>(`/server-groups/${encodeURIComponent(id)}`, fetchFn, {
+		init: {
+			method: 'PATCH',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(input)
+		}
+	});
+}
+
+export async function deleteGroup(id: number, fetchFn: Fetch = fetch): Promise<void> {
+	await request<void>(`/server-groups/${encodeURIComponent(id)}`, fetchFn, {
+		init: { method: 'DELETE' }
+	});
+}
+
 export function listTags(fetchFn: Fetch = fetch, options?: RequestOptions): Promise<Tag[]> {
 	return request<{ tags: Tag[] }>('/server-tags', fetchFn, {
 		init: initForOptions(options)
 	}).then((res) => res.tags ?? []);
+}
+
+export function createTag(input: TagInput, fetchFn: Fetch = fetch): Promise<Tag> {
+	return request<Tag>('/server-tags', fetchFn, {
+		init: {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(input)
+		}
+	});
+}
+
+export function updateTag(id: number, input: TagInput, fetchFn: Fetch = fetch): Promise<Tag> {
+	return request<Tag>(`/server-tags/${encodeURIComponent(id)}`, fetchFn, {
+		init: {
+			method: 'PATCH',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(input)
+		}
+	});
+}
+
+export async function deleteTag(id: number, fetchFn: Fetch = fetch): Promise<void> {
+	await request<void>(`/server-tags/${encodeURIComponent(id)}`, fetchFn, {
+		init: { method: 'DELETE' }
+	});
+}
+
+export async function replaceServerGroups(
+	serverId: number,
+	groupIds: number[],
+	fetchFn: Fetch = fetch
+): Promise<number[]> {
+	const res = await request<{ serverId: number; groupIds: number[] }>(
+		`/servers/${encodeURIComponent(serverId)}/groups`,
+		fetchFn,
+		{
+			init: {
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ groupIds })
+			}
+		}
+	);
+	return res.groupIds ?? [];
+}
+
+export async function replaceServerTags(
+	serverId: number,
+	tagIds: number[],
+	fetchFn: Fetch = fetch
+): Promise<number[]> {
+	const res = await request<{ serverId: number; tagIds: number[] }>(
+		`/servers/${encodeURIComponent(serverId)}/tags`,
+		fetchFn,
+		{
+			init: {
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ tagIds })
+			}
+		}
+	);
+	return res.tagIds ?? [];
 }
 
 export async function refreshMonitoring(id: number, fetchFn: Fetch = fetch): Promise<RefreshAccepted> {

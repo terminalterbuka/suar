@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"suar/internal/monitoring"
 	"suar/internal/server"
 )
 
@@ -268,6 +269,35 @@ func TestServerDeletionCleanupRemovesCooldownAndLastJob(t *testing.T) {
 	}
 	if _, ok := svc.LastJob(20); ok {
 		t.Fatal("server deletion must clear lastJob")
+	}
+}
+
+func TestServerDeletionCleanupRemovesLastCapabilities(t *testing.T) {
+	getter := &fakeGetter{}
+	svc, clock := newTestService(t, func(o *Options) {
+		o.Getter = getter
+	}, nil)
+	ctx := context.Background()
+
+	// Seed lastCapabilities directly (simulating expired cooldown/lastJob while
+	// lastCapabilities is still retained within the 15m capabilities window).
+	svc.mu.Lock()
+	svc.lastCapabilities[21] = clock.Now()
+	svc.mu.Unlock()
+
+	j := &job{serverID: 21, source: sourceScheduled}
+	if got := svc.collectorsForJob(j); len(got) != len(monitoring.RoutineCollectors) {
+		t.Fatalf("collectors len = %d, want RoutineCollectors (%d)", len(got), len(monitoring.RoutineCollectors))
+	}
+
+	getter.err = server.ErrNoServer
+	svc.CleanupExpired(ctx)
+
+	svc.mu.Lock()
+	_, exists := svc.lastCapabilities[21]
+	svc.mu.Unlock()
+	if exists {
+		t.Fatal("server deletion must clear lastCapabilities")
 	}
 }
 

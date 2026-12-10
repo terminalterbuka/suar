@@ -396,6 +396,27 @@ func parseUname(out []byte) (kernel, arch string, err error) {
 	return f[1], f[2], nil
 }
 
+// parseHostname reads the first non-empty line, trims surrounding whitespace,
+// and rejects empty, oversized (>253 chars), or whitespace/control-containing values.
+func parseHostname(out []byte) (string, error) {
+	for _, line := range parseLines(out) {
+		trimmed := strings.TrimSpace(string(line))
+		if trimmed == "" {
+			continue
+		}
+		if len(trimmed) > 253 {
+			return "", fmt.Errorf("%w: hostname", ErrParse)
+		}
+		for _, r := range trimmed {
+			if unicode.IsSpace(r) || unicode.IsControl(r) {
+				return "", fmt.Errorf("%w: hostname", ErrParse)
+			}
+		}
+		return trimmed, nil
+	}
+	return "", fmt.Errorf("%w: hostname", ErrParse)
+}
+
 func parseVersion(out []byte) (string, error) {
 	for _, line := range parseLines(out) {
 		for _, token := range fields(line) {

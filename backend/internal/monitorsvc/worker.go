@@ -65,10 +65,13 @@ func (p *WorkerPool) worker() {
 		}
 		p.svc.mu.Unlock()
 
-		res, state, code := p.collectSafely(jobCtx, j.serverID)
+		res, state, code := p.collectSafely(jobCtx, j)
 		operationalStatus := ""
 		if state == stateCompleted {
 			state, code, operationalStatus = p.persist(j, jobCtx, res)
+			if state == stateCompleted {
+				p.svc.recordCapabilitiesCollected(j.serverID, res)
+			}
 		}
 
 		p.svc.mu.Lock()
@@ -109,17 +112,17 @@ func (p *WorkerPool) persist(j *job, ctx context.Context, res monitoring.Evaluat
 // the worker available for later jobs, but the panic is never treated as
 // success: the caller finalizes the job as failed. The panic value and any
 // collector output are intentionally not logged.
-func (p *WorkerPool) collectSafely(ctx context.Context, serverID int64) (result monitoring.EvaluationResult, state jobState, code string) {
+func (p *WorkerPool) collectSafely(ctx context.Context, j *job) (result monitoring.EvaluationResult, state jobState, code string) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			slog.Default().Warn("monitoring collector panicked", "server_id", serverID)
+			slog.Default().Warn("monitoring collector panicked", "server_id", j.serverID)
 			result = monitoring.EvaluationResult{}
 			state = stateFailed
 			code = codePanic
 		}
 	}()
 
-	res, err := p.collector.Collect(ctx, serverID, monitoring.AllCollectors)
+	res, err := p.collector.Collect(ctx, j.serverID, p.svc.collectorsForJob(j))
 	switch {
 	case err == nil:
 		return res, stateCompleted, ""

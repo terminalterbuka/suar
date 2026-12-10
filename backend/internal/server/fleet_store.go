@@ -13,7 +13,10 @@ import (
 // fleetColumns deliberately excludes credential_ciphertext and raw host_key.
 const fleetColumns = `s.id, s.name, s.hostname, s.port, s.username, s.auth_method,
 	CASE WHEN s.host_key IS NULL OR s.host_key = '' THEN 'untrusted' ELSE 'trusted' END,
-	s.status, s.os, s.architecture, s.remote_hostname,
+	s.status,
+	COALESCE(NULLIF(m.os_name, ''), NULLIF(s.os, '')),
+	COALESCE(NULLIF(m.architecture, ''), NULLIF(s.architecture, '')),
+	COALESCE(NULLIF(m.detected_hostname, ''), NULLIF(s.remote_hostname, '')),
 	m.server_id, m.operational_status, m.checked_at, m.last_success_at,
 	m.latency_ms, m.cpu_percent, m.memory_used_percent, m.load_1,
 	m.memory_total_bytes, m.memory_available_bytes, m.uptime_seconds,
@@ -36,11 +39,11 @@ func escapeLike(v string) string {
 
 func fleetWhere(q FleetQuery, cutoff string) (string, []any) {
 	clauses := make([]string, 0, 6)
-	args := make([]any, 0, 7)
+	args := make([]any, 0, 8)
 	if q.Q != "" {
 		pattern := "%" + escapeLike(strings.ToLower(q.Q)) + "%"
-		clauses = append(clauses, `(LOWER(s.name) LIKE ? ESCAPE '\' OR LOWER(s.hostname) LIKE ? ESCAPE '\' OR LOWER(s.username) LIKE ? ESCAPE '\' OR LOWER(s.remote_hostname) LIKE ? ESCAPE '\')`)
-		args = append(args, pattern, pattern, pattern, pattern)
+		clauses = append(clauses, `(LOWER(s.name) LIKE ? ESCAPE '\' OR LOWER(s.hostname) LIKE ? ESCAPE '\' OR LOWER(s.username) LIKE ? ESCAPE '\' OR LOWER(s.remote_hostname) LIKE ? ESCAPE '\' OR LOWER(COALESCE(m.detected_hostname, '')) LIKE ? ESCAPE '\')`)
+		args = append(args, pattern, pattern, pattern, pattern, pattern)
 	}
 	if q.GroupID > 0 {
 		clauses = append(clauses, `EXISTS (SELECT 1 FROM server_group_members gm WHERE gm.server_id = s.id AND gm.group_id = ?)`)

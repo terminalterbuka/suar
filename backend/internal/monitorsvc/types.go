@@ -176,19 +176,20 @@ type JitterSource interface {
 }
 
 type Options struct {
-	Interval        time.Duration
-	JitterPercent   int
-	MinInterval     time.Duration
-	RefreshCooldown time.Duration
-	StaleAfter      time.Duration
-	Workers         int
-	QueueSize       int
-	Getter          ServerGetter
-	SnapshotStore   SnapshotStore
-	AuditWriter     AuditWriter
-	Clock           Clock
-	Retry           RetrySource
-	Jitter          JitterSource
+	Interval             time.Duration
+	JitterPercent        int
+	MinInterval          time.Duration
+	RefreshCooldown      time.Duration
+	StaleAfter           time.Duration
+	CapabilitiesInterval time.Duration
+	Workers              int
+	QueueSize            int
+	Getter               ServerGetter
+	SnapshotStore        SnapshotStore
+	AuditWriter          AuditWriter
+	Clock                Clock
+	Retry                RetrySource
+	Jitter               JitterSource
 }
 
 type Reservation struct {

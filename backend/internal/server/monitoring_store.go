@@ -119,6 +119,7 @@ var collectorNames = map[string]struct{}{
 	"disk":         {},
 	"os_release":   {},
 	"uname":        {},
+	"hostname":     {},
 	"capabilities": {},
 }
 

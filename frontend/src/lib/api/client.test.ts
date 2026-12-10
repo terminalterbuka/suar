@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
 	ApiError,
+	createGroup,
 	createServer,
+	createTag,
+	deleteGroup,
 	deleteServer,
+	deleteTag,
 	getCurrentUser,
 	getFleetOverview,
 	getHealth,
@@ -17,11 +21,15 @@ import {
 	login,
 	logout,
 	refreshMonitoring,
+	replaceServerGroups,
+	replaceServerTags,
 	revokeHostKey,
 	scanHostKey,
 	testServer,
 	trustHostKey,
+	updateGroup,
 	updateServer,
+	updateTag,
 	type ServerResponse
 } from './client';
 
@@ -331,6 +339,92 @@ describe('fleet and monitoring contract', () => {
 		await expect(listTags(tagFetch)).resolves.toEqual([tag]);
 		expect(groupFetch).toHaveBeenCalledWith('/api/v1/server-groups', expect.anything());
 		expect(tagFetch).toHaveBeenCalledWith('/api/v1/server-tags', expect.anything());
+	});
+
+	it('group CRUD helpers call the expected routes and payloads', async () => {
+		const group = { id: 3, name: 'edge', description: 'Edge nodes', createdAt: 't', updatedAt: 't' };
+		const createFetch = vi.fn(async () => jsonResponse(201, group));
+		await expect(createGroup({ name: 'edge', description: 'Edge nodes' }, createFetch)).resolves.toEqual(group);
+		expect(createFetch).toHaveBeenCalledWith(
+			'/api/v1/server-groups',
+			expect.objectContaining({
+				method: 'POST',
+				headers: expect.objectContaining({ 'Content-Type': 'application/json' }),
+				body: JSON.stringify({ name: 'edge', description: 'Edge nodes' })
+			})
+		);
+
+		const updated = { ...group, name: 'edge-eu', description: null };
+		const updateFetch = vi.fn(async () => jsonResponse(200, updated));
+		await expect(updateGroup(3, { name: 'edge-eu', description: '' }, updateFetch)).resolves.toEqual(updated);
+		expect(updateFetch).toHaveBeenCalledWith(
+			'/api/v1/server-groups/3',
+			expect.objectContaining({
+				method: 'PATCH',
+				body: JSON.stringify({ name: 'edge-eu', description: '' })
+			})
+		);
+
+		const deleteFetch = vi.fn(async () => new Response(null, { status: 204 }));
+		await expect(deleteGroup(3, deleteFetch)).resolves.toBeUndefined();
+		expect(deleteFetch).toHaveBeenCalledWith(
+			'/api/v1/server-groups/3',
+			expect.objectContaining({ method: 'DELETE' })
+		);
+	});
+
+	it('tag CRUD helpers call the expected routes and payloads', async () => {
+		const tag = { id: 5, name: 'arm64', createdAt: 't' };
+		const createFetch = vi.fn(async () => jsonResponse(201, tag));
+		await expect(createTag({ name: 'arm64' }, createFetch)).resolves.toEqual(tag);
+		expect(createFetch).toHaveBeenCalledWith(
+			'/api/v1/server-tags',
+			expect.objectContaining({
+				method: 'POST',
+				body: JSON.stringify({ name: 'arm64' })
+			})
+		);
+
+		const updated = { ...tag, name: 'aarch64' };
+		const updateFetch = vi.fn(async () => jsonResponse(200, updated));
+		await expect(updateTag(5, { name: 'aarch64' }, updateFetch)).resolves.toEqual(updated);
+		expect(updateFetch).toHaveBeenCalledWith(
+			'/api/v1/server-tags/5',
+			expect.objectContaining({
+				method: 'PATCH',
+				body: JSON.stringify({ name: 'aarch64' })
+			})
+		);
+
+		const deleteFetch = vi.fn(async () => new Response(null, { status: 204 }));
+		await expect(deleteTag(5, deleteFetch)).resolves.toBeUndefined();
+		expect(deleteFetch).toHaveBeenCalledWith(
+			'/api/v1/server-tags/5',
+			expect.objectContaining({ method: 'DELETE' })
+		);
+	});
+
+	it('replaceServerGroups and replaceServerTags PUT ID arrays and unwrap responses', async () => {
+		const groupsFetch = vi.fn(async () => jsonResponse(200, { serverId: 42, groupIds: [1, 3] }));
+		const tagsFetch = vi.fn(async () => jsonResponse(200, { serverId: 42, tagIds: [2] }));
+
+		await expect(replaceServerGroups(42, [1, 3], groupsFetch)).resolves.toEqual([1, 3]);
+		expect(groupsFetch).toHaveBeenCalledWith(
+			'/api/v1/servers/42/groups',
+			expect.objectContaining({
+				method: 'PUT',
+				body: JSON.stringify({ groupIds: [1, 3] })
+			})
+		);
+
+		await expect(replaceServerTags(42, [2], tagsFetch)).resolves.toEqual([2]);
+		expect(tagsFetch).toHaveBeenCalledWith(
+			'/api/v1/servers/42/tags',
+			expect.objectContaining({
+				method: 'PUT',
+				body: JSON.stringify({ tagIds: [2] })
+			})
+		);
 	});
 
 	it('refreshMonitoring posts an empty object and treats 202 as accepted', async () => {

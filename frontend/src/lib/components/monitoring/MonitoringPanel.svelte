@@ -14,6 +14,7 @@
 		formatPercent
 	} from '$lib/fleet/format';
 	import { evaluateMetricStatus, type EvaluatedMetricStatus } from '$lib/fleet/metric-validity';
+	import type { MonitoringSystem } from '$lib/fleet/types';
 	import type { MonitoringAttempt, MonitoringData, MonitoringLoadResult, RefreshResult } from '$lib/monitoring/types';
 
 	let {
@@ -65,6 +66,16 @@
 	const health = $derived(data?.overview.health ?? 'unknown');
 	const freshness = $derived(data?.monitoring.freshness ?? 'unknown');
 	const checkedAt = $derived(snapshot?.checkedAt ?? data?.overview.checkedAt ?? null);
+
+	function formatSystemOs(system: MonitoringSystem | null | undefined): string | null {
+		if (!system) return null;
+		const name = system.osName?.trim();
+		const version = system.osVersion?.trim();
+		if (name && version) {
+			return name.includes(version) ? name : `${name} ${version}`;
+		}
+		return name || system.osId?.trim() || null;
+	}
 
 	function metricStatus(name: string): EvaluatedMetricStatus {
 		return evaluateMetricStatus(snapshot?.metricValidity, name).status;
@@ -248,6 +259,37 @@
 			{#if !snapshot}
 				<p class="py-4 text-sm text-muted-foreground">No monitoring snapshot yet for this server.</p>
 			{:else}
+				{@const systemOs = formatSystemOs(snapshot.system)}
+				{@const hasSystemIdentity = Boolean(
+					snapshot.system?.detectedHostname ||
+					systemOs ||
+					snapshot.system?.kernelVersion ||
+					snapshot.system?.architecture
+				)}
+				{#if hasSystemIdentity}
+					<dl
+						data-testid="monitoring-system-identity"
+						class="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-md border bg-muted/20 px-3 py-2 text-xs"
+					>
+						<div class="flex items-center gap-1.5">
+							<dt class="text-muted-foreground">Hostname</dt>
+							<dd class="font-mono text-foreground">{snapshot.system.detectedHostname ?? '—'}</dd>
+						</div>
+						<div class="flex items-center gap-1.5">
+							<dt class="text-muted-foreground">OS</dt>
+							<dd class="text-foreground">{systemOs ?? '—'}</dd>
+						</div>
+						<div class="flex items-center gap-1.5">
+							<dt class="text-muted-foreground">Kernel</dt>
+							<dd class="font-mono text-foreground">{snapshot.system.kernelVersion ?? '—'}</dd>
+						</div>
+						<div class="flex items-center gap-1.5">
+							<dt class="text-muted-foreground">Arch</dt>
+							<dd class="font-mono text-foreground">{snapshot.system.architecture ?? '—'}</dd>
+						</div>
+					</dl>
+				{/if}
+
 				<dl class="grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-4">
 					<div><dt class="text-xs text-muted-foreground">CPU</dt><dd class="tabular-nums" data-metric-status={metricStatus('cpu')} aria-label={metricLabel('cpu', formatPercent(snapshot.cpuPercent))}>{metricValue('cpu', formatPercent(snapshot.cpuPercent))}</dd></div>
 					<div><dt class="text-xs text-muted-foreground">Memory used</dt><dd class="tabular-nums" data-metric-status={metricStatus('memory')} aria-label={metricLabel('memory', formatPercent(snapshot.memory.usedPercent))}>{metricValue('memory', formatPercent(snapshot.memory.usedPercent))}</dd></div>

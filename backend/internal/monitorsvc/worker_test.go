@@ -3,11 +3,14 @@ package monitorsvc
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"reflect"
 	"runtime"
 	"sync"
 	"testing"
 	"time"
 
+	"suar/internal/database"
 	"suar/internal/monitoring"
 	"suar/internal/server"
 )
@@ -298,4 +301,184 @@ func (c *selectivePanicCollector) CountUnsafe() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.calls
+}
+
+type recordingCollector struct {
+	mu         sync.Mutex
+	selections [][]monitoring.CollectorName
+	now        func() time.Time
+}
+
+func (c *recordingCollector) Collect(_ context.Context, id int64, selected []monitoring.CollectorName) (monitoring.EvaluationResult, error) {
+	c.mu.Lock()
+	c.selections = append(c.selections, append([]monitoring.CollectorName(nil), selected...))
+	c.mu.Unlock()
+
+	res := fullSuccessResult(id)
+	res.CheckedAt = c.now().UTC()
+	for _, name := range monitoring.AllCollectors {
+		res.CollectorStatus[string(name)] = server.CollectorResult{State: monitoring.StateNotRun}
+	}
+	hasCaps := false
+	for _, name := range selected {
+		res.CollectorStatus[string(name)] = server.CollectorResult{State: monitoring.StateOK}
+		if name == monitoring.CollectorCapabilities {
+			hasCaps = true
+		}
+	}
+	if hasCaps {
+		cpuCount := 4
+		dockerVer := "27.3.1"
+		res.LogicalCPUCount = &cpuCount
+		res.CapabilityData = &server.CapabilityData{
+			CollectedAt: c.now().UTC().Format(time.RFC3339),
+			Capabilities: []server.CapabilityEntry{
+				{Capability: "docker", Available: true, Version: &dockerVer},
+			},
+			Errors:   []server.CapabilityError{},
+			CPUCount: &cpuCount,
+		}
+	}
+	return res, nil
+}
+
+func (c *recordingCollector) Selections() [][]monitoring.CollectorName {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([][]monitoring.CollectorName, len(c.selections))
+	copy(out, c.selections)
+	return out
+}
+
+func waitForLastJobID(t *testing.T, svc *Service, id int64, prevJobID string) JobView {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		svc.mu.Lock()
+		view, ok := svc.lastJob[id]
+		svc.mu.Unlock()
+		if ok && view.ID != prevJobID {
+			return view
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("job %d never reached a new terminal state (prev=%q)", id, prevJobID)
+		}
+		runtime.Gosched()
+	}
+}
+
+func TestCapabilitiesCadenceAndSQLitePreservation(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "cadence.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := database.Migrate(ctx, db, database.Migrations()); err != nil {
+		t.Fatal(err)
+	}
+	store := server.NewStore(db)
+	srv, err := store.Create(ctx, nil, server.Server{
+		Name: "cadence-01", Hostname: "10.0.0.50", Port: 22,
+		Username: "root", AuthMethod: server.AuthMethodPassword, Status: server.StatusUnknown,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc, clock := newTestService(t, func(o *Options) {
+		o.SnapshotStore = store
+		o.RefreshCooldown = 15 * time.Second
+	}, nil)
+	if svc.opts.CapabilitiesInterval != 15*time.Minute {
+		t.Fatalf("default CapabilitiesInterval = %v, want 15m", svc.opts.CapabilitiesInterval)
+	}
+
+	collector := &recordingCollector{now: clock.Now}
+	workers := NewWorkerPool(svc, collector, 1)
+	workers.Start()
+	defer func() {
+		svc.BeginShutdown()
+		svc.CloseQueue()
+		if _, err := svc.DrainWorkers(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}()
+
+	// 1. First scheduled poll runs AllCollectors.
+	enqueueTestJob(t, svc, srv.ID)
+	j1 := waitForLastJobID(t, svc, srv.ID, "")
+	if j1.Status != "completed" {
+		t.Fatalf("first scheduled job = %+v", j1)
+	}
+	snap1, err := store.GetMonitoringSnapshot(ctx, srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap1.CapabilityData == nil || snap1.CapabilityData.CPUCount == nil || *snap1.CapabilityData.CPUCount != 4 {
+		t.Fatalf("first snapshot capabilities = %+v", snap1.CapabilityData)
+	}
+	firstCollectedAt := snap1.CapabilityData.CollectedAt
+
+	// 2. Subsequent scheduled poll within CapabilitiesInterval runs RoutineCollectors
+	// and preserves cached CapabilityData in SQLite.
+	clock.Advance(5 * time.Minute)
+	enqueueTestJob(t, svc, srv.ID)
+	j2 := waitForLastJobID(t, svc, srv.ID, j1.ID)
+	if j2.Status != "completed" {
+		t.Fatalf("second scheduled job = %+v", j2)
+	}
+	snap2, err := store.GetMonitoringSnapshot(ctx, srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap2.OperationalStatus != "online" {
+		t.Fatalf("routine poll status = %q, want online", snap2.OperationalStatus)
+	}
+	if snap2.CapabilityData == nil || snap2.CapabilityData.CollectedAt != firstCollectedAt ||
+		snap2.CapabilityData.CPUCount == nil || *snap2.CapabilityData.CPUCount != 4 {
+		t.Fatalf("routine poll overwrote cached capabilities: %+v", snap2.CapabilityData)
+	}
+
+	// 3. On-demand manual refresh always runs AllCollectors even within CapabilitiesInterval.
+	clock.Advance(time.Minute)
+	resv, err := svc.ReserveManual(ctx, srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resv.Accept(); err != nil {
+		t.Fatal(err)
+	}
+	resv.Done()
+	j3 := waitForLastJobID(t, svc, srv.ID, j2.ID)
+	if j3.Status != "completed" {
+		t.Fatalf("manual job = %+v", j3)
+	}
+	snap3, err := store.GetMonitoringSnapshot(ctx, srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manualCollectedAt := snap3.CapabilityData.CollectedAt
+	if manualCollectedAt == firstCollectedAt {
+		t.Fatalf("manual refresh did not refresh capabilities timestamp: %q", manualCollectedAt)
+	}
+
+	// 4. Scheduled poll after CapabilitiesInterval elapses runs AllCollectors again.
+	clock.Advance(15 * time.Minute)
+	enqueueTestJob(t, svc, srv.ID)
+	j4 := waitForLastJobID(t, svc, srv.ID, j3.ID)
+	if j4.Status != "completed" {
+		t.Fatalf("post-interval scheduled job = %+v", j4)
+	}
+
+	gotSelections := collector.Selections()
+	wantSelections := [][]monitoring.CollectorName{
+		monitoring.AllCollectors,
+		monitoring.RoutineCollectors,
+		monitoring.AllCollectors,
+		monitoring.AllCollectors,
+	}
+	if !reflect.DeepEqual(gotSelections, wantSelections) {
+		t.Fatalf("collector selections = %v, want %v", gotSelections, wantSelections)
+	}
 }

@@ -129,13 +129,14 @@ func testRunner(session server.MonitorSession) *Runner {
 
 func happyScript() map[string][]scriptStep {
 	return map[string][]scriptStep{
-		"cat /proc/uptime":    {{stdout: []byte("123.45 60.00\n")}},
-		"cat /proc/stat":      {{stdout: []byte("cpu 10 0 5 85 0 0 0 0\n")}, {stdout: []byte("cpu 20 0 10 170 0 0 0 0\n")}},
-		"cat /proc/meminfo":   {{stdout: []byte("MemTotal: 1000 kB\nMemAvailable: 250 kB\n")}},
-		"cat /proc/loadavg":   {{stdout: []byte("0.10 0.20 0.30 1/100 123\n")}},
-		"df -PTk":             {{stdout: []byte("Filesystem Type 1024-blocks Used Available Capacity Mounted on\n/dev/root ext4 1000 600 400 60% /\n")}},
-		"cat /etc/os-release": {{stdout: []byte("ID=ubuntu\nPRETTY_NAME=\"Ubuntu 24.04\"\nVERSION_ID=\"24.04\"\n")}},
-		"uname -s -r -m":      {{stdout: []byte("Linux 6.1.0 x86_64\n")}},
+		"cat /proc/uptime":              {{stdout: []byte("123.45 60.00\n")}},
+		"cat /proc/stat":                {{stdout: []byte("cpu 10 0 5 85 0 0 0 0\n")}, {stdout: []byte("cpu 20 0 10 170 0 0 0 0\n")}},
+		"cat /proc/meminfo":             {{stdout: []byte("MemTotal: 1000 kB\nMemAvailable: 250 kB\n")}},
+		"cat /proc/loadavg":             {{stdout: []byte("0.10 0.20 0.30 1/100 123\n")}},
+		"df -PTk":                       {{stdout: []byte("Filesystem Type 1024-blocks Used Available Capacity Mounted on\n/dev/root ext4 1000 600 400 60% /\n")}},
+		"cat /etc/os-release":           {{stdout: []byte("ID=ubuntu\nPRETTY_NAME=\"Ubuntu 24.04\"\nVERSION_ID=\"24.04\"\n")}},
+		"uname -s -r -m":                {{stdout: []byte("Linux 6.1.0 x86_64\n")}},
+		"cat /proc/sys/kernel/hostname": {{stdout: []byte("web-01.example.com\n")}},
 	}
 }
 
@@ -517,5 +518,64 @@ func TestRunnerCPUExitFailures(t *testing.T) {
 				t.Fatalf("CPUPercent = %v, want nil on failed sample", *res.CPUPercent)
 			}
 		})
+	}
+}
+
+func TestRunnerHostnameCollectorPopulatesResultAndIsOptional(t *testing.T) {
+	session := newFakeSession(happyScript())
+	r := testRunner(session)
+	res, err := r.Collect(context.Background(), 7, RoutineCollectors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OperationalStatus != "online" || res.ErrorCode != nil {
+		t.Fatalf("result = %+v", res)
+	}
+	if res.Hostname == nil || *res.Hostname != "web-01.example.com" {
+		t.Fatalf("Hostname = %v, want web-01.example.com", res.Hostname)
+	}
+	if res.CollectorStatus[string(CollectorHostname)].State != StateOK {
+		t.Fatalf("hostname collector status = %+v", res.CollectorStatus[string(CollectorHostname)])
+	}
+	if res.CollectorStatus[string(CollectorCapabilities)].State != StateNotRun {
+		t.Fatalf("capabilities collector status = %+v, want not_run", res.CollectorStatus[string(CollectorCapabilities)])
+	}
+
+	// Hostname failure must not degrade operational status because hostname is optional.
+	failedScript := happyScript()
+	failedScript["cat /proc/sys/kernel/hostname"] = []scriptStep{{code: 1}}
+	r2 := testRunner(newFakeSession(failedScript))
+	res2, err := r2.Collect(context.Background(), 7, RoutineCollectors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.OperationalStatus != "online" || res2.ErrorCode != nil {
+		t.Fatalf("optional hostname failure degraded result: %+v", res2)
+	}
+	if res2.Hostname != nil {
+		t.Fatalf("Hostname = %v, want nil on failure", *res2.Hostname)
+	}
+	if res2.CollectorStatus[string(CollectorHostname)].State != StateFailed {
+		t.Fatalf("hostname status = %+v, want failed", res2.CollectorStatus[string(CollectorHostname)])
+	}
+}
+
+func TestRunnerAllCollectorsIncludesHostnameAndCapabilities(t *testing.T) {
+	script := happyScript()
+	for _, capName := range capabilityNames {
+		script["command -v "+capName] = []scriptStep{{code: 1}}
+	}
+	r := testRunner(newFakeSession(script))
+	res, err := r.Collect(context.Background(), 7, AllCollectors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OperationalStatus != "online" || res.Hostname == nil || *res.Hostname != "web-01.example.com" || res.CapabilityData == nil {
+		t.Fatalf("AllCollectors result = %+v", res)
+	}
+	for _, name := range AllCollectors {
+		if res.CollectorStatus[string(name)].State != StateOK {
+			t.Fatalf("collector %s = %+v, want ok", name, res.CollectorStatus[string(name)])
+		}
 	}
 }

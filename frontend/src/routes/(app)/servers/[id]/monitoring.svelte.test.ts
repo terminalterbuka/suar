@@ -8,7 +8,11 @@ import {
 	getServer,
 	getServerCapabilities,
 	getServerOverview,
+	listGroups,
+	listTags,
 	refreshMonitoring,
+	replaceServerGroups,
+	replaceServerTags,
 	type ServerMonitoringResponse,
 	type ServerOverviewResponse,
 	type ServerResponse
@@ -30,7 +34,11 @@ vi.mock('$lib/api/client', async (importOriginal) => {
 		getServerCapabilities: vi.fn(),
 		getServerOverview: vi.fn(),
 		getMonitoring: vi.fn(),
-		refreshMonitoring: vi.fn()
+		refreshMonitoring: vi.fn(),
+		listGroups: vi.fn(),
+		listTags: vi.fn(),
+		replaceServerGroups: vi.fn(),
+		replaceServerTags: vi.fn()
 	};
 });
 
@@ -118,6 +126,10 @@ beforeEach(() => {
 	vi.mocked(refreshMonitoring).mockReset().mockResolvedValue({
 		jobId: 'job-1', serverId: 42, state: 'accepted', joinedExisting: false
 	});
+	vi.mocked(listGroups).mockReset().mockResolvedValue([]);
+	vi.mocked(listTags).mockReset().mockResolvedValue([]);
+	vi.mocked(replaceServerGroups).mockReset().mockResolvedValue([]);
+	vi.mocked(replaceServerTags).mockReset().mockResolvedValue([]);
 });
 
 afterEach(() => vi.useRealTimers());
@@ -811,5 +823,112 @@ describe('monitoring bounded refresh polling', () => {
 		vi.advanceTimersByTime(6000);
 		await tick();
 		expect(vi.mocked(getMonitoring).mock.calls.length).toBe(getBefore + 1);
+	});
+});
+
+describe('system identity display', () => {
+	it('falls back to snapshot system identity in System Information before manual Test Connection', async () => {
+		vi.mocked(getServer).mockResolvedValueOnce({
+			...server,
+			os: null,
+			kernel: null,
+			architecture: null,
+			remoteHostname: null
+		});
+		const ov = overview();
+		ov.os = null;
+		ov.kernel = null;
+		ov.architecture = null;
+		ov.remoteHostname = null;
+		vi.mocked(getServerOverview).mockResolvedValueOnce(ov);
+		const mon = monitoring();
+		mon.snapshot!.system = {
+			detectedHostname: 'edge-01.lan',
+			osId: 'debian',
+			osName: 'Debian GNU/Linux',
+			osVersion: '12',
+			kernelVersion: '6.1.0-18',
+			architecture: 'aarch64'
+		};
+		vi.mocked(getMonitoring).mockResolvedValueOnce(mon);
+
+		await renderDetail();
+		expect(screen.getAllByText('Debian GNU/Linux 12').length).toBe(2);
+		expect(screen.getAllByText('6.1.0-18').length).toBe(2);
+		expect(screen.getAllByText('aarch64').length).toBe(2);
+		expect(screen.getAllByText('edge-01.lan').length).toBe(2);
+		expect(screen.queryByText('Not detected')).toBeNull();
+	});
+
+	it('renders system identity strip inside MonitoringPanel when snapshot.system has values', async () => {
+		await renderDetail();
+		const strip = screen.getByTestId('monitoring-system-identity');
+		expect(strip.textContent).toContain('Hostname');
+		expect(strip.textContent).toContain('web-prod-01');
+		expect(strip.textContent).toContain('OS');
+		expect(strip.textContent).toContain('Ubuntu 24.04');
+		expect(strip.textContent).toContain('Kernel');
+		expect(strip.textContent).toContain('6.8');
+		expect(strip.textContent).toContain('Arch');
+		expect(strip.textContent).toContain('x86_64');
+	});
+});
+
+describe('server organization card', () => {
+	it('displays assigned groups and tags without calling listGroups/listTags on mount', async () => {
+		setPermissions(['servers.read']);
+		const ov = overview();
+		ov.groups = [{ id: 1, name: 'prod' }];
+		ov.tags = [{ id: 2, name: 'linux' }];
+		vi.mocked(getServerOverview).mockResolvedValueOnce(ov);
+
+		await renderDetail();
+		const card = screen.getByTestId('server-organization-card');
+		expect(card.textContent).toContain('prod');
+		expect(card.textContent).toContain('linux');
+		expect(screen.queryByRole('button', { name: 'Edit organization' })).toBeNull();
+		expect(listGroups).not.toHaveBeenCalled();
+		expect(listTags).not.toHaveBeenCalled();
+	});
+
+	it('lazily loads options, saves group/tag membership, and reloads monitoring', async () => {
+		setPermissions(['servers.read', 'servers.organize']);
+		const ov = overview();
+		ov.groups = [{ id: 1, name: 'prod' }];
+		ov.tags = [];
+		vi.mocked(getServerOverview).mockResolvedValueOnce(ov);
+		vi.mocked(listGroups).mockResolvedValueOnce([
+			{ id: 1, name: 'prod', description: null, createdAt: 't', updatedAt: 't' },
+			{ id: 3, name: 'staging', description: null, createdAt: 't', updatedAt: 't' }
+		]);
+		vi.mocked(listTags).mockResolvedValueOnce([
+			{ id: 2, name: 'linux', createdAt: 't' }
+		]);
+		vi.mocked(replaceServerGroups).mockResolvedValueOnce([3]);
+		vi.mocked(replaceServerTags).mockResolvedValueOnce([2]);
+
+		await renderDetail();
+		expect(listGroups).not.toHaveBeenCalled();
+		expect(listTags).not.toHaveBeenCalled();
+
+		fireEvent.click(screen.getByRole('button', { name: 'Edit organization' }));
+		await waitFor(() => expect(screen.getByLabelText('staging')).toBeTruthy());
+		expect(listGroups).toHaveBeenCalledTimes(1);
+		expect(listTags).toHaveBeenCalledTimes(1);
+
+		fireEvent.click(screen.getByLabelText('prod'));
+		fireEvent.click(screen.getByLabelText('staging'));
+		fireEvent.click(screen.getByLabelText('linux'));
+
+		const updatedOv = overview();
+		updatedOv.groups = [{ id: 3, name: 'staging' }];
+		updatedOv.tags = [{ id: 2, name: 'linux' }];
+		vi.mocked(getServerOverview).mockResolvedValueOnce(updatedOv);
+
+		fireEvent.click(screen.getByRole('button', { name: 'Save organization' }));
+		await waitFor(() => expect(replaceServerGroups).toHaveBeenCalledWith(42, [3]));
+		expect(replaceServerTags).toHaveBeenCalledWith(42, [2]);
+		await waitFor(() => expect(vi.mocked(getServerOverview)).toHaveBeenCalledTimes(2));
+		await waitFor(() => expect(screen.getByTestId('server-organization-card').textContent).toContain('staging'));
 	});
 });

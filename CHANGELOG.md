@@ -1,5 +1,49 @@
 # Changelog
 
+## [v0.5.2] — 2026-12-10 — Monitoring Cadence, Hostname Sync & Fleet Organization UI
+
+Patch release adding automatic hostname and system-identity synchronization from
+monitoring snapshots, reducing routine SSH channel overhead via scheduled
+capability cadence, polishing the Fleet Overview with separated metrics,
+tab-aware auto-refresh, and quick Terminal links, adding RBAC-gated Groups &
+Tags management UI, and automating tag-triggered releases. No new database
+migrations and no breaking API changes.
+
+### Added
+- **Monitoring Hostname Sync & Capability Cadence:**
+  - Added optional compile-time fixed-command `hostname` collector (`cat
+    /proc/sys/kernel/hostname`) and `parseHostname` validator, persisting
+    `detected_hostname` in monitoring snapshots without requiring manual `Test
+    Connection`.
+  - Coalesced snapshot system metadata (`osName`, `kernelVersion`, `architecture`,
+    `detectedHostname`) into Fleet Overview, Fleet search (`q`), and Server
+    Detail (`System Information` card and `monitoring-system-identity` strip).
+  - Reduced routine scheduled poll SSH overhead from 15–17 channels to 9
+    channels by gating `capabilities` collection on a default 15-minute
+    `CapabilitiesInterval` while preserving cached `capability_data` in SQLite
+    and always running full collection on initial polls and manual refreshes.
+- **Fleet Polish, Auto-Refresh & Groups/Tags UI:**
+  - Separated `Metrics` (`CPU`, `Memory`, `Disk`, `Load`, and `Latency` in
+    `tabular-nums`) from `Freshness` in `FleetTable`, and added a quick
+    `Terminal` link gated on `servers.connect`.
+  - Added tab-aware 30-second Fleet auto-refresh (`Auto 30s` / `Auto off`)
+    pausing automatically when `document.hidden` or while dialogs are open,
+    preserving active filters and scroll/table state.
+  - Added `OrganizationManager` (CRUD for Groups & Tags with inline delete
+    confirmation and active filter recovery) and `ServerOrganizationCard`
+    (lazy-loaded server Group/Tag assignment), gated by `servers.organize`.
+- **Automated Release Workflow:**
+  - Added `.github/workflows/release.yml` (triggered on `v*` tags) and
+    `scripts/extract-changelog.sh` to verify tag/version/changelog consistency,
+    run full Go race and frontend checks, publish `ghcr.io/terminalterbuka/suar:<semver>`
+    (`linux/amd64`, without `:latest`), and create GitHub Releases with the
+    immutable OCI digest. Documented in `docs/DEPLOYMENT.md`.
+
+### Fixed
+- Synchronized `FleetToolbar` Group and Tag `<select>` values with async option
+  loading and URL filters (`/?groupId=...&tagId=...`), and standardized filter
+  select styling and truncation without duplicate chevrons.
+
 ## [v0.5.1] — 2026-12-05 — Monitoring Accuracy, Auth Bootstrap & SSH Terminal Fixes
 
 Patch release correcting monitoring metric accuracy and validity reporting,
