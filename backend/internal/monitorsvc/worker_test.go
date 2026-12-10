@@ -3,7 +3,6 @@ package monitorsvc
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"reflect"
 	"runtime"
 	"sync"
@@ -367,16 +366,9 @@ func waitForLastJobID(t *testing.T, svc *Service, id int64, prevJobID string) Jo
 	}
 }
 
-func TestCapabilitiesCadenceAndSQLitePreservation(t *testing.T) {
+func TestCapabilitiesCadenceAndSnapshotPreservation(t *testing.T) {
 	ctx := context.Background()
-	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "cadence.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if _, err := database.Migrate(ctx, db, database.Migrations()); err != nil {
-		t.Fatal(err)
-	}
+	db := database.OpenTestDB(t)
 	store := server.NewStore(db)
 	srv, err := store.Create(ctx, nil, server.Server{
 		Name: "cadence-01", Hostname: "10.0.0.50", Port: 22,
@@ -421,7 +413,7 @@ func TestCapabilitiesCadenceAndSQLitePreservation(t *testing.T) {
 	firstCollectedAt := snap1.CapabilityData.CollectedAt
 
 	// 2. Subsequent scheduled poll within CapabilitiesInterval runs RoutineCollectors
-	// and preserves cached CapabilityData in SQLite.
+	// and preserves cached CapabilityData in PostgreSQL.
 	clock.Advance(5 * time.Minute)
 	enqueueTestJob(t, svc, srv.ID)
 	j2 := waitForLastJobID(t, svc, srv.ID, j1.ID)

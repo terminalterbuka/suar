@@ -556,7 +556,7 @@ func TestDeleteSafetySymlinksAndLimits(t *testing.T) {
 func TestWriteOperationsFailClosedOnAuditError(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
-	h.audit.err = errors.New("sqlite busy")
+	h.audit.err = errors.New("database busy")
 
 	if _, err := h.svc.Mkdir(ctx, 1, 10, filepath.Join(h.workDir, "d")); !errors.Is(err, ErrAuditUnavailable) {
 		t.Fatalf("Mkdir audit fail = %v", err)

@@ -10,8 +10,13 @@ import (
 
 func monitoringLookup(values map[string]string) func(string) (string, bool) {
 	return func(key string) (string, bool) {
-		v, ok := values[key]
-		return v, ok
+		if v, ok := values[key]; ok {
+			return v, true
+		}
+		if key == "SUAR_DATABASE_URL" {
+			return validTestDSN, true
+		}
+		return "", false
 	}
 }
 

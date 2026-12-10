@@ -247,7 +247,7 @@ var terminalScanCandidate = server.ScanResult{
 
 // newTerminalFixture is the full production handler stack with terminal
 // fakes, backed by the servers fixture's real server service over
-// SQLite.
+// PostgreSQL.
 type terminalFixture struct {
 	servers  *serversFixture
 	handler  http.Handler

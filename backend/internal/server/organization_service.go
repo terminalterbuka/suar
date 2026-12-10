@@ -1,5 +1,5 @@
 // Organization service coordinates database mutation and audit writes in one
-// SQLite transaction. It owns commit, rollback and bounded retry. The store
+// PostgreSQL transaction. It owns commit, rollback and bounded retry. The store
 // keeps its Phase 2 contract: a caller transaction is never committed or
 // rolled back by store methods.
 package server

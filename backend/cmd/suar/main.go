@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -76,7 +77,12 @@ func serve() error {
 	startupCtx, cancelStartup := context.WithCancel(context.Background())
 	defer cancelStartup()
 
-	db, err := database.Open(startupCtx, cfg.DatabasePath)
+	db, err := database.Open(startupCtx, cfg.DatabaseURL, database.PoolConfig{
+		MaxOpenConns:    cfg.DatabaseMaxOpenConns,
+		MaxIdleConns:    cfg.DatabaseMaxIdleConns,
+		ConnMaxLifetime: cfg.DatabaseConnMaxLifetime,
+		ConnMaxIdleTime: cfg.DatabaseConnMaxIdleTime,
+	})
 	if err != nil {
 		return err
 	}
@@ -281,11 +287,11 @@ func cleanupExpiredSessions(signalCtx context.Context, log *slog.Logger, svc *au
 // healthcheck probes the local server. It exists because the runtime image
 // ships no shell, curl or wget.
 func healthcheck() error {
-	cfg, err := config.Load()
-	if err != nil {
-		return err
+	addr := strings.TrimSpace(os.Getenv("SUAR_HTTP_ADDR"))
+	if addr == "" {
+		addr = ":8080"
 	}
-	_, port, err := net.SplitHostPort(cfg.HTTPAddr)
+	_, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return err
 	}

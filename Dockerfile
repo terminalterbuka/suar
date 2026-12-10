@@ -10,7 +10,7 @@ ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian12:nonroot
 FROM ${NODE_IMAGE} AS web
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci --no-audit --no-fund
+RUN npm ci --no-audit --no-fund --maxsockets=4 --fetch-retries=5 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=20000
 COPY frontend/ ./
 RUN npm run build
 
@@ -29,8 +29,7 @@ RUN VERSION="$(cat /src/VERSION)" && \
         -X suar/internal/version.Version=${VERSION} \
         -X suar/internal/version.Commit=${COMMIT} \
         -X suar/internal/version.BuildDate=${BUILD_DATE}" \
-      -o /out/suar ./cmd/suar && \
-    mkdir -p /out/data
+      -o /out/suar ./cmd/suar
 
 # --- Runtime ----------------------------------------------------------------
 FROM ${RUNTIME_IMAGE}
@@ -38,15 +37,12 @@ LABEL org.opencontainers.image.title="Suar" \
       org.opencontainers.image.description="Agentless remote server operations platform"
 COPY --from=api /out/suar /usr/local/bin/suar
 COPY --from=web /src/frontend/build /app/web
-COPY --from=api --chown=65532:65532 /out/data /data
 
 ENV SUAR_ENV=production \
     SUAR_HTTP_ADDR=:8080 \
-    SUAR_DATABASE_PATH=/data/suar.db \
     SUAR_WEB_DIR=/app/web
 
 USER 65532:65532
-VOLUME ["/data"]
 EXPOSE 8080
 # Honoured by Docker and by Podman when building with --format docker;
 # compose.yaml declares the same check for both runtimes.

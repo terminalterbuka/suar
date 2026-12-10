@@ -54,7 +54,7 @@ func (s *FleetService) clock() time.Time {
 
 func getServerExec(ctx context.Context, exec dbExecer, id int64) (Server, error) {
 	srv, err := scanServer(exec.QueryRowContext(ctx,
-		`SELECT `+serverColumns+` FROM servers WHERE id = ?`, id))
+		`SELECT `+serverColumns+` FROM servers WHERE id = $1`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Server{}, ErrNoServer
 	}
@@ -81,7 +81,7 @@ func (s *FleetService) Overview(ctx context.Context, q FleetQuery) (FleetPage, e
 		return FleetPage{}, err
 	}
 	now := s.clock()
-	cutoff := fromTime(StaleCutoff(now, s.staleAfter))
+	cutoff := StaleCutoff(now, s.staleAfter).UTC()
 	var page FleetPage
 	err := s.withRead(ctx, func(exec dbExecer) error {
 		total, err := s.store.CountFleet(ctx, exec, q, cutoff)

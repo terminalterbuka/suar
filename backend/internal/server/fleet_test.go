@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -15,12 +14,7 @@ var fleetBase = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
 func newFleetStore(t *testing.T) *Store {
 	t.Helper()
-	ctx := context.Background()
-	db := openFleetDB(t, filepath.Join(t.TempDir(), "fleet.db"))
-	if _, err := database.Migrate(ctx, db, database.Migrations()); err != nil {
-		t.Fatal(err)
-	}
-	return NewStore(db)
+	return NewStore(database.OpenTestDB(t))
 }
 
 func addFleetServer(t *testing.T, s *Store, name, status string) int64 {
@@ -78,7 +72,7 @@ func TestFreshnessOfCases(t *testing.T) {
 
 func TestStaleCutoffMatchesFreshness(t *testing.T) {
 	for _, staleAfter := range []time.Duration{2 * time.Minute, 1500 * time.Millisecond, 90 * time.Second} {
-		cutoff := fromTime(StaleCutoff(fleetBase, staleAfter))
+		cutoff := StaleCutoff(fleetBase, staleAfter).UTC()
 		before := fleetBase.Add(-staleAfter).Add(time.Second)
 		after := fleetBase.Add(-staleAfter).Add(-time.Second)
 		for _, tc := range []struct {
@@ -90,7 +84,7 @@ func TestStaleCutoffMatchesFreshness(t *testing.T) {
 			{fleetBase.Add(time.Hour), FreshnessFresh},
 		} {
 			checked := tc.checked.UTC().Truncate(time.Second)
-			sqlStale := fromTime(checked) <= cutoff
+			sqlStale := !checked.After(cutoff)
 			wantStale := tc.want == FreshnessStale
 			if sqlStale != wantStale {
 				t.Fatalf("staleAfter=%v checked=%v sqlStale=%v want=%v", staleAfter, checked, sqlStale, tc.want)
@@ -118,13 +112,13 @@ func TestFleetOverviewFiltersSummaryAndPagination(t *testing.T) {
 
 	ctx := context.Background()
 	groupID := int64(7)
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO server_groups (id, name, name_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
-		groupID, "prod", "prod", fromTime(fleetBase), fromTime(fleetBase)); err != nil {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO server_groups (id, name, name_key, created_at, updated_at) VALUES ($1, $2, $3, $4, $5)`,
+		groupID, "prod", "prod", fleetBase, fleetBase); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []int64{online, degraded} {
-		if _, err := s.db.ExecContext(ctx, `INSERT INTO server_group_members (server_id, group_id, created_at) VALUES (?, ?, ?)`,
-			id, groupID, fromTime(fleetBase)); err != nil {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO server_group_members (server_id, group_id, created_at) VALUES ($1, $2, $3)`,
+			id, groupID, fleetBase); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -227,7 +221,7 @@ func TestFleetStoreQueryCountIsConstant(t *testing.T) {
 	for i := 0; i < 12; i++ {
 		addFleetServer(t, s, "srv"+string(rune('a'+i)), StatusUnknown)
 	}
-	cutoff := fromTime(StaleCutoff(fleetBase, 2*time.Minute))
+	cutoff := StaleCutoff(fleetBase, 2*time.Minute).UTC()
 	q := NormalizeFleetQuery(FleetQuery{PageSize: 100})
 	c := &countingExec{dbExecer: s.db}
 	if _, err := s.CountFleet(ctx, c, q, cutoff); err != nil {
@@ -353,7 +347,7 @@ func TestOverviewRollsBackOnFailureAndPropagatesCancellation(t *testing.T) {
 		t.Fatalf("canceled context error = %v, want context.Canceled", err)
 	}
 
-	if _, err := s.db.Exec(`DROP TABLE server_groups`); err != nil {
+	if _, err := s.db.Exec(`ALTER TABLE server_groups RENAME TO server_groups_hidden`); err != nil {
 		t.Fatal(err)
 	}
 	page, err := svc.Overview(context.Background(), NormalizeFleetQuery(FleetQuery{}))
@@ -364,9 +358,7 @@ func TestOverviewRollsBackOnFailureAndPropagatesCancellation(t *testing.T) {
 		t.Fatalf("partial result returned after failure: %+v", page)
 	}
 
-	if _, err := s.db.Exec(`CREATE TABLE server_groups (
-		id INTEGER PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL,
-		description TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`); err != nil {
+	if _, err := s.db.Exec(`ALTER TABLE server_groups_hidden RENAME TO server_groups`); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)

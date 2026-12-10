@@ -257,19 +257,24 @@ func TestCapabilityDataJSONContract(t *testing.T) {
 	}
 
 	var raw string
-	if err := store.db.QueryRow(`SELECT capability_data FROM server_monitoring_snapshots WHERE server_id = ?`, server.ID).Scan(&raw); err != nil {
+	if err := store.db.QueryRow(`SELECT capability_data FROM server_monitoring_snapshots WHERE server_id = $1`, server.ID).Scan(&raw); err != nil {
 		t.Fatal(err)
-	}
-	if !strings.Contains(raw, `"capability":"podman"`) {
-		t.Fatalf("errors must use capability: %s", raw)
-	}
-	if strings.Contains(raw, `"collector"`) {
-		t.Fatalf("errors must not use collector: %s", raw)
 	}
 
 	var decoded map[string]any
 	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
 		t.Fatal(err)
+	}
+	errs, ok := decoded["errors"].([]any)
+	if !ok || len(errs) != 1 {
+		t.Fatalf("errors = %#v", decoded["errors"])
+	}
+	errEntry := errs[0].(map[string]any)
+	if errEntry["capability"] != "podman" {
+		t.Fatalf("errors must use capability: %#v", errEntry)
+	}
+	if _, hasCollector := errEntry["collector"]; hasCollector {
+		t.Fatalf("errors must not use collector: %#v", errEntry)
 	}
 	caps := decoded["capabilities"].([]any)
 	podman := caps[1].(map[string]any)
@@ -282,11 +287,18 @@ func TestCapabilityDataJSONContract(t *testing.T) {
 	if err := store.UpsertMonitoringSnapshot(ctx, nil, empty); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.db.QueryRow(`SELECT capability_data FROM server_monitoring_snapshots WHERE server_id = ?`, server.ID).Scan(&raw); err != nil {
+	if err := store.db.QueryRow(`SELECT capability_data FROM server_monitoring_snapshots WHERE server_id = $1`, server.ID).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(raw, `"capabilities":[]`) || !strings.Contains(raw, `"errors":[]`) {
-		t.Fatalf("empty slices must serialize as arrays: %s", raw)
+	var emptyDecoded map[string]any
+	if err := json.Unmarshal([]byte(raw), &emptyDecoded); err != nil {
+		t.Fatal(err)
+	}
+	if emptyCaps, ok := emptyDecoded["capabilities"].([]any); !ok || len(emptyCaps) != 0 {
+		t.Fatalf("empty capabilities must serialize as array: %#v", emptyDecoded["capabilities"])
+	}
+	if emptyErrs, ok := emptyDecoded["errors"].([]any); !ok || len(emptyErrs) != 0 {
+		t.Fatalf("empty errors must serialize as array: %#v", emptyDecoded["errors"])
 	}
 }
 
@@ -358,7 +370,7 @@ func TestMonitoringTxNilStillUsesDB(t *testing.T) {
 		t.Fatalf("nil tx upsert: %v", err)
 	}
 	var count int
-	if err := store.db.QueryRow(`SELECT COUNT(*) FROM server_monitoring_snapshots WHERE server_id = ?`, server.ID).Scan(&count); err != nil || count != 1 {
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM server_monitoring_snapshots WHERE server_id = $1`, server.ID).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("snapshot count=%d err=%v", count, err)
 	}
 }

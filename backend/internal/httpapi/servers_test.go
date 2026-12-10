@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -62,15 +61,7 @@ var scanCandidate = server.ScanResult{
 
 func newServersFixture(t *testing.T, role auth.Role) *serversFixture {
 	t.Helper()
-	ctx := context.Background()
-	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if _, err := database.Migrate(ctx, db, database.Migrations()); err != nil {
-		t.Fatalf("Migrate: %v", err)
-	}
+	db := database.OpenTestDB(t)
 	key := bytes.Repeat([]byte{0x5a}, 32)
 	v := vault.New(key)
 	scanner := &fakeScanResult{res: scanCandidate}
@@ -87,7 +78,6 @@ func newServersFixture(t *testing.T, role auth.Role) *serversFixture {
 		CookieSecure: false,
 		Servers:      svc,
 	})
-	t.Cleanup(func() { _ = db.Close() })
 	return f
 }
 
@@ -349,15 +339,7 @@ func TestServersVaultUnavailable(t *testing.T) {
 	f.svc = nil // not used after handler construction
 
 	// Rebuild the handler with a nil-key vault.
-	ctx := context.Background()
-	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "test2.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := database.Migrate(ctx, db, database.Migrations()); err != nil {
-		t.Fatal(err)
-	}
+	db := database.OpenTestDB(t)
 	svc := server.NewService(server.NewStore(db), vault.New(nil), f.scanner, f.conn)
 	handler := NewHandler(Deps{
 		Log:          slog.New(slog.NewTextHandler(&f.log, nil)),

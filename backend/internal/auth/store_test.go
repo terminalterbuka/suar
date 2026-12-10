@@ -4,10 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"path/filepath"
-	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"suar/internal/database"
 )
@@ -15,15 +15,7 @@ import (
 // testDB opens a migrated, disposable database.
 func testDB(t *testing.T) (*sql.DB, *Store) {
 	t.Helper()
-	ctx := context.Background()
-	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if _, err := database.Migrate(ctx, db, database.Migrations()); err != nil {
-		t.Fatalf("Migrate: %v", err)
-	}
+	db := database.OpenTestDB(t)
 	return db, NewStore(db)
 }
 
@@ -49,8 +41,11 @@ func TestUserPersistenceAndUniqueness(t *testing.T) {
 	mustUser(t, s, "admin", "first-password")
 	if _, err := mustSecond(t, s, "ADMIN"); err == nil {
 		t.Fatal("case-insensitive duplicate username accepted")
-	} else if !strings.Contains(err.Error(), "UNIQUE") {
-		t.Fatalf("unexpected duplicate error: %v", err)
+	} else {
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+			t.Fatalf("unexpected duplicate error: %v", err)
+		}
 	}
 
 	u, err := s.UserByUsername(ctx, "Admin")
@@ -126,7 +121,7 @@ func TestSessionLifecycle(t *testing.T) {
 	if err := s.CreateSession(ctx, Session{TokenHash: HashToken("token-b"), UserID: user.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`DELETE FROM users WHERE id = ?`, user.ID); err != nil {
+	if _, err := db.Exec(`DELETE FROM users WHERE id = $1`, user.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.SessionByTokenHash(ctx, HashToken("token-b")); !errors.Is(err, ErrNoSession) {

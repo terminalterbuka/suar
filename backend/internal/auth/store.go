@@ -8,9 +8,8 @@ import (
 	"time"
 )
 
-// Store persists users and sessions over a plain *sql.DB. SQL stays close to
-// the portable subset (ADR-005); timestamps are RFC 3339 UTC strings, the
-// same convention schema_migrations uses.
+// Store persists users and sessions in PostgreSQL with TIMESTAMPTZ UTC
+// timestamps.
 type Store struct {
 	db *sql.DB
 }
@@ -25,29 +24,16 @@ var (
 	ErrNoSession = errors.New("session not found")
 )
 
-func toTime(s string) (time.Time, error) {
-	t, err := time.Parse(time.RFC3339, s)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("parse timestamp %q: %w", s, err)
-	}
-	return t.UTC(), nil
-}
-
-func fromTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
-
 // CreateUser inserts a new account. Caller validates username, password hash
 // and role; uniqueness is enforced by the schema.
 func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
 	u.CreatedAt = u.CreatedAt.UTC().Truncate(time.Second)
 	u.UpdatedAt = u.CreatedAt
-	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO users (username, password_hash, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
-		u.Username, u.PasswordHash, string(u.Role), fromTime(u.CreatedAt), fromTime(u.UpdatedAt),
-	)
-	if err != nil {
-		return User{}, err
-	}
-	u.ID, err = res.LastInsertId()
+	err := s.db.QueryRowContext(ctx,
+		`INSERT INTO users (username, password_hash, role, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+		u.Username, u.PasswordHash, string(u.Role), u.CreatedAt, u.UpdatedAt,
+	).Scan(&u.ID)
 	if err != nil {
 		return User{}, err
 	}
@@ -58,17 +44,11 @@ const userColumns = `id, username, password_hash, role, created_at, updated_at`
 
 func scanUser(row interface{ Scan(...any) error }) (User, error) {
 	var u User
-	var createdAt, updatedAt string
-	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &createdAt, &updatedAt); err != nil {
+	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.CreatedAt, &u.UpdatedAt); err != nil {
 		return User{}, err
 	}
-	var err error
-	if u.CreatedAt, err = toTime(createdAt); err != nil {
-		return User{}, err
-	}
-	if u.UpdatedAt, err = toTime(updatedAt); err != nil {
-		return User{}, err
-	}
+	u.CreatedAt = u.CreatedAt.UTC()
+	u.UpdatedAt = u.UpdatedAt.UTC()
 	u.Role = Role(u.Role)
 	return u, nil
 }
@@ -77,7 +57,7 @@ func scanUser(row interface{ Scan(...any) error }) (User, error) {
 // index on LOWER(username).
 func (s *Store) UserByUsername(ctx context.Context, username string) (User, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT `+userColumns+` FROM users WHERE LOWER(username) = LOWER(?)`, username)
+		`SELECT `+userColumns+` FROM users WHERE LOWER(username) = LOWER($1)`, username)
 	u, err := scanUser(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNoUser
@@ -87,7 +67,7 @@ func (s *Store) UserByUsername(ctx context.Context, username string) (User, erro
 
 // UserByID fetches a single user by primary key.
 func (s *Store) UserByID(ctx context.Context, id int64) (User, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE id = ?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE id = $1`, id)
 	u, err := scanUser(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNoUser
@@ -116,8 +96,8 @@ type Session struct {
 // CreateSession records a new session. Caller validates the inputs.
 func (s *Store) CreateSession(ctx context.Context, sess Session) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)`,
-		sess.TokenHash, sess.UserID, fromTime(sess.CreatedAt), fromTime(sess.ExpiresAt),
+		`INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ($1, $2, $3, $4)`,
+		sess.TokenHash, sess.UserID, sess.CreatedAt.UTC(), sess.ExpiresAt.UTC(),
 	)
 	return err
 }
@@ -125,36 +105,31 @@ func (s *Store) CreateSession(ctx context.Context, sess Session) error {
 // SessionByTokenHash fetches a session by its hashed token.
 func (s *Store) SessionByTokenHash(ctx context.Context, tokenHash string) (Session, error) {
 	var sess Session
-	var createdAt, expiresAt string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT token_hash, user_id, created_at, expires_at FROM sessions WHERE token_hash = ?`,
+		`SELECT token_hash, user_id, created_at, expires_at FROM sessions WHERE token_hash = $1`,
 		tokenHash,
-	).Scan(&sess.TokenHash, &sess.UserID, &createdAt, &expiresAt)
+	).Scan(&sess.TokenHash, &sess.UserID, &sess.CreatedAt, &sess.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrNoSession
 	}
 	if err != nil {
 		return Session{}, err
 	}
-	if sess.CreatedAt, err = toTime(createdAt); err != nil {
-		return Session{}, err
-	}
-	if sess.ExpiresAt, err = toTime(expiresAt); err != nil {
-		return Session{}, err
-	}
+	sess.CreatedAt = sess.CreatedAt.UTC()
+	sess.ExpiresAt = sess.ExpiresAt.UTC()
 	return sess, nil
 }
 
 // DeleteSession removes a single session (logout).
 func (s *Store) DeleteSession(ctx context.Context, tokenHash string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, tokenHash)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = $1`, tokenHash)
 	return err
 }
 
 // DeleteExpiredSessions removes every expired session and reports how many
 // rows went away. It is called by the periodic cleanup loop.
 func (s *Store) DeleteExpiredSessions(ctx context.Context, now time.Time) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ?`, fromTime(now))
+	res, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= $1`, now.UTC())
 	if err != nil {
 		return 0, err
 	}

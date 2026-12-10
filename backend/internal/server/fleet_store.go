@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -37,35 +38,40 @@ func escapeLike(v string) string {
 	return b.String()
 }
 
-func fleetWhere(q FleetQuery, cutoff string) (string, []any) {
+func fleetWhere(q FleetQuery, cutoff time.Time, startIdx int) (string, []any) {
 	clauses := make([]string, 0, 6)
 	args := make([]any, 0, 8)
+	idx := startIdx
+	nextParam := func(v any) string {
+		args = append(args, v)
+		p := fmt.Sprintf("$%d", idx)
+		idx++
+		return p
+	}
 	if q.Q != "" {
-		pattern := "%" + escapeLike(strings.ToLower(q.Q)) + "%"
-		clauses = append(clauses, `(LOWER(s.name) LIKE ? ESCAPE '\' OR LOWER(s.hostname) LIKE ? ESCAPE '\' OR LOWER(s.username) LIKE ? ESCAPE '\' OR LOWER(s.remote_hostname) LIKE ? ESCAPE '\' OR LOWER(COALESCE(m.detected_hostname, '')) LIKE ? ESCAPE '\')`)
-		args = append(args, pattern, pattern, pattern, pattern, pattern)
+		pattern := "%" + escapeLike(q.Q) + "%"
+		p := nextParam(pattern)
+		clauses = append(clauses, fmt.Sprintf(
+			`(s.name ILIKE %s ESCAPE '\' OR s.hostname ILIKE %s ESCAPE '\' OR s.username ILIKE %s ESCAPE '\' OR COALESCE(s.remote_hostname, '') ILIKE %s ESCAPE '\' OR COALESCE(m.detected_hostname, '') ILIKE %s ESCAPE '\')`,
+			p, p, p, p, p,
+		))
 	}
 	if q.GroupID > 0 {
-		clauses = append(clauses, `EXISTS (SELECT 1 FROM server_group_members gm WHERE gm.server_id = s.id AND gm.group_id = ?)`)
-		args = append(args, q.GroupID)
+		clauses = append(clauses, fmt.Sprintf(`EXISTS (SELECT 1 FROM server_group_members gm WHERE gm.server_id = s.id AND gm.group_id = %s)`, nextParam(q.GroupID)))
 	}
 	if q.TagID > 0 {
-		clauses = append(clauses, `EXISTS (SELECT 1 FROM server_tag_members tm WHERE tm.server_id = s.id AND tm.tag_id = ?)`)
-		args = append(args, q.TagID)
+		clauses = append(clauses, fmt.Sprintf(`EXISTS (SELECT 1 FROM server_tag_members tm WHERE tm.server_id = s.id AND tm.tag_id = %s)`, nextParam(q.TagID)))
 	}
 	if q.Health != HealthAll {
-		clauses = append(clauses, `COALESCE(m.operational_status, 'unknown') = ?`)
-		args = append(args, q.Health)
+		clauses = append(clauses, fmt.Sprintf(`COALESCE(m.operational_status, 'unknown') = %s`, nextParam(q.Health)))
 	}
 	switch q.Freshness {
 	case string(FreshnessStale):
-		clauses = append(clauses, `(m.server_id IS NOT NULL AND m.checked_at IS NOT NULL AND m.checked_at <> '' AND m.checked_at <= ?)`)
-		args = append(args, cutoff)
+		clauses = append(clauses, fmt.Sprintf(`(m.server_id IS NOT NULL AND m.checked_at IS NOT NULL AND m.checked_at <= %s)`, nextParam(cutoff.UTC())))
 	case string(FreshnessFresh):
-		clauses = append(clauses, `(m.server_id IS NOT NULL AND m.checked_at IS NOT NULL AND m.checked_at <> '' AND m.checked_at > ?)`)
-		args = append(args, cutoff)
+		clauses = append(clauses, fmt.Sprintf(`(m.server_id IS NOT NULL AND m.checked_at IS NOT NULL AND m.checked_at > %s)`, nextParam(cutoff.UTC())))
 	case string(FreshnessUnknown):
-		clauses = append(clauses, `(m.server_id IS NULL OR m.checked_at IS NULL OR m.checked_at = '')`)
+		clauses = append(clauses, `(m.server_id IS NULL OR m.checked_at IS NULL)`)
 	}
 	return strings.Join(clauses, " AND "), args
 }
@@ -81,7 +87,7 @@ func fleetOrderBy(q FleetQuery) string {
 	case SortHealth:
 		return `CASE COALESCE(m.operational_status, 'unknown') WHEN 'online' THEN 0 WHEN 'degraded' THEN 1 WHEN 'offline' THEN 2 ELSE 3 END ` + dir + `, s.id ASC`
 	case SortCheckedAt:
-		return `(m.checked_at IS NULL OR m.checked_at = '') ASC, m.checked_at ` + dir + `, s.id ASC`
+		return `(m.checked_at IS NULL) ASC, m.checked_at ` + dir + `, s.id ASC`
 	default:
 		return `LOWER(s.name) ` + dir + `, s.id ASC`
 	}
@@ -111,15 +117,12 @@ func float64Ptr(v sql.NullFloat64) *float64 {
 	return &f
 }
 
-func parseTimePtr(v sql.NullString) (*time.Time, error) {
-	if !v.Valid || v.String == "" {
-		return nil, nil
+func nullTimeToPtr(v sql.NullTime) *time.Time {
+	if !v.Valid {
+		return nil
 	}
-	t, err := toTime(v.String)
-	if err != nil {
-		return nil, err
-	}
-	return &t, nil
+	t := v.Time.UTC()
+	return &t
 }
 
 func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter time.Duration) (FleetRow, error) {
@@ -127,7 +130,8 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 	var hostKeyStatus string
 	var osName, arch, remote sql.NullString
 	var snapshotID sql.NullInt64
-	var health, checked, lastSuccess, disk, errorCode sql.NullString
+	var checked, lastSuccess sql.NullTime
+	var health, disk, errorCode sql.NullString
 	var latency sql.NullInt64
 	var memoryTotal, memoryAvailable, uptime sql.NullInt64
 	var cpu, memoryUsed, load1, load5, load15 sql.NullFloat64
@@ -150,12 +154,8 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 	if health.Valid && health.String != "" {
 		r.Health = health.String
 	}
-	if r.CheckedAt, err = parseTimePtr(checked); err != nil {
-		return FleetRow{}, err
-	}
-	if r.LastSuccessAt, err = parseTimePtr(lastSuccess); err != nil {
-		return FleetRow{}, err
-	}
+	r.CheckedAt = nullTimeToPtr(checked)
+	r.LastSuccessAt = nullTimeToPtr(lastSuccess)
 	r.LatencyMS = int64Ptr(latency)
 	r.CPUPercent = float64Ptr(cpu)
 	r.MemoryUsedPercent = float64Ptr(memoryUsed)
@@ -195,8 +195,8 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 	return r, nil
 }
 
-func (s *Store) CountFleet(ctx context.Context, exec dbExecer, q FleetQuery, cutoff string) (int64, error) {
-	where, args := fleetWhere(q, cutoff)
+func (s *Store) CountFleet(ctx context.Context, exec dbExecer, q FleetQuery, cutoff time.Time) (int64, error) {
+	where, args := fleetWhere(q, cutoff, 1)
 	query := `SELECT COUNT(*)` + fleetFrom
 	if where != "" {
 		query += ` WHERE ` + where
@@ -206,31 +206,33 @@ func (s *Store) CountFleet(ctx context.Context, exec dbExecer, q FleetQuery, cut
 	return n, err
 }
 
-func (s *Store) SummarizeFleet(ctx context.Context, exec dbExecer, q FleetQuery, cutoff string) (FleetSummary, error) {
-	where, args := fleetWhere(q, cutoff)
+func (s *Store) SummarizeFleet(ctx context.Context, exec dbExecer, q FleetQuery, cutoff time.Time) (FleetSummary, error) {
+	where, args := fleetWhere(q, cutoff, 2)
 	query := `SELECT COUNT(*),
 		COALESCE(SUM(CASE WHEN COALESCE(m.operational_status, 'unknown') = 'online' THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN COALESCE(m.operational_status, 'unknown') = 'degraded' THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN COALESCE(m.operational_status, 'unknown') = 'offline' THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN COALESCE(m.operational_status, 'unknown') = 'unknown' THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN m.server_id IS NOT NULL AND m.checked_at IS NOT NULL AND m.checked_at <> '' AND m.checked_at <= ? THEN 1 ELSE 0 END), 0)` + fleetFrom
+		COALESCE(SUM(CASE WHEN m.server_id IS NOT NULL AND m.checked_at IS NOT NULL AND m.checked_at <= $1 THEN 1 ELSE 0 END), 0)` + fleetFrom
 	if where != "" {
 		query += ` WHERE ` + where
 	}
-	values := append([]any{cutoff}, args...)
+	values := append([]any{cutoff.UTC()}, args...)
 	var sum FleetSummary
 	err := exec.QueryRowContext(ctx, query, values...).Scan(
 		&sum.Total, &sum.Online, &sum.Degraded, &sum.Offline, &sum.Unknown, &sum.Stale)
 	return sum, err
 }
 
-func (s *Store) ListFleet(ctx context.Context, exec dbExecer, q FleetQuery, cutoff string, now time.Time, staleAfter time.Duration) ([]FleetRow, error) {
-	where, args := fleetWhere(q, cutoff)
+func (s *Store) ListFleet(ctx context.Context, exec dbExecer, q FleetQuery, cutoff time.Time, now time.Time, staleAfter time.Duration) ([]FleetRow, error) {
+	where, args := fleetWhere(q, cutoff, 1)
 	query := `SELECT ` + fleetColumns + fleetFrom
 	if where != "" {
 		query += ` WHERE ` + where
 	}
-	query += ` ORDER BY ` + fleetOrderBy(q) + ` LIMIT ? OFFSET ?`
+	limitIdx := len(args) + 1
+	offsetIdx := len(args) + 2
+	query += fmt.Sprintf(` ORDER BY %s LIMIT $%d OFFSET $%d`, fleetOrderBy(q), limitIdx, offsetIdx)
 	args = append(args, q.PageSize, (q.Page-1)*q.PageSize)
 	rows, err := exec.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -254,17 +256,19 @@ func (s *Store) LoadFleetMemberships(ctx context.Context, exec dbExecer, rows []
 		return nil
 	}
 	ids := make([]any, len(rows))
+	placeholders := make([]string, len(rows))
 	byID := make(map[int64]*FleetRow, len(rows))
 	for i := range rows {
 		ids[i] = rows[i].ID
+		placeholders[i] = fmt.Sprintf("$%d", i+1)
 		rows[i].Groups = []OrgRef{}
 		rows[i].Tags = []OrgRef{}
 		byID[rows[i].ID] = &rows[i]
 	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	inClause := strings.Join(placeholders, ",")
 	query := `SELECT gm.server_id, g.id, g.name FROM server_group_members gm
 		JOIN server_groups g ON g.id = gm.group_id
-		WHERE gm.server_id IN (` + placeholders + `) ORDER BY gm.server_id, g.name_key, g.id`
+		WHERE gm.server_id IN (` + inClause + `) ORDER BY gm.server_id, g.name_key, g.id`
 	if err := s.scanOrgRefs(ctx, exec, query, ids, func(serverID int64, ref OrgRef) {
 		byID[serverID].Groups = append(byID[serverID].Groups, ref)
 	}); err != nil {
@@ -272,7 +276,7 @@ func (s *Store) LoadFleetMemberships(ctx context.Context, exec dbExecer, rows []
 	}
 	query = `SELECT tm.server_id, t.id, t.name FROM server_tag_members tm
 		JOIN server_tags t ON t.id = tm.tag_id
-		WHERE tm.server_id IN (` + placeholders + `) ORDER BY tm.server_id, t.name_key, t.id`
+		WHERE tm.server_id IN (` + inClause + `) ORDER BY tm.server_id, t.name_key, t.id`
 	return s.scanOrgRefs(ctx, exec, query, ids, func(serverID int64, ref OrgRef) {
 		byID[serverID].Tags = append(byID[serverID].Tags, ref)
 	})
@@ -282,7 +286,7 @@ func (s *Store) LoadFleetMemberships(ctx context.Context, exec dbExecer, rows []
 func (s *Store) ServerOrgRefs(ctx context.Context, exec dbExecer, serverID int64) ([]OrgRef, []OrgRef, error) {
 	query := `SELECT gm.server_id, g.id, g.name FROM server_group_members gm
 		JOIN server_groups g ON g.id = gm.group_id
-		WHERE gm.server_id = ? ORDER BY g.name_key, g.id`
+		WHERE gm.server_id = $1 ORDER BY g.name_key, g.id`
 	groups := []OrgRef{}
 	if err := s.scanOrgRefs(ctx, exec, query, []any{serverID}, func(_ int64, ref OrgRef) {
 		groups = append(groups, ref)
@@ -291,7 +295,7 @@ func (s *Store) ServerOrgRefs(ctx context.Context, exec dbExecer, serverID int64
 	}
 	query = `SELECT tm.server_id, t.id, t.name FROM server_tag_members tm
 		JOIN server_tags t ON t.id = tm.tag_id
-		WHERE tm.server_id = ? ORDER BY t.name_key, t.id`
+		WHERE tm.server_id = $1 ORDER BY t.name_key, t.id`
 	tags := []OrgRef{}
 	if err := s.scanOrgRefs(ctx, exec, query, []any{serverID}, func(_ int64, ref OrgRef) {
 		tags = append(tags, ref)

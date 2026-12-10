@@ -6,10 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"suar/internal/audit"
 	"suar/internal/database"
@@ -59,7 +60,7 @@ func newOrgService(t *testing.T) (*sql.DB, *Store, *OrganizationService, *testAu
 func auditRows(t *testing.T, db *sql.DB, action string) int {
 	t.Helper()
 	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE action = ?`, action).Scan(&n); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE action = $1`, action).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -68,9 +69,9 @@ func auditRows(t *testing.T, db *sql.DB, action string) int {
 // insertGroupTx writes a group inside the caller's transaction without going
 // through the service, so transaction-lifecycle tests can control the outcome.
 func insertGroupTx(ctx context.Context, tx *sql.Tx, name string) error {
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := time.Now().UTC()
 	_, err := tx.ExecContext(ctx,
-		`INSERT INTO server_groups (name, name_key, created_at, updated_at) VALUES (?, ?, ?, ?)`,
+		`INSERT INTO server_groups (name, name_key, created_at, updated_at) VALUES ($1, $2, $3, $4)`,
 		name, name, now, now)
 	return err
 }
@@ -236,7 +237,7 @@ func TestOrganizationServiceAuditFailureRollsBack(t *testing.T) {
 		t.Fatal("audit failure did not fail create")
 	}
 	var groups int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM server_groups WHERE name_key = ?`, "rollback").Scan(&groups); err != nil || groups != 0 {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM server_groups WHERE name_key = $1`, "rollback").Scan(&groups); err != nil || groups != 0 {
 		t.Fatalf("group mutation was not rolled back: %d, %v", groups, err)
 	}
 	if auditRows(t, db, audit.ActionGroupCreated) != 0 {
@@ -260,7 +261,7 @@ func TestOrganizationServiceRetriesFullTransaction(t *testing.T) {
 		t.Fatal("retry wrote wrong number of audit events")
 	}
 	var groups int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM server_groups WHERE name_key = ?`, "retry").Scan(&groups); err != nil || groups != 1 {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM server_groups WHERE name_key = $1`, "retry").Scan(&groups); err != nil || groups != 1 {
 		t.Fatalf("group rows = %d, want 1: %v", groups, err)
 	}
 }
@@ -401,7 +402,7 @@ func TestOrganizationServiceRetryExhausted(t *testing.T) {
 		t.Fatalf("audit calls = %d, want %d", writer.calls, organizationTxAttempts)
 	}
 	var groups int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM server_groups WHERE name_key = ?`, "retry-exhausted").Scan(&groups); err != nil || groups != 0 {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM server_groups WHERE name_key = $1`, "retry-exhausted").Scan(&groups); err != nil || groups != 0 {
 		t.Fatalf("failed retries wrote group: %d, %v", groups, err)
 	}
 }
@@ -448,42 +449,47 @@ func TestOrganizationServiceConcurrentDeleteConflict(t *testing.T) {
 	}
 }
 
-func TestClassifySQLiteBusy(t *testing.T) {
+func TestClassifyPGConcurrentUpdate(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "busy.db")
-	db1, err := database.Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db1.Close()
-	if _, err := database.Migrate(ctx, db1, database.Migrations()); err != nil {
-		t.Fatal(err)
-	}
-	db2, err := database.Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db2.Close()
-	_, _ = db1.Exec(`PRAGMA busy_timeout=0`)
-	_, _ = db2.Exec(`PRAGMA busy_timeout=0`)
+	db1, db2 := database.OpenTestDBPair(t)
 
-	tx, err := db1.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO server_groups (name, name_key, created_at, updated_at) VALUES (?, ?, ?, ?)`,
-		"lock", "lock", time.Now().UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339)); err != nil {
+	now := time.Now().UTC()
+	var groupID int64
+	if err := db1.QueryRowContext(ctx,
+		`INSERT INTO server_groups (name, name_key, created_at, updated_at) VALUES ($1, $2, $3, $4) RETURNING id`,
+		"lock", "lock", now, now).Scan(&groupID); err != nil {
 		t.Fatal(err)
 	}
 
-	_, err = db2.BeginTx(ctx, nil)
+	tx1, err := db1.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx1.Rollback() }()
+	var one int
+	if err := tx1.QueryRowContext(ctx, `SELECT 1 FROM server_groups WHERE id = $1 FOR UPDATE`, groupID).Scan(&one); err != nil {
+		t.Fatal(err)
+	}
+
+	tx2, err := db2.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx2.Rollback() }()
+	err = tx2.QueryRowContext(ctx, `SELECT 1 FROM server_groups WHERE id = $1 FOR UPDATE NOWAIT`, groupID).Scan(&one)
 	if err == nil || !errors.Is(classifyDBError(err, ""), ErrConcurrentUpdate) {
-		t.Fatalf("busy error = %v, want ErrConcurrentUpdate", err)
+		t.Fatalf("lock_not_available error = %v, want ErrConcurrentUpdate", err)
+	}
+
+	for _, code := range []string{"40001", "40P01", "55P03"} {
+		pgErr := &pgconn.PgError{Code: code}
+		if !errors.Is(classifyDBError(pgErr, ""), ErrConcurrentUpdate) {
+			t.Fatalf("code %s not classified as ErrConcurrentUpdate", code)
+		}
 	}
 }
 
-func TestClassifySQLiteForeignKey(t *testing.T) {
+func TestClassifyPGForeignKey(t *testing.T) {
 	ctx := context.Background()
 	db, store := testDB(t)
 	group, err := store.CreateGroup(ctx, nil, Group{Name: "fk-classifier"})
@@ -491,8 +497,8 @@ func TestClassifySQLiteForeignKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = db.ExecContext(ctx,
-		`INSERT INTO server_group_members (server_id, group_id, created_at) VALUES (?, ?, ?)`,
-		999999, group.ID, time.Now().UTC().Format(time.RFC3339))
+		`INSERT INTO server_group_members (server_id, group_id, created_at) VALUES ($1, $2, $3)`,
+		999999, group.ID, time.Now().UTC())
 	if err == nil {
 		t.Fatal("expected a foreign key violation from the driver")
 	}
@@ -506,7 +512,7 @@ func TestClassifySQLiteForeignKey(t *testing.T) {
 	}
 }
 
-func TestClassifySQLiteCheckConstraintIsNotDuplicate(t *testing.T) {
+func TestClassifyPGCheckConstraintIsNotDuplicate(t *testing.T) {
 	ctx := context.Background()
 	db, store := testDB(t)
 	srv, err := store.Create(ctx, nil, sampleServer("check-classifier"))
@@ -514,8 +520,8 @@ func TestClassifySQLiteCheckConstraintIsNotDuplicate(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = db.ExecContext(ctx,
-		`INSERT INTO server_monitoring_snapshots (server_id, operational_status, updated_at) VALUES (?, ?, ?)`,
-		srv.ID, "invalid-status", time.Now().UTC().Format(time.RFC3339))
+		`INSERT INTO server_monitoring_snapshots (server_id, operational_status, updated_at) VALUES ($1, $2, $3)`,
+		srv.ID, "invalid-status", time.Now().UTC())
 	if err == nil {
 		t.Fatal("expected a CHECK constraint violation from the driver")
 	}
@@ -548,7 +554,7 @@ func TestOrganizationServicePanicRollsBackAndPropagates(t *testing.T) {
 	}()
 
 	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM server_groups WHERE name_key = ?`, "panic").Scan(&n); err != nil || n != 0 {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM server_groups WHERE name_key = $1`, "panic").Scan(&n); err != nil || n != 0 {
 		t.Fatalf("panic path left a partial mutation: %d, %v", n, err)
 	}
 }
@@ -568,7 +574,7 @@ func TestOrganizationServiceCallbackErrorRollsBack(t *testing.T) {
 		t.Fatalf("err = %v, want the callback error", err)
 	}
 	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM server_groups WHERE name_key = ?`, "callback-error").Scan(&n); err != nil || n != 0 {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM server_groups WHERE name_key = $1`, "callback-error").Scan(&n); err != nil || n != 0 {
 		t.Fatalf("callback error left a partial mutation: %d, %v", n, err)
 	}
 	if len(writer.events) != 0 {
@@ -586,7 +592,7 @@ func TestOrganizationServiceCommitSuccess(t *testing.T) {
 		t.Fatalf("commit failed: %v", err)
 	}
 	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM server_groups WHERE name_key = ?`, "commit-success").Scan(&n); err != nil || n != 1 {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM server_groups WHERE name_key = $1`, "commit-success").Scan(&n); err != nil || n != 1 {
 		t.Fatalf("committed rows = %d, want 1: %v", n, err)
 	}
 	if len(writer.events) != 0 {
@@ -597,17 +603,17 @@ func TestOrganizationServiceCommitSuccess(t *testing.T) {
 func TestOrganizationServiceCommitFailureRollsBack(t *testing.T) {
 	ctx := context.Background()
 	db, _, svc, writer := newOrgService(t)
-	// SQLite enforces FKs at statement time by default. Deferring them makes
-	// the violation surface from COMMIT, exercising runTx's commit error path.
-	if _, err := db.Exec(`PRAGMA defer_foreign_keys=ON`); err != nil {
-		t.Fatal(err)
-	}
 
 	var insertErr error
 	err := svc.runTx(ctx, func(tx *sql.Tx) error {
+		// Deferring FK checks makes the violation surface from COMMIT,
+		// exercising runTx's commit error path.
+		if _, err := tx.ExecContext(ctx, `SET CONSTRAINTS ALL DEFERRED`); err != nil {
+			return err
+		}
 		_, insertErr = tx.ExecContext(ctx,
-			`INSERT INTO server_group_members (server_id, group_id, created_at) VALUES (?, ?, ?)`,
-			999999, 888888, time.Now().UTC().Format(time.RFC3339))
+			`INSERT INTO server_group_members (server_id, group_id, created_at) VALUES ($1, $2, $3)`,
+			999999, 888888, time.Now().UTC())
 		return insertErr
 	})
 	if insertErr != nil {
@@ -617,7 +623,7 @@ func TestOrganizationServiceCommitFailureRollsBack(t *testing.T) {
 		t.Fatalf("commit failure err = %v, want ErrForeignKeyConflict", err)
 	}
 	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM server_group_members WHERE server_id = ?`, 999999).Scan(&n); err != nil || n != 0 {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM server_group_members WHERE server_id = $1`, 999999).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("failed commit left a partial mutation: %d, %v", n, err)
 	}
 	if len(writer.events) != 0 {

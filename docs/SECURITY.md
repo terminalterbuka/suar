@@ -283,17 +283,38 @@ Important actions record actor, action, target, timestamp and outcome. Never sto
 
 Organization mutations (`server_group.*`, `server_tag.*`, `server.groups_replaced`,
 `server.tags_replaced`) are audit-fail-closed: the domain mutation and audit
-insert share one SQLite transaction. No-op replacements and no-op PATCH updates
+insert share one PostgreSQL transaction. No-op replacements and no-op PATCH updates
 produce no audit event. Audit metadata carries only action, name and counts;
 it never contains membership ID lists, credentials, tokens, host keys or raw
 error details. Actor identity comes from the authenticated request context,
 never from the request body.
 
+## Database security
+- **DSN secret hygiene:** Database connectivity requires exactly one of
+  `SUAR_DATABASE_URL` or `SUAR_DATABASE_URL_FILE` (setting both or neither stops
+  startup). `SUAR_DATABASE_URL_FILE` checks `os.Lstat` to require a regular file
+  (permitting read-only secret-mount modes such as `0400`/`0444`) and never
+  includes file contents or passwords in errors.
+- **Password redaction:** `config.RedactDatabaseURL` and `database.RedactDSN`
+  strip userinfo passwords and `password` query parameters before logging
+  (`Config.String()`, `Config.LogValue()`), and `database.Open` sanitizes driver
+  and `PingContext` errors so credentials never appear in logs or startup
+  output.
+- **Transport security:** Remote or external PostgreSQL deployments must use TLS
+  (`sslmode=require` or `sslmode=verify-full`). In `compose.yaml`, the bundled
+  `postgres` container runs on an isolated internal bridge network
+  (`suar-internal`) with no published host ports.
+- **Transaction atomicity:** Audit-fail-closed mutations (organization updates,
+  file manager actions, and session/audit lifecycle pairing) rely on PostgreSQL
+  ACID transactions so domain writes and audit rows commit or roll back
+  together.
+
 ## Logging
 Never log passwords, private keys, passphrases, credential ciphertext, session
-cookies or authentication tokens. Secret file content never appears in errors
-(the path may). The request log records method, path, status and duration only.
-Bootstrap credentials live outside `Config`'s log representation entirely.
+cookies, database DSN passwords or authentication tokens. Secret file content
+never appears in errors (the path may). The request log records method, path,
+status and duration only. Bootstrap credentials live outside `Config`'s log
+representation entirely.
 
 ## Web
 Production must support HTTPS. WebSocket endpoints require authentication and authorization.

@@ -4,18 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var (
-	// ErrConcurrentUpdate is returned for SQLITE_BUSY or SQLITE_LOCKED.
+	// ErrConcurrentUpdate is returned for transient lock or serialization conflicts.
 	ErrConcurrentUpdate = errors.New("concurrent database update")
 	// ErrForeignKeyConflict is returned for FK constraint violations that
 	// were not resolved by explicit reference validation.
 	ErrForeignKeyConflict = errors.New("foreign key conflict")
-	// ErrDatabaseFailure is the stable fallback for classified SQLite errors.
+	// ErrDatabaseFailure is the stable fallback for classified database errors.
 	ErrDatabaseFailure = errors.New("database failure")
 	// ErrAuditWrite marks an audit write failure during a service transaction.
 	ErrAuditWrite = errors.New("audit write failed")
@@ -32,27 +32,25 @@ func classifyDBError(err error, duplicateConstraint string) error {
 		return err
 	}
 
-	var sqliteErr *sqlite.Error
-	if !errors.As(err, &sqliteErr) {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
 		return err
 	}
 
-	code := sqliteErr.Code()
-	primary := code & 0xff
 	switch {
-	case primary == sqlite3.SQLITE_BUSY || primary == sqlite3.SQLITE_LOCKED:
-		return fmt.Errorf("%w: %v", ErrConcurrentUpdate, code)
-	case code == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:
-		return fmt.Errorf("%w: %v", ErrForeignKeyConflict, code)
-	case code == sqlite3.SQLITE_CONSTRAINT_UNIQUE:
+	case pgErr.Code == "40001" || pgErr.Code == "40P01" || pgErr.Code == "55P03":
+		return fmt.Errorf("%w: %s", ErrConcurrentUpdate, pgErr.Code)
+	case pgErr.Code == "23503":
+		return fmt.Errorf("%w: %s", ErrForeignKeyConflict, pgErr.Code)
+	case pgErr.Code == "23505":
 		if duplicateConstraint == "" {
 			return ErrDuplicate{Constraint: "unique"}
 		}
 		return ErrDuplicate{Constraint: duplicateConstraint}
-	case primary == sqlite3.SQLITE_CONSTRAINT:
-		return fmt.Errorf("%w: constraint %v", ErrDatabaseFailure, code)
+	case strings.HasPrefix(pgErr.Code, "23"):
+		return fmt.Errorf("%w: constraint %s", ErrDatabaseFailure, pgErr.Code)
 	default:
-		return fmt.Errorf("%w: code %v", ErrDatabaseFailure, code)
+		return fmt.Errorf("%w: code %s", ErrDatabaseFailure, pgErr.Code)
 	}
 }
 

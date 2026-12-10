@@ -7,11 +7,12 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Store persists servers and capabilities over a plain *sql.DB. SQL stays
-// close to the portable subset (ADR-005); timestamps are RFC 3339 UTC
-// strings, the same convention schema_migrations uses.
+// Store persists servers and capabilities in PostgreSQL with TIMESTAMPTZ UTC
+// timestamps.
 type Store struct {
 	db *sql.DB
 	// now is injectable for deterministic timestamp tests.
@@ -30,16 +31,6 @@ func (s *Store) clock() time.Time { return s.now().UTC().Truncate(time.Second) }
 // ErrNoServer is returned when a lookup finds nothing.
 var ErrNoServer = errors.New("server not found")
 
-func toTime(s string) (time.Time, error) {
-	t, err := time.Parse(time.RFC3339, s)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("parse timestamp %q: %w", s, err)
-	}
-	return t.UTC(), nil
-}
-
-func fromTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
-
 const serverColumns = `id, name, hostname, port, username, auth_method,
 	credential_ciphertext, host_key, host_key_added_at,
 	os, kernel, architecture, remote_hostname,
@@ -47,8 +38,8 @@ const serverColumns = `id, name, hostname, port, username, auth_method,
 
 func scanServer(row interface{ Scan(...any) error }) (Server, error) {
 	var s Server
-	var hostKeyAdded, lastTested sql.NullString
-	var createdAt, updatedAt string
+	var hostKeyAdded, lastTested sql.NullTime
+	var createdAt, updatedAt time.Time
 	var credential, hostKey, osName, kernel, arch, remoteHostname sql.NullString
 	err := row.Scan(&s.ID, &s.Name, &s.Hostname, &s.Port, &s.Username, &s.AuthMethod,
 		&credential, &hostKey, &hostKeyAdded,
@@ -64,21 +55,13 @@ func scanServer(row interface{ Scan(...any) error }) (Server, error) {
 	s.Architecture = arch.String
 	s.RemoteHostname = remoteHostname.String
 	if hostKeyAdded.Valid {
-		if s.HostKeyAdded, err = toTime(hostKeyAdded.String); err != nil {
-			return Server{}, err
-		}
+		s.HostKeyAdded = hostKeyAdded.Time.UTC()
 	}
 	if lastTested.Valid {
-		if s.LastTested, err = toTime(lastTested.String); err != nil {
-			return Server{}, err
-		}
+		s.LastTested = lastTested.Time.UTC()
 	}
-	if s.CreatedAt, err = toTime(createdAt); err != nil {
-		return Server{}, err
-	}
-	if s.UpdatedAt, err = toTime(updatedAt); err != nil {
-		return Server{}, err
-	}
+	s.CreatedAt = createdAt.UTC()
+	s.UpdatedAt = updatedAt.UTC()
 	return s, nil
 }
 
@@ -90,16 +73,15 @@ func (e ErrDuplicate) Error() string {
 	return fmt.Sprintf("duplicate %s", e.Constraint)
 }
 
-// classifyConstraint maps a server insert UNIQUE failure to the existing
-// domain conflict name. The driver code is classified centrally in
-// classifyDBError; this helper only selects which server constraint lost.
+// classifyConstraint maps a server insert/update UNIQUE failure to the
+// existing domain conflict name.
 func classifyConstraint(err error) error {
-	if !isUniqueViolation(err) {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
 		return err
 	}
-	msg := err.Error()
-	switch {
-	case strings.Contains(msg, "servers_name_lower"):
+	switch pgErr.ConstraintName {
+	case "servers_name_lower":
 		return ErrDuplicate{Constraint: "name"}
 	default:
 		return ErrDuplicate{Constraint: "hostname/port"}
@@ -116,29 +98,27 @@ func (s *Store) Create(ctx context.Context, tx *sql.Tx, in Server) (Server, erro
 
 	var exec interface {
 		ExecContext(context.Context, string, ...any) (sql.Result, error)
+		QueryRowContext(context.Context, string, ...any) *sql.Row
 	} = s.db
 	if tx != nil {
 		exec = tx
 	}
 
-	res, err := exec.ExecContext(ctx,
+	err := exec.QueryRowContext(ctx,
 		`INSERT INTO servers (name, hostname, port, username, auth_method,
 			credential_ciphertext, host_key, host_key_added_at,
 			os, kernel, architecture, remote_hostname, status, last_tested_at,
 			created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+		RETURNING id`,
 		in.Name, in.Hostname, in.Port, in.Username, in.AuthMethod,
 		nullString(in.Credential), nullString(in.HostKey), nullTime(in.HostKeyAdded),
 		nullString(in.OS), nullString(in.Kernel), nullString(in.Architecture),
 		nullString(in.RemoteHostname), in.Status, nullTime(in.LastTested),
-		fromTime(in.CreatedAt), fromTime(in.UpdatedAt),
-	)
+		in.CreatedAt, in.UpdatedAt,
+	).Scan(&in.ID)
 	if err != nil {
 		return Server{}, classifyConstraint(err)
-	}
-	in.ID, err = res.LastInsertId()
-	if err != nil {
-		return Server{}, err
 	}
 	return in, nil
 }
@@ -154,8 +134,8 @@ func (s *Store) SetCredential(ctx context.Context, tx *sql.Tx, id int64, ciphert
 		exec = tx
 	}
 	res, err := exec.ExecContext(ctx,
-		`UPDATE servers SET credential_ciphertext = ?, updated_at = ? WHERE id = ?`,
-		nullString(ciphertext), fromTime(s.clock()), id)
+		`UPDATE servers SET credential_ciphertext = $1, updated_at = $2 WHERE id = $3`,
+		nullString(ciphertext), s.clock(), id)
 	if err != nil {
 		return err
 	}
@@ -169,7 +149,7 @@ func (s *Store) SetCredential(ctx context.Context, tx *sql.Tx, id int64, ciphert
 
 // GetByID fetches a server by primary key.
 func (s *Store) GetByID(ctx context.Context, id int64) (Server, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+serverColumns+` FROM servers WHERE id = ?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT `+serverColumns+` FROM servers WHERE id = $1`, id)
 	srv, err := scanServer(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Server{}, ErrNoServer
@@ -204,7 +184,7 @@ func (s *Store) ListAfter(ctx context.Context, afterID int64, limit int) ([]Serv
 		return nil, fmt.Errorf("invalid batch limit %d", limit)
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+serverColumns+` FROM servers WHERE id > ? ORDER BY id ASC LIMIT ?`, afterID, limit)
+		`SELECT `+serverColumns+` FROM servers WHERE id > $1 ORDER BY id ASC LIMIT $2`, afterID, limit)
 	if err != nil {
 		return nil, classifyDBError(err, "")
 	}
@@ -231,35 +211,33 @@ func (s *Store) Update(ctx context.Context, id int64, f UpdateFields) error {
 			return err
 		}
 	}
-	sets := []string{"updated_at = ?"}
-	args := []any{fromTime(s.clock())}
+	sets := []string{"updated_at = $1"}
+	args := []any{s.clock()}
+	addSet := func(col string, val any) {
+		args = append(args, val)
+		sets = append(sets, fmt.Sprintf("%s = $%d", col, len(args)))
+	}
 	if f.Name != nil {
-		sets = append(sets, "name = ?")
-		args = append(args, *f.Name)
+		addSet("name", *f.Name)
 	}
 	if f.Hostname != nil {
-		sets = append(sets, "hostname = ?")
-		args = append(args, *f.Hostname)
+		addSet("hostname", *f.Hostname)
 	}
 	if f.Port != nil {
-		sets = append(sets, "port = ?")
-		args = append(args, *f.Port)
+		addSet("port", *f.Port)
 	}
 	if f.Username != nil {
-		sets = append(sets, "username = ?")
-		args = append(args, *f.Username)
+		addSet("username", *f.Username)
 	}
 	if f.AuthMethod != nil {
-		sets = append(sets, "auth_method = ?")
-		args = append(args, *f.AuthMethod)
+		addSet("auth_method", *f.AuthMethod)
 	}
 	if f.Credential != nil {
-		sets = append(sets, "credential_ciphertext = ?")
-		args = append(args, *f.Credential)
+		addSet("credential_ciphertext", *f.Credential)
 	}
 	args = append(args, id)
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE servers SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
+		fmt.Sprintf(`UPDATE servers SET %s WHERE id = $%d`, strings.Join(sets, ", "), len(args)), args...)
 	if err != nil {
 		return classifyConstraint(err)
 	}
@@ -286,12 +264,13 @@ type UpdateFields struct {
 // System fields are cleared when unknown.
 func (s *Store) SetConnectivityResult(ctx context.Context, id int64, status string,
 	osName, kernel, arch, remoteHostname string) error {
+	now := s.clock()
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE servers SET status = ?, last_tested_at = ?, os = ?, kernel = ?,
-			architecture = ?, remote_hostname = ?, updated_at = ? WHERE id = ?`,
-		status, fromTime(s.clock()),
+		`UPDATE servers SET status = $1, last_tested_at = $2, os = $3, kernel = $4,
+			architecture = $5, remote_hostname = $6, updated_at = $7 WHERE id = $8`,
+		status, now,
 		nullString(osName), nullString(kernel), nullString(arch), nullString(remoteHostname),
-		fromTime(s.clock()), id)
+		now, id)
 	if err != nil {
 		return err
 	}
@@ -306,14 +285,15 @@ func (s *Store) SetConnectivityResult(ctx context.Context, id int64, status stri
 // SetHostKey stores the operator-approved public key and its timestamp.
 // Passing an empty key revokes trust.
 func (s *Store) SetHostKey(ctx context.Context, id int64, hostKey string) error {
+	now := s.clock()
 	var added any
 	if hostKey != "" {
-		added = fromTime(s.clock())
+		added = now
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE servers SET host_key = ?, host_key_added_at = ?, updated_at = ? WHERE id = ?`,
+		`UPDATE servers SET host_key = $1, host_key_added_at = $2, updated_at = $3 WHERE id = $4`,
 		nullString(hostKey), added,
-		fromTime(s.clock()), id)
+		now, id)
 	if err != nil {
 		return err
 	}
@@ -327,7 +307,7 @@ func (s *Store) SetHostKey(ctx context.Context, id int64, hostKey string) error 
 
 // Delete removes a server; capabilities cascade.
 func (s *Store) Delete(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM servers WHERE id = ?`, id)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM servers WHERE id = $1`, id)
 	if err != nil {
 		return err
 	}
@@ -348,19 +328,15 @@ func (s *Store) ReplaceCapabilities(ctx context.Context, tx *sql.Tx, serverID in
 	if tx != nil {
 		exec = tx
 	}
-	if _, err := exec.ExecContext(ctx, `DELETE FROM capabilities WHERE server_id = ?`, serverID); err != nil {
+	if _, err := exec.ExecContext(ctx, `DELETE FROM capabilities WHERE server_id = $1`, serverID); err != nil {
 		return err
 	}
-	now := fromTime(s.clock())
+	now := s.clock()
 	for _, c := range caps {
-		avail := 0
-		if c.Available {
-			avail = 1
-		}
 		if _, err := exec.ExecContext(ctx,
 			`INSERT INTO capabilities (server_id, capability, available, version, detected_at)
-			VALUES (?, ?, ?, ?, ?)`,
-			serverID, c.Capability, avail, nullString(c.Version), now); err != nil {
+			VALUES ($1, $2, $3, $4, $5)`,
+			serverID, c.Capability, c.Available, nullString(c.Version), now); err != nil {
 			return err
 		}
 	}
@@ -372,7 +348,7 @@ func (s *Store) ReplaceCapabilities(ctx context.Context, tx *sql.Tx, serverID in
 func (s *Store) CapabilitiesByServer(ctx context.Context, serverID int64) ([]Capability, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT capability, available, version, detected_at
-		FROM capabilities WHERE server_id = ? ORDER BY capability`, serverID)
+		FROM capabilities WHERE server_id = $1 ORDER BY capability`, serverID)
 	if err != nil {
 		return nil, err
 	}
@@ -380,17 +356,13 @@ func (s *Store) CapabilitiesByServer(ctx context.Context, serverID int64) ([]Cap
 	var out []Capability
 	for rows.Next() {
 		var c Capability
-		var available int
 		var version sql.NullString
-		var detected string
-		if err := rows.Scan(&c.Capability, &available, &version, &detected); err != nil {
+		var detected time.Time
+		if err := rows.Scan(&c.Capability, &c.Available, &version, &detected); err != nil {
 			return nil, err
 		}
-		c.Available = available == 1
 		c.Version = version.String
-		if c.DetectedAt, err = toTime(detected); err != nil {
-			return nil, err
-		}
+		c.DetectedAt = detected.UTC()
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -407,5 +379,5 @@ func nullTime(t time.Time) any {
 	if t.IsZero() {
 		return nil
 	}
-	return fromTime(t)
+	return t.UTC().Truncate(time.Second)
 }

@@ -3,7 +3,7 @@ package audit
 import (
 	"context"
 	"database/sql"
-	"path/filepath"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -12,16 +12,7 @@ import (
 
 func newTestStore(t *testing.T) *Store {
 	t.Helper()
-	ctx := context.Background()
-	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "audit.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if _, err := database.Migrate(ctx, db, database.Migrations()); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	return NewStore(db)
+	return NewStore(database.OpenTestDB(t))
 }
 
 func TestInsertAndReadBack(t *testing.T) {
@@ -60,7 +51,7 @@ func TestInsertAndReadBack(t *testing.T) {
 	var action, outcome, correlation, metadata string
 	var userID, resourceID int64
 	err = store.db.QueryRowContext(ctx, `SELECT action, outcome, correlation_id, user_id,
-		resource_id, metadata FROM audit_events WHERE action = ?`, ActionSessionClose).
+		resource_id, metadata FROM audit_events WHERE action = $1`, ActionSessionClose).
 		Scan(&action, &outcome, &correlation, &userID, &resourceID, &metadata)
 	if err != nil {
 		t.Fatalf("read close: %v", err)
@@ -69,8 +60,12 @@ func TestInsertAndReadBack(t *testing.T) {
 		userID != 7 || resourceID != 3 {
 		t.Fatalf("close row = %q %q %q user=%d res=%d", action, outcome, correlation, userID, resourceID)
 	}
-	if metadata != `{"close_reason":"exit","duration_ms":1200}` {
-		t.Fatalf("metadata = %q", metadata)
+	var gotMeta map[string]any
+	if err := json.Unmarshal([]byte(metadata), &gotMeta); err != nil {
+		t.Fatalf("unmarshal metadata %q: %v", metadata, err)
+	}
+	if len(gotMeta) != 2 || gotMeta["close_reason"] != "exit" || gotMeta["duration_ms"] != float64(1200) {
+		t.Fatalf("metadata = %v", gotMeta)
 	}
 }
 
@@ -91,7 +86,7 @@ func TestInsertAllowsNilActorAndMonitoringActions(t *testing.T) {
 	var actor sql.NullInt64
 	var action, resourceType, outcome, correlation string
 	if err := store.db.QueryRowContext(ctx, `SELECT user_id, action, resource_type, outcome, correlation_id
-		FROM audit_events WHERE action = ?`, ActionMonitoringRefreshCompleted).Scan(
+		FROM audit_events WHERE action = $1`, ActionMonitoringRefreshCompleted).Scan(
 		&actor, &action, &resourceType, &outcome, &correlation); err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +116,7 @@ func TestInsertTxUsesCallerTransaction(t *testing.T) {
 	}
 
 	var n int
-	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = ?`, "test.tx").Scan(&n); err != nil || n != 0 {
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = $1`, "test.tx").Scan(&n); err != nil || n != 0 {
 		t.Fatalf("rollback left audit rows: %d, %v", n, err)
 	}
 
@@ -135,7 +130,7 @@ func TestInsertTxUsesCallerTransaction(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = ?`, "test.tx").Scan(&n); err != nil || n != 1 {
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = $1`, "test.tx").Scan(&n); err != nil || n != 1 {
 		t.Fatalf("commit stored %d audit rows, want 1: %v", n, err)
 	}
 }
@@ -171,7 +166,7 @@ func TestCloseInterruptedSessions(t *testing.T) {
 
 	var n int
 	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events
-		WHERE action = ? AND outcome = ?`, ActionSessionClose, OutcomeInterrupted).Scan(&n); err != nil {
+		WHERE action = $1 AND outcome = $2`, ActionSessionClose, OutcomeInterrupted).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 2 {
@@ -201,13 +196,9 @@ func TestNoEventsTableFailsCleanly(t *testing.T) {
 	// is created by the embedded runner in production; this guards a
 	// mis-wired store).
 	ctx := context.Background()
-	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "bare.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db := database.OpenBareTestDB(t)
 	store := NewStore(db)
-	err = store.Insert(ctx, Event{Action: ActionSessionOpen, Outcome: "connected", CorrelationID: "x"})
+	err := store.Insert(ctx, Event{Action: ActionSessionOpen, Outcome: "connected", CorrelationID: "x"})
 	if err == nil {
 		t.Fatal("insert without schema succeeded")
 	}
@@ -255,7 +246,7 @@ func TestCloseInterruptedLogStreams(t *testing.T) {
 
 	var n int
 	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events
-		WHERE action = ? AND outcome = ?`, ActionLogsStreamClose, OutcomeInterrupted).Scan(&n); err != nil {
+		WHERE action = $1 AND outcome = $2`, ActionLogsStreamClose, OutcomeInterrupted).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 2 {

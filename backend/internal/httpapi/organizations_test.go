@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,15 +20,7 @@ import (
 
 func organizationHandler(t *testing.T, role auth.Role) (http.Handler, *server.Store, *sql.DB) {
 	t.Helper()
-	ctx := context.Background()
-	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "org-api.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if _, err := database.Migrate(ctx, db, database.Migrations()); err != nil {
-		t.Fatal(err)
-	}
+	db := database.OpenTestDB(t)
 	store := server.NewStore(db)
 	auditStore := audit.NewStore(db)
 	orgService := server.NewOrganizationService(store, auditStore)
@@ -176,7 +167,7 @@ func TestOrganizationCreateGroupContractAndAudit(t *testing.T) {
 		t.Fatalf("sensitive field leaked: %s", rec.Body.String())
 	}
 	var audits int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE action = ?`, audit.ActionGroupCreated).Scan(&audits); err != nil || audits != 1 {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE action = $1`, audit.ActionGroupCreated).Scan(&audits); err != nil || audits != 1 {
 		t.Fatalf("audit count = %d, err = %v", audits, err)
 	}
 
@@ -298,13 +289,13 @@ func TestOrganizationAuditMetadataHasNoMembershipIDs(t *testing.T) {
 		action, resourceType, outcome, corr, raw string
 	)
 	err = db.QueryRow(`SELECT user_id, action, resource_type, resource_id, outcome, correlation_id, metadata
-		FROM audit_events WHERE action = ?`, audit.ActionServerGroupsReplaced).Scan(
+		FROM audit_events WHERE action = $1`, audit.ActionServerGroupsReplaced).Scan(
 		&actor, &action, &resourceType, &resourceID, &outcome, &corr, &raw)
 	if err != nil {
 		t.Fatalf("audit event not found: %v", err)
 	}
 	var total int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE action = ?`,
+	if err := db.QueryRow(`SELECT COUNT(*) FROM audit_events WHERE action = $1`,
 		audit.ActionServerGroupsReplaced).Scan(&total); err != nil || total != 1 {
 		t.Fatalf("audit events = %d, want 1: %v", total, err)
 	}

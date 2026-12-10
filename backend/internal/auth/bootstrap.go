@@ -32,18 +32,21 @@ var (
 //   - Any users already present: a no-op. Existing credentials are never
 //     overwritten when the variables change later.
 //
-// The check-then-insert runs inside one transaction and re-checks the user
-// count inside it, so repeated startups and concurrent initializers cannot
-// create duplicate administrators. The SQLite handle is opened with
-// _txlock=immediate (database.Open), which makes the transaction grab the
-// write lock up front; on PostgreSQL this maps to a normal serialized
-// write transaction.
+// The check-then-insert runs inside one transaction serialized by a
+// schema-scoped PostgreSQL advisory lock (pg_advisory_xact_lock), so repeated
+// startups and concurrent initializers cannot create duplicate administrators.
 func (s *Service) Bootstrap(ctx context.Context, username, password string) error {
 	tx, err := s.store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("bootstrap begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`SELECT pg_advisory_xact_lock(hashtext('suar.bootstrap'), hashtext(current_schema()))`,
+	); err != nil {
+		return fmt.Errorf("bootstrap lock: %w", err)
+	}
 
 	var users int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&users); err != nil {
@@ -71,10 +74,10 @@ func (s *Service) Bootstrap(ctx context.Context, username, password string) erro
 	if err != nil {
 		return fmt.Errorf("bootstrap hash password: %w", err)
 	}
-	now := s.now()
+	now := s.now().UTC()
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO users (username, password_hash, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
-		username, hash, string(RoleAdmin), fromTime(now), fromTime(now),
+		`INSERT INTO users (username, password_hash, role, created_at, updated_at) VALUES ($1, $2, $3, $4, $5)`,
+		username, hash, string(RoleAdmin), now, now,
 	); err != nil {
 		return fmt.Errorf("bootstrap create admin: %w", err)
 	}

@@ -75,7 +75,7 @@ type Event struct {
 	CreatedAt     time.Time
 }
 
-// Store writes audit events to SQLite.
+// Store writes audit events to PostgreSQL.
 type Store struct {
 	db *sql.DB
 }
@@ -112,9 +112,9 @@ func (s *Store) InsertTx(ctx context.Context, tx *sql.Tx, e Event) error {
 	}
 	_, err := exec.ExecContext(ctx, `INSERT INTO audit_events
 		(user_id, action, resource_type, resource_id, outcome, correlation_id, metadata, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
 		e.UserID, e.Action, e.ResourceType, e.ResourceID, e.Outcome,
-		e.CorrelationID, metadata, e.CreatedAt.UTC().Format(time.RFC3339))
+		e.CorrelationID, metadata, e.CreatedAt.UTC())
 	if err != nil {
 		return fmt.Errorf("insert audit event: %w", err)
 	}
@@ -150,16 +150,16 @@ func (s *Store) CloseInterruptedLogStreams(ctx context.Context, now time.Time) (
 func (s *Store) closeInterruptedPairs(ctx context.Context, openAction, closeAction string, now time.Time) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `INSERT INTO audit_events
 		(user_id, action, resource_type, resource_id, outcome, correlation_id, metadata, created_at)
-	SELECT o.user_id, ?, o.resource_type, o.resource_id, ?, o.correlation_id,
-		'{"close_reason":"' || ? || '"}', ?
+	SELECT o.user_id, $1, o.resource_type, o.resource_id, $2, o.correlation_id,
+		jsonb_build_object('close_reason', $3::text), $4
 	FROM audit_events o
-	WHERE o.action = ?
+	WHERE o.action = $5
 		AND NOT EXISTS (
 			SELECT 1 FROM audit_events c
-			WHERE c.action = ? AND c.correlation_id = o.correlation_id
+			WHERE c.action = $6 AND c.correlation_id = o.correlation_id
 		)`,
 		closeAction, OutcomeInterrupted, CloseReasonServerRestart,
-		now.UTC().Format(time.RFC3339), openAction, closeAction)
+		now.UTC(), openAction, closeAction)
 	if err != nil {
 		return 0, err
 	}

@@ -555,8 +555,8 @@ const monitoringSnapshotColumns = `server_id, operational_status, checked_at, la
 
 func scanMonitoringSnapshot(row interface{ Scan(...any) error }) (MonitoringSnapshot, error) {
 	var s MonitoringSnapshot
-	var checked, updated string
-	var lastSuccess sql.NullString
+	var checked, lastSuccess sql.NullTime
+	var updated time.Time
 	var latency, uptime, memoryTotal, memoryAvailable sql.NullInt64
 	var load1, load5, load15, cpu, memoryUsed sql.NullFloat64
 	var detected, osID, osName, osVersion, kernel, architecture, errorCode sql.NullString
@@ -571,18 +571,12 @@ func scanMonitoringSnapshot(row interface{ Scan(...any) error }) (MonitoringSnap
 		return MonitoringSnapshot{}, err
 	}
 
-	if checked != "" {
-		t, err := toTime(checked)
-		if err != nil {
-			return MonitoringSnapshot{}, err
-		}
+	if checked.Valid {
+		t := checked.Time.UTC()
 		s.CheckedAt = &t
 	}
-	if lastSuccess.Valid && lastSuccess.String != "" {
-		t, err := toTime(lastSuccess.String)
-		if err != nil {
-			return MonitoringSnapshot{}, err
-		}
+	if lastSuccess.Valid {
+		t := lastSuccess.Time.UTC()
 		s.LastSuccessAt = &t
 	}
 	if latency.Valid {
@@ -652,16 +646,13 @@ func scanMonitoringSnapshot(row interface{ Scan(...any) error }) (MonitoringSnap
 		value.normalize()
 		s.CollectorStatus = &value
 	}
-	s.UpdatedAt, err = toTime(updated)
-	if err != nil {
-		return MonitoringSnapshot{}, err
-	}
+	s.UpdatedAt = updated.UTC()
 	return s, nil
 }
 
 func (s *Store) getMonitoringSnapshotExec(ctx context.Context, exec dbExecer, serverID int64) (MonitoringSnapshot, error) {
 	snapshot, err := scanMonitoringSnapshot(exec.QueryRowContext(ctx,
-		`SELECT `+monitoringSnapshotColumns+` FROM server_monitoring_snapshots WHERE server_id = ?`, serverID))
+		`SELECT `+monitoringSnapshotColumns+` FROM server_monitoring_snapshots WHERE server_id = $1`, serverID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return MonitoringSnapshot{}, ErrNoSnapshot
 	}
@@ -752,7 +743,7 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			architecture, uptime_seconds, load_1, load_5, load_15, cpu_percent,
 			memory_total_bytes, memory_available_bytes, memory_used_percent,
 			disk_data, capability_data, collector_status, error_code, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
 			ON CONFLICT(server_id) DO UPDATE SET
 			operational_status = excluded.operational_status,
 			checked_at = excluded.checked_at,
@@ -787,7 +778,7 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			nullFloatPtr(current.CPUPercent), nullIntPtr(current.MemoryTotalBytes),
 			nullIntPtr(current.MemoryAvailableBytes), nullFloatPtr(current.MemoryUsedPercent),
 			diskJSON, capabilityJSON, statusJSON, nullStringPtr(current.ErrorCode),
-			fromTime(current.UpdatedAt))
+			current.UpdatedAt.UTC())
 		return err
 	})
 }
@@ -796,7 +787,7 @@ func nullTimePtr(v *time.Time) any {
 	if v == nil {
 		return nil
 	}
-	return fromTime(*v)
+	return v.UTC().Truncate(time.Second)
 }
 
 func nullIntPtr(v *int64) any {

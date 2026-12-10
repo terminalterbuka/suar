@@ -7,6 +7,25 @@
 name: suar
 
 services:
+  postgres:
+    image: docker.io/library/postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${SUAR_POSTGRES_DB:-suar}
+      POSTGRES_USER: ${SUAR_POSTGRES_USER:-suar}
+      # Change SUAR_POSTGRES_PASSWORD in .env before any non-local deployment.
+      POSTGRES_PASSWORD: ${SUAR_POSTGRES_PASSWORD:-suar-change-me}
+    volumes:
+      - suar-pgdata:/var/lib/postgresql/data
+    networks:
+      - suar-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${SUAR_POSTGRES_USER:-suar} -d ${SUAR_POSTGRES_DB:-suar}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
   suar:
     image: localhost/suar:${SUAR_IMAGE_TAG:-latest}
     build:
@@ -15,11 +34,27 @@ services:
       args:
         COMMIT: ${SUAR_COMMIT:-unknown}
         BUILD_DATE: ${SUAR_BUILD_DATE:-unknown}
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "${SUAR_BIND:-127.0.0.1}:${SUAR_PORT:-8080}:8080"
+    networks:
+      - default
+      - suar-internal
     environment:
       - SUAR_ENV=${SUAR_ENV:-production}
       - SUAR_LOG_LEVEL=${SUAR_LOG_LEVEL:-info}
+      # Database connection string. Defaults to the bundled postgres service on
+      # suar-internal. To inject SUAR_DATABASE_URL_FILE via container secrets
+      # instead, use a compose override that removes SUAR_DATABASE_URL (setting
+      # both fails startup).
+      - SUAR_DATABASE_URL=${SUAR_DATABASE_URL:-postgres://${SUAR_POSTGRES_USER:-suar}:${SUAR_POSTGRES_PASSWORD:-suar-change-me}@postgres:5432/${SUAR_POSTGRES_DB:-suar}?sslmode=disable}
+      # Optional database pool tuning; passed only when defined.
+      - SUAR_DATABASE_MAX_OPEN_CONNS
+      - SUAR_DATABASE_MAX_IDLE_CONNS
+      - SUAR_DATABASE_CONN_MAX_LIFETIME
+      - SUAR_DATABASE_CONN_MAX_IDLE_TIME
       # First-run administrator. Leave empty to be prompted by startup failure
       # on an empty database; once users exist these are ignored.
       - SUAR_BOOTSTRAP_ADMIN_USERNAME=${SUAR_BOOTSTRAP_ADMIN_USERNAME:-}
@@ -34,8 +69,6 @@ services:
       # variables stay absent (an empty string fails vault startup).
       - SUAR_CREDENTIAL_KEY
       - SUAR_CREDENTIAL_KEY_FILE
-    volumes:
-      - suar-data:/data
     read_only: true
     tmpfs:
       - /tmp
@@ -51,5 +84,10 @@ services:
       retries: 3
     restart: unless-stopped
 
+networks:
+  suar-internal:
+    driver: bridge
+    internal: true
+
 volumes:
-  suar-data:
+  suar-pgdata:

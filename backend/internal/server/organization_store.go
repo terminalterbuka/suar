@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 type dbExecer interface {
@@ -115,7 +116,7 @@ func (s *Store) validateReferences(ctx context.Context, exec dbExecer, table str
 	placeholders := make([]string, len(ids))
 	args := make([]any, len(ids))
 	for i, id := range ids {
-		placeholders[i] = "?"
+		placeholders[i] = fmt.Sprintf("$%d", i+1)
 		args[i] = id
 	}
 	query := fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE id IN (%s)`, table, strings.Join(placeholders, ","))
@@ -138,9 +139,13 @@ func (s *Store) validateReferences(ctx context.Context, exec dbExecer, table str
 	return nil
 }
 
-func (s *Store) ensureExists(ctx context.Context, exec dbExecer, table string, id int64) error {
+func (s *Store) ensureExistsQuery(ctx context.Context, exec dbExecer, table string, id int64, forUpdate bool) error {
+	query := `SELECT 1 FROM ` + table + ` WHERE id = $1`
+	if forUpdate {
+		query += ` FOR UPDATE`
+	}
 	var one int
-	if err := exec.QueryRowContext(ctx, `SELECT 1 FROM `+table+` WHERE id = ?`, id).Scan(&one); err != nil {
+	if err := exec.QueryRowContext(ctx, query, id).Scan(&one); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			switch table {
 			case "servers":
@@ -156,13 +161,21 @@ func (s *Store) ensureExists(ctx context.Context, exec dbExecer, table string, i
 	return nil
 }
 
+func (s *Store) ensureExists(ctx context.Context, exec dbExecer, table string, id int64) error {
+	return s.ensureExistsQuery(ctx, exec, table, id, false)
+}
+
+func (s *Store) ensureExistsForUpdate(ctx context.Context, exec dbExecer, table string, id int64) error {
+	return s.ensureExistsQuery(ctx, exec, table, id, true)
+}
+
 // GroupServers returns the server IDs currently in one group.
 func (s *Store) GroupServers(ctx context.Context, tx *sql.Tx, groupID int64) ([]int64, error) {
 	exec := execFor(s.db, tx)
 	if err := s.ensureExists(ctx, exec, "server_groups", groupID); err != nil {
 		return nil, err
 	}
-	return s.readIDs(ctx, exec, `SELECT server_id FROM server_group_members WHERE group_id = ?`, groupID)
+	return s.readIDs(ctx, exec, `SELECT server_id FROM server_group_members WHERE group_id = $1`, groupID)
 }
 
 // ServerGroups returns the group IDs currently attached to one server.
@@ -171,7 +184,7 @@ func (s *Store) ServerGroups(ctx context.Context, tx *sql.Tx, serverID int64) ([
 	if err := s.ensureExists(ctx, exec, "servers", serverID); err != nil {
 		return nil, err
 	}
-	return s.readIDs(ctx, exec, `SELECT group_id FROM server_group_members WHERE server_id = ?`, serverID)
+	return s.readIDs(ctx, exec, `SELECT group_id FROM server_group_members WHERE server_id = $1`, serverID)
 }
 
 // ServerTags returns the tag IDs currently attached to one server.
@@ -180,7 +193,7 @@ func (s *Store) ServerTags(ctx context.Context, tx *sql.Tx, serverID int64) ([]i
 	if err := s.ensureExists(ctx, exec, "servers", serverID); err != nil {
 		return nil, err
 	}
-	return s.readIDs(ctx, exec, `SELECT tag_id FROM server_tag_members WHERE server_id = ?`, serverID)
+	return s.readIDs(ctx, exec, `SELECT tag_id FROM server_tag_members WHERE server_id = $1`, serverID)
 }
 
 // TagServers returns the server IDs currently carrying one tag.
@@ -189,7 +202,7 @@ func (s *Store) TagServers(ctx context.Context, tx *sql.Tx, tagID int64) ([]int6
 	if err := s.ensureExists(ctx, exec, "server_tags", tagID); err != nil {
 		return nil, err
 	}
-	return s.readIDs(ctx, exec, `SELECT server_id FROM server_tag_members WHERE tag_id = ?`, tagID)
+	return s.readIDs(ctx, exec, `SELECT server_id FROM server_tag_members WHERE tag_id = $1`, tagID)
 }
 
 // CreateGroup inserts a group. It validates before touching the database.
@@ -209,16 +222,13 @@ func (s *Store) CreateGroup(ctx context.Context, tx *sql.Tx, in Group) (Group, e
 	in.CreatedAt = now
 	in.UpdatedAt = now
 
-	res, err := execFor(s.db, tx).ExecContext(ctx,
+	err = execFor(s.db, tx).QueryRowContext(ctx,
 		`INSERT INTO server_groups (name, name_key, description, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?)`,
-		in.Name, in.NameKey, nullString(valueOrEmpty(desc)), fromTime(in.CreatedAt), fromTime(in.UpdatedAt))
+		VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+		in.Name, in.NameKey, nullString(valueOrEmpty(desc)), in.CreatedAt, in.UpdatedAt,
+	).Scan(&in.ID)
 	if err != nil {
 		return Group{}, uniqueOrganizationError(err, "group_name_key")
-	}
-	in.ID, err = res.LastInsertId()
-	if err != nil {
-		return Group{}, err
 	}
 	return in, nil
 }
@@ -233,7 +243,7 @@ func valueOrEmpty(v *string) string {
 func scanGroup(row interface{ Scan(...any) error }) (Group, error) {
 	var g Group
 	var description sql.NullString
-	var created, updated string
+	var created, updated time.Time
 	if err := row.Scan(&g.ID, &g.Name, &g.NameKey, &description, &created, &updated); err != nil {
 		return Group{}, err
 	}
@@ -241,20 +251,18 @@ func scanGroup(row interface{ Scan(...any) error }) (Group, error) {
 		value := description.String
 		g.Description = &value
 	}
-	var err error
-	if g.CreatedAt, err = toTime(created); err != nil {
-		return Group{}, err
-	}
-	if g.UpdatedAt, err = toTime(updated); err != nil {
-		return Group{}, err
-	}
+	g.CreatedAt = created.UTC()
+	g.UpdatedAt = updated.UTC()
 	return g, nil
 }
 
-func (s *Store) getGroupExec(ctx context.Context, exec dbExecer, id int64) (Group, error) {
-	g, err := scanGroup(exec.QueryRowContext(ctx,
-		`SELECT id, name, name_key, description, created_at, updated_at
-		FROM server_groups WHERE id = ?`, id))
+func (s *Store) getGroupExec(ctx context.Context, exec dbExecer, id int64, forUpdate bool) (Group, error) {
+	query := `SELECT id, name, name_key, description, created_at, updated_at
+		FROM server_groups WHERE id = $1`
+	if forUpdate {
+		query += ` FOR UPDATE`
+	}
+	g, err := scanGroup(exec.QueryRowContext(ctx, query, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Group{}, ErrNoGroup
 	}
@@ -263,12 +271,12 @@ func (s *Store) getGroupExec(ctx context.Context, exec dbExecer, id int64) (Grou
 
 // GetGroup fetches a group by ID.
 func (s *Store) GetGroup(ctx context.Context, id int64) (Group, error) {
-	return s.getGroupExec(ctx, s.db, id)
+	return s.getGroupExec(ctx, s.db, id, false)
 }
 
 // GetGroupTx fetches a group using the caller's transaction.
 func (s *Store) GetGroupTx(ctx context.Context, tx *sql.Tx, id int64) (Group, error) {
-	return s.getGroupExec(ctx, execFor(s.db, tx), id)
+	return s.getGroupExec(ctx, execFor(s.db, tx), id, tx != nil)
 }
 
 // ListGroups returns all groups ordered by name key.
@@ -294,7 +302,7 @@ func (s *Store) ListGroups(ctx context.Context) ([]Group, error) {
 // UpdateGroup applies a partial group update. Nil fields keep stored values.
 func (s *Store) UpdateGroup(ctx context.Context, tx *sql.Tx, id int64, patch GroupPatch) (Group, error) {
 	exec := execFor(s.db, tx)
-	current, err := s.getGroupExec(ctx, exec, id)
+	current, err := s.getGroupExec(ctx, exec, id, tx != nil)
 	if err != nil {
 		return Group{}, err
 	}
@@ -315,10 +323,10 @@ func (s *Store) UpdateGroup(ctx context.Context, tx *sql.Tx, id int64, patch Gro
 	}
 	current.UpdatedAt = s.clock()
 	res, err := exec.ExecContext(ctx,
-		`UPDATE server_groups SET name = ?, name_key = ?, description = ?, updated_at = ?
-		WHERE id = ?`,
+		`UPDATE server_groups SET name = $1, name_key = $2, description = $3, updated_at = $4
+		WHERE id = $5`,
 		current.Name, current.NameKey, nullString(valueOrEmpty(current.Description)),
-		fromTime(current.UpdatedAt), id)
+		current.UpdatedAt, id)
 	if err != nil {
 		return Group{}, uniqueOrganizationError(err, "group_name_key")
 	}
@@ -330,9 +338,9 @@ func (s *Store) UpdateGroup(ctx context.Context, tx *sql.Tx, id int64, patch Gro
 	return current, nil
 }
 
-// DeleteGroup removes a group. Membership rows cascade in SQLite.
+// DeleteGroup removes a group. Membership rows cascade.
 func (s *Store) DeleteGroup(ctx context.Context, tx *sql.Tx, id int64) error {
-	res, err := execFor(s.db, tx).ExecContext(ctx, `DELETE FROM server_groups WHERE id = ?`, id)
+	res, err := execFor(s.db, tx).ExecContext(ctx, `DELETE FROM server_groups WHERE id = $1`, id)
 	if err != nil {
 		return err
 	}
@@ -353,32 +361,32 @@ func (s *Store) CreateTag(ctx context.Context, tx *sql.Tx, in Tag) (Tag, error) 
 	in.Name = name
 	in.NameKey = NameKey(name)
 	in.CreatedAt = s.clock()
-	res, err := execFor(s.db, tx).ExecContext(ctx,
-		`INSERT INTO server_tags (name, name_key, created_at) VALUES (?, ?, ?)`,
-		in.Name, in.NameKey, fromTime(in.CreatedAt))
+	err = execFor(s.db, tx).QueryRowContext(ctx,
+		`INSERT INTO server_tags (name, name_key, created_at) VALUES ($1, $2, $3) RETURNING id`,
+		in.Name, in.NameKey, in.CreatedAt,
+	).Scan(&in.ID)
 	if err != nil {
 		return Tag{}, uniqueOrganizationError(err, "tag_name_key")
 	}
-	in.ID, err = res.LastInsertId()
-	return in, err
+	return in, nil
 }
 
 func scanTag(row interface{ Scan(...any) error }) (Tag, error) {
 	var t Tag
-	var created string
+	var created time.Time
 	if err := row.Scan(&t.ID, &t.Name, &t.NameKey, &created); err != nil {
 		return Tag{}, err
 	}
-	var err error
-	if t.CreatedAt, err = toTime(created); err != nil {
-		return Tag{}, err
-	}
+	t.CreatedAt = created.UTC()
 	return t, nil
 }
 
-func (s *Store) getTagExec(ctx context.Context, exec dbExecer, id int64) (Tag, error) {
-	t, err := scanTag(exec.QueryRowContext(ctx,
-		`SELECT id, name, name_key, created_at FROM server_tags WHERE id = ?`, id))
+func (s *Store) getTagExec(ctx context.Context, exec dbExecer, id int64, forUpdate bool) (Tag, error) {
+	query := `SELECT id, name, name_key, created_at FROM server_tags WHERE id = $1`
+	if forUpdate {
+		query += ` FOR UPDATE`
+	}
+	t, err := scanTag(exec.QueryRowContext(ctx, query, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Tag{}, ErrNoTag
 	}
@@ -387,12 +395,12 @@ func (s *Store) getTagExec(ctx context.Context, exec dbExecer, id int64) (Tag, e
 
 // GetTag fetches a tag by ID.
 func (s *Store) GetTag(ctx context.Context, id int64) (Tag, error) {
-	return s.getTagExec(ctx, s.db, id)
+	return s.getTagExec(ctx, s.db, id, false)
 }
 
 // GetTagTx fetches a tag using the caller's transaction.
 func (s *Store) GetTagTx(ctx context.Context, tx *sql.Tx, id int64) (Tag, error) {
-	return s.getTagExec(ctx, execFor(s.db, tx), id)
+	return s.getTagExec(ctx, execFor(s.db, tx), id, tx != nil)
 }
 
 // ListTags returns all tags ordered by name key.
@@ -422,7 +430,7 @@ func (s *Store) UpdateTag(ctx context.Context, tx *sql.Tx, id int64, name string
 	}
 	nameKey := NameKey(clean)
 	res, err := execFor(s.db, tx).ExecContext(ctx,
-		`UPDATE server_tags SET name = ?, name_key = ? WHERE id = ?`, clean, nameKey, id)
+		`UPDATE server_tags SET name = $1, name_key = $2 WHERE id = $3`, clean, nameKey, id)
 	if err != nil {
 		return Tag{}, uniqueOrganizationError(err, "tag_name_key")
 	}
@@ -431,12 +439,12 @@ func (s *Store) UpdateTag(ctx context.Context, tx *sql.Tx, id int64, name string
 	} else if n == 0 {
 		return Tag{}, ErrNoTag
 	}
-	return s.getTagExec(ctx, execFor(s.db, tx), id)
+	return s.getTagExec(ctx, execFor(s.db, tx), id, false)
 }
 
-// DeleteTag removes a tag. Membership rows cascade in SQLite.
+// DeleteTag removes a tag. Membership rows cascade.
 func (s *Store) DeleteTag(ctx context.Context, tx *sql.Tx, id int64) error {
-	res, err := execFor(s.db, tx).ExecContext(ctx, `DELETE FROM server_tags WHERE id = ?`, id)
+	res, err := execFor(s.db, tx).ExecContext(ctx, `DELETE FROM server_tags WHERE id = $1`, id)
 	if err != nil {
 		return err
 	}
@@ -456,13 +464,13 @@ func (s *Store) ReplaceGroupServers(ctx context.Context, tx *sql.Tx, groupID int
 	requested := normalizedIDs(serverIDs)
 	changed := false
 	err := s.runOrganizationTx(ctx, tx, func(exec dbExecer) error {
-		if err := s.ensureExists(ctx, exec, "server_groups", groupID); err != nil {
+		if err := s.ensureExistsForUpdate(ctx, exec, "server_groups", groupID); err != nil {
 			return err
 		}
 		if err := s.validateReferences(ctx, exec, "servers", requested); err != nil {
 			return err
 		}
-		current, err := s.readIDs(ctx, exec, `SELECT server_id FROM server_group_members WHERE group_id = ?`, groupID)
+		current, err := s.readIDs(ctx, exec, `SELECT server_id FROM server_group_members WHERE group_id = $1`, groupID)
 		if err != nil {
 			return err
 		}
@@ -470,13 +478,13 @@ func (s *Store) ReplaceGroupServers(ctx context.Context, tx *sql.Tx, groupID int
 			return nil
 		}
 		changed = true
-		if _, err := exec.ExecContext(ctx, `DELETE FROM server_group_members WHERE group_id = ?`, groupID); err != nil {
+		if _, err := exec.ExecContext(ctx, `DELETE FROM server_group_members WHERE group_id = $1`, groupID); err != nil {
 			return err
 		}
-		now := fromTime(s.clock())
+		now := s.clock()
 		for _, id := range requested {
 			if _, err := exec.ExecContext(ctx,
-				`INSERT INTO server_group_members (server_id, group_id, created_at) VALUES (?, ?, ?)`,
+				`INSERT INTO server_group_members (server_id, group_id, created_at) VALUES ($1, $2, $3)`,
 				id, groupID, now); err != nil {
 				return err
 			}
@@ -494,13 +502,13 @@ func (s *Store) ReplaceServerGroups(ctx context.Context, tx *sql.Tx, serverID in
 	requested := normalizedIDs(groupIDs)
 	changed := false
 	err := s.runOrganizationTx(ctx, tx, func(exec dbExecer) error {
-		if err := s.ensureExists(ctx, exec, "servers", serverID); err != nil {
+		if err := s.ensureExistsForUpdate(ctx, exec, "servers", serverID); err != nil {
 			return err
 		}
 		if err := s.validateReferences(ctx, exec, "server_groups", requested); err != nil {
 			return err
 		}
-		current, err := s.readIDs(ctx, exec, `SELECT group_id FROM server_group_members WHERE server_id = ?`, serverID)
+		current, err := s.readIDs(ctx, exec, `SELECT group_id FROM server_group_members WHERE server_id = $1`, serverID)
 		if err != nil {
 			return err
 		}
@@ -508,13 +516,13 @@ func (s *Store) ReplaceServerGroups(ctx context.Context, tx *sql.Tx, serverID in
 			return nil
 		}
 		changed = true
-		if _, err := exec.ExecContext(ctx, `DELETE FROM server_group_members WHERE server_id = ?`, serverID); err != nil {
+		if _, err := exec.ExecContext(ctx, `DELETE FROM server_group_members WHERE server_id = $1`, serverID); err != nil {
 			return err
 		}
-		now := fromTime(s.clock())
+		now := s.clock()
 		for _, id := range requested {
 			if _, err := exec.ExecContext(ctx,
-				`INSERT INTO server_group_members (server_id, group_id, created_at) VALUES (?, ?, ?)`,
+				`INSERT INTO server_group_members (server_id, group_id, created_at) VALUES ($1, $2, $3)`,
 				serverID, id, now); err != nil {
 				return err
 			}
@@ -532,13 +540,13 @@ func (s *Store) ReplaceServerTags(ctx context.Context, tx *sql.Tx, serverID int6
 	requested := normalizedIDs(tagIDs)
 	changed := false
 	err := s.runOrganizationTx(ctx, tx, func(exec dbExecer) error {
-		if err := s.ensureExists(ctx, exec, "servers", serverID); err != nil {
+		if err := s.ensureExistsForUpdate(ctx, exec, "servers", serverID); err != nil {
 			return err
 		}
 		if err := s.validateReferences(ctx, exec, "server_tags", requested); err != nil {
 			return err
 		}
-		current, err := s.readIDs(ctx, exec, `SELECT tag_id FROM server_tag_members WHERE server_id = ?`, serverID)
+		current, err := s.readIDs(ctx, exec, `SELECT tag_id FROM server_tag_members WHERE server_id = $1`, serverID)
 		if err != nil {
 			return err
 		}
@@ -546,13 +554,13 @@ func (s *Store) ReplaceServerTags(ctx context.Context, tx *sql.Tx, serverID int6
 			return nil
 		}
 		changed = true
-		if _, err := exec.ExecContext(ctx, `DELETE FROM server_tag_members WHERE server_id = ?`, serverID); err != nil {
+		if _, err := exec.ExecContext(ctx, `DELETE FROM server_tag_members WHERE server_id = $1`, serverID); err != nil {
 			return err
 		}
-		now := fromTime(s.clock())
+		now := s.clock()
 		for _, id := range requested {
 			if _, err := exec.ExecContext(ctx,
-				`INSERT INTO server_tag_members (server_id, tag_id, created_at) VALUES (?, ?, ?)`,
+				`INSERT INTO server_tag_members (server_id, tag_id, created_at) VALUES ($1, $2, $3)`,
 				serverID, id, now); err != nil {
 				return err
 			}

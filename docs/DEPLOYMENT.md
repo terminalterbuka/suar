@@ -4,9 +4,9 @@ Suar is container-first. The host should not need Go, Node.js, npm or applicatio
 
 ## Production shape
 ```text
-Internet -> Reverse Proxy/TLS -> Suar Container -> SQLite volume
-                                            |
-                                            +-> SSH -> Managed Servers
+Internet -> Reverse Proxy/TLS -> Suar Container -> PostgreSQL Container (suar-pgdata)
+                                        |            [suar-internal network]
+                                        +-> SSH -> Managed Servers
 ```
 
 ## Podman
@@ -19,16 +19,20 @@ podman compose up -d
 docker compose up -d
 ```
 
-The compose file builds the image locally (`localhost/suar`), stores the SQLite
-database in the named volume `suar-data` (mounted at `/data`) and publishes the port on
-`127.0.0.1` only. Copy `.env.example` to `.env` to override defaults.
+The compose file builds the `suar` image locally (`localhost/suar`), starts a
+`postgres` (`docker.io/library/postgres:16-alpine`) service on an isolated
+internal bridge network (`suar-internal`) with no published host ports and
+persistent volume `suar-pgdata` (mounted at `/var/lib/postgresql/data`), and
+publishes Suar's HTTP port on `127.0.0.1` only. Copy `.env.example` to `.env`
+to override defaults and **change `SUAR_POSTGRES_PASSWORD` before any non-local
+deployment**.
 
 ## Image
 - Multi-stage build: `node:24-alpine` (frontend) → `golang:1.27-alpine` (backend, `CGO_ENABLED=0`,
-  pure-Go SQLite driver) → `gcr.io/distroless/static-debian12:nonroot`.
+  pure-Go `pgx/v5` PostgreSQL driver) → `gcr.io/distroless/static-debian12:nonroot`.
 - Runs as UID/GID 65532, no shell; `suar healthcheck` serves as the health probe.
-- Compose hardening: read-only root filesystem, `/tmp` tmpfs, all capabilities dropped,
-  `no-new-privileges`.
+- Compose hardening on `suar`: read-only root filesystem, `/tmp` tmpfs, all
+  capabilities dropped, `no-new-privileges`.
 - Podman builds OCI images by default, which drop `HEALTHCHECK`; `scripts/build-image.sh`
   uses `--format docker`. The compose file declares the health check for both runtimes.
 
@@ -45,7 +49,12 @@ All settings are environment variables:
 |---|---|---|
 | `SUAR_ENV` | `production` | `production` (JSON logs) or `development` (text logs) |
 | `SUAR_HTTP_ADDR` | `:8080` | Listen address |
-| `SUAR_DATABASE_PATH` | `/data/suar.db` | SQLite file (binary default: `data/suar.db`) |
+| `SUAR_DATABASE_URL` | required* | PostgreSQL DSN (`postgres://...` or `postgresql://...`; default set by `compose.yaml`) |
+| `SUAR_DATABASE_URL_FILE` | unset | Path to regular secret file holding the PostgreSQL DSN (*mutually exclusive with `SUAR_DATABASE_URL`) |
+| `SUAR_DATABASE_MAX_OPEN_CONNS` | `25` | Maximum open PostgreSQL pool connections (`1–200`) |
+| `SUAR_DATABASE_MAX_IDLE_CONNS` | `5` | Maximum idle PostgreSQL pool connections (`0–200`, `<= max open`) |
+| `SUAR_DATABASE_CONN_MAX_LIFETIME` | `30m` | Maximum connection reuse lifetime (positive, max `24h`) |
+| `SUAR_DATABASE_CONN_MAX_IDLE_TIME` | `5m` | Maximum idle connection lifetime (positive, max `24h`) |
 | `SUAR_WEB_DIR` | `/app/web` | Built frontend directory; empty = API only |
 | `SUAR_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `SUAR_SHUTDOWN_TIMEOUT` | `15s` | Graceful shutdown limit |
@@ -97,6 +106,28 @@ shutdown before the database is closed.
 | `SUAR_TERMINAL_WS_PING_INTERVAL` | `30s` | WebSocket ping cadence for live terminal sessions (Go duration, e.g. `30s`; min 5s, max 2m) |
 
 Invalid values stop startup with an error naming every offending variable.
+
+### Database connection, TLS, and secrets
+Suar requires exactly one of `SUAR_DATABASE_URL` or `SUAR_DATABASE_URL_FILE`.
+Setting both — or setting neither — is a startup error.
+
+- **Bundled Compose defaults:** `compose.yaml` configures `postgres` via
+  `SUAR_POSTGRES_DB` (default `suar`), `SUAR_POSTGRES_USER` (default `suar`),
+  and `SUAR_POSTGRES_PASSWORD` (default `suar-change-me` — **change this in
+  `.env` before production use**), and wires `SUAR_DATABASE_URL` to
+  `postgres:5432` on the isolated `suar-internal` bridge network.
+- **Secret file injection (`SUAR_DATABASE_URL_FILE`):** Preferred when using
+  Docker/Podman secrets. The target must be a regular file (`os.Lstat`, modes
+  such as `0400`/`0444` accepted). When using `SUAR_DATABASE_URL_FILE` with
+  Compose, provide a compose override file that omits `SUAR_DATABASE_URL` from
+  `suar.environment` and mounts the secret file so both variables are never set
+  simultaneously.
+- **TLS for external PostgreSQL:** `sslmode=disable` is appropriate only for the
+  container-local `suar-internal` network or local loopback development. When
+  connecting to an external or remote PostgreSQL server, enforce TLS with
+  `sslmode=require` or `sslmode=verify-full`.
+- **Password redaction:** `Config` and `database.Open` redact DSN userinfo
+  passwords and `password` query parameters from logs and startup/ping errors.
 
 ### First-run administrator
 On the first start against an empty database Suar requires
@@ -195,169 +226,140 @@ deployments raise `MaxStartups` alongside `SUAR_TERMINAL_MAX_SESSIONS_*`.
 ## Operational prerequisites
 
 All commands in the backup, upgrade and rollback sections below assume the
-following. Verify them before changing any database file:
+following. Verify them before changing any database state:
 
 - Run the commands from the **deployment project directory** containing the
   active `compose.yaml`, or pass its path explicitly with `-f <path>`.
 - Use the **same Compose file and project identity** as the original deployment.
   `compose.yaml` declares `name: suar`; a different project name or a different
   Compose file selects a different project even when it also has a service
-  named `suar`.
+  named `suar` or `postgres`.
 - Confirm the target before each operation with
   `docker compose -f compose.yaml config --services`,
   `docker compose -f compose.yaml config --volumes` and
-  `docker compose -f compose.yaml ps`. The expected service is `suar`, the
-  expected named volume is `suar-data` mounted at `/data`, and the image must be
-  the tag you recorded for this deployment. Never act on a different Compose
-  project that happens to contain a service named `suar`. If any of these do not
-  match, STOP.
+  `docker compose -f compose.yaml ps`. The expected services are `suar` and
+  `postgres`, the expected named volume is `suar-pgdata` mounted at
+  `/var/lib/postgresql/data` on `postgres`, and the `suar` image must be the
+  tag you recorded for this deployment. Never act on a different Compose
+  project. If any of these do not match, STOP.
 
 ## Backup (pre-deployment)
 
-A verified backup is a **prerequisite** for any upgrade that may apply migration
-`0005`. Backing up is not itself a rollback, and this document does not claim that
-any backup or restore has been tested in this repository.
+A verified backup is a **prerequisite** for any upgrade that applies new schema
+migrations. Backing up is not itself a rollback, and this document does not claim
+that any backup or restore has been tested in your environment without a restore
+rehearsal.
 
-1. **Locate the actual database.** The image sets `SUAR_DATABASE_PATH=/data/suar.db`
-   (the plain binary defaults to `data/suar.db`). `compose.yaml` mounts the named
-   volume `suar-data` at `/data` for service `suar`. Resolve the concrete volume
-   name on the host with `docker compose -f compose.yaml config --volumes` and
-   `docker volume ls`; do not hardcode a generated volume name. If your deployment
-   overrides `SUAR_DATABASE_PATH`, use that path instead.
-2. **Quiesce the application before copying.** `docker compose -f compose.yaml stop suar`
-   stops the service and, because Compose declares `restart: unless-stopped`, it
-   stays stopped until you start it again. Ensure no other process writes to the
-   same database. A copy taken while Suar is writing is not a consistent backup
-   unless you use SQLite's online backup API (step 4).
-3. **Back up the whole database directory, not only `suar.db`.** The runner enables
-   `journal_mode(WAL)` (`backend/internal/database/database.go`), so SQLite may
-   maintain `suar.db-wal` and `suar.db-shm` beside the main file. Copy the entire
-   `/data` contents so those sidecars are included; copying only `suar.db` while
-   WAL files exist can lose recently committed transactions.
-4. **Online backup is a different mechanism.** SQLite's online backup API (or
-   `VACUUM INTO`) produces a consistent single-file snapshot while the database
-   may be live. That requires a SQLite client and is not the same as copying
-   files. Do not describe a file copy as an online backup.
-5. **Store the backup outside the application volume.** Copy it to a separate
-   host path, object store, or other location that is not `suar-data` and will not
-   be removed with the container or volume.
-6. **Record recovery metadata.** Write down the application version, the exact
-   image tag/digest deployed, the backup timestamp, and the verification result.
-7. **Verify the backup copy; creating it is not enough.** A successful copy only
-   proves a file exists. Run the checks below against the **backup copy**, never
-   against the production database. If the backup is a file copy that included
-   WAL sidecars, inspect the copy **in place**: keep `suar.db-wal` and
-   `suar.db-shm` adjacent to `suar.db` with their exact names, because opening
-   only the main file can hide transactions still recorded in the WAL. A
-   single-file online-backup/`.sql` snapshot has no sidecars and is opened as-is.
-
-   Replace `<sqlite3>` with a SQLite client available on your host (for example
-   `sqlite3`) and `<backup-dir>` with the separate host directory from step 5.
-   Both are operator-supplied values; this repository does not define them.
-   The database name `suar.db` is the configured default inside the container
-   (`SUAR_DATABASE_PATH=/data/suar.db` in the image).
+1. **Quiesce the application if you want an idle snapshot (optional for `pg_dump`).**
+   `pg_dump` takes a transactionally consistent snapshot even while live, though
+   stopping `suar` (`docker compose -f compose.yaml stop suar`) avoids mid-flight
+   jobs or sessions during maintenance windows. Keep `postgres` running for
+   `pg_dump`.
+2. **Create a custom-format PostgreSQL dump outside the database volume.**
+   Write the dump to a separate host path or object store that is not
+   `suar-pgdata` and will not be removed with the container or volume:
 
    ```bash
-   <sqlite3> <backup-dir>/suar.db "PRAGMA integrity_check;"
-   <sqlite3> <backup-dir>/suar.db "SELECT version, name FROM schema_migrations ORDER BY version;"
-   <sqlite3> <backup-dir>/suar.db "SELECT id, name FROM servers ORDER BY id LIMIT 1;"
+   docker compose -f compose.yaml exec -T postgres \
+     pg_dump -U "${SUAR_POSTGRES_USER:-suar}" -d "${SUAR_POSTGRES_DB:-suar}" -Fc \
+     > "<backup-dir>/suar-$(date -u +%Y%m%dT%H%M%SZ).dump"
    ```
 
-   `PRAGMA integrity_check` must return `ok`; `schema_migrations` must contain
-   the versions expected for the source deployment (version 4 or lower for a
-   backup that can roll back to v0.4.1), and the `servers` query must return a
-   row you recognise. These checks establish **SQLite file integrity and the
-   presence of expected data**, not operational validity: they do not prove the
-   application will start, that credentials can be decrypted with the vault key,
-   or that the backup can be fully restored. Only a restore rehearsal in a
-   non-production environment can demonstrate restorability. If any check
-   fails or cannot be performed, treat the backup as unverified and do not rely
-   on it for rollback.
+   If using an external PostgreSQL server instead of the bundled `postgres`
+   service, run `pg_dump -Fc` directly against that server's connection string.
+3. **Record recovery metadata.** Write down the application version, the exact
+   `suar` image tag/digest deployed, the `postgres` image tag, the backup
+   timestamp, and the verification result.
+4. **Verify the backup archive.** Creating a file is not enough; verify the dump
+   table of contents and rehearse restoration against a non-production database:
 
-## Upgrade to v0.5.0
+   ```bash
+   pg_restore -l "<backup-dir>/suar-backup.dump"
+   ```
 
-- The v0.5.0 work applies `0005_fleet_monitoring.sql` at application startup
-  (`backend/cmd/suar/main.go` calls `database.Migrate` before serving). The
-  migration is additive and preserves v0.4.1 data, but it records a new schema
-  version in `schema_migrations`.
-- The migration runner refuses a database whose recorded version is newer than
-  the binary supports (`backend/internal/database/migrate.go`). A v0.4.1 binary
-  must therefore never be started against a database that already applied 0005.
-- Create and verify the pre-deployment backup above **before** upgrading.
+   After rehearsing a restore into a disposable non-production PostgreSQL
+   instance, verify schema and data:
+
+   ```sql
+   SELECT version, name FROM schema_migrations ORDER BY version;
+   SELECT id, name FROM servers ORDER BY id LIMIT 1;
+   ```
+
+   These checks confirm archive readability and expected rows; only a restore
+   rehearsal alongside the matching `SUAR_CREDENTIAL_KEY` demonstrates full
+   operational recoverability.
+
+## Upgrade
+
+- Application startup runs `database.Migrate` before serving HTTP requests,
+  serialized across concurrent startups via `pg_advisory_lock`.
+- The migration runner refuses a database whose recorded `schema_migrations`
+  version is newer than the binary supports (`backend/internal/database/migrate.go`).
+  An older binary must therefore never be started against a database that
+  already applied a newer migration.
+- Create and verify the pre-deployment `pg_dump -Fc` backup above **before**
+  upgrading.
 - Deploy with an explicit tag, for example
-  `SUAR_IMAGE_TAG=<v0.5.0-image-tag> docker compose -f compose.yaml up -d`.
+  `SUAR_IMAGE_TAG=<target-image-tag> docker compose -f compose.yaml up -d`.
   `compose.yaml` defaults to `localhost/suar:latest`, which is not reproducible
-  and is unsafe for a rollback plan. Record the exact tag or digest used. The
-  v0.5.0 image tag is an operator prerequisite; this repository has not published
-  a v0.5.0 release.
-- Do not remove the `suar-data` volume or delete existing data as part of the
+  and is unsafe for a rollback plan. Record the exact tag or digest used.
+- Do not remove the `suar-pgdata` volume or delete existing data as part of the
   upgrade.
 
-## Rollback after migration 0005
+## Rollback
 
-Use this only when an upgraded deployment has already applied 0005 and you must
-return to a v0.4.1 application. This is a **point-in-time restore**, not a schema
-downgrade.
+Use this only when an upgraded deployment has already applied a newer migration
+and you must return to an earlier application version. This is a
+**point-in-time restore**, not a schema downgrade.
 
-Follow the operational prerequisites above. Do not remove or move any database
-file before the application has stopped and the investigation copy in step 3 is
-secure.
+Follow the operational prerequisites above.
 
-1. Stop traffic at the reverse proxy/load balancer, then stop the application:
+1. Stop traffic at the reverse proxy/load balancer, then stop the application
+   container while leaving PostgreSQL running:
    `docker compose -f compose.yaml stop suar`.
-2. Confirm no process is still writing to the database:
-   `docker compose -f compose.yaml ps` must show no running Suar container, and
-   no other container may mount `suar-data`.
-3. Preserve the **entire** post-upgrade `/data` contents in a separate
-   investigation location outside `suar-data`. Confirm the copy completed before
-   continuing, and never delete that investigation copy.
-4. Establish exactly which files belong to the verified backup set: `suar.db`
-   and, only if present **in that same set**, `suar.db-wal` and `suar.db-shm`.
-   Do not assume every backup has sidecars — SQLite may have checkpointed and
-   removed them. If the backup layout, set membership, or current `/data`
-   contents are ambiguous, STOP and perform a planned recovery with an operator
-   who can identify the files; do not guess.
-5. Clear the restore location of stale database files. After step 3 is confirmed,
-   move or remove the current `suar.db`, `suar.db-wal` and `suar.db-shm` from
-   `/data` in the volume. This prevents an old WAL/SHM from being replayed onto
-   the restored main database. Never delete sidecars that belong to the backup
-   set you are about to restore.
-6. Restore **all** files of that one verified pre-deployment backup set into
-   `/data` (the main database at `/data/suar.db` by default inside the volume).
-   Keep sidecars from that same set adjacent to the main file with their exact
-   names. Never combine a database from one backup with `-wal`/`-shm` from
-   another.
-7. Check ownership, permissions and path: the image runs as UID/GID 65532 and the
-   volume is mounted at `/data`. Restored files must be readable and writable by
-   that user; wrong ownership is a common cause of startup failure.
-8. Verify the restored database **before starting the application**, using the
-   same SQLite-client checks as in "Backup (pre-deployment)" step 7, applied to
-   the restored files in `/data`. `PRAGMA integrity_check` must return `ok`,
-   `schema_migrations` must reflect the v0.4.1 schema, and a known server row
-   must be present. This verifies file integrity and expected data, not that the
-   application will start.
-9. Verify the recorded v0.4.1 image is available locally and has the expected
-   identity before starting:
+2. Confirm `suar` is stopped (`docker compose -f compose.yaml ps`) and no other
+   client is writing to the database.
+3. Take a separate pre-rollback investigation dump of the current post-upgrade
+   database before overwriting it:
 
    ```bash
-   docker image inspect --format '{{.Id}}' <v0.4.1-image-tag>
+   docker compose -f compose.yaml exec -T postgres \
+     pg_dump -U "${SUAR_POSTGRES_USER:-suar}" -d "${SUAR_POSTGRES_DB:-suar}" -Fc \
+     > "<backup-dir>/suar-post-upgrade-investigation.dump"
    ```
 
-   Replace `<v0.4.1-image-tag>` with the exact tag recorded at backup time;
-   never invent a digest. If a digest was recorded instead, confirm that a local
-   tag resolves to that digest. If the image is missing or its identity does not
-   match, STOP. Obtain the correct v0.4.1 image and verify its identity first.
-   Do not fall back to `localhost/suar:latest`: the Compose default is `latest`
-   and may point to a different release.
-10. Start with the explicit recorded tag:
-    `SUAR_IMAGE_TAG=<v0.4.1-image-tag> docker compose -f compose.yaml up -d`.
-    Use the same Compose file and project identity as the original deployment.
-11. Verify startup, the logged `schema_version` (the v0.4.1 value), login, server
-    inventory, and basic server pages. Fleet and monitoring routes are not part
-    of v0.4.1 and are not expected to work. Review
-    `docker compose -f compose.yaml logs suar`, the `/api/v1/health` probe and
-    `docker compose -f compose.yaml ps`; return traffic only after these checks
-    pass.
+4. Restore the verified pre-deployment backup using `pg_restore --clean --if-exists`:
+
+   ```bash
+   docker compose -f compose.yaml exec -T postgres \
+     pg_restore -U "${SUAR_POSTGRES_USER:-suar}" -d "${SUAR_POSTGRES_DB:-suar}" \
+     --clean --if-exists --no-owner --no-privileges \
+     < "<backup-dir>/suar-backup.dump"
+   ```
+
+5. Verify `schema_migrations` and a known `servers` row before starting `suar`:
+
+   ```bash
+   docker compose -f compose.yaml exec -T postgres \
+     psql -U "${SUAR_POSTGRES_USER:-suar}" -d "${SUAR_POSTGRES_DB:-suar}" \
+     -c "SELECT version, name FROM schema_migrations ORDER BY version;"
+   ```
+
+6. Verify the recorded target `suar` image is available locally and has the
+   expected identity before starting:
+
+   ```bash
+   docker image inspect --format '{{.Id}}' <target-image-tag>
+   ```
+
+   Do not fall back to `localhost/suar:latest` if the recorded tag is missing.
+7. Start with the explicit recorded tag:
+   `SUAR_IMAGE_TAG=<target-image-tag> docker compose -f compose.yaml up -d`.
+   Use the same Compose file and project identity as the original deployment.
+8. Verify startup, the logged `schema_version`, login, server inventory, and
+   basic server pages. Review `docker compose -f compose.yaml logs suar`, the
+   `/api/v1/health` probe and `docker compose -f compose.yaml ps`; return
+   traffic only after these checks pass.
 
 **Data-loss warning:** everything written after the backup — new servers, audit
 events, and monitoring snapshots — is lost when the older backup is restored.
@@ -366,18 +368,16 @@ downgrade newer data.
 
 ## Prohibited rollback methods
 
-- Do not run a v0.4.1 binary/image against a database that has applied 0005; the
-  runner deliberately refuses a newer schema.
+- Do not run an older binary/image against a database that has applied newer
+  migrations; the runner deliberately refuses a newer schema.
 - Do not delete or edit rows in `schema_migrations` to force startup.
-- Do not manually drop the 0005 tables or edit the SQLite schema as a rollback
+- Do not manually drop tables or alter the PostgreSQL schema as a rollback
   procedure.
-- Do not delete the Docker/Podman volume as a shortcut; that destroys data.
+- Do not delete the `suar-pgdata` volume as a shortcut; that destroys data.
 - Do not use a backup that has not been verified.
 
 ## Recovery limitations
 
-- The backup must come from a database compatible with v0.4.1 (schema version 4
-  or earlier). A backup taken after 0005 was applied cannot roll back to v0.4.1.
 - Restoring an older backup returns the database to that moment in time; data
   created afterwards is not automatically preserved.
 - If no verified backup exists or the backup is corrupt, stop the rollback and

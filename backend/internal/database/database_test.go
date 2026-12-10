@@ -3,40 +3,51 @@ package database
 import (
 	"context"
 	"database/sql"
-	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
-func TestOpenCreatesFileAndDirectory(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "nested", "ops.db")
-	db, err := Open(context.Background(), path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
+func TestOpenRejectsInvalidDSNWithoutLeakingPassword(t *testing.T) {
+	secret := "TopSecretDBPass123!"
+	cases := []string{
+		"",
+		"sqlite:///tmp/suar.db",
+		"postgres://user:" + secret + "@127.0.0.1:1/unreachable?sslmode=disable&connect_timeout=1",
 	}
-	defer db.Close()
+	for _, dsn := range cases {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, err := Open(ctx, dsn)
+		cancel()
+		if err == nil {
+			t.Fatalf("Open(%q) succeeded, want error", RedactDSN(dsn))
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("Open error leaked password: %v", err)
+		}
+	}
+}
 
-	var fk int
-	if err := db.QueryRow(`PRAGMA foreign_keys`).Scan(&fk); err != nil || fk != 1 {
-		t.Fatalf("foreign_keys = %d, err = %v", fk, err)
+func TestOpenSetsPoolAndEnforcesForeignKeys(t *testing.T) {
+	db := OpenTestDB(t)
+	if _, err := db.Exec(`INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ($1, $2, NOW(), NOW())`,
+		"missing-user-tok", 999999); err == nil {
+		t.Fatal("expected foreign key violation on sessions.user_id")
 	}
 }
 
 func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(ctx, filepath.Join(t.TempDir(), "ops.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db := OpenBareTestDB(t)
 
 	applied, err := Migrate(ctx, db, Migrations())
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) == 0 || applied[0] != 1 {
-		t.Fatalf("applied = %v, want to start at 1", applied)
+	if len(applied) != 5 || applied[0] != 1 || applied[4] != 5 {
+		t.Fatalf("applied = %v, want [1 2 3 4 5]", applied)
 	}
 
 	if _, err := db.Exec(`INSERT INTO app_settings (key, value, updated_at) VALUES ('k', 'v', '2026-01-01T00:00:00Z')`); err != nil {
@@ -50,19 +61,32 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 	if len(again) != 0 {
 		t.Fatalf("second run applied %v, want none", again)
 	}
+
+	// Verify JSONB + GIN index exist on audit_events.
+	var idxCount int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM pg_indexes
+		WHERE schemaname = current_schema()
+		  AND tablename = 'audit_events'
+		  AND indexname IN (
+			'audit_events_correlation',
+			'audit_events_user_action',
+			'audit_events_created_at_desc',
+			'audit_events_action_created_at_desc',
+			'audit_events_user_created_at_desc',
+			'audit_events_metadata_gin'
+		  )`).Scan(&idxCount); err != nil || idxCount != 6 {
+		t.Fatalf("audit_events index count = %d, err = %v, want 6", idxCount, err)
+	}
 }
 
 func TestMigrateAppliesInOrderAndRollsBackFailures(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(ctx, filepath.Join(t.TempDir(), "ops.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db := OpenBareTestDB(t)
 
 	fsys := fstest.MapFS{
-		"0002_second.sql": {Data: []byte(`CREATE TABLE b (id INTEGER PRIMARY KEY, a_id INTEGER REFERENCES a(id));`)},
-		"0001_first.sql":  {Data: []byte(`CREATE TABLE a (id INTEGER PRIMARY KEY);`)},
+		"0002_second.sql": {Data: []byte(`CREATE TABLE b (id BIGINT PRIMARY KEY, a_id BIGINT REFERENCES a(id));`)},
+		"0001_first.sql":  {Data: []byte(`CREATE TABLE a (id BIGINT PRIMARY KEY);`)},
 		"README.md":       {Data: []byte(`ignored`)},
 	}
 	applied, err := Migrate(ctx, db, fsys)
@@ -73,7 +97,7 @@ func TestMigrateAppliesInOrderAndRollsBackFailures(t *testing.T) {
 		t.Fatalf("applied = %v", applied)
 	}
 
-	fsys["0003_broken.sql"] = &fstest.MapFile{Data: []byte(`CREATE TABLE c (id INTEGER); THIS IS NOT SQL;`)}
+	fsys["0003_broken.sql"] = &fstest.MapFile{Data: []byte(`CREATE TABLE c (id BIGINT); THIS IS NOT SQL;`)}
 	if _, err := Migrate(ctx, db, fsys); err == nil {
 		t.Fatal("expected failure for broken migration")
 	}
@@ -81,26 +105,74 @@ func TestMigrateAppliesInOrderAndRollsBackFailures(t *testing.T) {
 		t.Fatalf("version after failure = %d, want 2", v)
 	}
 	var n int
-	_ = db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = 'c'`).Scan(&n)
+	if err := db.QueryRow(`SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'c'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
 	if n != 0 {
 		t.Fatal("failed migration was not rolled back")
 	}
 }
 
-func TestUpgradeFromV012Database(t *testing.T) {
-	// A v0.1.2 database has the baseline applied and nothing else. The
-	// upgrade applies every pending migration in order without touching
-	// the baseline.
+func TestMigrateConcurrentAdvisoryLock(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(ctx, filepath.Join(t.TempDir(), "ops.db"))
+	adminDSN := requireTestDSN(t)
+	schema := createIsolatedSchema(t, adminDSN)
+	schemaDSN, err := withSearchPath(adminDSN, schema)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+
+	const workers = 6
+	dbs := make([]*sql.DB, workers)
+	for i := 0; i < workers; i++ {
+		db, err := Open(ctx, schemaDSN, PoolConfig{MaxOpenConns: 2, MaxIdleConns: 1, ConnMaxLifetime: time.Minute})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dbs[i] = db
+		defer db.Close()
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	appliedCounts := make(chan int, workers)
+	for _, db := range dbs {
+		wg.Add(1)
+		go func(connPool *sql.DB) {
+			defer wg.Done()
+			<-start
+			applied, err := Migrate(ctx, connPool, Migrations())
+			errs <- err
+			appliedCounts <- len(applied)
+		}(db)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	close(appliedCounts)
+
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent Migrate failed: %v", err)
+		}
+	}
+	totalApplied := 0
+	for n := range appliedCounts {
+		totalApplied += n
+	}
+	if totalApplied != 5 {
+		t.Fatalf("total applied across concurrent runners = %d, want 5", totalApplied)
+	}
+}
+
+func TestUpgradeFromV012Database(t *testing.T) {
+	ctx := context.Background()
+	db := OpenBareTestDB(t)
 
 	if _, err := db.Exec(`
-		CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
-		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+		CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL);
+		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL);
 		INSERT INTO schema_migrations (version, name, applied_at) VALUES (1, 'baseline', '2026-09-26T00:00:00Z');
 	`); err != nil {
 		t.Fatal(err)
@@ -114,7 +186,6 @@ func TestUpgradeFromV012Database(t *testing.T) {
 		t.Fatalf("applied = %v, want [2 3 4 5]", applied)
 	}
 
-	// Authentication tables are usable and the baseline table is untouched.
 	if _, err := db.Exec(`INSERT INTO users (username, password_hash, role, created_at, updated_at)
 		VALUES ('admin', '$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA', 'admin', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err != nil {
 		t.Fatalf("users table missing after upgrade: %v", err)
@@ -123,7 +194,6 @@ func TestUpgradeFromV012Database(t *testing.T) {
 		t.Fatalf("baseline table broken after upgrade: %v", err)
 	}
 
-	// Role values outside the supported set are rejected by the schema.
 	if _, err := db.Exec(`INSERT INTO users (username, password_hash, role, created_at, updated_at)
 		VALUES ('bad', 'x', 'superuser', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err == nil {
 		t.Fatal("invalid role accepted by users.role CHECK")
@@ -131,23 +201,22 @@ func TestUpgradeFromV012Database(t *testing.T) {
 }
 
 func TestUpgradeFromV021Database(t *testing.T) {
-	// A v0.2.1 database has migrations 1 and 2 applied. The upgrade
-	// applies 0003 and 0004 and leaves existing rows untouched.
 	ctx := context.Background()
-	db, err := Open(ctx, filepath.Join(t.TempDir(), "ops.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db := OpenBareTestDB(t)
 
 	if _, err := db.Exec(`
-		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL);
 		INSERT INTO schema_migrations (version, name, applied_at) VALUES
 			(1, 'baseline', '2026-09-26T00:00:00Z'),
 			(2, 'authentication', '2026-10-01T00:00:00Z');
 		CREATE TABLE users (
-			id INTEGER PRIMARY KEY, username TEXT NOT NULL, password_hash TEXT NOT NULL,
-			role TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+			id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+			username TEXT NOT NULL,
+			password_hash TEXT NOT NULL,
+			role TEXT NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL,
+			updated_at TIMESTAMPTZ NOT NULL
+		);
 		CREATE UNIQUE INDEX users_username_lower ON users (LOWER(username));
 		INSERT INTO users (username, password_hash, role, created_at, updated_at)
 			VALUES ('admin', 'x', 'admin', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z');
@@ -165,39 +234,34 @@ func TestUpgradeFromV021Database(t *testing.T) {
 	if v, _ := CurrentVersion(ctx, db); v != 5 {
 		t.Fatalf("current version = %d, want 5", v)
 	}
-	// Pre-existing data survives.
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("users survived: count = %d err = %v", n, err)
 	}
-	// New tables are usable, including nullable capability versions.
-	if _, err := db.Exec(`INSERT INTO servers (name, hostname, port, username, auth_method, status, created_at, updated_at)
-		VALUES ('srv', 'srv.internal', 22, 'root', 'ssh_key', 'unknown', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err != nil {
+	var serverID int64
+	if err := db.QueryRow(`INSERT INTO servers (name, hostname, port, username, auth_method, status, created_at, updated_at)
+		VALUES ('srv', 'srv.internal', 22, 'root', 'ssh_key', 'unknown', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
+		RETURNING id`).Scan(&serverID); err != nil {
 		t.Fatalf("servers table missing after upgrade: %v", err)
 	}
 	if _, err := db.Exec(`INSERT INTO capabilities (server_id, capability, available, version, detected_at)
-		VALUES (1, 'sftp', 1, NULL, '2026-01-01T00:00:00Z')`); err != nil {
+		VALUES ($1, 'sftp', true, NULL, '2026-01-01T00:00:00Z')`, serverID); err != nil {
 		t.Fatalf("capabilities with NULL version rejected: %v", err)
 	}
-	// The audit table (0004) is usable with its correlation index.
 	if _, err := db.Exec(`INSERT INTO audit_events (user_id, action, resource_type, resource_id,
 		outcome, correlation_id, created_at)
-		VALUES (1, 'terminal.session.open', 'server', 1, 'connected', 'corr-upg', '2026-01-01T00:00:00Z')`); err != nil {
+		VALUES (1, 'terminal.session.open', 'server', $1, 'connected', 'corr-upg', '2026-01-01T00:00:00Z')`, serverID); err != nil {
 		t.Fatalf("audit_events missing after upgrade: %v", err)
 	}
 }
 
 func TestMigrateRejectsNewerDatabase(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(ctx, filepath.Join(t.TempDir(), "ops.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db := OpenBareTestDB(t)
 
 	two := fstest.MapFS{
-		"0001_a.sql": {Data: []byte(`CREATE TABLE a (id INTEGER);`)},
-		"0002_b.sql": {Data: []byte(`CREATE TABLE b (id INTEGER);`)},
+		"0001_a.sql": {Data: []byte(`CREATE TABLE a (id BIGINT);`)},
+		"0002_b.sql": {Data: []byte(`CREATE TABLE b (id BIGINT);`)},
 	}
 	if _, err := Migrate(ctx, db, two); err != nil {
 		t.Fatal(err)
@@ -225,16 +289,9 @@ func TestLoadMigrationsValidatesNames(t *testing.T) {
 
 func TestReadOnlyTransactionDoesNotBlockWriter(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "readwrite.db")
-	reader, err := Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	if _, err := Migrate(ctx, reader, Migrations()); err != nil {
-		t.Fatal(err)
-	}
-	_, err = reader.ExecContext(ctx,
+	reader, writer := OpenTestDBPair(t)
+
+	_, err := reader.ExecContext(ctx,
 		`INSERT INTO app_settings (key, value, updated_at) VALUES ('k', 'v', '2026-01-01T00:00:00Z')`)
 	if err != nil {
 		t.Fatal(err)
@@ -253,19 +310,6 @@ func TestReadOnlyTransactionDoesNotBlockWriter(t *testing.T) {
 		t.Fatalf("read value = %q, want v", value)
 	}
 
-	writer, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(1500)&_txlock=immediate")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer writer.Close()
-	writer.SetMaxOpenConns(1)
-	var journal string
-	if err := writer.QueryRow(`PRAGMA journal_mode`).Scan(&journal); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.EqualFold(journal, "wal") {
-		t.Fatalf("journal_mode = %q, want wal", journal)
-	}
 	_, err = writer.ExecContext(ctx,
 		`INSERT INTO app_settings (key, value, updated_at) VALUES ('k2', 'v2', '2026-01-01T00:00:00Z')`)
 	if err != nil {

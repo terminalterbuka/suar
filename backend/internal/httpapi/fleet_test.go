@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,14 +30,7 @@ func newFleetFixture(t *testing.T, role auth.Role) *fleetFixture {
 func newFleetFixtureWithStaleAfter(t *testing.T, role auth.Role, staleAfter time.Duration) *fleetFixture {
 	t.Helper()
 	ctx := context.Background()
-	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "fleet.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if _, err := database.Migrate(ctx, db, database.Migrations()); err != nil {
-		t.Fatal(err)
-	}
+	db := database.OpenTestDB(t)
 	store := server.NewStore(db)
 	created, err := store.Create(ctx, nil, server.Server{
 		Name: "fleet-target", Hostname: "fleet.internal", Port: 22,

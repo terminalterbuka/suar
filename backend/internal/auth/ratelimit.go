@@ -20,9 +20,9 @@ type bucket struct {
 }
 
 // Limiter throttles repeated failed logins with a fixed-size window per key.
-// It is deliberately simple: a single Suar instance is one process with one
-// SQLite file, so there is no shared state to coordinate. Multi-instance
-// deployments would need a shared limiter; see docs/SECURITY.md.
+// It is deliberately simple: a single Suar instance is one process, so there
+// is no shared state to coordinate. Multi-instance deployments would need a
+// shared limiter; see docs/SECURITY.md.
 type Limiter struct {
 	limit  int
 	window time.Duration

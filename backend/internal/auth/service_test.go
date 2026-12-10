@@ -3,7 +3,6 @@ package auth
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -16,14 +15,7 @@ import (
 // controllable clock.
 func newService(t *testing.T) (*Service, *fakeClock) {
 	t.Helper()
-	db, err := database.Open(context.Background(), filepath.Join(t.TempDir(), "test.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if _, err := database.Migrate(context.Background(), db, database.Migrations()); err != nil {
-		t.Fatal(err)
-	}
+	db := database.OpenTestDB(t)
 	svc := NewService(NewStore(db), time.Hour, discardLogger())
 	clock := &fakeClock{now: time.Now().Truncate(time.Second)}
 	svc.SetClock(clock.Now)
@@ -293,14 +285,7 @@ func TestBootstrapErrors(t *testing.T) {
 }
 
 func TestBootstrapIsSafeUnderConcurrency(t *testing.T) {
-	db, err := database.Open(context.Background(), filepath.Join(t.TempDir(), "test.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if _, err := database.Migrate(context.Background(), db, database.Migrations()); err != nil {
-		t.Fatal(err)
-	}
+	db := database.OpenTestDB(t)
 
 	const n = 8
 	var wg sync.WaitGroup

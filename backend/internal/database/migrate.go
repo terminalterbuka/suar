@@ -73,22 +73,48 @@ func LoadMigrations(fsys fs.FS) ([]Migration, error) {
 }
 
 // Migrate applies all pending migrations from fsys in order, each in its own
-// transaction. It returns the versions applied by this call.
-func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS) ([]int, error) {
+// transaction, serialized across concurrent processes by a schema-scoped
+// PostgreSQL advisory lock. It returns the versions applied by this call.
+func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS) (applied []int, err error) {
 	migrations, err := LoadMigrations(fsys)
 	if err != nil {
 		return nil, err
 	}
 
-	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("acquire migration connection: %w", err)
+	}
+	defer func() {
+		if closeErr := conn.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("close migration connection: %w", closeErr)
+		}
+	}()
+
+	if _, err := conn.ExecContext(ctx,
+		`SELECT pg_advisory_lock(hashtext('suar.migrations'), hashtext(current_schema()))`,
+	); err != nil {
+		return nil, fmt.Errorf("acquire migration advisory lock: %w", err)
+	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, unlockErr := conn.ExecContext(unlockCtx,
+			`SELECT pg_advisory_unlock(hashtext('suar.migrations'), hashtext(current_schema()))`,
+		); unlockErr != nil && err == nil {
+			err = fmt.Errorf("release migration advisory lock: %w", unlockErr)
+		}
+	}()
+
+	if _, err := conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version    INTEGER PRIMARY KEY,
 		name       TEXT NOT NULL,
-		applied_at TEXT NOT NULL
+		applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 	)`); err != nil {
 		return nil, fmt.Errorf("create schema_migrations: %w", err)
 	}
 
-	current, err := CurrentVersion(ctx, db)
+	current, err := currentVersionConn(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
@@ -96,12 +122,11 @@ func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS) ([]int, error) {
 		return nil, fmt.Errorf("database schema version %d is newer than this binary supports (%d)", current, migrations[n-1].Version)
 	}
 
-	var applied []int
 	for _, m := range migrations {
 		if m.Version <= current {
 			continue
 		}
-		if err := apply(ctx, db, m); err != nil {
+		if err := apply(ctx, conn, m); err != nil {
 			return applied, err
 		}
 		applied = append(applied, m.Version)
@@ -109,8 +134,8 @@ func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS) ([]int, error) {
 	return applied, nil
 }
 
-func apply(ctx context.Context, db *sql.DB, m Migration) (err error) {
-	tx, err := db.BeginTx(ctx, nil)
+func apply(ctx context.Context, conn *sql.Conn, m Migration) (err error) {
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("migration %04d: begin: %w", m.Version, err)
 	}
@@ -124,8 +149,8 @@ func apply(ctx context.Context, db *sql.DB, m Migration) (err error) {
 		return fmt.Errorf("migration %04d_%s: %w", m.Version, m.Name, err)
 	}
 	if _, err = tx.ExecContext(ctx,
-		`INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)`,
-		m.Version, m.Name, time.Now().UTC().Format(time.RFC3339),
+		`INSERT INTO schema_migrations (version, name, applied_at) VALUES ($1, $2, $3)`,
+		m.Version, m.Name, time.Now().UTC(),
 	); err != nil {
 		return fmt.Errorf("migration %04d: record: %w", m.Version, err)
 	}
@@ -133,6 +158,14 @@ func apply(ctx context.Context, db *sql.DB, m Migration) (err error) {
 		return fmt.Errorf("migration %04d: commit: %w", m.Version, err)
 	}
 	return nil
+}
+
+func currentVersionConn(ctx context.Context, conn *sql.Conn) (int, error) {
+	var v sql.NullInt64
+	if err := conn.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil {
+		return 0, fmt.Errorf("read schema version: %w", err)
+	}
+	return int(v.Int64), nil
 }
 
 // CurrentVersion returns the highest applied migration version, or 0.

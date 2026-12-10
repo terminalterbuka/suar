@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -14,15 +13,7 @@ import (
 // testDB opens a migrated, disposable database.
 func testDB(t *testing.T) (*sql.DB, *Store) {
 	t.Helper()
-	ctx := context.Background()
-	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if _, err := database.Migrate(ctx, db, database.Migrations()); err != nil {
-		t.Fatalf("Migrate: %v", err)
-	}
+	db := database.OpenTestDB(t)
 	return db, NewStore(db)
 }
 
@@ -373,7 +364,7 @@ func TestMigrationVersionNullableCapability(t *testing.T) {
 	}
 	var raw sql.NullString
 	if err := db.QueryRowContext(ctx,
-		`SELECT version FROM capabilities WHERE server_id = ? AND capability = 'sftp'`,
+		`SELECT version FROM capabilities WHERE server_id = $1 AND capability = 'sftp'`,
 		created.ID).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}

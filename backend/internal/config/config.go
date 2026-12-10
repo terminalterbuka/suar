@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -37,8 +36,18 @@ type Config struct {
 	Env string
 	// HTTPAddr is the listen address, e.g. ":8080".
 	HTTPAddr string
-	// DatabasePath is the SQLite database file path.
-	DatabasePath string
+	// DatabaseURL is the PostgreSQL connection string (SUAR_DATABASE_URL or
+	// SUAR_DATABASE_URL_FILE). Never log or format directly; use
+	// RedactDatabaseURL.
+	DatabaseURL string
+	// DatabaseMaxOpenConns caps open PostgreSQL connections in the pool.
+	DatabaseMaxOpenConns int
+	// DatabaseMaxIdleConns caps idle PostgreSQL connections in the pool.
+	DatabaseMaxIdleConns int
+	// DatabaseConnMaxLifetime bounds how long a connection may be reused.
+	DatabaseConnMaxLifetime time.Duration
+	// DatabaseConnMaxIdleTime bounds how long an idle connection stays open.
+	DatabaseConnMaxIdleTime time.Duration
 	// WebDir is the directory containing the built frontend. Empty disables
 	// static file serving (API-only mode, useful in development).
 	WebDir string
@@ -86,12 +95,18 @@ type Config struct {
 
 // Load reads configuration from the process environment.
 func Load() (Config, error) {
-	return FromLookup(os.LookupEnv)
+	return FromLookupWithReadFile(os.LookupEnv, os.ReadFile)
 }
 
 // FromLookup builds a Config using the given lookup function. It exists so
 // tests can supply an isolated environment.
 func FromLookup(lookup func(string) (string, bool)) (Config, error) {
+	return FromLookupWithReadFile(lookup, os.ReadFile)
+}
+
+// FromLookupWithReadFile builds a Config using injectable environment lookup and
+// file reading functions.
+func FromLookupWithReadFile(lookup func(string) (string, bool), readFile func(string) ([]byte, error)) (Config, error) {
 	get := func(key, def string) string {
 		if v, ok := lookup(key); ok && strings.TrimSpace(v) != "" {
 			return strings.TrimSpace(v)
@@ -100,13 +115,43 @@ func FromLookup(lookup func(string) (string, bool)) (Config, error) {
 	}
 
 	cfg := Config{
-		Env:          strings.ToLower(get("SUAR_ENV", EnvProduction)),
-		HTTPAddr:     get("SUAR_HTTP_ADDR", ":8080"),
-		DatabasePath: get("SUAR_DATABASE_PATH", filepath.Join("data", "suar.db")),
-		WebDir:       get("SUAR_WEB_DIR", ""),
+		Env:      strings.ToLower(get("SUAR_ENV", EnvProduction)),
+		HTTPAddr: get("SUAR_HTTP_ADDR", ":8080"),
+		WebDir:   get("SUAR_WEB_DIR", ""),
 	}
 
 	var errs []error
+
+	dsn, err := loadDatabaseURL(lookup, readFile)
+	if err != nil {
+		errs = append(errs, err)
+	} else {
+		cfg.DatabaseURL = dsn
+	}
+
+	if v, err := parseBoundedInt(get("SUAR_DATABASE_MAX_OPEN_CONNS", "25"), 1, 200); err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_DATABASE_MAX_OPEN_CONNS: %w", err))
+	} else {
+		cfg.DatabaseMaxOpenConns = v
+	}
+	if v, err := parseBoundedInt(get("SUAR_DATABASE_MAX_IDLE_CONNS", "5"), 0, 200); err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_DATABASE_MAX_IDLE_CONNS: %w", err))
+	} else {
+		cfg.DatabaseMaxIdleConns = v
+	}
+	if cfg.DatabaseMaxOpenConns > 0 && cfg.DatabaseMaxIdleConns > cfg.DatabaseMaxOpenConns {
+		errs = append(errs, errors.New("SUAR_DATABASE_MAX_IDLE_CONNS must not exceed SUAR_DATABASE_MAX_OPEN_CONNS"))
+	}
+	if d, err := parseBoundedDuration(get("SUAR_DATABASE_CONN_MAX_LIFETIME", "30m"), 24*time.Hour); err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_DATABASE_CONN_MAX_LIFETIME: %w", err))
+	} else {
+		cfg.DatabaseConnMaxLifetime = d
+	}
+	if d, err := parseBoundedDuration(get("SUAR_DATABASE_CONN_MAX_IDLE_TIME", "5m"), 24*time.Hour); err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_DATABASE_CONN_MAX_IDLE_TIME: %w", err))
+	} else {
+		cfg.DatabaseConnMaxIdleTime = d
+	}
 
 	switch cfg.Env {
 	case EnvDevelopment, EnvProduction:
@@ -445,15 +490,121 @@ func parseNonNegativeDuration(raw string, max time.Duration) (time.Duration, err
 	return d, nil
 }
 
+// loadDatabaseURL resolves and validates the PostgreSQL DSN from
+// SUAR_DATABASE_URL or SUAR_DATABASE_URL_FILE. File contents and passwords never
+// appear in returned errors.
+func loadDatabaseURL(lookup func(string) (string, bool), readFile func(string) ([]byte, error)) (string, error) {
+	rawEnv, envSet := lookup("SUAR_DATABASE_URL")
+	rawFile, fileSet := lookup("SUAR_DATABASE_URL_FILE")
+
+	if envSet && fileSet {
+		return "", errors.New("SUAR_DATABASE_URL: set either SUAR_DATABASE_URL or SUAR_DATABASE_URL_FILE, not both")
+	}
+	if !envSet && !fileSet {
+		return "", errors.New("SUAR_DATABASE_URL: required (set SUAR_DATABASE_URL or SUAR_DATABASE_URL_FILE)")
+	}
+
+	var dsn string
+	if envSet {
+		dsn = strings.TrimSpace(rawEnv)
+	} else {
+		path := strings.TrimSpace(rawFile)
+		if path == "" {
+			return "", errors.New("SUAR_DATABASE_URL_FILE: file path must not be empty")
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return "", fmt.Errorf("SUAR_DATABASE_URL_FILE: stat %s: %w", path, err)
+		}
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("SUAR_DATABASE_URL_FILE: %s is not a regular file (mode %s)", path, info.Mode())
+		}
+		raw, err := readFile(path)
+		if err != nil {
+			return "", fmt.Errorf("SUAR_DATABASE_URL_FILE: read %s: %w", path, err)
+		}
+		dsn = strings.TrimSpace(string(raw))
+	}
+
+	if err := validateDatabaseURL(dsn); err != nil {
+		return "", fmt.Errorf("SUAR_DATABASE_URL: %w", err)
+	}
+	return dsn, nil
+}
+
+// validateDatabaseURL ensures raw is a valid postgres:// or postgresql:// URL
+// with a host and database name. It never includes raw (or its password) in
+// returned errors.
+func validateDatabaseURL(raw string) error {
+	if raw == "" {
+		return errors.New("must not be empty")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return errors.New("invalid PostgreSQL URL")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "postgres" && scheme != "postgresql" {
+		return fmt.Errorf("scheme must be postgres or postgresql, got %q", u.Scheme)
+	}
+	q := u.Query()
+	if u.Host == "" && strings.TrimSpace(q.Get("host")) == "" {
+		return errors.New("host is required")
+	}
+	dbName := strings.TrimPrefix(u.Path, "/")
+	if dbName == "" && strings.TrimSpace(q.Get("dbname")) == "" {
+		return errors.New("database name is required")
+	}
+	return nil
+}
+
+// RedactDatabaseURL returns a log-safe form of raw with any password (userinfo
+// or password query parameter) replaced. Unparseable DSNs collapse to a fixed
+// placeholder so malformed inputs never leak credentials.
+func RedactDatabaseURL(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "<redacted-invalid-dsn>"
+	}
+	if u.RawQuery != "" {
+		q := u.Query()
+		changed := false
+		for key := range q {
+			if strings.EqualFold(key, "password") {
+				q.Set(key, "xxxxx")
+				changed = true
+			}
+		}
+		if changed {
+			u.RawQuery = q.Encode()
+		}
+	}
+	return u.Redacted()
+}
+
 // IsDevelopment reports whether the app runs in development mode.
 func (c Config) IsDevelopment() bool { return c.Env == EnvDevelopment }
+
+// String formats non-sensitive configuration fields with the database password
+// redacted.
+func (c Config) String() string {
+	return fmt.Sprintf("Config{Env:%s HTTPAddr:%s DatabaseURL:%s MaxOpenConns:%d MaxIdleConns:%d WebDir:%s}",
+		c.Env, c.HTTPAddr, RedactDatabaseURL(c.DatabaseURL), c.DatabaseMaxOpenConns, c.DatabaseMaxIdleConns, c.WebDir)
+}
 
 // LogValue implements slog.LogValuer with non-sensitive fields only.
 func (c Config) LogValue() slog.Value {
 	return slog.GroupValue(
 		slog.String("env", c.Env),
 		slog.String("http_addr", c.HTTPAddr),
-		slog.String("database_path", c.DatabasePath),
+		slog.String("database_url", RedactDatabaseURL(c.DatabaseURL)),
+		slog.Int("database_max_open_conns", c.DatabaseMaxOpenConns),
+		slog.Int("database_max_idle_conns", c.DatabaseMaxIdleConns),
+		slog.Duration("database_conn_max_lifetime", c.DatabaseConnMaxLifetime),
+		slog.Duration("database_conn_max_idle_time", c.DatabaseConnMaxIdleTime),
 		slog.String("web_dir", c.WebDir),
 		slog.String("log_level", c.LogLevel.String()),
 		slog.Duration("ssh_connect_timeout", c.SSHConnectTimeout),
