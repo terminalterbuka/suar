@@ -83,6 +83,8 @@ permission does not imply its feature exists yet; the current catalog:
 | `servers.delete` | Remove a server |
 | `servers.connect` | Open SSH/SFTP sessions to a server |
 | `logs.read` | Inspect read-only server logs (targets, snapshots, and live streams) |
+| `files.read` | Browse directories, preview text files, and download files over SFTP |
+| `files.write` | Upload, edit, create folders, rename/move, and delete files over SFTP |
 | `users.manage` | Create, modify or remove user accounts |
 | `settings.manage` | Change application settings |
 
@@ -570,6 +572,28 @@ Server → client text JSON frames:
 Client → server control frames: `{"type":"stop"}` or `{"type":"ping"}`.
 
 HTTP failures (before upgrade or on REST endpoints): `400 invalid_id` / `invalid_params`, `401 unauthorized`, `403 forbidden` / `origin_unconfigured`, `404 not_found` / `target_not_found`, `409 host_key_untrusted` / `credential_missing`, `429 stream_limit` (WebSocket only), `502 ssh_error`, `503 vault_unavailable` / `service_unavailable`, `504 ssh_timeout`.
+
+### SFTP File Manager (Read + Write)
+All file operations execute purely over the SSH `sftp` subsystem (`github.com/pkg/sftp`) with zero remote shell execution, strict host-key verification, and in-memory vault decryption. Read endpoints require `files.read`; mutating endpoints require `files.write` (plus fail-closed `audit_events` persistence and same-origin `checkOrigin` protection). Missing `openssh-sftp-server` on the target host returns `503 sftp_unavailable`.
+
+#### Path Validation, Caps & Safety Guards
+- **Path rules:** POSIX absolute paths starting with `/` (except empty `path` on directory listing, which resolves the SSH user's home via `sftp.Getwd()`), normalized via `path.Clean`, rejecting NUL, CR/LF, control characters, `\`, `.`, and `..` segments. Single filenames (`upload`) must be <= `255` bytes without `/`.
+- **Caps & timeouts:** `20s` metadata/preview/write timeout, `2m` upload/download transfer timeout; directory listings capped at `2,000` entries; preview & inline text edit capped at `512 KiB`; upload & download capped at `100 MiB` (`413 file_too_large`).
+- **Destructive guards:** Hard-blocks `rename` and `delete` on `/` (`400 protected_path`). Recursive delete (`recursive=true`) hard-blocks top-level system roots (`/`, `/bin`, `/boot`, `/dev`, `/etc`, `/home`, `/lib`, `/lib64`, `/opt`, `/proc`, `/root`, `/run`, `/sbin`, `/srv`, `/sys`, `/tmp`, `/usr`, `/var`), uses non-symlink-following `Lstat` traversal, and fails pre-execution if more than `1,000` entries or depth `20` (`400 delete_limit_exceeded`).
+
+#### Read Endpoints (`files.read`)
+- `GET /api/v1/servers/{id}/files?path=...` — Directory listing using `Lstat` (`{ currentPath, parentPath, entries: [{ name, path, type, size, mode, modTime, linkTarget }], truncated }`).
+- `GET /api/v1/servers/{id}/files/preview?path=...` — Bounded text preview (`<= 512 KiB`); binary files (NUL byte or invalid UTF-8) return `isBinary: true, content: ""` (`{ path, name, size, mode, modTime, isBinary, truncated, content }`). Rejects directories (`400 is_directory`).
+- `GET /api/v1/servers/{id}/files/download?path=...` — Streams file directly from SFTP (`<= 100 MiB`) with headers `Content-Type: application/octet-stream`, `Content-Disposition: attachment; filename="<sanitized>"`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`.
+
+#### Write Endpoints (`files.write`)
+- `POST /api/v1/servers/{id}/files/upload` — Multipart form (`path` dir, `file`, optional `overwrite` default `false`). Returns `409 already_exists` if target exists and `overwrite=false`, `201`/`200` `{ path, name, size, overwritten }`. Cleans up partial new files if transfer fails.
+- `PUT /api/v1/servers/{id}/files/content` — JSON `{ path, content }` (valid UTF-8 without NUL, `<= 512 KiB`), preserving existing file permissions (`{ path, size, modTime }`).
+- `POST /api/v1/servers/{id}/files/mkdir` — JSON `{ path }`; returns `201` `{ path, name }` or `409 already_exists`.
+- `POST /api/v1/servers/{id}/files/rename` — JSON `{ from, to, overwrite }` (default `false`); returns `200` `{ from, to }` or `409 already_exists`.
+- `DELETE /api/v1/servers/{id}/files?path=...&recursive=false` — Deletes file, symlink (link only), empty directory, or bounded recursive tree (`{ path, deletedCount }`). Non-empty directories with `recursive=false` return `409 directory_not_empty`.
+
+Common SFTP errors: `400 invalid_path` / `invalid_request` / `protected_path` / `is_directory` / `delete_limit_exceeded`, `403 forbidden` / `permission_denied`, `404 not_found`, `409 host_key_untrusted` / `credential_missing` / `already_exists` / `directory_not_empty`, `413 file_too_large`, `502 ssh_error`, `503 vault_unavailable` / `sftp_unavailable` / `service_unavailable`, `504 ssh_timeout`.
 
 ## Planned
 

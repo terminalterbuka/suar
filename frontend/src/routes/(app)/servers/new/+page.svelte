@@ -246,12 +246,13 @@
 						id="auth-method"
 						size="md"
 						wrapperClass="w-full"
+						options={[
+							{ value: 'ssh_key', label: 'SSH Private Key' },
+							{ value: 'password', label: 'Password' }
+						]}
 						bind:value={authMethod}
 						disabled={submitting}
-					>
-						<option value="ssh_key">SSH Private Key</option>
-						<option value="password">Password</option>
-					</Select>
+					/>
 				</div>
 
 				{#if authMethod === 'password'}

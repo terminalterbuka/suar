@@ -297,9 +297,8 @@ describe('edit server page', () => {
 		});
 
 		// Change auth method to password
-		fireEvent.change(screen.getByLabelText(/Authentication Method/), {
-			target: { value: 'password' }
-		});
+		await fireEvent.click(screen.getByLabelText(/Authentication Method/));
+		await fireEvent.click(screen.getByRole('option', { name: 'Password' }));
 
 		fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
 

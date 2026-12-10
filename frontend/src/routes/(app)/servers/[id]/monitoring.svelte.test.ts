@@ -948,4 +948,19 @@ describe('server detail logs navigation', () => {
 		fireEvent.click(logsButton);
 		expect(goto).toHaveBeenCalledWith('/servers/42/logs');
 	});
+
+	it('shows Files button only when user has files.read', async () => {
+		setPermissions(['servers.read']);
+		const withoutFiles = render(ServerDetail);
+		await waitFor(() => expect(screen.getAllByText('web-prod-01').length).toBeGreaterThan(0));
+		expect(screen.queryByRole('button', { name: 'Files' })).toBeNull();
+		withoutFiles.unmount();
+
+		setPermissions(['servers.read', 'files.read']);
+		await renderDetail();
+		const filesButton = screen.getByRole('button', { name: 'Files' });
+		expect(filesButton).toBeTruthy();
+		fireEvent.click(filesButton);
+		expect(goto).toHaveBeenCalledWith('/servers/42/files');
+	});
 });

@@ -201,21 +201,30 @@ describe('fleet URL contract', () => {
 		expect(url.searchParams.get('q')?.startsWith('😀')).toBe(true);
 	});
 
+	async function chooseSelectOption(label: string, optionText: string): Promise<void> {
+		await fireEvent.click(screen.getByLabelText(label));
+		await fireEvent.click(screen.getByRole('option', { name: optionText }));
+	}
+
 	it('serializes group and health filters in the URL', async () => {
+		vi.mocked(listGroups).mockResolvedValue([
+			{ id: 1, name: 'production', description: null, createdAt: 't', updatedAt: 't' }
+		]);
 		render(Fleet);
 		await navigateTo();
-		fireEvent.change(screen.getByLabelText('Group'), { target: { value: '1' } });
+		await fireEvent.click(screen.getByLabelText('Group'));
+		await fireEvent.click(await screen.findByRole('option', { name: 'production' }));
 		expect(lastGotoUrl().searchParams.get('groupId')).toBe('1');
-		fireEvent.change(screen.getByLabelText('Health'), { target: { value: 'online' } });
+		await chooseSelectOption('Health', 'Online');
 		expect(lastGotoUrl().searchParams.get('health')).toBe('online');
 	});
 
 	it('serializes sort and direction with normal history', async () => {
 		render(Fleet);
 		await navigateTo();
-		fireEvent.change(screen.getByLabelText('Sort by'), { target: { value: 'checkedAt' } });
+		await chooseSelectOption('Sort by', 'Last checked');
 		expect(lastGotoUrl().searchParams.get('sort')).toBe('checkedAt');
-		fireEvent.change(screen.getByLabelText('Direction'), { target: { value: 'desc' } });
+		await chooseSelectOption('Direction', 'Descending');
 		expect(lastGotoUrl().searchParams.get('dir')).toBe('desc');
 		const call = vi.mocked(goto).mock.calls.at(-1);
 		expect(call?.[1]).toEqual({ noScroll: true });
@@ -227,7 +236,7 @@ describe('fleet URL contract', () => {
 		}));
 		render(Fleet);
 		await navigateTo('?page=3');
-		fireEvent.change(screen.getByLabelText('Freshness'), { target: { value: 'stale' } });
+		await chooseSelectOption('Freshness', 'Stale');
 		const url = lastGotoUrl();
 		expect(url.searchParams.get('freshness')).toBe('stale');
 		expect(url.searchParams.has('page')).toBe(false);
@@ -242,7 +251,7 @@ describe('fleet URL contract', () => {
 		expect(screen.getByText('Page 1 of 3')).toBeTruthy();
 		fireEvent.click(screen.getByRole('button', { name: 'Next' }));
 		expect(lastGotoUrl().searchParams.get('page')).toBe('2');
-		fireEvent.change(screen.getByLabelText('Rows per page'), { target: { value: '50' } });
+		await chooseSelectOption('Rows per page', '50');
 		expect(lastGotoUrl().searchParams.get('pageSize')).toBe('50');
 	});
 });
@@ -306,7 +315,8 @@ describe('D-2 debounce lifecycle', () => {
 		render(Fleet);
 		await navigateTo();
 		fireEvent.input(screen.getByLabelText('Search servers'), { target: { value: 'pending' } });
-		fireEvent.change(screen.getByLabelText('Health'), { target: { value: 'online' } });
+		await fireEvent.click(screen.getByLabelText('Health'));
+		await fireEvent.click(screen.getByRole('option', { name: 'Online' }));
 		const before = vi.mocked(goto).mock.calls.length;
 		vi.advanceTimersByTime(400);
 		expect(vi.mocked(goto).mock.calls.length).toBe(before);
@@ -708,6 +718,17 @@ describe('fleet table metrics column & terminal quick action', () => {
 		await waitFor(() => expect(screen.getByRole('link', { name: 'Logs' })).toBeTruthy());
 		expect(screen.getByRole('link', { name: 'Logs' })).toHaveAttribute('href', '/servers/7/logs');
 		expect(screen.queryByRole('link', { name: 'Terminal' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Files' })).toBeNull();
+	});
+
+	it('shows Files quick link only when user has files.read', async () => {
+		mocks.user = { permissions: ['servers.read', 'files.read'] };
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByRole('link', { name: 'Files' })).toBeTruthy());
+		expect(screen.getByRole('link', { name: 'Files' })).toHaveAttribute('href', '/servers/7/files');
+		expect(screen.queryByRole('link', { name: 'Logs' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Terminal' })).toBeNull();
 	});
 });
 
@@ -909,16 +930,14 @@ describe('fleet category dropdown synchronization', () => {
 		render(Fleet);
 		await navigateTo('?groupId=1&tagId=2');
 
-		const groupSelect = await screen.findByLabelText('Group') as HTMLSelectElement;
-		const tagSelect = screen.getByLabelText('Tag') as HTMLSelectElement;
+		const groupTrigger = await screen.findByLabelText('Group');
+		const tagTrigger = screen.getByLabelText('Tag');
 
 		resolveGroups([{ id: 1, name: 'production', description: null, createdAt: 't', updatedAt: 't' }]);
 		resolveTags([{ id: 2, name: 'alpine', createdAt: 't' }]);
 
-		await waitFor(() => expect(groupSelect.value).toBe('1'));
-		expect(groupSelect.selectedOptions[0]?.textContent).toBe('production');
-		expect(tagSelect.value).toBe('2');
-		expect(tagSelect.selectedOptions[0]?.textContent).toBe('alpine');
+		await waitFor(() => expect(groupTrigger.textContent?.trim()).toBe('production'));
+		expect(tagTrigger.textContent?.trim()).toBe('alpine');
 	});
 
 	it('resets Group and Tag dropdowns cleanly back to All groups and All tags', async () => {
@@ -936,21 +955,17 @@ describe('fleet category dropdown synchronization', () => {
 		render(Fleet);
 		await navigateTo('?groupId=1&tagId=2');
 
-		const groupSelect = await screen.findByLabelText('Group') as HTMLSelectElement;
-		const tagSelect = screen.getByLabelText('Tag') as HTMLSelectElement;
-		await waitFor(() => expect(groupSelect.value).toBe('1'));
-		expect(tagSelect.value).toBe('2');
+		const groupTrigger = await screen.findByLabelText('Group');
+		const tagTrigger = screen.getByLabelText('Tag');
+		await waitFor(() => expect(groupTrigger.textContent?.trim()).toBe('production'));
+		expect(tagTrigger.textContent?.trim()).toBe('alpine');
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
 		await navigateTo('');
 
 		await waitFor(() => {
-			const resetGroupSelect = screen.getByLabelText('Group') as HTMLSelectElement;
-			const resetTagSelect = screen.getByLabelText('Tag') as HTMLSelectElement;
-			expect(resetGroupSelect.value).toBe('');
-			expect(resetGroupSelect.selectedOptions[0]?.textContent).toBe('All groups');
-			expect(resetTagSelect.value).toBe('');
-			expect(resetTagSelect.selectedOptions[0]?.textContent).toBe('All tags');
+			expect(screen.getByLabelText('Group').textContent?.trim()).toBe('All groups');
+			expect(screen.getByLabelText('Tag').textContent?.trim()).toBe('All tags');
 		});
 	});
 });

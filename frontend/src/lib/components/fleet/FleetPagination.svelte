@@ -20,13 +20,14 @@
 		<Select
 			id="fleet-page-size"
 			size="xs"
-			value={pagination.pageSize}
-			onchange={(event) => onPageSize(Number(event.currentTarget.value))}
-		>
-			<option value={25}>25</option>
-			<option value={50}>50</option>
-			<option value={100}>100</option>
-		</Select>
+			options={[
+				{ value: '25', label: '25' },
+				{ value: '50', label: '50' },
+				{ value: '100', label: '100' }
+			]}
+			value={String(pagination.pageSize)}
+			onchange={(value) => onPageSize(Number(value))}
+		/>
 		<span class="tabular-nums">
 			{pagination.total} server{pagination.total === 1 ? '' : 's'}
 		</span>

@@ -55,6 +55,7 @@
 
 	const canConnect = $derived(hasPermission(page.data?.user, 'servers.connect'));
 	const canReadLogs = $derived(hasPermission(page.data?.user, 'logs.read'));
+	const canReadFiles = $derived(hasPermission(page.data?.user, 'files.read'));
 	const canOrganize = $derived(hasPermission(page.data?.user, 'servers.organize'));
 
 	const pageSizeOptions = [25, 50, 100];
@@ -388,7 +389,7 @@
 				{/if}
 			</div>
 		{:else}
-			<FleetTable rows={response.servers} {now} {canConnect} {canReadLogs} />
+			<FleetTable rows={response.servers} {now} {canConnect} {canReadLogs} {canReadFiles} />
 			<FleetPagination
 				pagination={response.pagination}
 				onPage={(p) => navigate({ page: p })}

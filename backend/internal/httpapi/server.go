@@ -50,6 +50,8 @@ type Deps struct {
 	// Logs, if non-nil (and Servers and Auth are set), enables server log
 	// target discovery, snapshot reads, and live WebSocket streaming.
 	Logs *LogsDeps
+	// Files, if non-nil (and Auth is set), enables SFTP file management.
+	Files FilesService
 }
 
 // NewHandler builds the root HTTP handler.
@@ -77,6 +79,9 @@ func NewHandler(d Deps) http.Handler {
 	}
 	if d.Logs != nil && d.Servers != nil && d.Auth != nil {
 		registerLogsRoutes(mux, d)
+	}
+	if d.Files != nil && d.Auth != nil {
+		registerFilesRoutes(mux, d)
 	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")

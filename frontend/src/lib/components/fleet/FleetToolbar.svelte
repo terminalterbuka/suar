@@ -38,24 +38,38 @@
 	const selectedGroupValue = $derived(filters.groupId === null ? '' : String(filters.groupId));
 	const selectedTagValue = $derived(filters.tagId === null ? '' : String(filters.tagId));
 
-	let groupSelectEl = $state<HTMLSelectElement | null>(null);
-	let tagSelectEl = $state<HTMLSelectElement | null>(null);
+	const groupOptions = $derived([
+		{ value: '', label: 'All groups' },
+		...groups.map((group) => ({ value: String(group.id), label: group.name }))
+	]);
+	const tagOptions = $derived([
+		{ value: '', label: 'All tags' },
+		...tags.map((tag) => ({ value: String(tag.id), label: tag.name }))
+	]);
 
-	$effect(() => {
-		const target = selectedGroupValue;
-		const ready = target === '' || groups.some((g) => String(g.id) === target);
-		if (groupSelectEl) {
-			groupSelectEl.value = ready ? target : '';
-		}
-	});
-
-	$effect(() => {
-		const target = selectedTagValue;
-		const ready = target === '' || tags.some((t) => String(t.id) === target);
-		if (tagSelectEl) {
-			tagSelectEl.value = ready ? target : '';
-		}
-	});
+	const HEALTH_OPTIONS = [
+		{ value: 'all', label: 'All health' },
+		{ value: 'online', label: 'Online' },
+		{ value: 'degraded', label: 'Degraded' },
+		{ value: 'offline', label: 'Offline' },
+		{ value: 'unknown', label: 'Unknown' }
+	];
+	const FRESHNESS_OPTIONS = [
+		{ value: 'all', label: 'All freshness' },
+		{ value: 'fresh', label: 'Fresh' },
+		{ value: 'stale', label: 'Stale' },
+		{ value: 'unknown', label: 'No data' }
+	];
+	const SORT_OPTIONS = [
+		{ value: 'name', label: 'Name' },
+		{ value: 'id', label: 'ID' },
+		{ value: 'health', label: 'Health' },
+		{ value: 'checkedAt', label: 'Last checked' }
+	];
+	const DIR_OPTIONS = [
+		{ value: 'asc', label: 'Ascending' },
+		{ value: 'desc', label: 'Descending' }
+	];
 </script>
 
 <div class="space-y-3 rounded-md border bg-card p-3">
@@ -86,78 +100,55 @@
 	<div class="flex flex-wrap items-center gap-2">
 		<label class="sr-only" for="fleet-group">Group</label>
 		<Select
-			bind:ref={groupSelectEl}
 			id="fleet-group"
 			class="max-w-[12rem]"
+			placeholder="All groups"
+			options={groupOptions}
 			value={selectedGroupValue}
-			onchange={(event) => onFilterChange('groupId', event.currentTarget.value)}
-		>
-			<option value="">All groups</option>
-			{#each groups as group (group.id)}
-				<option value={String(group.id)}>{group.name}</option>
-			{/each}
-		</Select>
+			onchange={(value) => onFilterChange('groupId', value)}
+		/>
 
 		<label class="sr-only" for="fleet-tag">Tag</label>
 		<Select
-			bind:ref={tagSelectEl}
 			id="fleet-tag"
 			class="max-w-[12rem]"
+			placeholder="All tags"
+			options={tagOptions}
 			value={selectedTagValue}
-			onchange={(event) => onFilterChange('tagId', event.currentTarget.value)}
-		>
-			<option value="">All tags</option>
-			{#each tags as tag (tag.id)}
-				<option value={String(tag.id)}>{tag.name}</option>
-			{/each}
-		</Select>
+			onchange={(value) => onFilterChange('tagId', value)}
+		/>
 
 		<label class="sr-only" for="fleet-health">Health</label>
 		<Select
 			id="fleet-health"
+			options={HEALTH_OPTIONS}
 			value={filters.health}
-			onchange={(event) => onFilterChange('health', event.currentTarget.value)}
-		>
-			<option value="all">All health</option>
-			<option value="online">Online</option>
-			<option value="degraded">Degraded</option>
-			<option value="offline">Offline</option>
-			<option value="unknown">Unknown</option>
-		</Select>
+			onchange={(value) => onFilterChange('health', value)}
+		/>
 
 		<label class="sr-only" for="fleet-freshness">Freshness</label>
 		<Select
 			id="fleet-freshness"
+			options={FRESHNESS_OPTIONS}
 			value={filters.freshness}
-			onchange={(event) => onFilterChange('freshness', event.currentTarget.value)}
-		>
-			<option value="all">All freshness</option>
-			<option value="fresh">Fresh</option>
-			<option value="stale">Stale</option>
-			<option value="unknown">No data</option>
-		</Select>
+			onchange={(value) => onFilterChange('freshness', value)}
+		/>
 
 		<label class="sr-only" for="fleet-sort">Sort by</label>
 		<Select
 			id="fleet-sort"
+			options={SORT_OPTIONS}
 			value={filters.sort}
-			onchange={(event) => onSortChange('sort', event.currentTarget.value)}
-		>
-			<option value="name">Name</option>
-			<option value="id">ID</option>
-			<option value="health">Health</option>
-			<option value="checkedAt">Last checked</option>
-		</Select>
+			onchange={(value) => onSortChange('sort', value)}
+		/>
 
 		<label class="sr-only" for="fleet-dir">Direction</label>
 		<Select
 			id="fleet-dir"
+			options={DIR_OPTIONS}
 			value={filters.dir}
-			onchange={(event) => onSortChange('dir', event.currentTarget.value)}
-		>
-			<option value="asc">Ascending</option>
-			<option value="desc">Descending</option>
-		</Select>
+			onchange={(value) => onSortChange('dir', value)}
+		/>
 
 		{#if hasFilters}
 			<Button type="button" size="sm" variant="ghost" onclick={onReset}>Clear filters</Button>

@@ -1,5 +1,57 @@
 # Changelog
 
+## [v0.6.0] — 2026-12-10 — Structured Log Viewer, SFTP File Manager & UI Polish
+
+Minor release adding an agentless, RBAC-gated **Structured Read-Only Log Viewer**
+(`journalctl`, `docker`, `podman` with live WebSocket follow) and a full-featured
+**SFTP File Manager** (read/write file operations over pure SFTP subsystem with
+strict path/symlink safety and metadata-only audit logging), plus custom
+accessible dropdowns and layout polish across Fleet, Terminal, Logs, and Files.
+No new database migrations and no breaking API changes.
+
+### Added
+- **Structured Read-Only Log Viewer (`/servers/[id]/logs`):**
+  - Added `logs.read` RBAC permission (`admin` and `operator`, denied to
+    `viewer`) and metadata-only audit events (`logs.snapshot.read`,
+    `logs.stream.open`, `logs.stream.close`).
+  - Added strict compile-time allowlist command builders and parameter
+    validators for `journald` (`journalctl`), `docker`, and `podman`
+    (target listing, snapshot retrieval, and live follow WebSocket stream with
+    `wsOriginGate`, session revalidation, and `KillUser` termination on logout).
+  - Built `/servers/[id]/logs` UI with source/target selectors, line/since/priority
+    filters, word-boundary line wrapping, and auto-scroll lock.
+- **Full SFTP File Manager (`/servers/[id]/files`):**
+  - Added `files.read` and `files.write` RBAC permissions (`admin` and
+    `operator`, denied to `viewer`) and metadata-only audit events
+    (`files.list`, `files.preview`, `files.download`, `files.upload`,
+    `files.edit`, `files.mkdir`, `files.rename`, `files.delete`).
+  - Integrated pure SFTP subsystem (`github.com/pkg/sftp`) over Suar's existing
+    SSH transport with zero shell command execution, symlink-safe path
+    resolution, protected-path guards, overwrite/recursive-delete confirmations,
+    and file-permission preservation on inline text edits.
+  - Built `/servers/[id]/files` UI with breadcrumb/path-jump navigation,
+    hidden-file toggle, file preview & inline editor, upload, mkdir, rename, and
+    safe delete flows.
+- **Custom Accessible `ui/select`:**
+  - Replaced native `<select>` elements across the application with a pure
+    Svelte 5 accessible `combobox` + `listbox` component featuring viewport-aware
+    `fixed` positioning, keyboard navigation (`ArrowDown`/`ArrowUp`/`Enter`/`Escape`),
+    and right-aligned selection checkmarks.
+
+### Changed
+- **Manual Release Workflow:** Removed `.github/workflows/release.yml` and
+  updated `docs/DEPLOYMENT.md`, `docs/API.md`, and `docs/SECURITY.md` for
+  v0.6.0 endpoints, permissions, and manual release hygiene.
+
+### Fixed
+- **UI Layout & Modal Spacing Polish:**
+  - Tightened `FleetTable` column density so all four action links (`Terminal`,
+    `Logs`, `Files`, `Details`) fit cleanly at `1024x800` and `1280x800`.
+  - Fixed `FileManager` table width, symlink target truncation, single-line
+    type badges, responsive action buttons, and compact modal vertical spacing.
+  - Integrated Terminal close `×` buttons inside individual `TerminalTabs`
+    containers and stabilized `LogViewer` live-badge layout wrapping.
+
 ## [v0.5.2] — 2026-12-10 — Monitoring Cadence, Hostname Sync & Fleet Organization UI
 
 Patch release adding automatic hostname and system-identity synchronization from

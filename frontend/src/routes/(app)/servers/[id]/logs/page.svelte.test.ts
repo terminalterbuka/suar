@@ -254,8 +254,9 @@ describe('server logs page', () => {
 			})
 		);
 
-		const sourceSelect = screen.getByLabelText('Source') as HTMLSelectElement;
-		await fireEvent.change(sourceSelect, { target: { value: 'docker' } });
+		const sourceTrigger = screen.getByLabelText('Source');
+		await fireEvent.click(sourceTrigger);
+		await fireEvent.click(screen.getByRole('option', { name: 'Docker' }));
 
 		await waitFor(() => {
 			expect(getLogSnapshot).toHaveBeenLastCalledWith(
@@ -276,7 +277,8 @@ describe('server logs page', () => {
 			})
 		);
 
-		await fireEvent.change(sourceSelect, { target: { value: 'podman' } });
+		await fireEvent.click(sourceTrigger);
+		await fireEvent.click(screen.getByRole('option', { name: 'Podman' }));
 		await waitFor(() => expect(screen.getByTestId('log-no-targets')).toBeTruthy());
 		expect(vi.mocked(getLogSnapshot).mock.calls.length).toBe(snapshotCountBeforePodman);
 	});

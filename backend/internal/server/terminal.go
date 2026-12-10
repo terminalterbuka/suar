@@ -17,6 +17,8 @@ var (
 	ErrHostKeyUntrusted = errors.New("server host key is not trusted")
 	// ErrCredentialMissing: no credential is configured for the server.
 	ErrCredentialMissing = errors.New("server credential is not configured")
+	// ErrSFTPUnavailable: remote host rejected the sftp subsystem.
+	ErrSFTPUnavailable = errors.New("sftp subsystem unavailable")
 )
 
 // TerminalPrereqs verifies every precondition of an interactive

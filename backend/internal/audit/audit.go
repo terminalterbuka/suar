@@ -38,6 +38,15 @@ const (
 	ActionLogsStreamOpen   = "logs.stream.open"
 	ActionLogsStreamClose  = "logs.stream.close"
 
+	ActionFilesList     = "files.list"
+	ActionFilesPreview  = "files.preview"
+	ActionFilesDownload = "files.download"
+	ActionFilesUpload   = "files.upload"
+	ActionFilesEdit     = "files.edit"
+	ActionFilesMkdir    = "files.mkdir"
+	ActionFilesRename   = "files.rename"
+	ActionFilesDelete   = "files.delete"
+
 	// OutcomeInterrupted marks a synthetic close for a session whose
 	// backend died before it could close it normally.
 	OutcomeInterrupted = "interrupted"

@@ -287,12 +287,13 @@
 							id="edit-auth-method"
 							size="md"
 							wrapperClass="w-full"
+							options={[
+								{ value: 'ssh_key', label: 'SSH Private Key' },
+								{ value: 'password', label: 'Password' }
+							]}
 							bind:value={authMethod}
 							disabled={submitting}
-						>
-							<option value="ssh_key">SSH Private Key</option>
-							<option value="password">Password</option>
-						</Select>
+						/>
 						{#if authMethodChanged}
 							<p class="text-xs text-amber-600 dark:text-amber-400 font-medium">
 								Notice: Changing the authentication method requires supplying a new matching credential.

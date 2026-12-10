@@ -9,6 +9,7 @@
 		CheckCircle2,
 		Cpu,
 		Edit,
+		FolderOpen,
 		Key,
 		Loader2,
 		RefreshCw,
@@ -61,6 +62,7 @@ import type {
 	const canDelete = $derived(hasPermission(page.data?.user, 'servers.delete'));
 	const canConnect = $derived(hasPermission(page.data?.user, 'servers.connect'));
 	const canReadLogs = $derived(hasPermission(page.data?.user, 'logs.read'));
+	const canReadFiles = $derived(hasPermission(page.data?.user, 'files.read'));
 	const canOrganize = $derived(hasPermission(page.data?.user, 'servers.organize'));
 
 	let server = $state<ServerResponse | null>(null);
@@ -439,6 +441,12 @@ import type {
 					<Button variant="outline" size="sm" onclick={() => goto(`/servers/${server?.id}/logs`)}>
 						<ScrollText class="size-4" aria-hidden="true" />
 						Logs
+					</Button>
+				{/if}
+				{#if canReadFiles}
+					<Button variant="outline" size="sm" onclick={() => goto(`/servers/${server?.id}/files`)}>
+						<FolderOpen class="size-4" aria-hidden="true" />
+						Files
 					</Button>
 				{/if}
 				{#if canUpdate}

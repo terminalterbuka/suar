@@ -1,0 +1,981 @@
+package files
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/pkg/sftp"
+
+	"suar/internal/audit"
+	"suar/internal/server"
+)
+
+const auditWriteTimeout = 5 * time.Second
+
+// DialRequestResolver resolves an inventory server into a dialed SSH request
+// after checking trust and credential prerequisites.
+type DialRequestResolver interface {
+	ResolveDialRequest(ctx context.Context, serverID int64) (server.TestRequest, string, error)
+}
+
+// SFTPOpener opens an authenticated SFTP client for a server request.
+// The returned closer releases both the SFTP client and the underlying SSH client.
+type SFTPOpener interface {
+	OpenSFTP(ctx context.Context, req server.TestRequest) (*sftp.Client, func() error, error)
+}
+
+// AuditStore persists metadata-only file manager audit events.
+type AuditStore interface {
+	Insert(ctx context.Context, e audit.Event) error
+}
+
+// ServiceOptions configures a files Service.
+type ServiceOptions struct {
+	Resolver        DialRequestResolver
+	Opener          SFTPOpener
+	Audit           AuditStore
+	OpTimeout       time.Duration
+	TransferTimeout time.Duration
+	Now             func() time.Time
+}
+
+// Service implements pure-SFTP remote file management operations.
+type Service struct {
+	resolver        DialRequestResolver
+	opener          SFTPOpener
+	audit           AuditStore
+	opTimeout       time.Duration
+	transferTimeout time.Duration
+	now             func() time.Time
+}
+
+// NewService builds a files Service with sensible default timeouts.
+func NewService(opts ServiceOptions) *Service {
+	opTimeout := opts.OpTimeout
+	if opTimeout <= 0 {
+		opTimeout = DefaultOpTimeout
+	}
+	transferTimeout := opts.TransferTimeout
+	if transferTimeout <= 0 {
+		transferTimeout = DefaultTransferTimeout
+	}
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &Service{
+		resolver:        opts.Resolver,
+		opener:          opts.Opener,
+		audit:           opts.Audit,
+		opTimeout:       opTimeout,
+		transferTimeout: transferTimeout,
+		now:             now,
+	}
+}
+
+func (s *Service) openSession(ctx context.Context, serverID int64, timeout time.Duration) (context.Context, context.CancelFunc, *sftp.Client, func() error, error) {
+	dialReq, _, err := s.resolver.ResolveDialRequest(ctx, serverID)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	opCtx, cancel := context.WithTimeout(ctx, timeout)
+	cli, closer, err := s.opener.OpenSFTP(opCtx, dialReq)
+	if err != nil {
+		cancel()
+		return nil, nil, nil, nil, err
+	}
+	return opCtx, cancel, cli, closer, nil
+}
+
+// List returns the sorted contents of a remote directory (or remote home when
+// rawPath is empty), capped at MaxListEntries.
+func (s *Service) List(ctx context.Context, userID, serverID int64, rawPath string) (ListResult, error) {
+	var cleanPath string
+	if rawPath != "" {
+		var err error
+		cleanPath, err = CleanAbsolutePath(rawPath)
+		if err != nil {
+			return ListResult{}, err
+		}
+	}
+
+	opCtx, cancel, cli, closer, err := s.openSession(ctx, serverID, s.opTimeout)
+	if err != nil {
+		return ListResult{}, err
+	}
+	defer func() {
+		_ = closer()
+		cancel()
+	}()
+
+	if cleanPath == "" {
+		wd, err := cli.Getwd()
+		if err != nil {
+			return ListResult{}, mapSFTPError(opCtx, err)
+		}
+		cleanPath, err = CleanAbsolutePath(wd)
+		if err != nil {
+			return ListResult{}, mapSFTPError(opCtx, err)
+		}
+	}
+
+	dirInfo, err := cli.Stat(cleanPath)
+	if err != nil {
+		return ListResult{}, mapSFTPError(opCtx, err)
+	}
+	if !dirInfo.IsDir() {
+		return ListResult{}, ErrInvalidPath
+	}
+
+	rawEntries, err := cli.ReadDir(cleanPath)
+	if err != nil {
+		return ListResult{}, mapSFTPError(opCtx, err)
+	}
+
+	entries := make([]FileEntry, 0, len(rawEntries))
+	for _, info := range rawEntries {
+		name := info.Name()
+		if name == "." || name == ".." {
+			continue
+		}
+		entryPath := path.Join(cleanPath, name)
+		entryType := classifyFileType(info)
+		linkTarget := ""
+		if entryType == "symlink" {
+			if target, lerr := cli.ReadLink(entryPath); lerr == nil {
+				linkTarget = target
+			}
+		}
+		entries = append(entries, FileEntry{
+			Name:       name,
+			Path:       entryPath,
+			Type:       entryType,
+			Size:       info.Size(),
+			Mode:       formatMode(uint32(info.Mode().Perm())),
+			ModTime:    info.ModTime().UTC().Format(time.RFC3339),
+			LinkTarget: linkTarget,
+		})
+	}
+
+	slices.SortFunc(entries, func(a, b FileEntry) int {
+		aDir := a.Type == "dir"
+		bDir := b.Type == "dir"
+		if aDir != bDir {
+			if aDir {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+
+	truncated := false
+	if len(entries) > MaxListEntries {
+		entries = entries[:MaxListEntries]
+		truncated = true
+	}
+
+	if err := s.writeAudit(userID, serverID, audit.ActionFilesList, map[string]any{
+		"path": cleanPath,
+	}, false); err != nil {
+		return ListResult{}, err
+	}
+
+	return ListResult{
+		CurrentPath: cleanPath,
+		ParentPath:  path.Dir(cleanPath),
+		Entries:     entries,
+		Truncated:   truncated,
+	}, nil
+}
+
+// Preview reads up to MaxPreviewBytes (512 KiB) of a remote file, detecting
+// binary content without failing.
+func (s *Service) Preview(ctx context.Context, userID, serverID int64, rawPath string) (PreviewResult, error) {
+	cleanPath, err := CleanAbsolutePath(rawPath)
+	if err != nil {
+		return PreviewResult{}, err
+	}
+
+	opCtx, cancel, cli, closer, err := s.openSession(ctx, serverID, s.opTimeout)
+	if err != nil {
+		return PreviewResult{}, err
+	}
+	defer func() {
+		_ = closer()
+		cancel()
+	}()
+
+	info, err := cli.Stat(cleanPath)
+	if err != nil {
+		return PreviewResult{}, mapSFTPError(opCtx, err)
+	}
+	if info.IsDir() {
+		return PreviewResult{}, ErrIsDirectory
+	}
+
+	f, err := cli.Open(cleanPath)
+	if err != nil {
+		return PreviewResult{}, mapSFTPError(opCtx, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(f, MaxPreviewBytes+1))
+	if err != nil {
+		return PreviewResult{}, mapSFTPError(opCtx, err)
+	}
+
+	truncated := false
+	if len(data) > MaxPreviewBytes {
+		truncated = true
+		data = trimIncompleteUTF8Tail(data[:MaxPreviewBytes])
+	}
+
+	isBinary := bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data)
+	content := ""
+	if isBinary {
+		truncated = false
+	} else {
+		content = string(data)
+	}
+
+	if err := s.writeAudit(userID, serverID, audit.ActionFilesPreview, map[string]any{
+		"path":       cleanPath,
+		"size_bytes": info.Size(),
+	}, false); err != nil {
+		return PreviewResult{}, err
+	}
+
+	return PreviewResult{
+		Path:      cleanPath,
+		Name:      path.Base(cleanPath),
+		Size:      info.Size(),
+		Mode:      formatMode(uint32(info.Mode().Perm())),
+		ModTime:   info.ModTime().UTC().Format(time.RFC3339),
+		IsBinary:  isBinary,
+		Truncated: truncated,
+		Content:   content,
+	}, nil
+}
+
+// OpenDownload opens a streaming download handle for a remote file up to
+// MaxTransferBytes (100 MiB). Callers must close the returned Reader.
+func (s *Service) OpenDownload(ctx context.Context, userID, serverID int64, rawPath string) (DownloadHandle, error) {
+	cleanPath, err := CleanAbsolutePath(rawPath)
+	if err != nil {
+		return DownloadHandle{}, err
+	}
+
+	opCtx, cancel, cli, closer, err := s.openSession(ctx, serverID, s.transferTimeout)
+	if err != nil {
+		return DownloadHandle{}, err
+	}
+	cleanup := func() {
+		_ = closer()
+		cancel()
+	}
+
+	info, err := cli.Stat(cleanPath)
+	if err != nil {
+		cleanup()
+		return DownloadHandle{}, mapSFTPError(opCtx, err)
+	}
+	if info.IsDir() {
+		cleanup()
+		return DownloadHandle{}, ErrIsDirectory
+	}
+	if info.Size() > MaxTransferBytes {
+		cleanup()
+		return DownloadHandle{}, ErrFileTooLarge
+	}
+
+	f, err := cli.Open(cleanPath)
+	if err != nil {
+		cleanup()
+		return DownloadHandle{}, mapSFTPError(opCtx, err)
+	}
+
+	if err := s.writeAudit(userID, serverID, audit.ActionFilesDownload, map[string]any{
+		"path":       cleanPath,
+		"size_bytes": info.Size(),
+	}, false); err != nil {
+		_ = f.Close()
+		cleanup()
+		return DownloadHandle{}, err
+	}
+
+	return DownloadHandle{
+		Path:     cleanPath,
+		Filename: SanitizeDownloadFilename(cleanPath),
+		Size:     info.Size(),
+		Reader: &downloadStream{
+			r:      io.LimitReader(f, MaxTransferBytes),
+			file:   f,
+			closer: closer,
+			cancel: cancel,
+		},
+	}, nil
+}
+
+type downloadStream struct {
+	r      io.Reader
+	file   io.Closer
+	closer func() error
+	cancel context.CancelFunc
+}
+
+func (d *downloadStream) Read(p []byte) (int, error) {
+	return d.r.Read(p)
+}
+
+func (d *downloadStream) Close() error {
+	var ferr, cerr error
+	if d.file != nil {
+		ferr = d.file.Close()
+	}
+	if d.closer != nil {
+		cerr = d.closer()
+	}
+	if d.cancel != nil {
+		d.cancel()
+	}
+	return errors.Join(ferr, cerr)
+}
+
+// Upload streams a single file directly into a remote directory over SFTP.
+// If streaming fails mid-way on a newly created file, the partial file is removed.
+func (s *Service) Upload(ctx context.Context, userID, serverID int64, dirPath, filename string, overwrite bool, src io.Reader) (UploadResult, error) {
+	cleanDir, err := CleanAbsolutePath(dirPath)
+	if err != nil {
+		return UploadResult{}, err
+	}
+	cleanName, err := ValidateFilename(filename)
+	if err != nil {
+		return UploadResult{}, err
+	}
+	if s.audit == nil {
+		return UploadResult{}, ErrAuditUnavailable
+	}
+
+	opCtx, cancel, cli, closer, err := s.openSession(ctx, serverID, s.transferTimeout)
+	if err != nil {
+		return UploadResult{}, err
+	}
+	defer func() {
+		_ = closer()
+		cancel()
+	}()
+
+	dirInfo, err := cli.Stat(cleanDir)
+	if err != nil {
+		return UploadResult{}, mapSFTPError(opCtx, err)
+	}
+	if !dirInfo.IsDir() {
+		return UploadResult{}, ErrInvalidPath
+	}
+
+	targetPath := path.Join(cleanDir, cleanName)
+	existed := false
+	linfo, err := cli.Lstat(targetPath)
+	switch {
+	case err == nil:
+		existed = true
+		if linfo.IsDir() {
+			return UploadResult{}, ErrIsDirectory
+		}
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			if sinfo, serr := cli.Stat(targetPath); serr == nil && sinfo.IsDir() {
+				return UploadResult{}, ErrIsDirectory
+			}
+		}
+		if !overwrite {
+			return UploadResult{}, ErrAlreadyExists
+		}
+	case isSFTPNotExist(err):
+		existed = false
+	default:
+		return UploadResult{}, mapSFTPError(opCtx, err)
+	}
+
+	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
+	if existed {
+		flags = os.O_WRONLY | os.O_TRUNC
+	}
+	rf, err := cli.OpenFile(targetPath, flags)
+	if err != nil {
+		return UploadResult{}, mapSFTPError(opCtx, err)
+	}
+
+	cleanupPartial := func() {
+		_ = rf.Close()
+		if !existed {
+			_ = cli.Remove(targetPath)
+		}
+	}
+
+	written, rerr, werr := copyBounded(rf, src, MaxTransferBytes)
+	if rerr != nil {
+		cleanupPartial()
+		var maxErr *http.MaxBytesError
+		if errors.Is(rerr, ErrFileTooLarge) || errors.As(rerr, &maxErr) {
+			return UploadResult{}, ErrFileTooLarge
+		}
+		if mapped := mapSFTPError(opCtx, rerr); mapped != rerr {
+			return UploadResult{}, mapped
+		}
+		return UploadResult{}, fmt.Errorf("%w: %v", ErrInvalidRequest, rerr)
+	}
+	if werr != nil {
+		cleanupPartial()
+		return UploadResult{}, mapSFTPError(opCtx, werr)
+	}
+
+	if err := rf.Close(); err != nil {
+		if !existed {
+			_ = cli.Remove(targetPath)
+		}
+		return UploadResult{}, mapSFTPError(opCtx, err)
+	}
+
+	if err := s.writeAudit(userID, serverID, audit.ActionFilesUpload, map[string]any{
+		"path":       targetPath,
+		"size_bytes": written,
+		"overwrite":  overwrite,
+	}, true); err != nil {
+		return UploadResult{}, err
+	}
+
+	return UploadResult{
+		Path:        targetPath,
+		Name:        cleanName,
+		Size:        written,
+		Overwritten: existed,
+	}, nil
+}
+
+// EditContent writes UTF-8 text (<= MaxPreviewBytes, no NUL bytes) to a remote
+// file, rejecting directories and missing parent directories, and preserving
+// existing file permissions.
+func (s *Service) EditContent(ctx context.Context, userID, serverID int64, rawPath, content string) (EditContentResult, error) {
+	cleanPath, err := CleanAbsolutePath(rawPath)
+	if err != nil {
+		return EditContentResult{}, err
+	}
+	if len(content) > MaxPreviewBytes {
+		return EditContentResult{}, ErrFileTooLarge
+	}
+	if !utf8.ValidString(content) || strings.IndexByte(content, 0) >= 0 {
+		return EditContentResult{}, ErrInvalidRequest
+	}
+	if s.audit == nil {
+		return EditContentResult{}, ErrAuditUnavailable
+	}
+
+	opCtx, cancel, cli, closer, err := s.openSession(ctx, serverID, s.opTimeout)
+	if err != nil {
+		return EditContentResult{}, err
+	}
+	defer func() {
+		_ = closer()
+		cancel()
+	}()
+
+	if cleanPath == "/" {
+		return EditContentResult{}, ErrIsDirectory
+	}
+	parent := path.Dir(cleanPath)
+	pInfo, err := cli.Stat(parent)
+	if err != nil {
+		return EditContentResult{}, mapSFTPError(opCtx, err)
+	}
+	if !pInfo.IsDir() {
+		return EditContentResult{}, ErrInvalidPath
+	}
+
+	existed := false
+	var existingMode os.FileMode
+	lInfo, err := cli.Lstat(cleanPath)
+	switch {
+	case err == nil:
+		if lInfo.IsDir() {
+			return EditContentResult{}, ErrIsDirectory
+		}
+		if lInfo.Mode()&os.ModeSymlink != 0 {
+			if sInfo, serr := cli.Stat(cleanPath); serr == nil && sInfo.IsDir() {
+				return EditContentResult{}, ErrIsDirectory
+			}
+		}
+		existed = true
+		existingMode = lInfo.Mode().Perm()
+	case isSFTPNotExist(err):
+		existed = false
+	default:
+		return EditContentResult{}, mapSFTPError(opCtx, err)
+	}
+
+	rf, err := cli.OpenFile(cleanPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	if err != nil {
+		return EditContentResult{}, mapSFTPError(opCtx, err)
+	}
+	if err := writeAll(rf, []byte(content)); err != nil {
+		_ = rf.Close()
+		return EditContentResult{}, mapSFTPError(opCtx, err)
+	}
+	if err := rf.Close(); err != nil {
+		return EditContentResult{}, mapSFTPError(opCtx, err)
+	}
+
+	afterInfo, err := cli.Stat(cleanPath)
+	if err != nil {
+		return EditContentResult{}, mapSFTPError(opCtx, err)
+	}
+	if existed && afterInfo.Mode().Perm() != existingMode {
+		if err := cli.Chmod(cleanPath, existingMode); err != nil {
+			return EditContentResult{}, mapSFTPError(opCtx, err)
+		}
+		if refreshed, rerr := cli.Stat(cleanPath); rerr == nil {
+			afterInfo = refreshed
+		}
+	}
+
+	size := int64(len(content))
+	if err := s.writeAudit(userID, serverID, audit.ActionFilesEdit, map[string]any{
+		"path":       cleanPath,
+		"size_bytes": size,
+	}, true); err != nil {
+		return EditContentResult{}, err
+	}
+
+	return EditContentResult{
+		Path:    cleanPath,
+		Size:    size,
+		ModTime: afterInfo.ModTime().UTC().Format(time.RFC3339),
+	}, nil
+}
+
+// Mkdir creates a single directory on the remote host.
+func (s *Service) Mkdir(ctx context.Context, userID, serverID int64, rawPath string) (MkdirResult, error) {
+	cleanPath, err := CleanAbsolutePath(rawPath)
+	if err != nil {
+		return MkdirResult{}, err
+	}
+	if s.audit == nil {
+		return MkdirResult{}, ErrAuditUnavailable
+	}
+	if cleanPath == "/" {
+		return MkdirResult{}, ErrAlreadyExists
+	}
+
+	opCtx, cancel, cli, closer, err := s.openSession(ctx, serverID, s.opTimeout)
+	if err != nil {
+		return MkdirResult{}, err
+	}
+	defer func() {
+		_ = closer()
+		cancel()
+	}()
+
+	if _, err := cli.Lstat(cleanPath); err == nil {
+		return MkdirResult{}, ErrAlreadyExists
+	} else if !isSFTPNotExist(err) {
+		return MkdirResult{}, mapSFTPError(opCtx, err)
+	}
+
+	pInfo, err := cli.Stat(path.Dir(cleanPath))
+	if err != nil {
+		return MkdirResult{}, mapSFTPError(opCtx, err)
+	}
+	if !pInfo.IsDir() {
+		return MkdirResult{}, ErrInvalidPath
+	}
+
+	if err := cli.Mkdir(cleanPath); err != nil {
+		return MkdirResult{}, mapSFTPError(opCtx, err)
+	}
+
+	if err := s.writeAudit(userID, serverID, audit.ActionFilesMkdir, map[string]any{
+		"path": cleanPath,
+	}, true); err != nil {
+		return MkdirResult{}, err
+	}
+
+	return MkdirResult{
+		Path: cleanPath,
+		Name: path.Base(cleanPath),
+	}, nil
+}
+
+// Rename moves or renames a remote file or directory.
+func (s *Service) Rename(ctx context.Context, userID, serverID int64, from, to string, overwrite bool) (RenameResult, error) {
+	cleanFrom, err := CleanAbsolutePath(from)
+	if err != nil {
+		return RenameResult{}, err
+	}
+	cleanTo, err := CleanAbsolutePath(to)
+	if err != nil {
+		return RenameResult{}, err
+	}
+	if cleanFrom == "/" || cleanTo == "/" {
+		return RenameResult{}, ErrProtectedPath
+	}
+	if s.audit == nil {
+		return RenameResult{}, ErrAuditUnavailable
+	}
+
+	opCtx, cancel, cli, closer, err := s.openSession(ctx, serverID, s.opTimeout)
+	if err != nil {
+		return RenameResult{}, err
+	}
+	defer func() {
+		_ = closer()
+		cancel()
+	}()
+
+	if _, err := cli.Lstat(cleanFrom); err != nil {
+		return RenameResult{}, mapSFTPError(opCtx, err)
+	}
+
+	pInfo, err := cli.Stat(path.Dir(cleanTo))
+	if err != nil {
+		return RenameResult{}, mapSFTPError(opCtx, err)
+	}
+	if !pInfo.IsDir() {
+		return RenameResult{}, ErrInvalidPath
+	}
+
+	toInfo, err := cli.Lstat(cleanTo)
+	switch {
+	case err == nil:
+		if !overwrite {
+			return RenameResult{}, ErrAlreadyExists
+		}
+		if cleanFrom != cleanTo {
+			if rerr := cli.PosixRename(cleanFrom, cleanTo); rerr != nil {
+				if errors.Is(rerr, sftp.ErrSSHFxOpUnsupported) && !toInfo.IsDir() {
+					if rmErr := cli.Remove(cleanTo); rmErr != nil {
+						return RenameResult{}, mapSFTPError(opCtx, rmErr)
+					}
+					if rnErr := cli.Rename(cleanFrom, cleanTo); rnErr != nil {
+						return RenameResult{}, mapSFTPError(opCtx, rnErr)
+					}
+				} else {
+					return RenameResult{}, mapSFTPError(opCtx, rerr)
+				}
+			}
+		}
+	case isSFTPNotExist(err):
+		if rerr := cli.Rename(cleanFrom, cleanTo); rerr != nil {
+			return RenameResult{}, mapSFTPError(opCtx, rerr)
+		}
+	default:
+		return RenameResult{}, mapSFTPError(opCtx, err)
+	}
+
+	if err := s.writeAudit(userID, serverID, audit.ActionFilesRename, map[string]any{
+		"path":        cleanFrom,
+		"target_path": cleanTo,
+		"overwrite":   overwrite,
+	}, true); err != nil {
+		return RenameResult{}, err
+	}
+
+	return RenameResult{
+		From: cleanFrom,
+		To:   cleanTo,
+	}, nil
+}
+
+type deletePlanItem struct {
+	path  string
+	isDir bool
+}
+
+// Delete removes a file, symlink, empty directory, or directory tree (when
+// recursive is true). Symlinks are never followed.
+func (s *Service) Delete(ctx context.Context, userID, serverID int64, rawPath string, recursive bool) (DeleteResult, error) {
+	cleanPath, err := CleanAbsolutePath(rawPath)
+	if err != nil {
+		return DeleteResult{}, err
+	}
+	if cleanPath == "/" {
+		return DeleteResult{}, ErrProtectedPath
+	}
+	if recursive && IsSystemRoot(cleanPath) {
+		return DeleteResult{}, ErrProtectedPath
+	}
+	if s.audit == nil {
+		return DeleteResult{}, ErrAuditUnavailable
+	}
+
+	opCtx, cancel, cli, closer, err := s.openSession(ctx, serverID, s.opTimeout)
+	if err != nil {
+		return DeleteResult{}, err
+	}
+	defer func() {
+		_ = closer()
+		cancel()
+	}()
+
+	info, err := cli.Lstat(cleanPath)
+	if err != nil {
+		return DeleteResult{}, mapSFTPError(opCtx, err)
+	}
+
+	deletedCount := 0
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		if err := cli.Remove(cleanPath); err != nil {
+			return DeleteResult{}, mapSFTPError(opCtx, err)
+		}
+		deletedCount = 1
+	} else if !recursive {
+		entries, err := cli.ReadDir(cleanPath)
+		if err != nil {
+			return DeleteResult{}, mapSFTPError(opCtx, err)
+		}
+		for _, e := range entries {
+			if e.Name() != "." && e.Name() != ".." {
+				return DeleteResult{}, ErrDirectoryNotEmpty
+			}
+		}
+		if err := cli.RemoveDirectory(cleanPath); err != nil {
+			return DeleteResult{}, mapSFTPError(opCtx, err)
+		}
+		deletedCount = 1
+	} else {
+		plan, err := planRecursiveDelete(opCtx, cli, cleanPath)
+		if err != nil {
+			return DeleteResult{}, err
+		}
+		for _, item := range plan {
+			if item.isDir {
+				if err := cli.RemoveDirectory(item.path); err != nil {
+					return DeleteResult{}, mapSFTPError(opCtx, err)
+				}
+			} else {
+				if err := cli.Remove(item.path); err != nil {
+					return DeleteResult{}, mapSFTPError(opCtx, err)
+				}
+			}
+		}
+		deletedCount = len(plan)
+	}
+
+	if err := s.writeAudit(userID, serverID, audit.ActionFilesDelete, map[string]any{
+		"path":      cleanPath,
+		"recursive": recursive,
+	}, true); err != nil {
+		return DeleteResult{}, err
+	}
+
+	return DeleteResult{
+		Path:         cleanPath,
+		DeletedCount: deletedCount,
+	}, nil
+}
+
+func planRecursiveDelete(ctx context.Context, cli *sftp.Client, root string) ([]deletePlanItem, error) {
+	var plan []deletePlanItem
+	totalEntries := 0
+
+	var walk func(dir string, depth int) error
+	walk = func(dir string, depth int) error {
+		if depth > MaxDeleteDepth {
+			return ErrDeleteLimitExceeded
+		}
+		totalEntries++
+		if totalEntries > MaxDeleteEntries {
+			return ErrDeleteLimitExceeded
+		}
+		entries, err := cli.ReadDir(dir)
+		if err != nil {
+			return mapSFTPError(ctx, err)
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if name == "." || name == ".." {
+				continue
+			}
+			childPath := path.Join(dir, name)
+			isRealDir := e.Mode()&os.ModeSymlink == 0 && e.IsDir()
+			if isRealDir {
+				if err := walk(childPath, depth+1); err != nil {
+					return err
+				}
+			} else {
+				if depth+1 > MaxDeleteDepth {
+					return ErrDeleteLimitExceeded
+				}
+				totalEntries++
+				if totalEntries > MaxDeleteEntries {
+					return ErrDeleteLimitExceeded
+				}
+				plan = append(plan, deletePlanItem{path: childPath, isDir: false})
+			}
+		}
+		plan = append(plan, deletePlanItem{path: dir, isDir: true})
+		return nil
+	}
+
+	if err := walk(root, 0); err != nil {
+		return nil, err
+	}
+	return plan, nil
+}
+
+func (s *Service) writeAudit(userID, serverID int64, action string, meta map[string]any, required bool) error {
+	if s.audit == nil {
+		if required {
+			return ErrAuditUnavailable
+		}
+		return nil
+	}
+	auditCtx, cancel := context.WithTimeout(context.Background(), auditWriteTimeout)
+	defer cancel()
+	if err := s.audit.Insert(auditCtx, audit.Event{
+		UserID:        &userID,
+		Action:        action,
+		ResourceType:  audit.ResourceTypeServer,
+		ResourceID:    &serverID,
+		Outcome:       audit.OutcomeSuccess,
+		CorrelationID: newCorrelationID(),
+		Metadata:      meta,
+		CreatedAt:     s.now().UTC(),
+	}); err != nil {
+		return fmt.Errorf("%w: %v", ErrAuditUnavailable, err)
+	}
+	return nil
+}
+
+func newCorrelationID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic("files: correlation id entropy: " + err.Error())
+	}
+	return hex.EncodeToString(b[:])
+}
+
+func classifyFileType(info os.FileInfo) string {
+	mode := info.Mode()
+	switch {
+	case mode&os.ModeSymlink != 0:
+		return "symlink"
+	case info.IsDir():
+		return "dir"
+	case mode.IsRegular():
+		return "file"
+	default:
+		return "other"
+	}
+}
+
+func trimIncompleteUTF8Tail(b []byte) []byte {
+	// At most utf8.UTFMax-1 bytes can form a split UTF-8 rune at the cut boundary.
+	for i := 1; i < utf8.UTFMax && i <= len(b); i++ {
+		if utf8.RuneStart(b[len(b)-i]) {
+			if !utf8.FullRune(b[len(b)-i:]) {
+				return b[:len(b)-i]
+			}
+			break
+		}
+	}
+	return b
+}
+
+func copyBounded(dst io.Writer, src io.Reader, maxBytes int64) (written int64, readErr error, writeErr error) {
+	buf := make([]byte, 32*1024)
+	for {
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			if written+int64(n) > maxBytes {
+				return written, ErrFileTooLarge, nil
+			}
+			if werr := writeAll(dst, buf[:n]); werr != nil {
+				return written, nil, werr
+			}
+			written += int64(n)
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				return written, nil, nil
+			}
+			return written, rerr, nil
+		}
+	}
+}
+
+func writeAll(w io.Writer, data []byte) error {
+	for len(data) > 0 {
+		n, err := w.Write(data)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
+func isSFTPNotExist(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, sftp.ErrSSHFxNoSuchFile)
+}
+
+func mapSFTPError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if ctx != nil && ctx.Err() != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return context.Canceled
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return &server.SSHFailure{Category: server.ErrSSHTransport, Reason: server.ReasonSSHTimeout}
+		}
+	}
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, sftp.ErrSSHFxNoSuchFile) {
+		return ErrNotFound
+	}
+	if errors.Is(err, os.ErrPermission) || errors.Is(err, sftp.ErrSSHFxPermissionDenied) {
+		return ErrPermissionDenied
+	}
+	if errors.Is(err, os.ErrExist) {
+		return ErrAlreadyExists
+	}
+	if errors.Is(err, sftp.ErrSSHFxBadMessage) {
+		return ErrInvalidRequest
+	}
+	if errors.Is(err, sftp.ErrSSHFxNoConnection) || errors.Is(err, sftp.ErrSSHFxConnectionLost) {
+		return &server.SSHFailure{Category: server.ErrSSHTransport, Reason: server.ReasonSSHError}
+	}
+	var st *sftp.StatusError
+	if errors.As(err, &st) {
+		const sshFxFileAlreadyExists = 11
+		if st.Code == sshFxFileAlreadyExists {
+			return ErrAlreadyExists
+		}
+		return &server.SSHFailure{Category: server.ErrSSHSession, Reason: server.ReasonSSHError}
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return &server.SSHFailure{Category: server.ErrSSHTransport, Reason: server.ReasonSSHTimeout}
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+		return &server.SSHFailure{Category: server.ErrSSHTransport, Reason: server.ReasonSSHError}
+	}
+	return err
+}

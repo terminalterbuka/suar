@@ -67,7 +67,7 @@ contract (they appear in `/auth/me` responses):
 
 `servers.read`, `servers.create`, `servers.update`, `servers.delete`,
 `servers.connect`, `monitoring.refresh`, `servers.organize`, `logs.read`,
-`users.manage`, `settings.manage`.
+`files.read`, `files.write`, `users.manage`, `settings.manage`.
 
 The catalog is written for the roadmap ahead: defining a permission does not mean
 its feature exists. A permission only has effect once an endpoint is registered
@@ -86,6 +86,8 @@ The current product policy, held in one place (`authz.rolePermissions`):
 | `monitoring.refresh` | Allow | Allow | Deny |
 | `servers.organize` | Allow | Allow | Deny |
 | `logs.read` | Allow | Allow | Deny |
+| `files.read` | Allow | Allow | Deny |
+| `files.write` | Allow | Allow | Deny |
 | `users.manage` | Allow | Deny | Deny |
 | `settings.manage` | Allow | Deny | Deny |
 
@@ -245,6 +247,33 @@ execution:
 - Audit records (`logs.snapshot.read`, `logs.stream.open`, `logs.stream.close`)
   store metadata only (`source`, `target`, line counts, `close_reason`); raw
   log output and credentials never enter audit rows or application logs.
+
+## SFTP File Manager (Read + Write)
+The file management endpoints (`/api/v1/servers/{id}/files*`) operate strictly
+over the SSH `sftp` subsystem (`github.com/pkg/sftp`) with no shell interpolation
+or command execution:
+
+- **Authorization & Origin checks:** Reads require `files.read` and mutations
+  require `files.write` (`admin` and `operator` allowed; `viewer` denied), in
+  addition to a trusted host key, available vault credential, and same-origin
+  `checkOrigin` validation on mutating methods.
+- **Path & symlink safety:** Absolute POSIX paths reject NUL, control bytes,
+  `\`, `.`, and `..` traversal segments; filenames are restricted to single
+  segments <= `255` bytes. Directory entries and recursive deletes inspect
+  `Lstat` metadata only — symlinks are never followed during recursive deletes,
+  deleting a symlink removes only the link itself, and root/top-level system
+  directories (`/`, `/etc`, `/usr`, `/var`, etc.) are hard-blocked
+  (`400 protected_path`). Recursive deletes pre-validate a `1,000`-entry / `20`-level
+  cap before deleting.
+- **Transfer & download safety:** Previews and inline text edits are capped at
+  `512 KiB` (binary content detected cleanly without shell/rendering leaks);
+  streaming downloads and uploads are capped at `100 MiB`. Downloads force
+  `Content-Type: application/octet-stream`, sanitized
+  `Content-Disposition: attachment`, and `X-Content-Type-Options: nosniff`.
+- **Fail-closed metadata audit:** All file actions record `files.*` audit events
+  with metadata only (`path`, `target_path`, `size_bytes`, `recursive`,
+  `overwrite`) — never file contents or secrets. Mutating endpoints fail closed
+  (`503 service_unavailable`) if audit persistence fails.
 
 ## Dangerous operations
 Reboot, shutdown, service stop/restart, container removal and file deletion should have explicit confirmation where appropriate.

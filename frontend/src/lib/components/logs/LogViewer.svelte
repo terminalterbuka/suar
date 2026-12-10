@@ -510,13 +510,14 @@
 				<label for="log-source" class="text-xs font-medium text-muted-foreground">Source</label>
 				<Select
 					id="log-source"
+					options={[
+						{ value: 'journald', label: 'Systemd Journal' },
+						{ value: 'docker', label: 'Docker' },
+						{ value: 'podman', label: 'Podman' }
+					]}
 					value={source}
-					onchange={(e) => handleSourceChange(e.currentTarget.value as LogSource)}
-				>
-					<option value="journald">Systemd Journal</option>
-					<option value="docker">Docker</option>
-					<option value="podman">Podman</option>
-				</Select>
+					onchange={(value) => handleSourceChange(value as LogSource)}
+				/>
 			</div>
 
 			{#if capabilityHint}
@@ -534,23 +535,18 @@
 				<Select
 					id="log-target"
 					class="min-w-[9rem] max-w-[16rem]"
+					options={source === 'journald'
+						? [
+								{ value: '', label: 'All system logs' },
+								...targets.map((target) => ({ value: target.id, label: formatTargetOption(target) }))
+							]
+						: targets.length === 0
+							? [{ value: '', label: 'No containers found' }]
+							: targets.map((target) => ({ value: target.id, label: formatTargetOption(target) }))}
 					value={selectedTarget}
 					disabled={targetsLoading || Boolean(unavailableState)}
-					onchange={(e) => handleTargetChange(e.currentTarget.value)}
-				>
-					{#if source === 'journald'}
-						<option value="">All system logs</option>
-						{#each targets as target (target.id)}
-							<option value={target.id}>{formatTargetOption(target)}</option>
-						{/each}
-					{:else if targets.length === 0}
-						<option value="">No containers found</option>
-					{:else}
-						{#each targets as target (target.id)}
-							<option value={target.id}>{formatTargetOption(target)}</option>
-						{/each}
-					{/if}
-				</Select>
+					onchange={(value) => handleTargetChange(value)}
+				/>
 				<Button
 					variant="outline"
 					size="icon-sm"
@@ -588,32 +584,26 @@
 					<label for="log-lines" class="text-xs font-medium text-muted-foreground">Lines</label>
 					<Select
 						id="log-lines"
+						options={LINE_OPTIONS.map((count) => ({ value: String(count), label: String(count) }))}
 						value={String(lineCount)}
-						onchange={(e) => {
-							lineCount = Number(e.currentTarget.value);
+						onchange={(value) => {
+							lineCount = Number(value);
 							handleFilterControlChange();
 						}}
-					>
-						{#each LINE_OPTIONS as count (count)}
-							<option value={String(count)}>{count}</option>
-						{/each}
-					</Select>
+					/>
 				</div>
 
 				<div class="flex items-center gap-1.5">
 					<label for="log-since" class="text-xs font-medium text-muted-foreground">Since</label>
 					<Select
 						id="log-since"
+						options={SINCE_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label }))}
 						value={since}
-						onchange={(e) => {
-							since = e.currentTarget.value as '' | LogSincePreset;
+						onchange={(value) => {
+							since = value as '' | LogSincePreset;
 							handleFilterControlChange();
 						}}
-					>
-						{#each SINCE_OPTIONS as opt (opt.value)}
-							<option value={opt.value}>{opt.label}</option>
-						{/each}
-					</Select>
+					/>
 				</div>
 
 				{#if source === 'journald'}
@@ -623,16 +613,13 @@
 						</label>
 						<Select
 							id="log-priority"
+							options={PRIORITY_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label }))}
 							value={priority}
-							onchange={(e) => {
-								priority = e.currentTarget.value as '' | LogPriority;
+							onchange={(value) => {
+								priority = value as '' | LogPriority;
 								handleFilterControlChange();
 							}}
-						>
-							{#each PRIORITY_OPTIONS as opt (opt.value)}
-								<option value={opt.value}>{opt.label}</option>
-							{/each}
-						</Select>
+						/>
 					</div>
 				{/if}
 			</div>

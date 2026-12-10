@@ -23,6 +23,7 @@ import (
 	"suar/internal/auth"
 	"suar/internal/config"
 	"suar/internal/database"
+	"suar/internal/files"
 	"suar/internal/health"
 	"suar/internal/httpapi"
 	"suar/internal/logs"
@@ -170,6 +171,11 @@ func serve() error {
 		Log:              log,
 	})
 	logsDialer := &sshLogsDialer{servers: serverSvc, mgr: sshMgr}
+	filesSvc := files.NewService(files.ServiceOptions{
+		Resolver: filesDialResolver{servers: serverSvc},
+		Opener:   filesSFTPOpener{mgr: sshMgr},
+		Audit:    auditStore,
+	})
 	organizationSvc := server.NewOrganizationService(serverStore, auditStore)
 	fleetSvc := server.NewFleetService(serverStore, serverSvc, cfg.MonitoringStaleAfter)
 	// Build the monitoring runtime and activate it before the HTTP server
@@ -189,6 +195,7 @@ func serve() error {
 		Fleet:        fleetSvc,
 		Terminal:     &httpapi.TerminalDeps{Registry: registry, Dialer: terminalDialer, TrustedOrigin: cfg.TrustedOrigin, Development: cfg.IsDevelopment()},
 		Logs:         &httpapi.LogsDeps{Service: logsSvc, Registry: logsRegistry, Dialer: logsDialer, TrustedOrigin: cfg.TrustedOrigin, Development: cfg.IsDevelopment()},
+		Files:        filesSvc,
 		SessionTTL:   cfg.SessionTTL,
 		CookieSecure: cfg.CookieSecure,
 		WebDir:       cfg.WebDir,
