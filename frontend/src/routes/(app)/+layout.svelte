@@ -2,24 +2,50 @@
 	import { goto, invalidateAll } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
-	import { AlertCircle, LayoutDashboard, Loader2, RadioTower, Server, Settings } from '@lucide/svelte';
+	import {
+		AlertCircle,
+		LayoutDashboard,
+		Loader2,
+		LogOut,
+		Menu,
+		PanelLeft,
+		RadioTower,
+		Server,
+		Settings,
+		X
+	} from '@lucide/svelte';
 	import { getVersion, logout } from '$lib/api/client';
 	import { hasPermission } from '$lib/auth/permissions';
 	import { clearAuthenticatedSession } from '$lib/auth/session-marker';
+	import ThemeSwitcher from '$lib/components/ThemeSwitcher.svelte';
+	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
 	import type { PageData } from './$types';
 
+	const SIDEBAR_STORAGE_KEY = 'suar-sidebar-collapsed';
+
 	let { data, children }: { data: PageData; children: import('svelte').Snippet } = $props();
 
-	const nav = $derived(
+	type NavItem = { href: string; label: string; icon: typeof LayoutDashboard };
+	type NavGroup = { heading: string; items: NavItem[] };
+
+	const navGroups = $derived<NavGroup[]>(
 		data.user
 			? [
-					{ href: '/', label: 'Fleet', icon: LayoutDashboard },
-					...(hasPermission(data.user, 'servers.read')
-						? [{ href: '/servers', label: 'Servers', icon: Server }]
-						: []),
-					{ href: '/settings', label: 'Settings', icon: Settings }
+					{
+						heading: 'Operations',
+						items: [
+							{ href: '/', label: 'Fleet', icon: LayoutDashboard },
+							...(hasPermission(data.user, 'servers.read')
+								? [{ href: '/servers', label: 'Servers', icon: Server }]
+								: [])
+						]
+					},
+					{
+						heading: 'System',
+						items: [{ href: '/settings', label: 'Settings', icon: Settings }]
+					}
 				]
 			: []
 	);
@@ -35,6 +61,8 @@
 	let version = $state<string | null>(null);
 	let signingOut = $state(false);
 	let retrying = $state(false);
+	let sidebarCollapsed = $state(false);
+	let mobileMenuOpen = $state(false);
 
 	// A path is active only on an exact match or a child segment, so
 	// /server-tools cannot light up the /servers link.
@@ -46,11 +74,25 @@
 	const active = (href: string) => isActive(href, page.url.pathname);
 
 	onMount(() => {
+		try {
+			sidebarCollapsed = window.localStorage?.getItem(SIDEBAR_STORAGE_KEY) === '1';
+		} catch {
+			sidebarCollapsed = false;
+		}
 		if (!data.user || data.bootstrapIssue) return;
 		getVersion()
 			.then((v) => (version = v.version))
 			.catch(() => (version = null));
 	});
+
+	function toggleSidebar() {
+		sidebarCollapsed = !sidebarCollapsed;
+		try {
+			window.localStorage?.setItem(SIDEBAR_STORAGE_KEY, sidebarCollapsed ? '1' : '0');
+		} catch {
+			// Storage unavailable; keep in-memory state.
+		}
+	}
 
 	async function retryBootstrap() {
 		if (retrying) return;
@@ -76,23 +118,38 @@
 	}
 </script>
 
-{#snippet navLinks()}
-	{#each nav as item (item.href)}
-		<a
-			href={item.href}
-			aria-current={active(item.href) ? 'page' : undefined}
-			class="flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors hover:bg-muted {active(item.href)
-				? 'bg-muted font-medium text-foreground'
-				: 'text-muted-foreground'}"
-		>
-			<item.icon class="size-4" aria-hidden="true" />
-			{item.label}
-		</a>
+{#snippet navSections(collapsed: boolean, onNavigate?: () => void)}
+	{#each navGroups as group (group.heading)}
+		<div class="space-y-1">
+			{#if !collapsed}
+				<div class="px-2.5 pt-2 pb-1 text-[10px] font-semibold tracking-wider uppercase text-muted-foreground/80">
+					{group.heading}
+				</div>
+			{:else}
+				<div class="mx-2 my-1.5 border-t border-sidebar-border/80" aria-hidden="true"></div>
+			{/if}
+			{#each group.items as item (item.href)}
+				<a
+					href={item.href}
+					title={item.label}
+					aria-current={active(item.href) ? 'page' : undefined}
+					onclick={onNavigate}
+					class="flex items-center rounded-md text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring {collapsed
+						? 'justify-center px-2 py-2'
+						: 'gap-2.5 px-2.5 py-1.5'} {active(item.href)
+						? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
+						: 'text-muted-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-foreground'}"
+				>
+					<item.icon class="size-4 shrink-0" aria-hidden="true" />
+					<span class={collapsed ? 'sr-only' : 'truncate'}>{item.label}</span>
+				</a>
+			{/each}
+		</div>
 	{/each}
 {/snippet}
 
 {#if !data.user || data.bootstrapIssue}
-	<main class="flex min-h-svh items-center justify-center bg-muted/30 px-4">
+	<main class="flex min-h-svh items-center justify-center bg-background px-4">
 		<Card.Root class="w-full max-w-md" role="alert" data-testid="app-bootstrap-error">
 			<Card.Header>
 				<div class="flex items-center gap-2">
@@ -113,66 +170,111 @@
 		</Card.Root>
 	</main>
 {:else}
-	<div class="flex min-h-svh bg-muted/30">
-		<aside class="hidden w-60 shrink-0 flex-col border-r bg-background md:flex">
-			<div class="flex h-14 items-center gap-2 border-b px-4">
-				<RadioTower class="size-5 text-primary" aria-hidden="true" />
-				<div class="leading-tight">
-					<div class="text-sm font-semibold">Suar</div>
-					<div class="text-[11px] text-muted-foreground">Observe. Access. Operate.</div>
-				</div>
+	<div class="flex min-h-svh flex-col bg-background text-foreground">
+		<!-- Slim Sticky Top Bar -->
+		<header class="sticky top-0 z-30 flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border bg-sidebar/95 px-3 backdrop-blur-xs lg:px-4">
+			<div class="flex items-center gap-2">
+				<Button
+					variant="ghost"
+					size="icon-sm"
+					class="md:hidden"
+					onclick={() => (mobileMenuOpen = !mobileMenuOpen)}
+					aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+					aria-expanded={mobileMenuOpen}
+				>
+					{#if mobileMenuOpen}
+						<X class="size-4" aria-hidden="true" />
+					{:else}
+						<Menu class="size-4" aria-hidden="true" />
+					{/if}
+				</Button>
+
+				<Button
+					variant="ghost"
+					size="icon-sm"
+					class="hidden md:inline-flex"
+					onclick={toggleSidebar}
+					aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+					aria-expanded={!sidebarCollapsed}
+					title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+				>
+					<PanelLeft class="size-4" aria-hidden="true" />
+				</Button>
+
+				<a href="/" class="flex items-center gap-2 rounded-md px-1 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+					<RadioTower class="size-4 text-primary" aria-hidden="true" />
+					<span class="text-sm font-semibold tracking-tight">Suar</span>
+					<span class="hidden text-xs text-muted-foreground lg:inline">Observe. Access. Operate.</span>
+				</a>
 			</div>
 
-			<nav class="flex-1 space-y-1 p-2" aria-label="Main">
-				{@render navLinks()}
-			</nav>
+			<div class="flex items-center gap-2.5 sm:gap-3">
+				<ThemeSwitcher compact />
 
-			<div class="space-y-3 border-t px-4 py-3" data-testid="user-info">
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<div class="truncate text-sm font-medium" data-testid="user-username">
-							{data.user.username}
-						</div>
-						<div class="text-[11px] text-muted-foreground" data-testid="user-role">
-							{data.user.role}
-						</div>
-					</div>
-					<Button variant="outline" size="sm" onclick={signOut} disabled={signingOut}>
-						{#if signingOut}
-							<Loader2 class="animate-spin" aria-hidden="true" />
-						{/if}
-						Sign out
-					</Button>
-				</div>
-			</div>
-
-			<div class="border-t px-4 py-2 text-xs text-muted-foreground" data-testid="app-version">
-				{version ? `v${version}` : 'version unknown'}
-			</div>
-		</aside>
-
-		<div class="flex min-w-0 flex-1 flex-col">
-			<header class="flex h-14 items-center justify-between gap-2 border-b bg-background px-4 md:hidden">
-				<div class="flex items-center gap-2">
-					<RadioTower class="size-5 text-primary" aria-hidden="true" />
-					<span class="text-sm font-semibold">Suar</span>
-				</div>
-				<div class="flex items-center gap-2" data-testid="user-info-mobile">
-					<span class="text-xs text-muted-foreground" data-testid="user-username">
+				<div class="flex items-center gap-2 border-l border-border pl-2.5 sm:pl-3" data-testid="user-info">
+					<span class="max-w-[9rem] truncate text-xs font-medium text-foreground" data-testid="user-username">
 						{data.user.username}
 					</span>
-					<Button variant="outline" size="sm" onclick={signOut} disabled={signingOut}>
-						{#if signingOut}
-							<Loader2 class="animate-spin" aria-hidden="true" />
-						{/if}
-						Sign out
-					</Button>
+					<Badge variant="secondary" class="hidden text-[11px] sm:inline-flex" data-testid="user-role">
+						{data.user.role}
+					</Badge>
 				</div>
-			</header>
-			<nav class="flex gap-1 overflow-x-auto border-b bg-background px-2 py-1 md:hidden" aria-label="Mobile">
-				{@render navLinks()}
+
+				<Button
+					variant="outline"
+					size="sm"
+					class="h-7 px-2.5 text-xs"
+					onclick={signOut}
+					disabled={signingOut}
+					aria-label="Sign out"
+				>
+					{#if signingOut}
+						<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
+					{:else}
+						<LogOut class="size-3.5" aria-hidden="true" />
+					{/if}
+					<span class="hidden sm:inline">Sign out</span>
+				</Button>
+			</div>
+		</header>
+
+		{#if mobileMenuOpen}
+			<nav
+				class="border-b border-border bg-sidebar px-3 py-2 md:hidden"
+				aria-label="Mobile"
+			>
+				{@render navSections(false, () => (mobileMenuOpen = false))}
 			</nav>
-			<main class="flex-1 p-4 md:p-8">
+		{/if}
+
+		<div class="flex min-h-0 flex-1">
+			<!-- Collapsible Categorized Sidebar -->
+			<aside
+				data-collapsed={sidebarCollapsed ? 'true' : 'false'}
+				class="hidden shrink-0 flex-col border-r border-sidebar-border bg-sidebar transition-[width] duration-150 md:flex {sidebarCollapsed
+					? 'w-14'
+					: 'w-56'}"
+			>
+				<nav class="flex-1 space-y-3 overflow-y-auto p-2" aria-label="Main">
+					{@render navSections(sidebarCollapsed)}
+				</nav>
+
+				<div
+					class="border-t border-sidebar-border px-3 py-2.5 text-[11px] tabular-nums text-muted-foreground {sidebarCollapsed
+						? 'text-center px-1'
+						: ''}"
+					data-testid="app-version"
+				>
+					{#if version}
+						{sidebarCollapsed ? `v${version}` : `Suar v${version}`}
+					{:else}
+						{sidebarCollapsed ? '—' : 'version unknown'}
+					{/if}
+				</div>
+			</aside>
+
+			<!-- Full-Width Fluid Workspace -->
+			<main class="min-w-0 flex-1 w-full px-4 py-4 sm:px-5 sm:py-5 lg:px-6">
 				{@render children()}
 			</main>
 		</div>

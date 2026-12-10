@@ -633,7 +633,7 @@
 		</div>
 	{:else}
 		<!-- Navigation, path bar, and write toolbar -->
-		<div class="space-y-2.5 rounded-md border bg-card p-3">
+		<div class="space-y-2.5 rounded-lg border border-border bg-card p-3">
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<nav aria-label="Directory breadcrumbs" class="flex min-w-0 flex-wrap items-center gap-1 text-xs">
 					{#each breadcrumbs as crumb, idx (crumb.path)}
@@ -722,7 +722,7 @@
 						placeholder="/path/to/directory"
 						bind:value={pathInput}
 						disabled={loading}
-						class="{inputClass} w-full max-w-md font-mono"
+						class="{inputClass} w-full font-mono"
 					/>
 					<Button type="submit" variant="outline" size="sm" disabled={loading}>Go</Button>
 				</form>
@@ -804,329 +804,331 @@
 			</div>
 		{/if}
 
-		<!-- Directory listing table -->
-		<div class="overflow-x-auto rounded-md border bg-card">
-			<table class="w-full text-left text-xs">
-				<caption class="sr-only">Remote directory entries</caption>
-				<thead class="border-b bg-muted/40 text-[11px] uppercase text-muted-foreground">
-					<tr>
-						<th scope="col" class="px-2.5 py-2 font-medium">Name</th>
-						<th scope="col" class="px-2.5 py-2 font-medium whitespace-nowrap">Mode</th>
-						<th scope="col" class="px-2.5 py-2 font-medium whitespace-nowrap">Size</th>
-						<th scope="col" class="hidden px-2.5 py-2 font-medium whitespace-nowrap xl:table-cell">Modified</th>
-						<th scope="col" class="px-2.5 py-2 text-right font-medium whitespace-nowrap">Actions</th>
-					</tr>
-				</thead>
-				<tbody class="divide-y">
-					{#if loading && entries.length === 0}
+		<div class="grid grid-cols-1 items-start gap-4 {previewTargetPath !== null ? 'xl:grid-cols-12' : ''}">
+			<!-- Directory listing table -->
+			<div class="overflow-x-auto rounded-lg border border-border bg-card {previewTargetPath !== null ? 'xl:col-span-7' : ''}">
+				<table class="w-full text-left text-xs">
+					<caption class="sr-only">Remote directory entries</caption>
+					<thead class="border-b bg-muted/40 text-[11px] uppercase text-muted-foreground">
 						<tr>
-							<td colspan={5} class="px-3 py-10 text-center text-muted-foreground">
-								<span class="inline-flex items-center gap-2">
-									<Loader2 class="size-4 animate-spin" aria-hidden="true" />
-									<span>Loading directory…</span>
-								</span>
-							</td>
+							<th scope="col" class="px-3 py-2 font-medium">Name</th>
+							<th scope="col" class="px-3 py-2 font-medium whitespace-nowrap">Mode</th>
+							<th scope="col" class="px-3 py-2 font-medium whitespace-nowrap">Size</th>
+							<th scope="col" class="hidden px-3 py-2 font-medium whitespace-nowrap lg:table-cell">Modified</th>
+							<th scope="col" class="px-3 py-2 text-right font-medium whitespace-nowrap">Actions</th>
 						</tr>
-					{:else if entries.length === 0}
-						<tr>
-							<td colspan={5} class="px-3 py-10 text-center text-muted-foreground">
-								This directory is empty.
-							</td>
-						</tr>
-					{:else if visibleEntries.length === 0}
-						<tr>
-							<td colspan={5} class="px-3 py-10 text-center text-muted-foreground">
-								No entries match the current filter.
-							</td>
-						</tr>
-					{:else}
-						{#each visibleEntries as entry (entry.path)}
-							<tr class="hover:bg-muted/20">
-								<td class="min-w-[12rem] max-w-[18rem] px-2.5 py-2 xl:max-w-[26rem]">
-									<div class="flex min-w-0 items-center gap-1.5">
-										{#if entry.type === 'dir'}
-											<Folder class="size-4 shrink-0 text-primary" aria-hidden="true" />
-											<button
-												type="button"
-												onclick={() => void loadDirectory(entry.path)}
-												title={entry.name}
-												class="min-w-0 truncate font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-											>
-												{entry.name}
-											</button>
-											<Badge variant="outline" class="shrink-0 whitespace-nowrap text-[10px]">dir</Badge>
-										{:else if entry.type === 'symlink'}
-											<Link2 class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-											<button
-												type="button"
-												onclick={() => void openPreview(entry)}
-												title={entry.name}
-												class="min-w-0 truncate font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-											>
-												{entry.name}
-											</button>
-											{#if entry.linkTarget}
-												<span
-													title={entry.linkTarget}
-													class="min-w-0 truncate font-mono text-[11px] text-muted-foreground"
-												>
-													→ {entry.linkTarget}
-												</span>
-											{/if}
-											<Badge variant="outline" class="shrink-0 whitespace-nowrap text-[10px]">symlink</Badge>
-										{:else if entry.type === 'file'}
-											<FileText class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-											<button
-												type="button"
-												onclick={() => void openPreview(entry)}
-												title={entry.name}
-												class="min-w-0 truncate font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-											>
-												{entry.name}
-											</button>
-										{:else}
-											<FileIcon class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-											<span title={entry.name} class="min-w-0 truncate font-medium text-foreground">
-												{entry.name}
-											</span>
-											<Badge variant="outline" class="shrink-0 whitespace-nowrap text-[10px]">
-												{entry.type}
-											</Badge>
-										{/if}
-									</div>
-								</td>
-								<td class="px-2.5 py-2 font-mono whitespace-nowrap text-muted-foreground">{entry.mode}</td>
-								<td class="px-2.5 py-2 tabular-nums whitespace-nowrap text-muted-foreground">
-									{#if entry.type === 'dir'}
-										—
-									{:else}
-										<span title="{entry.size} bytes">
-											{formatBytes(entry.size) ?? `${entry.size} B`}
-										</span>
-									{/if}
-								</td>
-								<td class="hidden px-2.5 py-2 tabular-nums whitespace-nowrap text-muted-foreground xl:table-cell">
-									<time datetime={entry.modTime}>
-										{formatAbsoluteTime(entry.modTime) ?? entry.modTime}
-									</time>
-								</td>
-								<td class="px-2.5 py-2 text-right whitespace-nowrap">
-									<div class="inline-flex items-center justify-end gap-1">
-										{#if entry.type === 'file' || entry.type === 'symlink'}
-											<Button
-												variant="ghost"
-												size="xs"
-												onclick={() => void openPreview(entry)}
-												aria-label="Preview {entry.name}"
-												title="Preview"
-											>
-												<Eye class="size-3" aria-hidden="true" />
-												<span class="sr-only xl:not-sr-only">Preview</span>
-											</Button>
-										{/if}
-										{#if entry.type === 'file'}
-											<Button
-												variant="ghost"
-												size="xs"
-												href={downloadFileUrl(serverId, entry.path)}
-												download={entry.name}
-												aria-label="Download {entry.name}"
-												title="Download"
-											>
-												<Download class="size-3" aria-hidden="true" />
-												<span class="sr-only xl:not-sr-only">Download</span>
-											</Button>
-										{/if}
-										{#if canWrite}
-											<Button
-												variant="ghost"
-												size="xs"
-												onclick={() => openRenameModal(entry)}
-												aria-label="Rename {entry.name}"
-												title="Rename"
-											>
-												<Pencil class="size-3" aria-hidden="true" />
-												<span class="sr-only xl:not-sr-only">Rename</span>
-											</Button>
-											<Button
-												variant="ghost"
-												size="xs"
-												class="text-destructive hover:text-destructive"
-												onclick={() => openDeleteModal(entry)}
-												aria-label="Delete {entry.name}"
-												title="Delete"
-											>
-												<Trash2 class="size-3" aria-hidden="true" />
-												<span class="sr-only xl:not-sr-only">Delete</span>
-											</Button>
-										{/if}
-									</div>
+					</thead>
+					<tbody class="divide-y">
+						{#if loading && entries.length === 0}
+							<tr>
+								<td colspan={5} class="px-3 py-10 text-center text-muted-foreground">
+									<span class="inline-flex items-center gap-2">
+										<Loader2 class="size-4 animate-spin" aria-hidden="true" />
+										<span>Loading directory…</span>
+									</span>
 								</td>
 							</tr>
-						{/each}
-					{/if}
-				</tbody>
-			</table>
-		</div>
+						{:else if entries.length === 0}
+							<tr>
+								<td colspan={5} class="px-3 py-10 text-center text-muted-foreground">
+									This directory is empty.
+								</td>
+							</tr>
+						{:else if visibleEntries.length === 0}
+							<tr>
+								<td colspan={5} class="px-3 py-10 text-center text-muted-foreground">
+									No entries match the current filter.
+								</td>
+							</tr>
+						{:else}
+							{#each visibleEntries as entry (entry.path)}
+								<tr class="hover:bg-muted/20">
+									<td class="min-w-[12rem] px-3 py-2 {previewTargetPath !== null ? 'max-w-[16rem] 2xl:max-w-[24rem]' : 'max-w-[22rem] lg:max-w-[32rem]'}">
+										<div class="flex min-w-0 items-center gap-1.5">
+											{#if entry.type === 'dir'}
+												<Folder class="size-4 shrink-0 text-primary" aria-hidden="true" />
+												<button
+													type="button"
+													onclick={() => void loadDirectory(entry.path)}
+													title={entry.name}
+													class="min-w-0 truncate font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+												>
+													{entry.name}
+												</button>
+												<Badge variant="outline" class="shrink-0 whitespace-nowrap text-[10px]">dir</Badge>
+											{:else if entry.type === 'symlink'}
+												<Link2 class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+												<button
+													type="button"
+													onclick={() => void openPreview(entry)}
+													title={entry.name}
+													class="min-w-0 truncate font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+												>
+													{entry.name}
+												</button>
+												{#if entry.linkTarget}
+													<span
+														title={entry.linkTarget}
+														class="min-w-0 truncate font-mono text-[11px] text-muted-foreground"
+													>
+														→ {entry.linkTarget}
+													</span>
+												{/if}
+												<Badge variant="outline" class="shrink-0 whitespace-nowrap text-[10px]">symlink</Badge>
+											{:else if entry.type === 'file'}
+												<FileText class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+												<button
+													type="button"
+													onclick={() => void openPreview(entry)}
+													title={entry.name}
+													class="min-w-0 truncate font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+												>
+													{entry.name}
+												</button>
+											{:else}
+												<FileIcon class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+												<span title={entry.name} class="min-w-0 truncate font-medium text-foreground">
+													{entry.name}
+												</span>
+												<Badge variant="outline" class="shrink-0 whitespace-nowrap text-[10px]">
+													{entry.type}
+												</Badge>
+											{/if}
+										</div>
+									</td>
+									<td class="px-3 py-2 font-mono whitespace-nowrap text-muted-foreground">{entry.mode}</td>
+									<td class="px-3 py-2 tabular-nums whitespace-nowrap text-muted-foreground">
+										{#if entry.type === 'dir'}
+											—
+										{:else}
+											<span title="{entry.size} bytes">
+												{formatBytes(entry.size) ?? `${entry.size} B`}
+											</span>
+										{/if}
+									</td>
+									<td class="hidden px-3 py-2 tabular-nums whitespace-nowrap text-muted-foreground lg:table-cell">
+										<time datetime={entry.modTime}>
+											{formatAbsoluteTime(entry.modTime) ?? entry.modTime}
+										</time>
+									</td>
+									<td class="px-3 py-2 text-right whitespace-nowrap">
+										<div class="inline-flex items-center justify-end gap-1">
+											{#if entry.type === 'file' || entry.type === 'symlink'}
+												<Button
+													variant="ghost"
+													size="xs"
+													onclick={() => void openPreview(entry)}
+													aria-label="Preview {entry.name}"
+													title="Preview"
+												>
+													<Eye class="size-3" aria-hidden="true" />
+													<span class="sr-only {previewTargetPath !== null ? '2xl:not-sr-only' : 'lg:not-sr-only'}">Preview</span>
+												</Button>
+											{/if}
+											{#if entry.type === 'file'}
+												<Button
+													variant="ghost"
+													size="xs"
+													href={downloadFileUrl(serverId, entry.path)}
+													download={entry.name}
+													aria-label="Download {entry.name}"
+													title="Download"
+												>
+													<Download class="size-3" aria-hidden="true" />
+													<span class="sr-only {previewTargetPath !== null ? '2xl:not-sr-only' : 'lg:not-sr-only'}">Download</span>
+												</Button>
+											{/if}
+											{#if canWrite}
+												<Button
+													variant="ghost"
+													size="xs"
+													onclick={() => openRenameModal(entry)}
+													aria-label="Rename {entry.name}"
+													title="Rename"
+												>
+													<Pencil class="size-3" aria-hidden="true" />
+													<span class="sr-only {previewTargetPath !== null ? '2xl:not-sr-only' : 'lg:not-sr-only'}">Rename</span>
+												</Button>
+												<Button
+													variant="ghost"
+													size="xs"
+													class="text-destructive hover:text-destructive"
+													onclick={() => openDeleteModal(entry)}
+													aria-label="Delete {entry.name}"
+													title="Delete"
+												>
+													<Trash2 class="size-3" aria-hidden="true" />
+													<span class="sr-only {previewTargetPath !== null ? '2xl:not-sr-only' : 'lg:not-sr-only'}">Delete</span>
+												</Button>
+											{/if}
+										</div>
+									</td>
+								</tr>
+							{/each}
+						{/if}
+					</tbody>
+				</table>
+			</div>
 
-		<!-- Preview & inline text editor panel -->
-		{#if previewTargetPath !== null}
-			<section
-				aria-label="File preview"
-				data-testid="file-preview-panel"
-				class="rounded-md border bg-card"
-			>
-				<div class="flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3">
-					<div class="min-w-0 space-y-1">
-						<div class="flex flex-wrap items-center gap-2">
-							<h2 class="text-sm font-semibold text-foreground">
-								{preview?.name ?? previewTargetName}
-							</h2>
-							{#if editing && isDirty}
-								<Badge variant="outline" class="text-[11px]" data-testid="editor-unsaved-badge">
-									Unsaved changes
-								</Badge>
+			<!-- Preview & inline text editor panel -->
+			{#if previewTargetPath !== null}
+				<section
+					aria-label="File preview"
+					data-testid="file-preview-panel"
+					class="rounded-lg border border-border bg-card xl:col-span-5 xl:sticky xl:top-16"
+				>
+					<div class="flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3">
+						<div class="min-w-0 space-y-1">
+							<div class="flex flex-wrap items-center gap-2">
+								<h2 class="text-sm font-semibold text-foreground">
+									{preview?.name ?? previewTargetName}
+								</h2>
+								{#if editing && isDirty}
+									<Badge variant="outline" class="text-[11px]" data-testid="editor-unsaved-badge">
+										Unsaved changes
+									</Badge>
+								{/if}
+							</div>
+							<p class="truncate font-mono text-xs text-muted-foreground">
+								{preview?.path ?? previewTargetPath}
+							</p>
+							{#if preview}
+								<div class="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
+									<span class="tabular-nums" title="{preview.size} bytes">
+										{formatBytes(preview.size) ?? `${preview.size} B`}
+									</span>
+									<span class="font-mono">{preview.mode}</span>
+									<time class="tabular-nums" datetime={preview.modTime}>
+										{formatAbsoluteTime(preview.modTime) ?? preview.modTime}
+									</time>
+								</div>
 							{/if}
 						</div>
-						<p class="truncate font-mono text-xs text-muted-foreground">
-							{preview?.path ?? previewTargetPath}
-						</p>
-						{#if preview}
-							<div class="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
-								<span class="tabular-nums" title="{preview.size} bytes">
-									{formatBytes(preview.size) ?? `${preview.size} B`}
-								</span>
-								<span class="font-mono">{preview.mode}</span>
-								<time class="tabular-nums" datetime={preview.modTime}>
-									{formatAbsoluteTime(preview.modTime) ?? preview.modTime}
-								</time>
-							</div>
-						{/if}
-					</div>
 
-					<div class="flex flex-wrap items-center gap-2">
-						<Button
-							variant="outline"
-							size="sm"
-							href={downloadFileUrl(serverId, preview?.path ?? previewTargetPath)}
-							download={preview?.name ?? previewTargetName}
-						>
-							<Download class="size-3.5" aria-hidden="true" />
-							<span>Download</span>
-						</Button>
-
-						{#if canWrite && preview && !preview.isBinary && !preview.truncated && !editing}
-							<Button variant="outline" size="sm" onclick={startEditing}>
-								<Pencil class="size-3.5" aria-hidden="true" />
-								<span>Edit</span>
-							</Button>
-						{/if}
-
-						<Button
-							variant="ghost"
-							size="sm"
-							onclick={clearPreviewState}
-							aria-label="Close preview"
-							disabled={saving}
-						>
-							<X class="size-4" aria-hidden="true" />
-						</Button>
-					</div>
-				</div>
-
-				<div class="space-y-3 p-4">
-					{#if previewLoading}
-						<div class="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
-							<Loader2 class="size-4 animate-spin" aria-hidden="true" />
-							<span>Loading preview…</span>
-						</div>
-					{:else if previewError}
-						<div
-							role="alert"
-							class="flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-						>
-							<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
-							<span>{previewError}</span>
-						</div>
-					{:else if preview}
-						{#if saveSuccess}
-							<div
-								role="status"
-								data-testid="file-save-success"
-								class="flex items-center gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs text-foreground"
+						<div class="flex flex-wrap items-center gap-2">
+							<Button
+								variant="outline"
+								size="sm"
+								href={downloadFileUrl(serverId, preview?.path ?? previewTargetPath)}
+								download={preview?.name ?? previewTargetName}
 							>
-								<Check class="size-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-								<span>File saved.</span>
-							</div>
-						{/if}
+								<Download class="size-3.5" aria-hidden="true" />
+								<span>Download</span>
+							</Button>
 
-						{#if saveError}
+							{#if canWrite && preview && !preview.isBinary && !preview.truncated && !editing}
+								<Button variant="outline" size="sm" onclick={startEditing}>
+									<Pencil class="size-3.5" aria-hidden="true" />
+									<span>Edit</span>
+								</Button>
+							{/if}
+
+							<Button
+								variant="ghost"
+								size="sm"
+								onclick={clearPreviewState}
+								aria-label="Close preview"
+								disabled={saving}
+							>
+								<X class="size-4" aria-hidden="true" />
+							</Button>
+						</div>
+					</div>
+
+					<div class="space-y-3 p-4">
+						{#if previewLoading}
+							<div class="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+								<Loader2 class="size-4 animate-spin" aria-hidden="true" />
+								<span>Loading preview…</span>
+							</div>
+						{:else if previewError}
 							<div
 								role="alert"
 								class="flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
 							>
 								<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
-								<span>{saveError}</span>
+								<span>{previewError}</span>
 							</div>
-						{/if}
-
-						{#if preview.isBinary}
-							<div
-								role="status"
-								data-testid="preview-binary-notice"
-								class="rounded-md border bg-muted/20 p-4 text-xs text-muted-foreground"
-							>
-								Binary file — inline text preview and editing are disabled. Use Download to inspect this
-								file locally.
-							</div>
-						{:else if editing}
-							<div class="space-y-2">
-								<textarea
-									aria-label="File content editor"
-									bind:value={editContent}
-									disabled={saving}
-									rows={16}
-									class="w-full rounded-md border border-input bg-background p-3 font-mono text-xs tabular-nums text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-								></textarea>
-								<div class="flex items-center justify-end gap-2">
-									<Button variant="outline" size="sm" onclick={cancelEditing} disabled={saving}>
-										Cancel
-									</Button>
-									<Button
-										variant="default"
-										size="sm"
-										onclick={() => void handleSaveEdit()}
-										disabled={!isDirty || saving}
-									>
-										{#if saving}
-											<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
-											<span>Saving…</span>
-										{:else}
-											<span>Save</span>
-										{/if}
-									</Button>
-								</div>
-							</div>
-						{:else}
-							{#if preview.truncated}
+						{:else if preview}
+							{#if saveSuccess}
 								<div
 									role="status"
-									data-testid="preview-truncated-notice"
-									class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground"
+									data-testid="file-save-success"
+									class="flex items-center gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs text-foreground"
 								>
-									Preview truncated — file exceeds the inline preview limit. Editing is disabled; download
-									the full file instead.
+									<Check class="size-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+									<span>File saved.</span>
 								</div>
 							{/if}
-							<pre
-								data-testid="preview-content"
-								class="max-h-96 overflow-auto rounded-md border bg-background p-3 font-mono text-xs tabular-nums whitespace-pre-wrap break-words text-foreground"
-							>{preview.content}</pre>
+
+							{#if saveError}
+								<div
+									role="alert"
+									class="flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+								>
+									<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+									<span>{saveError}</span>
+								</div>
+							{/if}
+
+							{#if preview.isBinary}
+								<div
+									role="status"
+									data-testid="preview-binary-notice"
+									class="rounded-md border bg-muted/20 p-4 text-xs text-muted-foreground"
+								>
+									Binary file — inline text preview and editing are disabled. Use Download to inspect this
+									file locally.
+								</div>
+							{:else if editing}
+								<div class="space-y-2">
+									<textarea
+										aria-label="File content editor"
+										bind:value={editContent}
+										disabled={saving}
+										rows={16}
+										class="w-full rounded-md border border-input bg-surface-code p-3 font-mono text-xs tabular-nums text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+									></textarea>
+									<div class="flex items-center justify-end gap-2">
+										<Button variant="outline" size="sm" onclick={cancelEditing} disabled={saving}>
+											Cancel
+										</Button>
+										<Button
+											variant="default"
+											size="sm"
+											onclick={() => void handleSaveEdit()}
+											disabled={!isDirty || saving}
+										>
+											{#if saving}
+												<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
+												<span>Saving…</span>
+											{:else}
+												<span>Save</span>
+											{/if}
+										</Button>
+									</div>
+								</div>
+							{:else}
+								{#if preview.truncated}
+									<div
+										role="status"
+										data-testid="preview-truncated-notice"
+										class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground"
+									>
+										Preview truncated — file exceeds the inline preview limit. Editing is disabled; download
+										the full file instead.
+									</div>
+								{/if}
+								<pre
+									data-testid="preview-content"
+									class="max-h-[calc(100svh-18rem)] min-h-[14rem] overflow-auto rounded-md border border-border bg-surface-code p-3 font-mono text-xs tabular-nums whitespace-pre-wrap break-words text-foreground"
+								>{preview.content}</pre>
+							{/if}
 						{/if}
-					{/if}
-				</div>
-			</section>
-		{/if}
+					</div>
+				</section>
+			{/if}
+		</div>
 	{/if}
 </div>
 
@@ -1136,7 +1138,7 @@
 		role="dialog"
 		aria-modal="true"
 		aria-labelledby="sftp-modal-title"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-xs"
+		class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs dark:bg-black/70"
 	>
 		<Card.Root class="w-full max-w-md gap-0 py-0 shadow-lg">
 			{#if activeModal.kind === 'upload-overwrite'}

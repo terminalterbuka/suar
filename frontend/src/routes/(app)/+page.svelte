@@ -305,11 +305,11 @@
 	<title>Fleet · Suar</title>
 </svelte:head>
 
-<div class="mx-auto max-w-6xl space-y-4">
+<div class="w-full space-y-4">
 	<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
 		<div>
 			<h1 class="text-2xl font-semibold tracking-tight">Fleet</h1>
-			<p class="mt-1 text-sm text-muted-foreground">Operational overview of managed servers.</p>
+			<p class="mt-0.5 text-sm text-muted-foreground">Operational overview of managed servers.</p>
 		</div>
 		<div class="flex flex-wrap items-center gap-2">
 			{#if canOrganize}
@@ -357,7 +357,7 @@
 			role="status"
 			aria-live="polite"
 			aria-busy="true"
-			class="rounded-md border bg-card px-4 py-12 text-center text-sm text-muted-foreground"
+			class="rounded-lg border border-border bg-card px-4 py-12 text-center text-sm text-muted-foreground"
 		>
 			Loading fleet overview…
 		</div>
@@ -376,7 +376,7 @@
 		/>
 
 		{#if response.servers.length === 0}
-			<div class="rounded-md border bg-card px-6 py-12 text-center">
+			<div class="rounded-lg border border-border bg-card px-6 py-12 text-center">
 				{#if hasFilters}
 					<p class="text-sm font-medium">No servers match these filters</p>
 					<p class="mt-1 text-sm text-muted-foreground">Try widening the current filters.</p>
@@ -389,12 +389,14 @@
 				{/if}
 			</div>
 		{:else}
-			<FleetTable rows={response.servers} {now} {canConnect} {canReadLogs} {canReadFiles} />
-			<FleetPagination
-				pagination={response.pagination}
-				onPage={(p) => navigate({ page: p })}
-				onPageSize={(size) => navigate({ pageSize: size })}
-			/>
+			<div class="overflow-hidden rounded-lg border border-border bg-card">
+				<FleetTable rows={response.servers} {now} {canConnect} {canReadLogs} {canReadFiles} />
+				<FleetPagination
+					pagination={response.pagination}
+					onPage={(p) => navigate({ page: p })}
+					onPageSize={(size) => navigate({ pageSize: size })}
+				/>
+			</div>
 		{/if}
 	{/if}
 </div>

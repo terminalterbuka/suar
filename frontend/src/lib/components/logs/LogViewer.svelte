@@ -502,9 +502,9 @@
 	});
 </script>
 
-<div class="space-y-3" data-testid="log-viewer">
+<div class="flex min-h-0 flex-1 flex-col gap-3" data-testid="log-viewer">
 	<!-- Source, target, and query controls -->
-	<div class="flex flex-col gap-3 rounded-md border bg-card p-3">
+	<div class="flex flex-col gap-3 rounded-lg border border-border bg-card p-3">
 		<div class="flex flex-wrap items-center gap-2">
 			<div class="flex items-center gap-1.5">
 				<label for="log-source" class="text-xs font-medium text-muted-foreground">Source</label>
@@ -779,7 +779,7 @@
 				bind:this={viewportEl}
 				onscroll={handleViewportScroll}
 				data-testid="log-viewport"
-				class="h-[28rem] overflow-y-auto rounded-md border bg-background py-2 font-mono text-xs tabular-nums {wrapLines
+				class="h-[calc(100svh-18.5rem)] min-h-[420px] overflow-y-auto rounded-lg border border-border bg-surface-code py-2 font-mono text-xs tabular-nums {wrapLines
 					? 'overflow-x-hidden'
 					: 'overflow-x-auto'}"
 			>
@@ -800,7 +800,7 @@
 						{#each filteredLines as line, idx (idx)}
 							<div
 								data-testid="log-line"
-								class="flex items-baseline gap-2 px-3 py-0.5 leading-5 hover:bg-muted/30"
+								class="flex items-baseline gap-2 px-3 py-0.5 leading-5 hover:bg-muted/50"
 							>
 								{#if line.timestamp}
 									<span class="shrink-0 select-none text-muted-foreground">{line.timestamp}</span>

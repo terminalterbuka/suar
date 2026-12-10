@@ -6,6 +6,7 @@
 	import { Button } from '$lib/components/ui/button';
 	import { ApiError, login } from '$lib/api/client';
 	import { markAuthenticatedSession } from '$lib/auth/session-marker';
+	import ThemeSwitcher from '$lib/components/ThemeSwitcher.svelte';
 	import type { LoginPageData } from './+page';
 
 	let { data }: { data?: LoginPageData } = $props();
@@ -70,10 +71,16 @@
 	<title>Sign in · Suar</title>
 </svelte:head>
 
-<main class="flex min-h-svh items-center justify-center bg-muted/30 px-4">
+<main class="relative flex min-h-svh items-center justify-center bg-background px-4 py-10">
+	<div class="absolute top-4 right-4">
+		<ThemeSwitcher compact />
+	</div>
+
 	<div class="w-full max-w-sm space-y-6">
-		<div class="flex flex-col items-center gap-1 text-center">
-			<RadioTower class="size-8 text-primary" aria-hidden="true" />
+		<div class="flex flex-col items-center gap-1.5 text-center">
+			<div class="flex size-11 items-center justify-center rounded-xl border border-border bg-card shadow-xs">
+				<RadioTower class="size-6 text-primary" aria-hidden="true" />
+			</div>
 			<h1 class="text-2xl font-semibold tracking-tight">Suar</h1>
 			<p class="text-sm text-muted-foreground">Observe. Access. Operate.</p>
 		</div>

@@ -189,6 +189,12 @@
 			fontSize: 13,
 			cursorBlink: true,
 			scrollback: 5000,
+			theme: {
+				background: '#0d1117',
+				foreground: '#e6edf3',
+				cursor: '#93c5fd',
+				selectionBackground: 'rgba(147, 197, 253, 0.25)'
+			},
 			// Terminal output comes from a real PTY (LF handling is done
 			// remotely); keyboard input is forwarded verbatim.
 			convertEol: false,
@@ -273,7 +279,7 @@
 	</p>
 	<div
 		bind:this={container}
-		class="min-h-0 flex-1 overflow-hidden rounded-md border bg-[#101418] p-2"
+		class="min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-[#0d1117] p-2.5"
 		aria-label="Interactive terminal"
 		aria-describedby={hintId}
 		role="application"

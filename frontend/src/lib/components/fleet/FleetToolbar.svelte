@@ -72,9 +72,9 @@
 	];
 </script>
 
-<div class="space-y-3 rounded-md border bg-card p-3">
+<div class="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
 	<form
-		class="flex gap-2"
+		class="flex w-full gap-2 lg:max-w-sm"
 		onsubmit={(event) => {
 			event.preventDefault();
 			onSearchSubmit();
@@ -83,7 +83,7 @@
 	>
 		<label class="sr-only" for="fleet-search">Search servers</label>
 		<div class="relative min-w-0 flex-1">
-			<Search class="pointer-events-none absolute left-2 top-2 size-4 text-muted-foreground" aria-hidden="true" />
+			<Search class="pointer-events-none absolute left-2.5 top-2 size-4 text-muted-foreground" aria-hidden="true" />
 			<input
 				id="fleet-search"
 				type="search"
@@ -91,7 +91,7 @@
 				oninput={(event) => onSearchInput(event.currentTarget.value)}
 				placeholder="Search name, host, user"
 				maxlength={512}
-				class="h-8 w-full rounded-md border border-input bg-background pl-8 pr-2 text-xs focus-visible:ring-2 focus-visible:ring-ring"
+				class="h-8 w-full rounded-md border border-input bg-card pl-8 pr-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 			/>
 		</div>
 		<Button type="submit" size="sm" variant="outline">Search</Button>

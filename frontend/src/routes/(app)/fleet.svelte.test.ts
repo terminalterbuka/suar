@@ -701,34 +701,43 @@ describe('fleet table metrics column & terminal quick action', () => {
 		await navigateTo();
 		await waitFor(() => expect(screen.getByText('web-01')).toBeTruthy());
 		expect(screen.queryByRole('link', { name: 'Terminal' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Details' })).toBeNull();
+		expect(screen.getByRole('link', { name: 'web-01' })).toHaveAttribute('href', '/servers/7');
 		view.unmount();
 
 		mocks.user = { permissions: ['servers.read', 'servers.connect'] };
 		const withConnect = render(Fleet);
 		await navigateTo();
-		await waitFor(() => expect(screen.getByRole('link', { name: 'Terminal' })).toBeTruthy());
-		expect(screen.getByRole('link', { name: 'Terminal' })).toHaveAttribute('href', '/servers/7/terminal');
+		const terminalLink = await screen.findByRole('link', { name: 'Terminal' });
+		expect(terminalLink).toHaveAttribute('href', '/servers/7/terminal');
+		expect(terminalLink).toHaveAttribute('title', 'Terminal');
 		expect(screen.queryByRole('link', { name: 'Logs' })).toBeNull();
-		expect(screen.getByRole('link', { name: 'Details' })).toHaveAttribute('href', '/servers/7');
+		expect(screen.queryByRole('link', { name: 'Files' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Details' })).toBeNull();
+		expect(screen.getByRole('link', { name: 'web-01' })).toHaveAttribute('href', '/servers/7');
 		withConnect.unmount();
 
 		mocks.user = { permissions: ['servers.read', 'logs.read'] };
 		render(Fleet);
 		await navigateTo();
-		await waitFor(() => expect(screen.getByRole('link', { name: 'Logs' })).toBeTruthy());
-		expect(screen.getByRole('link', { name: 'Logs' })).toHaveAttribute('href', '/servers/7/logs');
+		const logsLink = await screen.findByRole('link', { name: 'Logs' });
+		expect(logsLink).toHaveAttribute('href', '/servers/7/logs');
+		expect(logsLink).toHaveAttribute('title', 'Logs');
 		expect(screen.queryByRole('link', { name: 'Terminal' })).toBeNull();
 		expect(screen.queryByRole('link', { name: 'Files' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Details' })).toBeNull();
 	});
 
 	it('shows Files quick link only when user has files.read', async () => {
 		mocks.user = { permissions: ['servers.read', 'files.read'] };
 		render(Fleet);
 		await navigateTo();
-		await waitFor(() => expect(screen.getByRole('link', { name: 'Files' })).toBeTruthy());
-		expect(screen.getByRole('link', { name: 'Files' })).toHaveAttribute('href', '/servers/7/files');
+		const filesLink = await screen.findByRole('link', { name: 'Files' });
+		expect(filesLink).toHaveAttribute('href', '/servers/7/files');
+		expect(filesLink).toHaveAttribute('title', 'Files');
 		expect(screen.queryByRole('link', { name: 'Logs' })).toBeNull();
 		expect(screen.queryByRole('link', { name: 'Terminal' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Details' })).toBeNull();
 	});
 });
 

@@ -14,6 +14,7 @@ import Fleet from './+page.svelte';
 import { load, type AppBootstrapIssue } from './+layout';
 import { markAuthenticatedSession } from '$lib/auth/session-marker';
 import { goto, invalidateAll } from '$app/navigation';
+import { resetThemeForTesting } from '$lib/theme.svelte';
 
 let testUrl = new URL('http://suar.test/');
 vi.mock('$app/state', () => ({
@@ -79,6 +80,8 @@ beforeEach(() => {
 	vi.mocked(getCurrentUser).mockReset();
 	vi.mocked(getVersion).mockResolvedValue({ version: '9.9.9' } as VersionInfo);
 	sessionStorage.clear();
+	localStorage.clear();
+	resetThemeForTesting();
 	testUrl = new URL('http://suar.test/');
 });
 
@@ -131,6 +134,32 @@ describe('authenticated application shell', () => {
 		await waitFor(() =>
 			expect(vi.mocked(goto)).toHaveBeenCalledWith('/login', { replaceState: true })
 		);
+	});
+
+	it('collapses and expands the sidebar and persists state', async () => {
+		renderShell();
+		const collapseBtn = screen.getByRole('button', { name: 'Collapse sidebar' });
+		expect(collapseBtn).toHaveAttribute('aria-expanded', 'true');
+
+		await fireEvent.click(collapseBtn);
+		expect(screen.getByRole('button', { name: 'Expand sidebar' })).toHaveAttribute('aria-expanded', 'false');
+		expect(localStorage.getItem('suar-sidebar-collapsed')).toBe('1');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
+		expect(screen.getByRole('button', { name: 'Collapse sidebar' })).toHaveAttribute('aria-expanded', 'true');
+		expect(localStorage.getItem('suar-sidebar-collapsed')).toBe('0');
+	});
+
+	it('switches theme from the top bar theme group', async () => {
+		renderShell();
+		const group = screen.getByRole('group', { name: 'Theme' });
+		await fireEvent.click(within(group).getByRole('button', { name: 'Dark' }));
+		expect(document.documentElement.classList.contains('dark')).toBe(true);
+		expect(localStorage.getItem('suar-theme')).toBe('dark');
+
+		await fireEvent.click(within(group).getByRole('button', { name: 'Light' }));
+		expect(document.documentElement.classList.contains('dark')).toBe(false);
+		expect(localStorage.getItem('suar-theme')).toBe('light');
 	});
 });
 

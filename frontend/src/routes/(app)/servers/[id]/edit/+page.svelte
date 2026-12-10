@@ -2,7 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
-	import { AlertCircle, ArrowLeft, Loader2 } from '@lucide/svelte';
+	import { AlertCircle, ArrowLeft, CheckCircle2, Key, Loader2, Lock, ShieldCheck } from '@lucide/svelte';
 	import * as Card from '$lib/components/ui/card';
 	import { Button } from '$lib/components/ui/button';
 	import { Select } from '$lib/components/ui/select';
@@ -155,7 +155,7 @@
 	<title>Edit {server?.name ?? 'Server'} · Suar</title>
 </svelte:head>
 
-<div class="mx-auto max-w-2xl space-y-6">
+<div class="w-full space-y-5">
 	<div class="flex items-center gap-3">
 		<Button variant="ghost" size="sm" onclick={() => goto(`/servers/${serverId}`)}>
 			<ArrowLeft class="size-4" aria-hidden="true" />
@@ -165,7 +165,7 @@
 
 	<div>
 		<h1 class="text-2xl font-semibold tracking-tight">Edit Server</h1>
-		<p class="text-sm text-muted-foreground">
+		<p class="mt-0.5 text-sm text-muted-foreground">
 			Modify network endpoints and credentials for {server?.name ?? 'server'}.
 		</p>
 	</div>
@@ -190,7 +190,8 @@
 			</Card.Content>
 		</Card.Root>
 	{:else if server}
-		<form onsubmit={handleSubmit} novalidate aria-busy={submitting} class="space-y-6">
+		<div class="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
+			<form onsubmit={handleSubmit} novalidate aria-busy={submitting} class="space-y-5 xl:col-span-8">
 			<Card.Root>
 				<Card.Header>
 					<Card.Title>Server Details</Card.Title>
@@ -355,7 +356,7 @@
 						</div>
 					{/if}
 				</Card.Content>
-				<Card.Footer class="flex items-center justify-between border-t px-6 py-4">
+				<Card.Footer class="flex items-center justify-between border-t border-border px-6 py-4">
 					<Button type="button" variant="outline" size="sm" onclick={() => goto(`/servers/${serverId}`)} disabled={submitting}>
 						Cancel
 					</Button>
@@ -369,6 +370,61 @@
 					</Button>
 				</Card.Footer>
 			</Card.Root>
-		</form>
+			</form>
+
+			<aside class="space-y-4 xl:col-span-4">
+				<Card.Root>
+					<Card.Header>
+						<div class="flex items-center gap-2">
+							<ShieldCheck class="size-5 text-muted-foreground" aria-hidden="true" />
+							<Card.Title>SSH Security Posture</Card.Title>
+						</div>
+						<Card.Description>Guidance when updating endpoints or credentials</Card.Description>
+					</Card.Header>
+					<Card.Content class="space-y-4 text-xs text-muted-foreground">
+						<div class="flex items-start gap-2.5">
+							<Lock class="mt-0.5 size-4 shrink-0 text-foreground/80" aria-hidden="true" />
+							<div>
+								<p class="font-medium text-foreground">AES-256-GCM Vault Encryption</p>
+								<p class="mt-0.5">
+									Leave credential inputs blank to retain the existing encrypted secret, or provide a new secret to rotate it in-place.
+								</p>
+							</div>
+						</div>
+						<div class="flex items-start gap-2.5">
+							<ShieldCheck class="mt-0.5 size-4 shrink-0 text-foreground/80" aria-hidden="true" />
+							<div>
+								<p class="font-medium text-foreground">Strict Host-Key Verification</p>
+								<p class="mt-0.5">
+									If you change the hostname or port, verify the new target's host key fingerprint before reconnecting.
+								</p>
+							</div>
+						</div>
+						<div class="flex items-start gap-2.5">
+							<Key class="mt-0.5 size-4 shrink-0 text-foreground/80" aria-hidden="true" />
+							<div>
+								<p class="font-medium text-foreground">Least-Privilege SSH User</p>
+								<p class="mt-0.5">
+									Switching authentication methods requires providing a matching password or PEM private key immediately.
+								</p>
+							</div>
+						</div>
+						<div class="rounded-md border border-border bg-muted/20 p-3">
+							<p class="font-medium text-foreground">Next steps after saving</p>
+							<ul class="mt-1.5 space-y-1">
+								<li class="flex items-center gap-1.5">
+									<CheckCircle2 class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+									<span>Re-test connectivity from the server detail page</span>
+								</li>
+								<li class="flex items-center gap-1.5">
+									<CheckCircle2 class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+									<span>Confirm host key trust status if the host moved</span>
+								</li>
+							</ul>
+						</div>
+					</Card.Content>
+				</Card.Root>
+			</aside>
+		</div>
 	{/if}
 </div>

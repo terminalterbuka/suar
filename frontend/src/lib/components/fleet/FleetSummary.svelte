@@ -1,15 +1,18 @@
 <script lang="ts">
+	import { Info } from '@lucide/svelte';
 	import type { FleetSummary } from '$lib/fleet/types';
 
 	let { summary }: { summary: FleetSummary } = $props();
 
+	const STALE_NOTE = 'Stale describes snapshot age and can overlap any health category.';
+
 	const metrics = $derived([
-		{ label: 'Total', value: summary.total, tone: 'text-foreground' },
-		{ label: 'Online', value: summary.online, tone: 'text-foreground' },
-		{ label: 'Degraded', value: summary.degraded, tone: 'text-foreground' },
-		{ label: 'Offline', value: summary.offline, tone: 'text-destructive' },
-		{ label: 'Unknown', value: summary.unknown, tone: 'text-muted-foreground' },
-		{ label: 'Stale', value: summary.stale, tone: 'text-muted-foreground' }
+		{ label: 'Total', value: summary.total, tone: 'text-foreground', info: null },
+		{ label: 'Online', value: summary.online, tone: 'text-emerald-600 dark:text-emerald-400', info: null },
+		{ label: 'Degraded', value: summary.degraded, tone: 'text-amber-600 dark:text-amber-400', info: null },
+		{ label: 'Offline', value: summary.offline, tone: 'text-destructive', info: null },
+		{ label: 'Unknown', value: summary.unknown, tone: 'text-muted-foreground', info: null },
+		{ label: 'Stale', value: summary.stale, tone: 'text-amber-700 dark:text-amber-300', info: STALE_NOTE }
 	]);
 
 	const announcement = $derived(
@@ -19,19 +22,30 @@
 	);
 </script>
 
-<section aria-label="Fleet summary" class="rounded-md border bg-card">
+<section aria-label="Fleet summary" class="rounded-lg border border-border bg-card px-4 py-2.5">
 	<p role="status" aria-live="polite" aria-atomic="true" class="sr-only" data-testid="fleet-summary-announcement">
 		{announcement}
 	</p>
-	<dl class="flex flex-wrap gap-x-8 gap-y-3 px-4 py-3">
-		{#each metrics as metric (metric.label)}
-			<div class="flex items-baseline gap-2">
-				<dt class="text-xs text-muted-foreground">{metric.label}</dt>
-				<dd class="text-lg font-semibold tabular-nums {metric.tone}">{metric.value}</dd>
+	<dl class="flex flex-wrap items-center gap-x-6 gap-y-2">
+		{#each metrics as metric, idx (metric.label)}
+			<div
+				class="flex items-baseline gap-2 {idx > 0 ? 'sm:border-l sm:border-border sm:pl-6' : ''}"
+				title={metric.info ?? undefined}
+			>
+				<dt class="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
+					<span>{metric.label}</span>
+					{#if metric.info}
+						<span
+							class="inline-flex items-center text-muted-foreground/80"
+							title={metric.info}
+							aria-label={metric.info}
+						>
+							<Info class="size-3" aria-hidden="true" />
+						</span>
+					{/if}
+				</dt>
+				<dd class="text-base font-semibold tabular-nums {metric.tone}">{metric.value}</dd>
 			</div>
 		{/each}
 	</dl>
-	<p class="border-t px-4 py-2 text-xs text-muted-foreground">
-		Stale describes snapshot age and can overlap any health category.
-	</p>
 </section>

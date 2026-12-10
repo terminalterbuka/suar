@@ -204,8 +204,8 @@
 	});
 </script>
 
-<div class="space-y-3">
-	<div class="tabbar flex flex-wrap items-center gap-2">
+<div class="flex min-h-0 flex-1 flex-col gap-2.5">
+	<div class="tabbar flex flex-wrap items-center gap-2 rounded-t-lg rounded-b-md border border-border bg-card px-2.5 py-1.5">
 		{#if tabs.length > 0}
 			<div
 				role="tablist"
@@ -220,7 +220,10 @@
 						class="inline-flex shrink-0 items-center rounded-md border transition-colors"
 						class:border-primary={tab.id === activeId}
 						class:bg-muted={tab.id === activeId}
+						class:text-foreground={tab.id === activeId}
+						class:border-border={tab.id !== activeId}
 						class:bg-background={tab.id !== activeId}
+						class:text-muted-foreground={tab.id !== activeId}
 						class:hover:border-ring={tab.id !== activeId}
 					>
 						<button
@@ -251,16 +254,18 @@
 					</div>
 				{/each}
 			</div>
+		{:else}
+			<div class="flex-1 text-xs text-muted-foreground">Terminal sessions</div>
 		{/if}
 
-		<Button bind:ref={newTabButton} variant="outline" size="sm" onclick={() => void newTab()}>
+		<Button bind:ref={newTabButton} variant="outline" size="sm" class="h-7 px-2.5 text-xs" onclick={() => void newTab()}>
 			<Plus class="size-3.5" aria-hidden="true" />
 			<span>New tab</span>
 		</Button>
 	</div>
 
 	{#if tabs.length === 0}
-		<div class="flex flex-col items-center gap-2 py-12 text-center text-sm text-muted-foreground">
+		<div class="flex flex-1 flex-col items-center justify-center gap-2.5 rounded-lg border border-dashed border-border bg-card/50 py-12 text-center text-sm text-muted-foreground">
 			<span>No terminal sessions are open.</span>
 			<Button variant="outline" size="sm" onclick={() => void newTab()}>Open a session</Button>
 		</div>
@@ -271,24 +276,26 @@
 				id={`panel-${tab.id}`}
 				aria-labelledby={`tab-${tab.id}`}
 				hidden={tab.id !== activeId}
-				class="h-[60vh] min-h-[420px]"
+				class={tab.id === activeId ? 'flex min-h-0 flex-1 flex-col gap-2' : 'hidden'}
 			>
-				{#key `${tab.id}:${tab.sessionKey}`}
-					<TerminalView
-						{serverId}
-						active={tab.id === activeId}
-						focusNonce={tab.focusNonce}
-						onStatusChange={(status) => onStatusChange(tab.id, status)}
-						onClose={(info) => onClose(tab.id, info)}
-						onErrorFrame={(message) => onErrorFrame(tab.id, message)}
-						onEscape={() => focusTabButton(activeId ?? tab.id)}
-						onStale={() => onStale(tab.id)}
-					/>
-				{/key}
+				<div class="min-h-0 flex-1">
+					{#key `${tab.id}:${tab.sessionKey}`}
+						<TerminalView
+							{serverId}
+							active={tab.id === activeId}
+							focusNonce={tab.focusNonce}
+							onStatusChange={(status) => onStatusChange(tab.id, status)}
+							onClose={(info) => onClose(tab.id, info)}
+							onErrorFrame={(message) => onErrorFrame(tab.id, message)}
+							onEscape={() => focusTabButton(activeId ?? tab.id)}
+							onStale={() => onStale(tab.id)}
+						/>
+					{/key}
+				</div>
 
 				{#if tab.status === 'closed' || tab.status === 'error'}
 					<div
-						class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs"
+						class="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs"
 						role="status"
 					>
 						<span class="text-muted-foreground">{detailFor(tab)}</span>
@@ -310,7 +317,7 @@
 </div>
 
 {#if confirmingTab}
-	<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+	<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs dark:bg-black/70">
 		<div
 			role="alertdialog"
 			tabindex="-1"
@@ -318,7 +325,7 @@
 			aria-labelledby="close-dialog-title"
 			aria-describedby="close-dialog-description"
 			onkeydown={onDialogKeydown}
-			class="w-full max-w-sm rounded-xl border bg-card p-4 text-card-foreground shadow-lg outline-none"
+			class="w-full max-w-sm rounded-xl border border-border bg-card p-5 text-card-foreground shadow-xl outline-none"
 		>
 			<h2 id="close-dialog-title" class="text-sm font-medium">Close {confirmingTab.label}?</h2>
 			<p id="close-dialog-description" class="mt-1 text-xs text-muted-foreground">

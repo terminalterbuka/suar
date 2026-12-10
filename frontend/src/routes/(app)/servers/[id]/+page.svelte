@@ -364,51 +364,28 @@ import type {
 	<title>{server ? server.name : 'Server Details'} · Suar</title>
 </svelte:head>
 
-<div class="mx-auto max-w-5xl space-y-6">
-	<div class="flex items-center gap-3">
-		<Button variant="ghost" size="sm" onclick={() => goto('/servers')}>
-			<ArrowLeft class="size-4" aria-hidden="true" />
-			Back to servers
-		</Button>
+<div class="w-full space-y-5">
+	<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+		<div class="flex items-center gap-3">
+			<Button variant="ghost" size="sm" onclick={() => goto('/servers')}>
+				<ArrowLeft class="size-4" aria-hidden="true" />
+				Back to servers
+			</Button>
+		</div>
 	</div>
 
-	{#if pageError}
-		<div
-			role="alert"
-			class="flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
-		>
-			<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
-			<span>{pageError}</span>
-		</div>
-	{/if}
-
-	<MonitoringPanel
-		serverId={serverId}
-		data={monitoringData}
-		attempt={monitoringAttempt}
-		{canRefresh}
-		{onRefresh}
-		{onReloadMonitoring}
-		{onRetryMonitoring}
-		{onDeactivate}
-	/>
-
-	{#if loading && !server}
-		<Card.Root>
-			<Card.Content class="flex items-center justify-center py-16">
-				<div class="flex items-center gap-2 text-sm text-muted-foreground">
-					<Loader2 class="size-5 animate-spin" aria-hidden="true" />
-					<span>Loading server details...</span>
-				</div>
-			</Card.Content>
-		</Card.Root>
-	{:else if server}
+	{#if server}
 		<!-- Header with main actions -->
-		<div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-			<div class="space-y-1">
-				<div class="flex items-center gap-3">
-					<h1 class="text-2xl font-semibold tracking-tight">{server.name}</h1>
-					<Badge variant={server.status === 'reachable' ? 'default' : server.status === 'unreachable' ? 'destructive' : 'outline'}>
+		<div class="flex flex-col gap-4 rounded-lg border border-border bg-card px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+			<div class="min-w-0 space-y-1">
+				<div class="flex flex-wrap items-center gap-2.5">
+					<h1 class="truncate text-2xl font-semibold tracking-tight">{server.name}</h1>
+					<Badge
+						variant={server.status === 'reachable' ? 'outline' : server.status === 'unreachable' ? 'destructive' : 'outline'}
+						class={server.status === 'reachable'
+							? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-500/15 dark:text-emerald-300'
+							: ''}
+					>
 						{#if server.status === 'reachable'}
 							<CheckCircle2 class="mr-1 size-3" aria-hidden="true" />
 						{:else if server.status === 'unreachable'}
@@ -417,7 +394,7 @@ import type {
 						{server.status}
 					</Badge>
 				</div>
-				<p class="font-mono text-sm text-muted-foreground">
+				<p class="truncate font-mono text-xs text-muted-foreground">
 					{server.username}@{server.hostname}:{server.port}
 				</p>
 			</div>
@@ -468,354 +445,402 @@ import type {
 				{/if}
 			</div>
 		</div>
+	{/if}
 
+	{#if pageError}
+		<div
+			role="alert"
+			class="flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+		>
+			<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+			<span>{pageError}</span>
+		</div>
+	{/if}
+
+	{#if server && testResult}
 		<!-- Test feedback alert -->
-		{#if testResult}
-			<div
-				role="status"
-				class="rounded-md border p-4 {testResult.reachable ? 'border-primary/30 bg-primary/5 text-foreground' : 'border-destructive/30 bg-destructive/10 text-destructive'}"
-			>
-				<div class="flex items-center justify-between">
-					<div class="flex items-center gap-2 font-medium">
-						{#if testResult.reachable}
-							<CheckCircle2 class="size-5 text-primary" aria-hidden="true" />
-							<span>Connection successful ({testResult.latencyMs} ms)</span>
-						{:else}
-							<AlertCircle class="size-5 text-destructive" aria-hidden="true" />
-							<span>Connection attempt failed: {testResult.reason}</span>
-						{/if}
-					</div>
-					<Badge variant={testResult.reachable ? 'default' : 'destructive'}>
-						{testResult.reason}
-					</Badge>
-				</div>
-				{#if testResult.storedFingerprint && testResult.candidateFingerprint}
-					<div class="mt-3 space-y-1 font-mono text-xs">
-						<div>Stored fingerprint: {testResult.storedFingerprint}</div>
-						<div>Candidate fingerprint: {testResult.candidateFingerprint}</div>
-					</div>
-				{/if}
-			</div>
-		{/if}
-
-		<div class="grid grid-cols-1 gap-6 md:grid-cols-2">
-			<!-- Overview / System Identity Card -->
-			<Card.Root>
-				<Card.Header>
-					<div class="flex items-center gap-2">
-						<Cpu class="size-5 text-muted-foreground" aria-hidden="true" />
-						<Card.Title>System Information</Card.Title>
-					</div>
-					<Card.Description>Detected operating system and hardware architecture</Card.Description>
-				</Card.Header>
-				<Card.Content>
-					<dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
-						<dt class="text-muted-foreground">Operating System</dt>
-						<dd class="font-medium">{displayOS ?? 'Not detected'}</dd>
-
-						<dt class="text-muted-foreground">Kernel</dt>
-						<dd class="font-mono text-xs">{displayKernel ?? 'Not detected'}</dd>
-
-						<dt class="text-muted-foreground">Architecture</dt>
-						<dd class="font-mono text-xs">{displayArch ?? 'Not detected'}</dd>
-
-						<dt class="text-muted-foreground">Remote Hostname</dt>
-						<dd class="font-mono text-xs">{displayHostname ?? 'Not detected'}</dd>
-
-						<dt class="text-muted-foreground">Last Tested</dt>
-						<dd class="text-xs text-muted-foreground">
-							{server.lastTestedAt ? new Date(server.lastTestedAt).toLocaleString() : 'Never'}
-						</dd>
-
-						<dt class="text-muted-foreground">Registered</dt>
-						<dd class="text-xs text-muted-foreground">{new Date(server.createdAt).toLocaleString()}</dd>
-					</dl>
-				</Card.Content>
-			</Card.Root>
-
-			<!-- Credential Management Card -->
-			<Card.Root>
-				<Card.Header>
-					<div class="flex items-center justify-between">
-						<div class="flex items-center gap-2">
-							<Key class="size-5 text-muted-foreground" aria-hidden="true" />
-							<Card.Title>Credentials</Card.Title>
-						</div>
-						<Badge variant={server.credentialStatus === 'ok' ? 'secondary' : server.credentialStatus === 'unavailable' ? 'destructive' : 'outline'}>
-							{server.credentialStatus === 'ok' ? 'configured' : server.credentialStatus}
-						</Badge>
-					</div>
-					<Card.Description>Method: {server.authMethod === 'ssh_key' ? 'SSH Private Key' : 'Password'}</Card.Description>
-				</Card.Header>
-				<Card.Content class="space-y-4">
-					{#if server.credentialStatus === 'ok'}
-						<div class="flex items-start gap-2 rounded-md border border-primary/20 bg-primary/5 p-3 text-xs text-muted-foreground">
-							<CheckCircle2 class="size-4 shrink-0 text-primary" aria-hidden="true" />
-							<span>Encrypted credential is stored and decryptable by the vault.</span>
-						</div>
-					{:else if server.credentialStatus === 'unset'}
-						<div class="flex items-start gap-2 rounded-md border border-muted p-3 text-xs text-muted-foreground">
-							<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
-							<span>No credential is configured. Connectivity tests and SSH commands will fail.</span>
-						</div>
+		<div
+			role="status"
+			class="rounded-md border p-4 {testResult.reachable ? 'border-emerald-500/30 bg-emerald-500/5 text-foreground dark:border-emerald-400/30 dark:bg-emerald-500/10' : 'border-destructive/30 bg-destructive/10 text-destructive'}"
+		>
+			<div class="flex items-center justify-between gap-2">
+				<div class="flex items-center gap-2 font-medium">
+					{#if testResult.reachable}
+						<CheckCircle2 class="size-5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+						<span>Connection successful ({testResult.latencyMs} ms)</span>
 					{:else}
-						<div class="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
-							<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
-							<span>Master encryption key is unavailable or unable to decrypt the stored credential.</span>
-						</div>
+						<AlertCircle class="size-5 text-destructive" aria-hidden="true" />
+						<span>Connection attempt failed: {testResult.reason}</span>
 					{/if}
+				</div>
+				<Badge variant={testResult.reachable ? 'default' : 'destructive'}>
+					{testResult.reason}
+				</Badge>
+			</div>
+			{#if testResult.storedFingerprint && testResult.candidateFingerprint}
+				<div class="mt-3 space-y-1 font-mono text-xs">
+					<div>Stored fingerprint: {testResult.storedFingerprint}</div>
+					<div>Candidate fingerprint: {testResult.candidateFingerprint}</div>
+				</div>
+			{/if}
+		</div>
+	{/if}
 
-					{#if credSuccess}
-						<div role="status" class="rounded-md border border-primary/30 bg-primary/10 p-2 text-xs text-primary">
-							{credSuccess}
+	<div class="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
+		<div class="space-y-5 xl:col-span-8">
+			<MonitoringPanel
+				serverId={serverId}
+				data={monitoringData}
+				attempt={monitoringAttempt}
+				{canRefresh}
+				{onRefresh}
+				{onReloadMonitoring}
+				{onRetryMonitoring}
+				{onDeactivate}
+			/>
+
+			{#if loading && !server}
+				<Card.Root>
+					<Card.Content class="flex items-center justify-center py-16">
+						<div class="flex items-center gap-2 text-sm text-muted-foreground">
+							<Loader2 class="size-5 animate-spin" aria-hidden="true" />
+							<span>Loading server details...</span>
 						</div>
-					{/if}
-
-					{#if canUpdate}
-						{#if !showCredForm}
-							<Button variant="outline" size="sm" onclick={() => (showCredForm = true)}>
-								{server.credentialStatus === 'unset' ? 'Configure Credentials' : 'Replace Credentials'}
-							</Button>
+					</Card.Content>
+				</Card.Root>
+			{:else if server}
+				<!-- Capabilities Card -->
+				<Card.Root>
+					<Card.Header>
+						<div class="flex items-center gap-2">
+							<Terminal class="size-5 text-muted-foreground" aria-hidden="true" />
+							<Card.Title>Detected commands</Card.Title>
+						</div>
+						<Card.Description>Commands found on PATH by `command -v`; this is not a service readiness check</Card.Description>
+					</Card.Header>
+					<Card.Content>
+						{#if capabilities.length === 0}
+							<p class="py-4 text-center text-sm text-muted-foreground">
+								No capability detections recorded yet. Run a connection test to probe remote tools.
+							</p>
 						{:else}
-							<form onsubmit={handleUpdateCredentials} class="space-y-3 rounded-md border bg-muted/20 p-3">
-								<h3 class="text-xs font-semibold uppercase text-muted-foreground">
-									{server.credentialStatus === 'unset' ? 'Set' : 'Replace'} {server.authMethod === 'ssh_key' ? 'Private Key' : 'Password'}
-								</h3>
-
-								{#if credError}
-									<p class="text-xs text-destructive">{credError}</p>
-								{/if}
-
-								{#if server.authMethod === 'password'}
-									<div class="space-y-1">
-										<label for="update-pass" class="text-xs font-medium">New Password</label>
-										<input
-											id="update-pass"
-											type="password"
-											bind:value={credPassword}
-											placeholder="Enter password"
-											disabled={updatingCred}
-											class="flex h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
-										/>
+							<div class="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3">
+								{#each capabilities as cap (cap.capability)}
+									<div class="flex items-center justify-between rounded-md border border-border p-3 text-xs">
+										<span class="font-mono font-medium">{cap.capability}</span>
+										<div class="flex items-center gap-2">
+											{#if cap.version}
+												<span class="max-w-[120px] truncate font-mono text-[11px] text-muted-foreground">
+													{cap.version}
+												</span>
+											{/if}
+											<Badge variant={cap.available ? 'secondary' : 'outline'}>
+												{cap.available ? 'Available' : 'Missing'}
+											</Badge>
+										</div>
 									</div>
-								{:else}
-									<div class="space-y-1">
-										<label for="update-key" class="text-xs font-medium">OpenSSH/PEM Private Key</label>
-										<textarea
-											id="update-key"
-											bind:value={credPrivateKeyPEM}
-											rows={4}
-											placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;...&#10;-----END OPENSSH PRIVATE KEY-----"
-											disabled={updatingCred}
-											class="flex min-h-[80px] w-full rounded-md border border-input bg-background p-2 font-mono text-xs"
-										></textarea>
-									</div>
-									<div class="space-y-1">
-										<label for="update-phrase" class="text-xs font-medium">Passphrase (optional)</label>
-										<input
-											id="update-phrase"
-											type="password"
-											bind:value={credPassphrase}
-											placeholder="Passphrase if encrypted"
-											disabled={updatingCred}
-											class="flex h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
-										/>
-									</div>
-								{/if}
-
-								<div class="flex items-center gap-2 pt-2">
-									<Button type="submit" size="sm" disabled={updatingCred}>
-										{#if updatingCred}
-											<Loader2 class="size-3 animate-spin" aria-hidden="true" />
-											<span>Saving...</span>
-										{:else}
-											<span>Save Credential</span>
-										{/if}
-									</Button>
-									<Button
-										type="button"
-										variant="ghost"
-										size="sm"
-										onclick={() => {
-											showCredForm = false;
-											credError = null;
-										}}
-										disabled={updatingCred}
-									>
-										Cancel
-									</Button>
-								</div>
-							</form>
+								{/each}
+							</div>
 						{/if}
-					{/if}
-				</Card.Content>
-			</Card.Root>
+					</Card.Content>
+				</Card.Root>
+
+				<!-- Overview / System Identity Card -->
+				<Card.Root>
+					<Card.Header>
+						<div class="flex items-center gap-2">
+							<Cpu class="size-5 text-muted-foreground" aria-hidden="true" />
+							<Card.Title>System Information</Card.Title>
+						</div>
+						<Card.Description>Detected operating system and hardware architecture</Card.Description>
+					</Card.Header>
+					<Card.Content>
+						<dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2.5 text-sm">
+							<dt class="text-muted-foreground">Operating System</dt>
+							<dd class="font-medium">{displayOS ?? 'Not detected'}</dd>
+
+							<dt class="text-muted-foreground">Kernel</dt>
+							<dd class="font-mono text-xs">{displayKernel ?? 'Not detected'}</dd>
+
+							<dt class="text-muted-foreground">Architecture</dt>
+							<dd class="font-mono text-xs">{displayArch ?? 'Not detected'}</dd>
+
+							<dt class="text-muted-foreground">Remote Hostname</dt>
+							<dd class="font-mono text-xs">{displayHostname ?? 'Not detected'}</dd>
+
+							<dt class="text-muted-foreground">Last Tested</dt>
+							<dd class="text-xs text-muted-foreground">
+								{server.lastTestedAt ? new Date(server.lastTestedAt).toLocaleString() : 'Never'}
+							</dd>
+
+							<dt class="text-muted-foreground">Registered</dt>
+							<dd class="text-xs text-muted-foreground">{new Date(server.createdAt).toLocaleString()}</dd>
+						</dl>
+					</Card.Content>
+				</Card.Root>
+			{/if}
 		</div>
 
-		<ServerOrganizationCard
-			serverId={serverId}
-			groups={monitoringData?.overview.groups ?? []}
-			tags={monitoringData?.overview.tags ?? []}
-			overviewLoaded={Boolean(monitoringData?.overview)}
-			loadingOverview={monitoringAttempt.status === 'loading' && !monitoringData}
-			{canOrganize}
-			onSaved={onReloadMonitoring}
-		/>
-
-		<!-- Host Key Verification Card -->
-		<Card.Root>
-			<Card.Header>
-				<div class="flex items-center justify-between">
-					<div class="flex items-center gap-2">
-						<Shield class="size-5 text-muted-foreground" aria-hidden="true" />
-						<Card.Title>Host Key Verification</Card.Title>
-					</div>
-					<Badge variant={server.hostKeyStatus === 'trusted' ? 'default' : server.hostKeyStatus === 'changed' ? 'destructive' : 'outline'}>
-						{#if server.hostKeyStatus === 'trusted'}
-							<ShieldCheck class="mr-1 size-3" aria-hidden="true" />
-						{:else if server.hostKeyStatus === 'changed'}
-							<ShieldAlert class="mr-1 size-3" aria-hidden="true" />
-						{/if}
-						{server.hostKeyStatus}
-					</Badge>
-				</div>
-				<Card.Description>
-					Suar requires strict host-key verification to protect against man-in-the-middle attacks.
-				</Card.Description>
-			</Card.Header>
-			<Card.Content class="space-y-4">
-				{#if hostKeyActionMsg}
-					<div role="status" class="rounded-md border border-primary/30 bg-primary/10 p-3 text-xs text-primary">
-						{hostKeyActionMsg}
-					</div>
-				{/if}
-
-				{#if server.hostKeyStatus === 'trusted'}
-					<div class="flex flex-col gap-2 rounded-md border bg-muted/20 p-4 text-xs sm:flex-row sm:items-center sm:justify-between">
-						<div>
-							<div class="font-medium text-foreground">Host key is trusted and active</div>
-							<div class="text-muted-foreground">
-								Approved on {server.hostKeyAddedAt ? new Date(server.hostKeyAddedAt).toLocaleString() : 'earlier date'}.
+		{#if server}
+			<div class="space-y-5 xl:col-span-4">
+				<!-- Credential Management Card -->
+				<Card.Root>
+					<Card.Header>
+						<div class="flex items-center justify-between gap-2">
+							<div class="flex items-center gap-2">
+								<Key class="size-5 text-muted-foreground" aria-hidden="true" />
+								<Card.Title>Credentials</Card.Title>
 							</div>
+							<Badge variant={server.credentialStatus === 'ok' ? 'secondary' : server.credentialStatus === 'unavailable' ? 'destructive' : 'outline'}>
+								{server.credentialStatus === 'ok' ? 'configured' : server.credentialStatus}
+							</Badge>
 						</div>
-						{#if canUpdate}
-							<Button variant="outline" size="sm" onclick={handleRevoke} disabled={revoking}>
-								{#if revoking}
-									<Loader2 class="size-3 animate-spin" aria-hidden="true" />
-								{/if}
-								Revoke Trust
-							</Button>
+						<Card.Description>Method: {server.authMethod === 'ssh_key' ? 'SSH Private Key' : 'Password'}</Card.Description>
+					</Card.Header>
+					<Card.Content class="space-y-4">
+						{#if server.credentialStatus === 'ok'}
+							<div class="flex items-start gap-2 rounded-md border border-emerald-500/25 bg-emerald-500/5 p-3 text-xs text-muted-foreground dark:border-emerald-400/25 dark:bg-emerald-500/10">
+								<CheckCircle2 class="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+								<span>Encrypted credential is stored and decryptable by the vault.</span>
+							</div>
+						{:else if server.credentialStatus === 'unset'}
+							<div class="flex items-start gap-2 rounded-md border border-border bg-muted/20 p-3 text-xs text-muted-foreground">
+								<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+								<span>No credential is configured. Connectivity tests and SSH commands will fail.</span>
+							</div>
+						{:else}
+							<div class="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
+								<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+								<span>Master encryption key is unavailable or unable to decrypt the stored credential.</span>
+							</div>
 						{/if}
-					</div>
-				{:else if server.hostKeyStatus === 'changed'}
-					<div class="rounded-md border border-destructive/30 bg-destructive/10 p-4 text-xs text-destructive">
-						<div class="flex items-center gap-2 font-semibold">
-							<AlertTriangle class="size-4 shrink-0" aria-hidden="true" />
-							<span>Host key changed warning!</span>
-						</div>
-						<p class="mt-1">
-							The remote server presented a different host key than the approved key on record.
-							If you did not reinstall or reconfigure the SSH daemon on this server, this could indicate a man-in-the-middle interception.
-						</p>
-					</div>
-				{:else}
-					<div class="rounded-md border bg-muted/20 p-3 text-xs text-muted-foreground">
-						No host key has been approved for this server. You must scan and verify its fingerprint before authenticated connections can succeed.
-					</div>
-				{/if}
 
-				<!-- Scan & Trust action flow -->
-				<div class="space-y-3 pt-2">
-					<div class="flex items-center gap-2">
-						<Button variant="outline" size="sm" onclick={handleScan} disabled={scanning}>
-							{#if scanning}
-								<Loader2 class="size-4 animate-spin" aria-hidden="true" />
-								<span>Scanning...</span>
+						{#if credSuccess}
+							<div role="status" class="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2 text-xs text-emerald-700 dark:text-emerald-300">
+								{credSuccess}
+							</div>
+						{/if}
+
+						{#if canUpdate}
+							{#if !showCredForm}
+								<Button variant="outline" size="sm" onclick={() => (showCredForm = true)}>
+									{server.credentialStatus === 'unset' ? 'Configure Credentials' : 'Replace Credentials'}
+								</Button>
 							{:else}
-								<span>Scan Host Key</span>
-							{/if}
-						</Button>
-					</div>
+								<form onsubmit={handleUpdateCredentials} class="space-y-3 rounded-md border border-border bg-muted/20 p-3">
+									<h3 class="text-xs font-semibold uppercase text-muted-foreground">
+										{server.credentialStatus === 'unset' ? 'Set' : 'Replace'} {server.authMethod === 'ssh_key' ? 'Private Key' : 'Password'}
+									</h3>
 
-					{#if scanResult}
-						<div class="rounded-md border bg-card p-4 space-y-3">
-							<h3 class="text-xs font-semibold uppercase text-muted-foreground">Wire Scan Result</h3>
-							{#if scanResult.reason && scanResult.reason !== 'found'}
-								<div class="text-xs text-destructive">
-									Scan outcome: {scanResult.reason}. Unable to capture candidate host key.
-								</div>
-							{:else if scanResult.sha256Fingerprint}
-								<dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-xs">
-									<dt class="text-muted-foreground">Key Algorithm</dt>
-									<dd class="font-mono">{scanResult.algorithm ?? 'unknown'}</dd>
+									{#if credError}
+										<p class="text-xs text-destructive">{credError}</p>
+									{/if}
 
-									<dt class="text-muted-foreground">SHA256 Fingerprint</dt>
-									<dd class="font-mono select-all font-semibold text-foreground">
-										{scanResult.sha256Fingerprint}
-									</dd>
-								</dl>
-								<p class="text-xs text-muted-foreground">
-									Verify this fingerprint out-of-band against the server host key (e.g. via console or known infrastructure fingerprints).
-								</p>
-								{#if canUpdate}
-									<div class="pt-2">
-										<Button
-											size="sm"
-											onclick={() => scanResult?.sha256Fingerprint && handleTrust(scanResult.sha256Fingerprint)}
-											disabled={trusting}
-										>
-											{#if trusting}
+									{#if server.authMethod === 'password'}
+										<div class="space-y-1">
+											<label for="update-pass" class="text-xs font-medium">New Password</label>
+											<input
+												id="update-pass"
+												type="password"
+												bind:value={credPassword}
+												placeholder="Enter password"
+												disabled={updatingCred}
+												class="flex h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
+											/>
+										</div>
+									{:else}
+										<div class="space-y-1">
+											<label for="update-key" class="text-xs font-medium">OpenSSH/PEM Private Key</label>
+											<textarea
+												id="update-key"
+												bind:value={credPrivateKeyPEM}
+												rows={4}
+												placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;...&#10;-----END OPENSSH PRIVATE KEY-----"
+												disabled={updatingCred}
+												class="flex min-h-[80px] w-full rounded-md border border-input bg-background p-2 font-mono text-xs"
+											></textarea>
+										</div>
+										<div class="space-y-1">
+											<label for="update-phrase" class="text-xs font-medium">Passphrase (optional)</label>
+											<input
+												id="update-phrase"
+												type="password"
+												bind:value={credPassphrase}
+												placeholder="Passphrase if encrypted"
+												disabled={updatingCred}
+												class="flex h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
+											/>
+										</div>
+									{/if}
+
+									<div class="flex items-center gap-2 pt-2">
+										<Button type="submit" size="sm" disabled={updatingCred}>
+											{#if updatingCred}
 												<Loader2 class="size-3 animate-spin" aria-hidden="true" />
-												<span>Confirming...</span>
+												<span>Saving...</span>
 											{:else}
-												<span>Approve & Trust This Key</span>
+												<span>Save Credential</span>
 											{/if}
+										</Button>
+										<Button
+											type="button"
+											variant="ghost"
+											size="sm"
+											onclick={() => {
+												showCredForm = false;
+												credError = null;
+											}}
+											disabled={updatingCred}
+										>
+											Cancel
+										</Button>
+									</div>
+								</form>
+							{/if}
+						{/if}
+					</Card.Content>
+				</Card.Root>
+
+				<!-- Host Key Verification Card -->
+				<Card.Root>
+					<Card.Header>
+						<div class="flex items-center justify-between gap-2">
+							<div class="flex items-center gap-2">
+								<Shield class="size-5 text-muted-foreground" aria-hidden="true" />
+								<Card.Title>Host Key Verification</Card.Title>
+							</div>
+							<Badge
+								variant={server.hostKeyStatus === 'trusted' ? 'outline' : server.hostKeyStatus === 'changed' ? 'destructive' : 'outline'}
+								class={server.hostKeyStatus === 'trusted'
+									? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-500/15 dark:text-emerald-300'
+									: ''}
+							>
+								{#if server.hostKeyStatus === 'trusted'}
+									<ShieldCheck class="mr-1 size-3" aria-hidden="true" />
+								{:else if server.hostKeyStatus === 'changed'}
+									<ShieldAlert class="mr-1 size-3" aria-hidden="true" />
+								{/if}
+								{server.hostKeyStatus}
+							</Badge>
+						</div>
+						<Card.Description>
+							Suar requires strict host-key verification to protect against man-in-the-middle attacks.
+						</Card.Description>
+					</Card.Header>
+					<Card.Content class="space-y-4">
+						{#if hostKeyActionMsg}
+							<div role="status" class="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-300">
+								{hostKeyActionMsg}
+							</div>
+						{/if}
+
+						{#if server.hostKeyStatus === 'trusted'}
+							<div class="flex flex-col gap-3 rounded-md border border-border bg-muted/20 p-3.5 text-xs">
+								<div>
+									<div class="font-medium text-foreground">Host key is trusted and active</div>
+									<div class="mt-0.5 text-muted-foreground">
+										Approved on {server.hostKeyAddedAt ? new Date(server.hostKeyAddedAt).toLocaleString() : 'earlier date'}.
+									</div>
+								</div>
+								{#if canUpdate}
+									<div>
+										<Button variant="outline" size="sm" onclick={handleRevoke} disabled={revoking}>
+											{#if revoking}
+												<Loader2 class="size-3 animate-spin" aria-hidden="true" />
+											{/if}
+											Revoke Trust
 										</Button>
 									</div>
 								{/if}
+							</div>
+						{:else if server.hostKeyStatus === 'changed'}
+							<div class="rounded-md border border-destructive/30 bg-destructive/10 p-3.5 text-xs text-destructive">
+								<div class="flex items-center gap-2 font-semibold">
+									<AlertTriangle class="size-4 shrink-0" aria-hidden="true" />
+									<span>Host key changed warning!</span>
+								</div>
+								<p class="mt-1">
+									The remote server presented a different host key than the approved key on record.
+									If you did not reinstall or reconfigure the SSH daemon on this server, this could indicate a man-in-the-middle interception.
+								</p>
+							</div>
+						{:else}
+							<div class="rounded-md border border-border bg-muted/20 p-3 text-xs text-muted-foreground">
+								No host key has been approved for this server. You must scan and verify its fingerprint before authenticated connections can succeed.
+							</div>
+						{/if}
+
+						<!-- Scan & Trust action flow -->
+						<div class="space-y-3 pt-1">
+							<div class="flex items-center gap-2">
+								<Button variant="outline" size="sm" onclick={handleScan} disabled={scanning}>
+									{#if scanning}
+										<Loader2 class="size-4 animate-spin" aria-hidden="true" />
+										<span>Scanning...</span>
+									{:else}
+										<span>Scan Host Key</span>
+									{/if}
+								</Button>
+							</div>
+
+							{#if scanResult}
+								<div class="space-y-3 rounded-md border border-border bg-muted/20 p-3.5">
+									<h3 class="text-xs font-semibold uppercase text-muted-foreground">Wire Scan Result</h3>
+									{#if scanResult.reason && scanResult.reason !== 'found'}
+										<div class="text-xs text-destructive">
+											Scan outcome: {scanResult.reason}. Unable to capture candidate host key.
+										</div>
+									{:else if scanResult.sha256Fingerprint}
+										<dl class="space-y-2 text-xs">
+											<div>
+												<dt class="text-muted-foreground">Key Algorithm</dt>
+												<dd class="font-mono">{scanResult.algorithm ?? 'unknown'}</dd>
+											</div>
+											<div>
+												<dt class="text-muted-foreground">SHA256 Fingerprint</dt>
+												<dd class="break-all font-mono font-semibold text-foreground select-all">
+													{scanResult.sha256Fingerprint}
+												</dd>
+											</div>
+										</dl>
+										<p class="text-xs text-muted-foreground">
+											Verify this fingerprint out-of-band against the server host key (e.g. via console or known infrastructure fingerprints).
+										</p>
+										{#if canUpdate}
+											<div class="pt-1">
+												<Button
+													size="sm"
+													onclick={() => scanResult?.sha256Fingerprint && handleTrust(scanResult.sha256Fingerprint)}
+													disabled={trusting}
+												>
+													{#if trusting}
+														<Loader2 class="size-3 animate-spin" aria-hidden="true" />
+														<span>Confirming...</span>
+													{:else}
+														<span>Approve & Trust This Key</span>
+													{/if}
+												</Button>
+											</div>
+										{/if}
+									{/if}
+								</div>
 							{/if}
 						</div>
-					{/if}
-				</div>
-			</Card.Content>
-		</Card.Root>
+					</Card.Content>
+				</Card.Root>
 
-		<!-- Capabilities Card -->
-		<Card.Root>
-			<Card.Header>
-				<div class="flex items-center gap-2">
-					<Terminal class="size-5 text-muted-foreground" aria-hidden="true" />
-					<Card.Title>Detected commands</Card.Title>
-				</div>
-				<Card.Description>Commands found on PATH by `command -v`; this is not a service readiness check</Card.Description>
-			</Card.Header>
-			<Card.Content>
-				{#if capabilities.length === 0}
-					<p class="py-4 text-center text-sm text-muted-foreground">
-						No capability detections recorded yet. Run a connection test to probe remote tools.
-					</p>
-				{:else}
-					<div class="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3">
-						{#each capabilities as cap (cap.capability)}
-							<div class="flex items-center justify-between rounded-md border p-3 text-xs">
-								<span class="font-mono font-medium">{cap.capability}</span>
-								<div class="flex items-center gap-2">
-									{#if cap.version}
-										<span class="truncate max-w-[120px] font-mono text-[11px] text-muted-foreground">
-											{cap.version}
-										</span>
-									{/if}
-									<Badge variant={cap.available ? 'secondary' : 'outline'}>
-										{cap.available ? 'Available' : 'Missing'}
-									</Badge>
-								</div>
-							</div>
-						{/each}
-					</div>
-				{/if}
-			</Card.Content>
-		</Card.Root>
-	{/if}
+				<ServerOrganizationCard
+					serverId={serverId}
+					groups={monitoringData?.overview.groups ?? []}
+					tags={monitoringData?.overview.tags ?? []}
+					overviewLoaded={Boolean(monitoringData?.overview)}
+					loadingOverview={monitoringAttempt.status === 'loading' && !monitoringData}
+					{canOrganize}
+					onSaved={onReloadMonitoring}
+				/>
+			</div>
+		{/if}
+	</div>
 </div>
 
 <!-- Delete Confirmation Dialog -->

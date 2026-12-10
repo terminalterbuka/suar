@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
+	import { FolderOpen, ScrollText, Terminal } from '@lucide/svelte';
 	import { hasPermission } from '$lib/auth/permissions';
 	import {
 		formatAbsoluteTime,
@@ -29,11 +30,6 @@
 	const showLogs = $derived(canReadLogs ?? hasPermission(page.data?.user, 'logs.read'));
 	const showFiles = $derived(canReadFiles ?? hasPermission(page.data?.user, 'files.read'));
 
-	function firstContext(refs: { id: number; name: string }[]): string {
-		if (refs.length === 0) return '—';
-		return refs.length > 1 ? `${refs[0].name} +${refs.length - 1}` : refs[0].name;
-	}
-
 	function formatLoad(value: number | null): string | null {
 		if (typeof value !== 'number' || !Number.isFinite(value)) return null;
 		const rounded = Math.round(value * 100) / 100;
@@ -62,22 +58,22 @@
 	}
 </script>
 
-<div class="overflow-x-auto rounded-md border bg-card">
+<div class="overflow-x-auto">
 	<table class="w-full text-left text-sm">
 		<caption class="sr-only">Managed servers</caption>
-		<thead class="border-b bg-muted/40 text-xs uppercase text-muted-foreground">
+		<thead class="border-b border-border bg-muted/40 text-[11px] uppercase tracking-wider text-muted-foreground">
 			<tr>
-				<th scope="col" class="px-2.5 py-2 font-medium">Server</th>
-				<th scope="col" class="hidden px-2.5 py-2 font-medium xl:table-cell">Connectivity</th>
-				<th scope="col" class="px-2.5 py-2 font-medium">Health</th>
-				<th scope="col" class="px-2.5 py-2 font-medium">Freshness</th>
-				<th scope="col" class="px-2.5 py-2 font-medium">Metrics</th>
-				<th scope="col" class="hidden px-2.5 py-2 font-medium xl:table-cell">Context</th>
-				<th scope="col" class="hidden px-2.5 py-2 font-medium xl:table-cell">Last check</th>
-				<th scope="col" class="px-2.5 py-2 text-right font-medium">Actions</th>
+				<th scope="col" class="px-3 py-2.5 font-medium">Server</th>
+				<th scope="col" class="hidden px-3 py-2.5 font-medium lg:table-cell">Connectivity</th>
+				<th scope="col" class="px-3 py-2.5 font-medium">Health</th>
+				<th scope="col" class="px-3 py-2.5 font-medium">Freshness</th>
+				<th scope="col" class="px-3 py-2.5 font-medium">Metrics</th>
+				<th scope="col" class="hidden px-3 py-2.5 font-medium lg:table-cell">Context</th>
+				<th scope="col" class="hidden px-3 py-2.5 font-medium lg:table-cell">Last check</th>
+				<th scope="col" class="px-3 py-2.5 text-right font-medium">Actions</th>
 			</tr>
 		</thead>
-		<tbody class="divide-y">
+		<tbody class="divide-y divide-border">
 			{#each rows as row (row.id)}
 				{@const metrics = [
 					fleetMetric(row, 'cpu', 'CPU', row.cpuPercent, formatPercent),
@@ -86,12 +82,12 @@
 					fleetMetric(row, 'load1', 'Load', row.load1, formatLoad)
 				]}
 				{@const latency = formatDurationMs(row.latencyMs)}
-				<tr class="hover:bg-muted/20">
-					<td class="min-w-0 max-w-[11rem] px-2.5 py-2">
+				<tr class="transition-colors hover:bg-muted/20">
+					<td class="min-w-[14rem] max-w-[24rem] px-3 py-2.5">
 						<a
 							href={`/servers/${row.id}`}
 							title={row.name}
-							class="block truncate font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+							class="block truncate font-medium text-foreground transition-colors hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 						>
 							{row.name}
 						</a>
@@ -118,22 +114,22 @@
 							</span>
 						</div>
 						{#if row.os}
-							<div title={row.os} class="truncate text-[11px] text-muted-foreground">{row.os}</div>
+							<div title={row.os} class="truncate text-[11px] text-muted-foreground/90">{row.os}</div>
 						{/if}
 					</td>
-					<td class="hidden px-2.5 py-2 xl:table-cell">
-						<span class="text-xs" aria-label="Connectivity: {formatConnectivity(row.status)}">
+					<td class="hidden px-3 py-2.5 lg:table-cell">
+						<span class="text-xs text-muted-foreground" aria-label="Connectivity: {formatConnectivity(row.status)}">
 							{formatConnectivity(row.status)}
 						</span>
 					</td>
-					<td class="px-2.5 py-2">
+					<td class="px-3 py-2.5">
 						<StatusIndicators kind="health" value={row.health} />
 					</td>
-					<td class="px-2.5 py-2">
+					<td class="px-3 py-2.5">
 						<StatusIndicators kind="freshness" value={row.freshness} checkedAt={row.checkedAt} />
 					</td>
-					<td class="px-2.5 py-2">
-						<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums text-muted-foreground">
+					<td class="px-3 py-2.5">
+						<div class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums text-muted-foreground">
 							{#each metrics as m}
 								<span data-metric-status={m.status} aria-label={m.aria}>
 									{m.text}
@@ -144,49 +140,83 @@
 							</span>
 						</div>
 					</td>
-					<td class="hidden px-2.5 py-2 text-xs text-muted-foreground xl:table-cell">
-						{firstContext(row.groups)}
-						{#if row.tags.length > 0}
-							<span class="text-muted-foreground/70"> · {firstContext(row.tags)}</span>
+					<td class="hidden max-w-[14rem] px-3 py-2.5 text-xs text-muted-foreground lg:table-cell">
+						{#if row.groups.length === 0 && row.tags.length === 0}
+							<span class="text-muted-foreground/60">—</span>
+						{:else}
+							<div class="flex flex-wrap items-center gap-1">
+								{#each row.groups.slice(0, 2) as group (group.id)}
+									<span
+										class="inline-flex max-w-[7.5rem] truncate rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground/85"
+										title={`Group: ${group.name}`}
+									>
+										{group.name}
+									</span>
+								{/each}
+								{#if row.groups.length > 2}
+									<span class="text-[11px] text-muted-foreground" title={row.groups.map((g) => g.name).join(', ')}>
+										+{row.groups.length - 2}
+									</span>
+								{/if}
+								{#each row.tags.slice(0, 2) as tag (tag.id)}
+									<span
+										class="inline-flex max-w-[7.5rem] truncate rounded border border-border bg-background/60 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+										title={`Tag: ${tag.name}`}
+									>
+										#{tag.name}
+									</span>
+								{/each}
+								{#if row.tags.length > 2}
+									<span class="text-[11px] text-muted-foreground" title={row.tags.map((t) => t.name).join(', ')}>
+										+{row.tags.length - 2}
+									</span>
+								{/if}
+							</div>
 						{/if}
 					</td>
-					<td class="hidden px-2.5 py-2 whitespace-nowrap xl:table-cell">
+					<td class="hidden px-3 py-2.5 text-xs text-muted-foreground whitespace-nowrap lg:table-cell">
 						<time datetime={row.checkedAt ?? undefined} title={formatAbsoluteTime(row.checkedAt) ?? ''}>
 							{formatRelativeTime(row.checkedAt, now) ?? '—'}
 						</time>
 					</td>
-					<td class="px-2.5 py-2 text-right whitespace-nowrap">
-						<div class="inline-flex items-center justify-end gap-2.5">
+					<td class="px-3 py-2.5 text-right whitespace-nowrap">
+						<div class="inline-flex items-center justify-end gap-1.5">
 							{#if canConnect}
 								<a
 									href={`/servers/${row.id}/terminal`}
-									class="text-xs font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+									title="Terminal"
+									aria-label="Terminal"
+									class="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 								>
-									Terminal
+									<Terminal class="size-3.5" aria-hidden="true" />
+									<span class="sr-only">Terminal</span>
 								</a>
 							{/if}
 							{#if showLogs}
 								<a
 									href={`/servers/${row.id}/logs`}
-									class="text-xs font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+									title="Logs"
+									aria-label="Logs"
+									class="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 								>
-									Logs
+									<ScrollText class="size-3.5" aria-hidden="true" />
+									<span class="sr-only">Logs</span>
 								</a>
 							{/if}
 							{#if showFiles}
 								<a
 									href={`/servers/${row.id}/files`}
-									class="text-xs font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+									title="Files"
+									aria-label="Files"
+									class="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 								>
-									Files
+									<FolderOpen class="size-3.5" aria-hidden="true" />
+									<span class="sr-only">Files</span>
 								</a>
 							{/if}
-							<a
-								href={`/servers/${row.id}`}
-								class="text-xs font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-							>
-								Details
-							</a>
+							{#if !canConnect && !showLogs && !showFiles}
+								<span class="text-xs text-muted-foreground/60">—</span>
+							{/if}
 						</div>
 					</td>
 				</tr>

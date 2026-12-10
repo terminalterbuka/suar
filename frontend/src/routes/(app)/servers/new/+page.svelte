@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { ArrowLeft, Key, Loader2, Server, Shield } from '@lucide/svelte';
+	import { ArrowLeft, CheckCircle2, Key, Loader2, Lock, ShieldCheck } from '@lucide/svelte';
 	import * as Card from '$lib/components/ui/card';
 	import { Button } from '$lib/components/ui/button';
 	import { Select } from '$lib/components/ui/select';
@@ -122,7 +122,7 @@
 	<title>Register Server · Suar</title>
 </svelte:head>
 
-<div class="mx-auto max-w-2xl space-y-6">
+<div class="w-full space-y-5">
 	<div class="flex items-center gap-3">
 		<Button variant="ghost" size="sm" onclick={() => goto('/servers')}>
 			<ArrowLeft class="size-4" aria-hidden="true" />
@@ -132,7 +132,7 @@
 
 	<div>
 		<h1 class="text-2xl font-semibold tracking-tight">Register Server</h1>
-		<p class="text-sm text-muted-foreground">
+		<p class="mt-0.5 text-sm text-muted-foreground">
 			Add a remote Linux server to the management inventory.
 		</p>
 	</div>
@@ -146,7 +146,8 @@
 		</div>
 	{/if}
 
-	<form onsubmit={handleSubmit} novalidate aria-busy={submitting} class="space-y-6">
+	<div class="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
+		<form onsubmit={handleSubmit} novalidate aria-busy={submitting} class="space-y-5 xl:col-span-8">
 		<Card.Root>
 			<Card.Header>
 				<Card.Title>Server Information</Card.Title>
@@ -316,7 +317,7 @@
 					</div>
 				{/if}
 			</Card.Content>
-			<Card.Footer class="flex items-center justify-between border-t px-6 py-4">
+			<Card.Footer class="flex items-center justify-between border-t border-border px-6 py-4">
 				<Button type="button" variant="outline" size="sm" onclick={() => goto('/servers')} disabled={submitting}>
 					Cancel
 				</Button>
@@ -330,5 +331,64 @@
 				</Button>
 			</Card.Footer>
 		</Card.Root>
-	</form>
+		</form>
+
+		<aside class="space-y-4 xl:col-span-4">
+			<Card.Root>
+				<Card.Header>
+					<div class="flex items-center gap-2">
+						<ShieldCheck class="size-5 text-muted-foreground" aria-hidden="true" />
+						<Card.Title>SSH Security Posture</Card.Title>
+					</div>
+					<Card.Description>How Suar protects server access and credentials</Card.Description>
+				</Card.Header>
+				<Card.Content class="space-y-4 text-xs text-muted-foreground">
+					<div class="flex items-start gap-2.5">
+						<Lock class="mt-0.5 size-4 shrink-0 text-foreground/80" aria-hidden="true" />
+						<div>
+							<p class="font-medium text-foreground">AES-256-GCM Vault Encryption</p>
+							<p class="mt-0.5">
+								Passwords, private keys, and passphrases are encrypted before storage and never returned in API responses.
+							</p>
+						</div>
+					</div>
+					<div class="flex items-start gap-2.5">
+						<ShieldCheck class="mt-0.5 size-4 shrink-0 text-foreground/80" aria-hidden="true" />
+						<div>
+							<p class="font-medium text-foreground">Strict Host-Key Verification</p>
+							<p class="mt-0.5">
+								Suar blocks authenticated SSH sessions until you scan and approve the server's SHA-256 host key fingerprint.
+							</p>
+						</div>
+					</div>
+					<div class="flex items-start gap-2.5">
+						<Key class="mt-0.5 size-4 shrink-0 text-foreground/80" aria-hidden="true" />
+						<div>
+							<p class="font-medium text-foreground">Least-Privilege SSH User</p>
+							<p class="mt-0.5">
+								Prefer a dedicated non-root user with key-based authentication and scoped sudo permissions where required.
+							</p>
+						</div>
+					</div>
+					<div class="rounded-md border border-border bg-muted/20 p-3">
+						<p class="font-medium text-foreground">Next steps after saving</p>
+						<ul class="mt-1.5 space-y-1">
+							<li class="flex items-center gap-1.5">
+								<CheckCircle2 class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+								<span>Scan and trust the server SSH host key</span>
+							</li>
+							<li class="flex items-center gap-1.5">
+								<CheckCircle2 class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+								<span>Run a connection test to detect OS &amp; tools</span>
+							</li>
+							<li class="flex items-center gap-1.5">
+								<CheckCircle2 class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+								<span>Assign groups and tags for fleet filtering</span>
+							</li>
+						</ul>
+					</div>
+				</Card.Content>
+			</Card.Root>
+		</aside>
+	</div>
 </div>
