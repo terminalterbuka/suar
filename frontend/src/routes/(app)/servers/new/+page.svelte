@@ -3,6 +3,7 @@
 	import { ArrowLeft, Key, Loader2, Server, Shield } from '@lucide/svelte';
 	import * as Card from '$lib/components/ui/card';
 	import { Button } from '$lib/components/ui/button';
+	import { Select } from '$lib/components/ui/select';
 	import {
 		ApiError,
 		createServer,
@@ -241,15 +242,16 @@
 					<label for="auth-method" class="text-sm font-medium leading-none">
 						Authentication Method <span class="text-destructive">*</span>
 					</label>
-					<select
+					<Select
 						id="auth-method"
+						size="md"
+						wrapperClass="w-full"
 						bind:value={authMethod}
 						disabled={submitting}
-						class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
 					>
 						<option value="ssh_key">SSH Private Key</option>
 						<option value="password">Password</option>
-					</select>
+					</Select>
 				</div>
 
 				{#if authMethod === 'password'}

@@ -47,6 +47,9 @@ type Deps struct {
 	// terminal WebSocket endpoint with its own origin policy and
 	// lifecycle.
 	Terminal *TerminalDeps
+	// Logs, if non-nil (and Servers and Auth are set), enables server log
+	// target discovery, snapshot reads, and live WebSocket streaming.
+	Logs *LogsDeps
 }
 
 // NewHandler builds the root HTTP handler.
@@ -71,6 +74,9 @@ func NewHandler(d Deps) http.Handler {
 	}
 	if d.Fleet != nil && d.Auth != nil {
 		registerFleetRoutes(mux, d)
+	}
+	if d.Logs != nil && d.Servers != nil && d.Auth != nil {
+		registerLogsRoutes(mux, d)
 	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")
@@ -139,6 +145,6 @@ func registerServerRoutes(mux *http.ServeMux, d Deps) {
 		// Origin policy, then RBAC — so it bypasses
 		// requirePermission and composes the middleware by hand.
 		mux.HandleFunc("GET /api/v1/servers/{id}/terminal",
-			requireAuth(d.Auth, wsOriginGate(d.Terminal, checkPermission(authz.ServersConnect, handleTerminal(d)))))
+			requireAuth(d.Auth, wsOriginGate(d.Terminal.originPolicy(), checkPermission(authz.ServersConnect, handleTerminal(d)))))
 	}
 }

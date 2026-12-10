@@ -25,6 +25,7 @@ const (
 	ServersConnect    Permission = "servers.connect"
 	MonitoringRefresh Permission = "monitoring.refresh"
 	ServersOrganize   Permission = "servers.organize"
+	LogsRead          Permission = "logs.read"
 	UsersManage       Permission = "users.manage"
 	SettingsManage    Permission = "settings.manage"
 )
@@ -39,6 +40,7 @@ var Permissions = []Permission{
 	ServersConnect,
 	MonitoringRefresh,
 	ServersOrganize,
+	LogsRead,
 	UsersManage,
 	SettingsManage,
 }
@@ -63,11 +65,11 @@ var rolePermissions = map[auth.Role][]Permission{
 	auth.RoleAdmin: {
 		ServersRead, ServersCreate, ServersUpdate, ServersDelete,
 		ServersConnect, MonitoringRefresh, ServersOrganize,
-		UsersManage, SettingsManage,
+		LogsRead, UsersManage, SettingsManage,
 	},
 	auth.RoleOperator: {
 		ServersRead, ServersCreate, ServersUpdate,
-		ServersConnect, MonitoringRefresh, ServersOrganize,
+		ServersConnect, MonitoringRefresh, ServersOrganize, LogsRead,
 	},
 	auth.RoleViewer: {
 		ServersRead,

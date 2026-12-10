@@ -63,9 +63,11 @@ type fakeSSHServer struct {
 }
 
 type monitorReply struct {
-	out    string
-	exit   int
-	noExit bool
+	out      string
+	stderr   string
+	exit     int
+	noExit   bool
+	streamFn func(cryptossh.Channel)
 }
 
 // ptyRequest captures a pty-req: term name and requested dimensions.
@@ -297,8 +299,15 @@ func (s *fakeSSHServer) handleExec(ch cryptossh.Channel, req *cryptossh.Request)
 	}
 	_ = req.Reply(true, nil)
 	if hasReply {
+		if reply.streamFn != nil {
+			reply.streamFn(ch)
+			return
+		}
 		if reply.out != "" {
 			_, _ = ch.Write([]byte(reply.out))
+		}
+		if reply.stderr != "" {
+			_, _ = ch.Stderr().Write([]byte(reply.stderr))
 		}
 		if !reply.noExit {
 			sendExitStatus(ch, reply.exit)

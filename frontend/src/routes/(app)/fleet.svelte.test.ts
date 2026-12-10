@@ -694,11 +694,20 @@ describe('fleet table metrics column & terminal quick action', () => {
 		view.unmount();
 
 		mocks.user = { permissions: ['servers.read', 'servers.connect'] };
-		render(Fleet);
+		const withConnect = render(Fleet);
 		await navigateTo();
 		await waitFor(() => expect(screen.getByRole('link', { name: 'Terminal' })).toBeTruthy());
 		expect(screen.getByRole('link', { name: 'Terminal' })).toHaveAttribute('href', '/servers/7/terminal');
+		expect(screen.queryByRole('link', { name: 'Logs' })).toBeNull();
 		expect(screen.getByRole('link', { name: 'Details' })).toHaveAttribute('href', '/servers/7');
+		withConnect.unmount();
+
+		mocks.user = { permissions: ['servers.read', 'logs.read'] };
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByRole('link', { name: 'Logs' })).toBeTruthy());
+		expect(screen.getByRole('link', { name: 'Logs' })).toHaveAttribute('href', '/servers/7/logs');
+		expect(screen.queryByRole('link', { name: 'Terminal' })).toBeNull();
 	});
 });
 

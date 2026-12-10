@@ -135,7 +135,7 @@ func TestRunShutdownClosesDBOnSuccess(t *testing.T) {
 	life := newHTTPLifecycle("127.0.0.1:0", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), time.Second, time.Second)
 	startLifecycleServer(t, life)
 
-	var dbClosed, dbSkipped, terminal, monitoringStopped bool
+	var dbClosed, dbSkipped, terminal, logsStopped, monitoringStopped bool
 	err := runShutdown(shutdownDeps{
 		HTTP:             life,
 		Timeout:          time.Second,
@@ -146,15 +146,16 @@ func TestRunShutdownClosesDBOnSuccess(t *testing.T) {
 		CloseQueue:       func() {},
 		StopMonitoring:   func(context.Context) (bool, error) { monitoringStopped = true; return true, nil },
 		KillTerminal:     func() { terminal = true },
+		KillLogs:         func(context.Context) error { logsStopped = true; return nil },
 		CloseDB:          func() error { dbClosed = true; return nil },
 		SkipDBClose:      func() { dbSkipped = true },
 	})
 	if err != nil {
 		t.Fatalf("shutdown = %v", err)
 	}
-	if !dbClosed || dbSkipped || !terminal || !monitoringStopped {
-		t.Fatalf("success shutdown: dbClosed=%v dbSkipped=%v terminal=%v monitoringStopped=%v",
-			dbClosed, dbSkipped, terminal, monitoringStopped)
+	if !dbClosed || dbSkipped || !terminal || !logsStopped || !monitoringStopped {
+		t.Fatalf("success shutdown: dbClosed=%v dbSkipped=%v terminal=%v logsStopped=%v monitoringStopped=%v",
+			dbClosed, dbSkipped, terminal, logsStopped, monitoringStopped)
 	}
 }
 

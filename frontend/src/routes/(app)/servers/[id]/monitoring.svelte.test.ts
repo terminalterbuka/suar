@@ -932,3 +932,20 @@ describe('server organization card', () => {
 		await waitFor(() => expect(screen.getByTestId('server-organization-card').textContent).toContain('staging'));
 	});
 });
+
+describe('server detail logs navigation', () => {
+	it('shows Logs button only when user has logs.read', async () => {
+		setPermissions(['servers.read']);
+		const withoutLogs = render(ServerDetail);
+		await waitFor(() => expect(screen.getAllByText('web-prod-01').length).toBeGreaterThan(0));
+		expect(screen.queryByRole('button', { name: 'Logs' })).toBeNull();
+		withoutLogs.unmount();
+
+		setPermissions(['servers.read', 'logs.read']);
+		await renderDetail();
+		const logsButton = screen.getByRole('button', { name: 'Logs' });
+		expect(logsButton).toBeTruthy();
+		fireEvent.click(logsButton);
+		expect(goto).toHaveBeenCalledWith('/servers/42/logs');
+	});
+});

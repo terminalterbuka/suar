@@ -82,6 +82,7 @@ permission does not imply its feature exists yet; the current catalog:
 | `servers.update` | Change server metadata or credentials |
 | `servers.delete` | Remove a server |
 | `servers.connect` | Open SSH/SFTP sessions to a server |
+| `logs.read` | Inspect read-only server logs (targets, snapshots, and live streams) |
 | `users.manage` | Create, modify or remove user accounts |
 | `settings.manage` | Change application settings |
 
@@ -496,6 +497,80 @@ Freshness uses `checked_at` and `SUAR_MONITORING_STALE_AFTER`: no timestamp →
 `unknown`; age below the threshold → `fresh`; age at or above → `stale`;
 a future timestamp is `fresh`. Freshness never changes the stored health.
 
+## Implemented (v0.6.0-dev)
+
+### Structured Log Viewer (Read-Only)
+Requires `logs.read` (`admin` and `operator` allowed; `viewer` denied), plus a
+trusted server host key (`hostKeyStatus: "trusted"`) and an available vault
+credential (`credentialStatus: "ok"`). All inspection runs agentlessly over SSH
+using compile-time fixed read-only templates with zero shell interpolation and no
+Docker Engine socket dependency.
+
+#### Allowlisted Query Parameters
+- `source`: required enum `journald` | `docker` | `podman`.
+- `target`: optional for `journald` (`^[a-zA-Z0-9][a-zA-Z0-9_.@:-]{0,127}$`, rejecting `..`); required for `docker` and `podman` (`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`, rejecting `..`).
+- `lines`: optional integer `1..1000` (default `200`).
+- `since`: optional preset `15m` | `1h` | `6h` | `24h` | `7d` (mapped to `168h` for Docker/Podman `--since`).
+- `priority`: optional `journald`-only enum `emerg` | `alert` | `crit` | `err` | `warning` | `notice` | `info` | `debug` (rejected with `400 invalid_params` for `docker` or `podman`).
+
+#### `GET /api/v1/servers/{id}/logs/targets?source=journald|docker|podman`
+Discovers systemd service units or Docker/Podman containers on the target server (capped at `500` targets, `15s` timeout). When a tool is not installed, not running, or denied permission on the target host, returns `200 OK` with `available: false`, structured `unavailableReason` (`not_installed` | `not_running` | `permission_denied` | `unavailable`), safe `message`, and `targets: []`.
+
+```json
+{
+  "source": "journald",
+  "available": true,
+  "unavailableReason": "",
+  "message": "",
+  "targets": [
+    {
+      "id": "sshd.service",
+      "name": "sshd.service",
+      "state": "active",
+      "status": "running",
+      "detail": "OpenSSH Daemon"
+    }
+  ],
+  "truncated": false
+}
+```
+
+#### `GET /api/v1/servers/{id}/logs?source=...&target=...&lines=...&since=...&priority=...`
+Reads a bounded read-only log snapshot (`15s` timeout, stdout capped at `1 MiB` with `truncated: true` if exceeded) and records a `logs.snapshot.read` audit event (metadata only: `source`, `target`, `lines` count).
+
+```json
+{
+  "source": "journald",
+  "target": "sshd.service",
+  "available": true,
+  "unavailableReason": "",
+  "message": "",
+  "lines": [
+    {
+      "timestamp": "2026-12-10T02:15:01+0000",
+      "stream": "stdout",
+      "text": "Server listening on 0.0.0.0 port 22."
+    }
+  ],
+  "truncated": false,
+  "fetchedAt": "2026-12-10T02:15:05Z"
+}
+```
+
+#### `GET /api/v1/servers/{id}/logs/stream?source=...&target=...&lines=...&since=...&priority=...` (WebSocket)
+Opens a read-only live follow stream (`journalctl -f` or `<runtime> logs -f`). Shares the terminal fail-closed origin policy (`wsOriginGate` + `OriginPatterns`, requiring `SUAR_TRUSTED_ORIGIN` in production). Upgrade pipeline: authentication → Origin gate → `logs.read` permission → parameter & server prerequisites → atomic stream reservation (`4` per user, `4` per server, `32` globally) → fail-closed `logs.stream.open` audit → WebSocket accept → SSH stream open.
+
+Server → client text JSON frames:
+```json
+{"type":"ready","source":"journald","target":"sshd.service","correlationId":"..."}
+{"type":"lines","lines":[{"timestamp":"...","stream":"stdout","text":"..."}]}
+{"type":"error","code":"...","message":"..."}
+{"type":"end","reason":"..."}
+```
+Client → server control frames: `{"type":"stop"}` or `{"type":"ping"}`.
+
+HTTP failures (before upgrade or on REST endpoints): `400 invalid_id` / `invalid_params`, `401 unauthorized`, `403 forbidden` / `origin_unconfigured`, `404 not_found` / `target_not_found`, `409 host_key_untrusted` / `credential_missing`, `429 stream_limit` (WebSocket only), `502 ssh_error`, `503 vault_unavailable` / `service_unavailable`, `504 ssh_timeout`.
+
 ## Planned
 
 ## Servers
@@ -514,8 +589,8 @@ GET    /api/v1/servers/:id/capabilities
 
 ## WebSocket
 ```text
-GET /api/v1/servers/:id/terminal   (implemented in v0.4.0, see above)
-/ws/v1/logs/:serverID
+GET /api/v1/servers/:id/terminal      (implemented in v0.4.0, see above)
+GET /api/v1/servers/:id/logs/stream   (implemented above)
 /ws/v1/jobs/:jobID
 ```
 

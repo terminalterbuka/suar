@@ -45,12 +45,16 @@ describe('terminal tabs', () => {
 		expect(tabButton(/Session 1/)).toHaveAttribute('aria-selected', 'true');
 		expect(tabButton(/Session 1/)).toHaveAttribute('tabindex', '0');
 		expect(screen.getByRole('tablist')).toBeTruthy();
-		expect(screen.getByRole('group', { name: 'Close terminal session controls' })).toBeTruthy();
 
 		const tablist = screen.getByRole('tablist');
-		expect(tablist.querySelector('button[role="tab"]')).toBeTruthy();
-		expect(tablist.querySelector('[data-close-for]')).toBeNull();
-		expect(screen.getByRole('button', { name: 'Close Session 1' })).toBeTruthy();
+		const tabEl = tablist.querySelector('button[role="tab"]');
+		expect(tabEl).toBeTruthy();
+		const closeEl = screen.getByRole('button', { name: 'Close Session 1' });
+		expect(closeEl).toBeTruthy();
+		const container = tabEl?.closest('[data-tab-container]');
+		expect(container).toBeTruthy();
+		expect(container?.contains(closeEl)).toBe(true);
+		expect(tabEl?.contains(closeEl)).toBe(false);
 	});
 
 	it('supports four independent sessions and keeps only the active panel visible', async () => {

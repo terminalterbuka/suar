@@ -22,7 +22,8 @@ export const reactivePage = $state({
 				'servers.read',
 				'servers.update',
 				'monitoring.refresh',
-				'servers.connect'
+				'servers.connect',
+				'logs.read'
 			]
 		} satisfies MockUser
 	}

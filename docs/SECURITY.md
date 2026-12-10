@@ -66,7 +66,7 @@ Permissions use a `<resource>.<action>` identifier scheme and are part of the AP
 contract (they appear in `/auth/me` responses):
 
 `servers.read`, `servers.create`, `servers.update`, `servers.delete`,
-`servers.connect`, `monitoring.refresh`, `servers.organize`,
+`servers.connect`, `monitoring.refresh`, `servers.organize`, `logs.read`,
 `users.manage`, `settings.manage`.
 
 The catalog is written for the roadmap ahead: defining a permission does not mean
@@ -85,6 +85,7 @@ The current product policy, held in one place (`authz.rolePermissions`):
 | `servers.connect` | Allow | Allow | Deny |
 | `monitoring.refresh` | Allow | Allow | Deny |
 | `servers.organize` | Allow | Allow | Deny |
+| `logs.read` | Allow | Allow | Deny |
 | `users.manage` | Allow | Deny | Deny |
 | `settings.manage` | Allow | Deny | Deny |
 
@@ -222,6 +223,28 @@ arbitrary-command REST API exists.
   storage. Each tab performs the same authenticated, Origin-checked and
   RBAC-checked upgrade; the backend remains the sole authority for session
   limits, audit pairing and teardown.
+
+## Structured Log Viewer (Read-Only)
+The log inspection endpoints (`/api/v1/servers/{id}/logs/targets`, `/logs`, and
+WebSocket `/logs/stream`) operate strictly read-only over SSH (`journald`,
+`docker`, `podman`) with no Docker Engine socket access and no arbitrary command
+execution:
+
+- Access requires `logs.read` (`admin` and `operator` allowed; `viewer` denied),
+  plus a trusted server host key and decryptable vault credential.
+- All query inputs are validated against strict allowlists and regexes (`source`
+  enum, target names starting with `[a-zA-Z0-9]` with no `-` prefix or `..`,
+  integer `lines` 1..1000, preset `since`, `journald`-only `priority`) and
+  rendered into compile-time fixed command templates.
+- Snapshot reads are capped at `1 MiB` (`15s` timeout, up to `500` targets).
+  Live streams enforce `4` per-user, `4` per-server, and `32` global limits,
+  share `wsOriginGate` + `OriginPatterns`, revalidate auth/`logs.read`/server/host-key
+  every `30s`, enforce `10m` idle and `30m` max duration watchdogs, and reap
+  cleanly on logout (`POST /auth/logout`) or shutdown (with startup recovery
+  closing interrupted `logs.stream.open` audit rows).
+- Audit records (`logs.snapshot.read`, `logs.stream.open`, `logs.stream.close`)
+  store metadata only (`source`, `target`, line counts, `close_reason`); raw
+  log output and credentials never enter audit rows or application logs.
 
 ## Dangerous operations
 Reboot, shutdown, service stop/restart, container removal and file deletion should have explicit confirmation where appropriate.

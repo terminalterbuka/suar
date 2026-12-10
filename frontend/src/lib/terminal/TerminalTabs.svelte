@@ -211,41 +211,44 @@
 				role="tablist"
 				aria-label="Terminal sessions"
 				aria-orientation="horizontal"
-				class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+				class="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto"
 			>
 				{#each tabs as tab (tab.id)}
-					<button
-						type="button"
-						role="tab"
-						id={`tab-${tab.id}`}
-						aria-controls={`panel-${tab.id}`}
-						aria-selected={tab.id === activeId}
-						tabindex={tab.id === activeId ? 0 : -1}
-						onclick={() => activate(tab.id, 'none')}
-						onkeydown={(event) => onTabKeydown(event, tab.id)}
-						class="inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring"
+					<div
+						role="presentation"
+						data-tab-container={tab.id}
+						class="inline-flex shrink-0 items-center rounded-md border transition-colors"
 						class:border-primary={tab.id === activeId}
 						class:bg-muted={tab.id === activeId}
+						class:bg-background={tab.id !== activeId}
+						class:hover:border-ring={tab.id !== activeId}
 					>
-						<span>{tab.label}</span>
-						<span class={`size-1.5 rounded-full ${statusClass(tab.status)}`} aria-hidden="true"></span>
-						<span class="sr-only"> — {statusText(tab)}</span>
-					</button>
-				{/each}
-			</div>
-
-			<div role="group" aria-label="Close terminal session controls" class="flex items-center gap-1">
-				{#each tabs as tab (tab.id)}
-					<button
-						type="button"
-						data-close-for={`tab-${tab.id}`}
-						aria-label={`Close ${tab.label}`}
-						title={`Close ${tab.label}`}
-						onclick={() => requestClose(tab.id)}
-						class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-					>
-						<X class="size-3.5" aria-hidden="true" />
-					</button>
+						<button
+							type="button"
+							role="tab"
+							id={`tab-${tab.id}`}
+							aria-controls={`panel-${tab.id}`}
+							aria-selected={tab.id === activeId}
+							tabindex={tab.id === activeId ? 0 : -1}
+							onclick={() => activate(tab.id, 'none')}
+							onkeydown={(event) => onTabKeydown(event, tab.id)}
+							class="inline-flex items-center gap-1.5 rounded-l-md py-1.5 pl-2.5 pr-1.5 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring"
+						>
+							<span>{tab.label}</span>
+							<span class={`size-1.5 rounded-full ${statusClass(tab.status)}`} aria-hidden="true"></span>
+							<span class="sr-only"> — {statusText(tab)}</span>
+						</button>
+						<button
+							type="button"
+							data-close-for={`tab-${tab.id}`}
+							aria-label={`Close ${tab.label}`}
+							title={`Close ${tab.label}`}
+							onclick={() => requestClose(tab.id)}
+							class="mr-1 inline-flex size-5 items-center justify-center rounded text-muted-foreground outline-none hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+						>
+							<X class="size-3" aria-hidden="true" />
+						</button>
+					</div>
 				{/each}
 			</div>
 		{/if}

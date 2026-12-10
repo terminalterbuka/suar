@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { Search } from '@lucide/svelte';
 	import { Button } from '$lib/components/ui/button';
+	import { Select } from '$lib/components/ui/select';
 	import type { Group, Tag } from '$lib/api/client';
 	import type { FleetFilters } from '$lib/fleet/types';
 
@@ -55,9 +56,6 @@
 			tagSelectEl.value = ready ? target : '';
 		}
 	});
-
-	const selectClass =
-		'h-8 min-w-[7rem] max-w-[13rem] truncate rounded-md border border-input bg-background px-2.5 text-xs text-foreground transition-colors hover:border-ring/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 </script>
 
 <div class="space-y-3 rounded-md border bg-card p-3">
@@ -87,10 +85,10 @@
 
 	<div class="flex flex-wrap items-center gap-2">
 		<label class="sr-only" for="fleet-group">Group</label>
-		<select
-			bind:this={groupSelectEl}
+		<Select
+			bind:ref={groupSelectEl}
 			id="fleet-group"
-			class={selectClass}
+			class="max-w-[12rem]"
 			value={selectedGroupValue}
 			onchange={(event) => onFilterChange('groupId', event.currentTarget.value)}
 		>
@@ -98,13 +96,13 @@
 			{#each groups as group (group.id)}
 				<option value={String(group.id)}>{group.name}</option>
 			{/each}
-		</select>
+		</Select>
 
 		<label class="sr-only" for="fleet-tag">Tag</label>
-		<select
-			bind:this={tagSelectEl}
+		<Select
+			bind:ref={tagSelectEl}
 			id="fleet-tag"
-			class={selectClass}
+			class="max-w-[12rem]"
 			value={selectedTagValue}
 			onchange={(event) => onFilterChange('tagId', event.currentTarget.value)}
 		>
@@ -112,12 +110,11 @@
 			{#each tags as tag (tag.id)}
 				<option value={String(tag.id)}>{tag.name}</option>
 			{/each}
-		</select>
+		</Select>
 
 		<label class="sr-only" for="fleet-health">Health</label>
-		<select
+		<Select
 			id="fleet-health"
-			class={selectClass}
 			value={filters.health}
 			onchange={(event) => onFilterChange('health', event.currentTarget.value)}
 		>
@@ -126,12 +123,11 @@
 			<option value="degraded">Degraded</option>
 			<option value="offline">Offline</option>
 			<option value="unknown">Unknown</option>
-		</select>
+		</Select>
 
 		<label class="sr-only" for="fleet-freshness">Freshness</label>
-		<select
+		<Select
 			id="fleet-freshness"
-			class={selectClass}
 			value={filters.freshness}
 			onchange={(event) => onFilterChange('freshness', event.currentTarget.value)}
 		>
@@ -139,12 +135,11 @@
 			<option value="fresh">Fresh</option>
 			<option value="stale">Stale</option>
 			<option value="unknown">No data</option>
-		</select>
+		</Select>
 
 		<label class="sr-only" for="fleet-sort">Sort by</label>
-		<select
+		<Select
 			id="fleet-sort"
-			class={selectClass}
 			value={filters.sort}
 			onchange={(event) => onSortChange('sort', event.currentTarget.value)}
 		>
@@ -152,18 +147,17 @@
 			<option value="id">ID</option>
 			<option value="health">Health</option>
 			<option value="checkedAt">Last checked</option>
-		</select>
+		</Select>
 
 		<label class="sr-only" for="fleet-dir">Direction</label>
-		<select
+		<Select
 			id="fleet-dir"
-			class={selectClass}
 			value={filters.dir}
 			onchange={(event) => onSortChange('dir', event.currentTarget.value)}
 		>
 			<option value="asc">Ascending</option>
 			<option value="desc">Descending</option>
-		</select>
+		</Select>
 
 		{#if hasFilters}
 			<Button type="button" size="sm" variant="ghost" onclick={onReset}>Clear filters</Button>

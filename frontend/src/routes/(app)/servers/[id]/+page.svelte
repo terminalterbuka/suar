@@ -12,6 +12,7 @@
 		Key,
 		Loader2,
 		RefreshCw,
+		ScrollText,
 		Shield,
 		ShieldAlert,
 		ShieldCheck,
@@ -59,6 +60,7 @@ import type {
 	const canUpdate = $derived(hasPermission(page.data?.user, 'servers.update'));
 	const canDelete = $derived(hasPermission(page.data?.user, 'servers.delete'));
 	const canConnect = $derived(hasPermission(page.data?.user, 'servers.connect'));
+	const canReadLogs = $derived(hasPermission(page.data?.user, 'logs.read'));
 	const canOrganize = $derived(hasPermission(page.data?.user, 'servers.organize'));
 
 	let server = $state<ServerResponse | null>(null);
@@ -431,6 +433,12 @@ import type {
 					<Button variant="outline" size="sm" onclick={() => goto(`/servers/${server?.id}/terminal`)}>
 						<Terminal class="size-4" aria-hidden="true" />
 						Terminal
+					</Button>
+				{/if}
+				{#if canReadLogs}
+					<Button variant="outline" size="sm" onclick={() => goto(`/servers/${server?.id}/logs`)}>
+						<ScrollText class="size-4" aria-hidden="true" />
+						Logs
 					</Button>
 				{/if}
 				{#if canUpdate}

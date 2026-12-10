@@ -34,6 +34,10 @@ const (
 	ActionMonitoringRefreshCompleted = "monitoring.refresh.completed"
 	ActionMonitoringRefreshFailed    = "monitoring.refresh.failed"
 
+	ActionLogsSnapshotRead = "logs.snapshot.read"
+	ActionLogsStreamOpen   = "logs.stream.open"
+	ActionLogsStreamClose  = "logs.stream.close"
+
 	// OutcomeInterrupted marks a synthetic close for a session whose
 	// backend died before it could close it normally.
 	OutcomeInterrupted = "interrupted"
@@ -115,6 +119,26 @@ func (s *Store) InsertTx(ctx context.Context, tx *sql.Tx, e Event) error {
 // untouched. Safe to run at every startup: already-recovered sessions
 // have closes and are skipped, so a second run is a no-op.
 func (s *Store) CloseInterruptedSessions(ctx context.Context, now time.Time) (int64, error) {
+	n, err := s.closeInterruptedPairs(ctx, ActionSessionOpen, ActionSessionClose, now)
+	if err != nil {
+		return 0, fmt.Errorf("close interrupted sessions: %w", err)
+	}
+	return n, nil
+}
+
+// CloseInterruptedLogStreams performs startup recovery for live log streams:
+// every logs.stream.open event without a matching logs.stream.close event
+// receives one synthetic close event with outcome "interrupted" and close
+// reason "server_restart". Safe to run at every startup (idempotent).
+func (s *Store) CloseInterruptedLogStreams(ctx context.Context, now time.Time) (int64, error) {
+	n, err := s.closeInterruptedPairs(ctx, ActionLogsStreamOpen, ActionLogsStreamClose, now)
+	if err != nil {
+		return 0, fmt.Errorf("close interrupted log streams: %w", err)
+	}
+	return n, nil
+}
+
+func (s *Store) closeInterruptedPairs(ctx context.Context, openAction, closeAction string, now time.Time) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `INSERT INTO audit_events
 		(user_id, action, resource_type, resource_id, outcome, correlation_id, metadata, created_at)
 	SELECT o.user_id, ?, o.resource_type, o.resource_id, ?, o.correlation_id,
@@ -125,14 +149,10 @@ func (s *Store) CloseInterruptedSessions(ctx context.Context, now time.Time) (in
 			SELECT 1 FROM audit_events c
 			WHERE c.action = ? AND c.correlation_id = o.correlation_id
 		)`,
-		ActionSessionClose, OutcomeInterrupted, CloseReasonServerRestart,
-		now.UTC().Format(time.RFC3339), ActionSessionOpen, ActionSessionClose)
+		closeAction, OutcomeInterrupted, CloseReasonServerRestart,
+		now.UTC().Format(time.RFC3339), openAction, closeAction)
 	if err != nil {
-		return 0, fmt.Errorf("close interrupted sessions: %w", err)
+		return 0, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("close interrupted sessions: %w", err)
-	}
-	return n, nil
+	return res.RowsAffected()
 }

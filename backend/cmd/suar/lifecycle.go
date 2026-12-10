@@ -128,6 +128,7 @@ type shutdownDeps struct {
 	CloseQueue       func()
 	StopMonitoring   func(context.Context) (bool, error)
 	KillTerminal     func()
+	KillLogs         func(context.Context) error
 	CloseDB          func() error
 	SkipDBClose      func()
 }
@@ -193,6 +194,14 @@ func runShutdown(d shutdownDeps) error {
 	}
 
 	d.KillTerminal()
+	if d.KillLogs != nil {
+		logsCtx, cancelLogs := context.WithTimeout(context.Background(), d.Timeout)
+		if e := d.KillLogs(logsCtx); e != nil {
+			err = errors.Join(err, fmt.Errorf("stop log streams: %w", e))
+			unsafe = true
+		}
+		cancelLogs()
+	}
 
 	if unsafe {
 		d.SkipDBClose()

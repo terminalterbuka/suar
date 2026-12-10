@@ -137,11 +137,15 @@ func handleLogout(d Deps) http.HandlerFunc {
 			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 			return
 		}
-		// The auth session is already invalidated, so no new terminal
-		// session can be reserved while the existing ones are reaped.
-		if d.Terminal != nil {
-			if id, ok := IdentityFrom(r.Context()); ok {
+		// The auth session is already invalidated, so no new terminal or
+		// log stream session can be reserved while the existing ones
+		// are reaped.
+		if id, ok := IdentityFrom(r.Context()); ok {
+			if d.Terminal != nil {
 				d.Terminal.Registry.KillUser(id.ID)
+			}
+			if d.Logs != nil && d.Logs.Registry != nil {
+				d.Logs.Registry.KillUser(id.ID)
 			}
 		}
 		clearSessionCookie(w)

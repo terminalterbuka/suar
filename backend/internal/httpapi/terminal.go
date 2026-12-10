@@ -33,21 +33,35 @@ type TerminalDeps struct {
 	Development bool
 }
 
+// wsOriginPolicy configures the WebSocket handshake origin gate shared by
+// interactive terminal and live log stream endpoints.
+type wsOriginPolicy struct {
+	TrustedOrigin string
+	Development   bool
+}
+
+func (td *TerminalDeps) originPolicy() wsOriginPolicy {
+	if td == nil {
+		return wsOriginPolicy{}
+	}
+	return wsOriginPolicy{TrustedOrigin: td.TrustedOrigin, Development: td.Development}
+}
+
 // wsHandshakeTimeout bounds the WebSocket handshake so a slow client
 // cannot hold the session lifecycle lock (which spans the Accept) or
 // stall a logout indefinitely.
 const wsHandshakeTimeout = 10 * time.Second
 
-// wsOriginGate enforces the terminal-specific origin policy before the
-// permission gate: authentication (done by requireAuth) → Origin →
-// RBAC → server checks (FINAL-2 order). Unlike the state-changing
-// checkOrigin middleware, WebSocket GET requests are never exempt.
-func wsOriginGate(td *TerminalDeps, next http.HandlerFunc) http.HandlerFunc {
+// wsOriginGate enforces the WebSocket origin policy before the permission
+// gate: authentication (done by requireAuth) → Origin → RBAC → server
+// checks (FINAL-2 order). Unlike the state-changing checkOrigin
+// middleware, WebSocket GET requests are never exempt.
+func wsOriginGate(policy wsOriginPolicy, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !wsOriginAllowed(r, td.TrustedOrigin, td.Development) {
-			if td.TrustedOrigin == "" && !td.Development {
+		if !wsOriginAllowed(r, policy.TrustedOrigin, policy.Development) {
+			if policy.TrustedOrigin == "" && !policy.Development {
 				writeError(w, http.StatusForbidden, "origin_unconfigured",
-					"terminal origin policy is not configured")
+					"websocket origin policy is not configured")
 				return
 			}
 			writeError(w, http.StatusForbidden, "forbidden", "cross-origin request rejected")
@@ -98,16 +112,13 @@ func escapePathPattern(s string) string {
 
 // wsAcceptOptions configures coder/websocket's origin check to align with
 // wsOriginGate without disabling origin verification.
-func wsAcceptOptions(td *TerminalDeps) *websocket.AcceptOptions {
-	if td == nil {
-		return nil
-	}
-	if td.TrustedOrigin != "" {
+func wsAcceptOptions(policy wsOriginPolicy) *websocket.AcceptOptions {
+	if policy.TrustedOrigin != "" {
 		return &websocket.AcceptOptions{
-			OriginPatterns: []string{escapePathPattern(td.TrustedOrigin)},
+			OriginPatterns: []string{escapePathPattern(policy.TrustedOrigin)},
 		}
 	}
-	if td.Development {
+	if policy.Development {
 		return &websocket.AcceptOptions{
 			OriginPatterns: []string{
 				"http://localhost", "http://localhost:*",
@@ -118,6 +129,15 @@ func wsAcceptOptions(td *TerminalDeps) *websocket.AcceptOptions {
 		}
 	}
 	return nil
+}
+
+func setWSHandshakeDeadlines(w http.ResponseWriter) error {
+	rc := http.NewResponseController(w)
+	deadline := time.Now().Add(wsHandshakeTimeout)
+	if err := rc.SetReadDeadline(deadline); err != nil {
+		return err
+	}
+	return rc.SetWriteDeadline(deadline)
 }
 
 // wsConn adapts coder/websocket to the terminal.Conn contract.
@@ -269,16 +289,8 @@ func handleTerminal(d Deps) http.HandlerFunc {
 		// (8) Upgrade. The deadline bounds the handshake so the
 		// lifecycle lock (held across the Accept) and a concurrent
 		// logout cannot be stalled by a slow client.
-		rc := http.NewResponseController(w)
-		deadline := time.Now().Add(wsHandshakeTimeout)
-		if err := rc.SetReadDeadline(deadline); err != nil {
-			d.Log.Error("terminal: set handshake read deadline", "error", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-			session.Release()
-			return
-		}
-		if err := rc.SetWriteDeadline(deadline); err != nil {
-			d.Log.Error("terminal: set handshake write deadline", "error", err)
+		if err := setWSHandshakeDeadlines(w); err != nil {
+			d.Log.Error("terminal: set handshake deadline", "error", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 			session.Release()
 			return
@@ -287,7 +299,7 @@ func handleTerminal(d Deps) http.HandlerFunc {
 		conn := &wsConn{}
 		upgradeErr := session.Upgrade(conn, func() error {
 			var err error
-			wsc, err = websocket.Accept(w, r, wsAcceptOptions(td))
+			wsc, err = websocket.Accept(w, r, wsAcceptOptions(td.originPolicy()))
 			if err != nil {
 				return err
 			}

@@ -25,6 +25,7 @@ import (
 	"suar/internal/database"
 	"suar/internal/health"
 	"suar/internal/httpapi"
+	"suar/internal/logs"
 	"suar/internal/server"
 	"suar/internal/ssh"
 	"suar/internal/terminal"
@@ -139,6 +140,13 @@ func serve() error {
 	if recovered > 0 {
 		log.Info("audit startup recovery", "interrupted_sessions_closed", recovered)
 	}
+	recoveredLogs, err := auditStore.CloseInterruptedLogStreams(startupCtx, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("audit log stream startup recovery: %w", err)
+	}
+	if recoveredLogs > 0 {
+		log.Info("audit startup recovery", "interrupted_log_streams_closed", recoveredLogs)
+	}
 
 	// Interactive terminal registry (v0.4.0): atomic reservation,
 	// bounded output queues, watchdogs and audit open/close pairs.
@@ -150,6 +158,18 @@ func serve() error {
 		Log:              log,
 	})
 	terminalDialer := &sshTerminalDialer{servers: serverSvc, mgr: sshMgr}
+	logsSvc := logs.NewService(logs.ServiceOptions{
+		Resolver: logsDialResolver{servers: serverSvc},
+		Runner:   logsSSHRunner{mgr: sshMgr},
+		Audit:    auditStore,
+	})
+	logsRegistry := logs.NewRegistry(logs.RegistryOptions{
+		IdentityResolver: logsIdentityResolver{authSvc},
+		Audit:            auditStore,
+		Revalidator:      &logsRevalidator{auth: authSvc, servers: serverSvc},
+		Log:              log,
+	})
+	logsDialer := &sshLogsDialer{servers: serverSvc, mgr: sshMgr}
 	organizationSvc := server.NewOrganizationService(serverStore, auditStore)
 	fleetSvc := server.NewFleetService(serverStore, serverSvc, cfg.MonitoringStaleAfter)
 	// Build the monitoring runtime and activate it before the HTTP server
@@ -168,6 +188,7 @@ func serve() error {
 		Monitoring:   monRuntime.HTTPService(),
 		Fleet:        fleetSvc,
 		Terminal:     &httpapi.TerminalDeps{Registry: registry, Dialer: terminalDialer, TrustedOrigin: cfg.TrustedOrigin, Development: cfg.IsDevelopment()},
+		Logs:         &httpapi.LogsDeps{Service: logsSvc, Registry: logsRegistry, Dialer: logsDialer, TrustedOrigin: cfg.TrustedOrigin, Development: cfg.IsDevelopment()},
 		SessionTTL:   cfg.SessionTTL,
 		CookieSecure: cfg.CookieSecure,
 		WebDir:       cfg.WebDir,
@@ -203,6 +224,7 @@ func serve() error {
 		CloseQueue:       monRuntime.CloseQueue,
 		StopMonitoring:   monRuntime.Stop,
 		KillTerminal:     registry.KillAll,
+		KillLogs:         logsRegistry.KillAll,
 		CloseDB:          closeDB,
 		SkipDBClose:      skipDBClose,
 	})

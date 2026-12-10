@@ -214,6 +214,68 @@ func TestNoEventsTableFailsCleanly(t *testing.T) {
 	if _, err := store.CloseInterruptedSessions(ctx, time.Now()); err == nil {
 		t.Fatal("recovery without schema succeeded")
 	}
+	if _, err := store.CloseInterruptedLogStreams(ctx, time.Now()); err == nil {
+		t.Fatal("log stream recovery without schema succeeded")
+	}
+}
+
+func TestCloseInterruptedLogStreams(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+
+	now := time.Date(2026, 12, 10, 2, 0, 0, 0, time.UTC)
+	for _, correlation := range []string{"log-orphan-1", "log-orphan-2"} {
+		if err := store.Insert(ctx, Event{
+			Action: ActionLogsStreamOpen, Outcome: "opened",
+			CorrelationID: correlation, CreatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Insert(ctx, Event{
+		Action: ActionLogsStreamOpen, Outcome: "opened",
+		CorrelationID: "log-paired", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Insert(ctx, Event{
+		Action: ActionLogsStreamClose, Outcome: "closed",
+		CorrelationID: "log-paired", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	recovered, err := store.CloseInterruptedLogStreams(ctx, now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("recovery: %v", err)
+	}
+	if recovered != 2 {
+		t.Fatalf("recovered = %d, want 2", recovered)
+	}
+
+	var n int
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events
+		WHERE action = ? AND outcome = ?`, ActionLogsStreamClose, OutcomeInterrupted).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("interrupted closes = %d, want 2", n)
+	}
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events
+		WHERE correlation_id = 'log-paired'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("paired log stream events = %d, want 2", n)
+	}
+
+	recovered, err = store.CloseInterruptedLogStreams(ctx, now.Add(2*time.Minute))
+	if err != nil {
+		t.Fatalf("second recovery: %v", err)
+	}
+	if recovered != 0 {
+		t.Fatalf("second recovery = %d, want 0", recovered)
+	}
 }
 
 func TestMetadataOmitted(t *testing.T) {

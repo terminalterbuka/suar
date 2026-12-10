@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { page } from '$app/state';
+	import { hasPermission } from '$lib/auth/permissions';
 	import {
 		formatAbsoluteTime,
 		formatConnectivity,
@@ -10,7 +12,14 @@
 	import type { FleetRow } from '$lib/fleet/types';
 	import StatusIndicators from './StatusIndicators.svelte';
 
-	let { rows, now, canConnect = false }: { rows: FleetRow[]; now: Date; canConnect?: boolean } = $props();
+	let {
+		rows,
+		now,
+		canConnect = false,
+		canReadLogs
+	}: { rows: FleetRow[]; now: Date; canConnect?: boolean; canReadLogs?: boolean } = $props();
+
+	const showLogs = $derived(canReadLogs ?? hasPermission(page.data?.user, 'logs.read'));
 
 	function firstContext(refs: { id: number; name: string }[]): string {
 		if (refs.length === 0) return '—';
@@ -142,6 +151,14 @@
 									class="text-xs font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 								>
 									Terminal
+								</a>
+							{/if}
+							{#if showLogs}
+								<a
+									href={`/servers/${row.id}/logs`}
+									class="text-xs font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+								>
+									Logs
 								</a>
 							{/if}
 							<a

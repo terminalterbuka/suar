@@ -92,9 +92,9 @@ function wasAborted(error: unknown): boolean {
 	return typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError';
 }
 
-async function request<T>(
+export async function fetchApi<T>(
 	path: string,
-	fetchFn: Fetch,
+	fetchFn: Fetch = fetch,
 	opts: { init?: RequestInit; acceptStatus?: number[] } = {}
 ): Promise<T> {
 	const { init, acceptStatus = [] } = opts;
@@ -124,6 +124,8 @@ async function request<T>(
 	}
 	return body as T;
 }
+
+const request = fetchApi;
 
 /** Fetches service health. A 503 carries a valid (unhealthy) report, so it is returned, not thrown. */
 export function getHealth(fetchFn: Fetch = fetch): Promise<HealthReport> {
@@ -329,9 +331,12 @@ export function testServer(id: number, fetchFn: Fetch = fetch): Promise<TestResu
 /** Fetches stored capability detection results for a server. */
 export async function getServerCapabilities(
 	id: number,
-	fetchFn: Fetch = fetch
+	fetchFn: Fetch = fetch,
+	options?: RequestOptions
 ): Promise<Capability[]> {
-	const res = await request<{ capabilities: Capability[] }>(`/servers/${id}/capabilities`, fetchFn);
+	const res = await request<{ capabilities: Capability[] }>(`/servers/${id}/capabilities`, fetchFn, {
+		init: initForOptions(options)
+	});
 	return res.capabilities ?? [];
 }
 

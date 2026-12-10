@@ -5,6 +5,7 @@
 	import { AlertCircle, ArrowLeft, Loader2 } from '@lucide/svelte';
 	import * as Card from '$lib/components/ui/card';
 	import { Button } from '$lib/components/ui/button';
+	import { Select } from '$lib/components/ui/select';
 	import {
 		ApiError,
 		getServer,
@@ -282,15 +283,16 @@
 						<label for="edit-auth-method" class="text-sm font-medium leading-none">
 							Authentication Method <span class="text-destructive">*</span>
 						</label>
-						<select
+						<Select
 							id="edit-auth-method"
+							size="md"
+							wrapperClass="w-full"
 							bind:value={authMethod}
 							disabled={submitting}
-							class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
 						>
 							<option value="ssh_key">SSH Private Key</option>
 							<option value="password">Password</option>
-						</select>
+						</Select>
 						{#if authMethodChanged}
 							<p class="text-xs text-amber-600 dark:text-amber-400 font-medium">
 								Notice: Changing the authentication method requires supplying a new matching credential.
