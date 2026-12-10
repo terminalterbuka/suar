@@ -67,9 +67,11 @@ func (p *WorkerPool) worker() {
 
 		res, state, code := p.collectSafely(jobCtx, j)
 		operationalStatus := ""
+		persisted := false
 		if state == stateCompleted {
 			state, code, operationalStatus = p.persist(j, jobCtx, res)
 			if state == stateCompleted {
+				persisted = true
 				p.svc.recordCapabilitiesCollected(j.serverID, res)
 			}
 		}
@@ -77,6 +79,10 @@ func (p *WorkerPool) worker() {
 		p.svc.mu.Lock()
 		p.svc.finalizeLocked(j, state, code)
 		p.svc.mu.Unlock()
+
+		if persisted && p.svc.opts.OnSnapshotPersisted != nil {
+			p.svc.opts.OnSnapshotPersisted(jobCtx, j.serverID)
+		}
 
 		// Best-effort, after terminal finalization. Audit failure never
 		// changes the job outcome or delays finalization.

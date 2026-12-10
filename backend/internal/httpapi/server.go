@@ -57,6 +57,8 @@ type Deps struct {
 	Users UsersService
 	// AuditQuery, if non-nil (and Auth is set), enables audit log queries.
 	AuditQuery AuditQueryService
+	// Alerts, if non-nil (and Auth is set), enables alerting endpoints.
+	Alerts AlertsService
 }
 
 // NewHandler builds the root HTTP handler.
@@ -93,6 +95,9 @@ func NewHandler(d Deps) http.Handler {
 	}
 	if d.AuditQuery != nil && d.Auth != nil {
 		registerAuditRoutes(mux, d)
+	}
+	if d.Alerts != nil && d.Auth != nil {
+		registerAlertRoutes(mux, d)
 	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")

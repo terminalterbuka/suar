@@ -46,6 +46,8 @@ const user: CurrentUserWithPermissions = {
 		'servers.update',
 		'servers.delete',
 		'servers.connect',
+		'alerts.read',
+		'alerts.manage',
 		'users.manage',
 		'audit.read',
 		'settings.manage'
@@ -94,28 +96,31 @@ describe('authenticated application shell', () => {
 		expect(screen.getByTestId('shell-content')).toBeTruthy();
 	});
 
-	it('links Fleet, Servers and Settings to their routes', () => {
+	it('links Fleet, Servers, Alerts and Settings to their routes', () => {
 		renderShell();
 		const nav = mainNav();
 		expect(within(nav).getByRole('link', { name: /Fleet/i })).toHaveAttribute('href', '/');
 		expect(within(nav).getByRole('link', { name: /Servers/i })).toHaveAttribute('href', '/servers');
+		expect(within(nav).getByRole('link', { name: /Alerts/i })).toHaveAttribute('href', '/alerts');
 		expect(within(nav).getByRole('link', { name: /Users/i })).toHaveAttribute('href', '/users');
 		expect(within(nav).getByRole('link', { name: /Audit Events/i })).toHaveAttribute('href', '/audit');
 		expect(within(nav).getByRole('link', { name: /Settings/i })).toHaveAttribute('href', '/settings');
 	});
 
 	it('hides Users and Audit Events for operator and viewer roles without those permissions', () => {
-		renderShell('/', ['servers.read', 'servers.connect', 'logs.read', 'files.read']);
+		renderShell('/', ['servers.read', 'servers.connect', 'alerts.read', 'logs.read', 'files.read']);
 		const nav = mainNav();
+		expect(within(nav).getByRole('link', { name: /Alerts/i })).toHaveAttribute('href', '/alerts');
 		expect(within(nav).queryByRole('link', { name: /Users/i })).toBeNull();
 		expect(within(nav).queryByRole('link', { name: /Audit Events/i })).toBeNull();
 		expect(within(nav).getByRole('link', { name: /Settings/i })).toBeTruthy();
 	});
 
-	it('hides Servers but keeps Fleet and Settings without servers.read', () => {
+	it('hides Servers and Alerts without alerts.read or servers.read', () => {
 		renderShell('/', []);
 		const nav = mainNav();
 		expect(within(nav).queryByRole('link', { name: /Servers/i })).toBeNull();
+		expect(within(nav).queryByRole('link', { name: /Alerts/i })).toBeNull();
 		expect(within(nav).getByRole('link', { name: /Fleet/i })).toBeTruthy();
 		expect(within(nav).getByRole('link', { name: /Settings/i })).toBeTruthy();
 	});
@@ -155,6 +160,9 @@ describe('authenticated application shell', () => {
 		await fireEvent.click(collapseBtn);
 		expect(screen.getByRole('button', { name: 'Expand sidebar' })).toHaveAttribute('aria-expanded', 'false');
 		expect(localStorage.getItem('suar-sidebar-collapsed')).toBe('1');
+		const alertsLink = within(mainNav()).getByRole('link', { name: 'Alerts' });
+		expect(alertsLink).toHaveAttribute('title', 'Alerts');
+		expect(alertsLink).toHaveAttribute('aria-label', 'Alerts');
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
 		expect(screen.getByRole('button', { name: 'Collapse sidebar' })).toHaveAttribute('aria-expanded', 'true');
@@ -200,6 +208,11 @@ describe('active navigation state', () => {
 	it('activates Settings on its route', () => {
 		renderShell('/settings');
 		expect(currentLabel()).toBe('Settings');
+	});
+
+	it('activates Alerts on /alerts', () => {
+		renderShell('/alerts');
+		expect(currentLabel()).toBe('Alerts');
 	});
 
 	it('activates Users on /users', () => {

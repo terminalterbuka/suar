@@ -1,0 +1,285 @@
+import { ApiError, fetchApi, type RequestOptions } from '$lib/api/client';
+import type {
+	AlertChannel,
+	AlertChannelInput,
+	AlertChannelKind,
+	AlertChannelTestResult,
+	AlertCondition,
+	AlertDeliveriesQueryParams,
+	AlertDeliveriesResponse,
+	AlertIncident,
+	AlertOverviewResponse,
+	AlertRule,
+	AlertRuleInput,
+	AlertScopeType,
+	AlertSeverity
+} from './types';
+
+type Fetch = typeof fetch;
+
+function signalInit(options?: RequestOptions): RequestInit | undefined {
+	return options?.signal ? { signal: options.signal } : undefined;
+}
+
+function buildDeliveriesQuery(params: AlertDeliveriesQueryParams): string {
+	const query = new URLSearchParams();
+	const values: Array<[string, string | number | undefined]> = [
+		['page', params.page],
+		['pageSize', params.pageSize],
+		['status', params.status || undefined],
+		['eventType', params.eventType || undefined],
+		['ruleId', params.ruleId],
+		['serverId', params.serverId]
+	];
+	for (const [key, value] of values) {
+		if (value === undefined || value === '') continue;
+		query.set(key, String(value));
+	}
+	const encoded = query.toString();
+	return encoded ? `?${encoded}` : '';
+}
+
+export function getAlertOverview(
+	fetchFn: Fetch = fetch,
+	options?: RequestOptions
+): Promise<AlertOverviewResponse> {
+	return fetchApi<AlertOverviewResponse>('/alerts/overview', fetchFn, {
+		init: signalInit(options)
+	});
+}
+
+export function listAlertDeliveries(
+	params: AlertDeliveriesQueryParams = {},
+	fetchFn: Fetch = fetch,
+	options?: RequestOptions
+): Promise<AlertDeliveriesResponse> {
+	return fetchApi<AlertDeliveriesResponse>(
+		`/alerts/deliveries${buildDeliveriesQuery(params)}`,
+		fetchFn,
+		{ init: signalInit(options) }
+	);
+}
+
+export async function acknowledgeAlertIncident(
+	ruleId: number,
+	serverId: number,
+	fetchFn: Fetch = fetch
+): Promise<AlertIncident> {
+	const res = await fetchApi<{ incident: AlertIncident }>(
+		`/alerts/states/${encodeURIComponent(ruleId)}/${encodeURIComponent(serverId)}/acknowledge`,
+		fetchFn,
+		{ init: { method: 'POST' } }
+	);
+	return res.incident;
+}
+
+export async function listAlertChannels(
+	fetchFn: Fetch = fetch,
+	options?: RequestOptions
+): Promise<AlertChannel[]> {
+	const res = await fetchApi<{ channels: AlertChannel[] }>('/alerts/channels', fetchFn, {
+		init: signalInit(options)
+	});
+	return res.channels ?? [];
+}
+
+export async function createAlertChannel(
+	input: AlertChannelInput,
+	fetchFn: Fetch = fetch
+): Promise<AlertChannel> {
+	const res = await fetchApi<{ channel: AlertChannel }>('/alerts/channels', fetchFn, {
+		init: {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(input)
+		}
+	});
+	return res.channel;
+}
+
+export async function updateAlertChannel(
+	id: number,
+	input: AlertChannelInput,
+	fetchFn: Fetch = fetch
+): Promise<AlertChannel> {
+	const res = await fetchApi<{ channel: AlertChannel }>(
+		`/alerts/channels/${encodeURIComponent(id)}`,
+		fetchFn,
+		{
+			init: {
+				method: 'PATCH',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(input)
+			}
+		}
+	);
+	return res.channel;
+}
+
+export async function deleteAlertChannel(id: number, fetchFn: Fetch = fetch): Promise<void> {
+	await fetchApi<void>(`/alerts/channels/${encodeURIComponent(id)}`, fetchFn, {
+		init: { method: 'DELETE' }
+	});
+}
+
+export function testAlertChannel(
+	id: number,
+	fetchFn: Fetch = fetch
+): Promise<AlertChannelTestResult> {
+	return fetchApi<AlertChannelTestResult>(
+		`/alerts/channels/${encodeURIComponent(id)}/test`,
+		fetchFn,
+		{ init: { method: 'POST' } }
+	);
+}
+
+export async function listAlertRules(
+	fetchFn: Fetch = fetch,
+	options?: RequestOptions
+): Promise<AlertRule[]> {
+	const res = await fetchApi<{ rules: AlertRule[] }>('/alerts/rules', fetchFn, {
+		init: signalInit(options)
+	});
+	return res.rules ?? [];
+}
+
+export async function createAlertRule(
+	input: AlertRuleInput,
+	fetchFn: Fetch = fetch
+): Promise<AlertRule> {
+	const res = await fetchApi<{ rule: AlertRule }>('/alerts/rules', fetchFn, {
+		init: {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(input)
+		}
+	});
+	return res.rule;
+}
+
+export async function updateAlertRule(
+	id: number,
+	input: AlertRuleInput,
+	fetchFn: Fetch = fetch
+): Promise<AlertRule> {
+	const res = await fetchApi<{ rule: AlertRule }>(
+		`/alerts/rules/${encodeURIComponent(id)}`,
+		fetchFn,
+		{
+			init: {
+				method: 'PATCH',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(input)
+			}
+		}
+	);
+	return res.rule;
+}
+
+export async function deleteAlertRule(id: number, fetchFn: Fetch = fetch): Promise<void> {
+	await fetchApi<void>(`/alerts/rules/${encodeURIComponent(id)}`, fetchFn, {
+		init: { method: 'DELETE' }
+	});
+}
+
+export function conditionUsesThreshold(condition: AlertCondition): boolean {
+	return condition === 'cpu_high' || condition === 'memory_high' || condition === 'disk_high';
+}
+
+export function formatAlertCondition(
+	condition: AlertCondition,
+	threshold?: number | null
+): string {
+	const hasThreshold = typeof threshold === 'number' && Number.isFinite(threshold);
+	switch (condition) {
+		case 'server_offline':
+			return 'Server offline';
+		case 'server_degraded':
+			return 'Server degraded';
+		case 'cpu_high':
+			return hasThreshold ? `CPU usage >= ${threshold}%` : 'High CPU usage';
+		case 'memory_high':
+			return hasThreshold ? `Memory usage >= ${threshold}%` : 'High memory usage';
+		case 'disk_high':
+			return hasThreshold ? `Disk usage >= ${threshold}%` : 'High disk usage';
+	}
+}
+
+export function formatAlertScope(
+	scopeType: AlertScopeType,
+	scopeName?: string | null,
+	scopeId?: number | null
+): string {
+	if (scopeType === 'all') return 'All servers';
+	const target = scopeName?.trim() || (scopeId != null ? `#${scopeId}` : 'Unassigned');
+	switch (scopeType) {
+		case 'group':
+			return `Group: ${target}`;
+		case 'tag':
+			return `Tag: ${target}`;
+		case 'server':
+			return `Server: ${target}`;
+	}
+}
+
+export function formatChannelKind(kind: AlertChannelKind | string): string {
+	if (kind === 'telegram') return 'Telegram';
+	if (kind === 'webhook') return 'Webhook';
+	return kind;
+}
+
+export function formatSeverity(severity: AlertSeverity | string): string {
+	switch (severity) {
+		case 'critical':
+			return 'Critical';
+		case 'warning':
+			return 'Warning';
+		case 'info':
+			return 'Info';
+		default:
+			return severity;
+	}
+}
+
+export function formatDeliveryStatus(status: string): string {
+	switch (status) {
+		case 'sent':
+			return 'Sent';
+		case 'failed':
+			return 'Failed';
+		case 'suppressed_cooldown':
+		case 'suppressed':
+			return 'Suppressed';
+		default:
+			return status;
+	}
+}
+
+export function formatEventType(eventType: string): string {
+	switch (eventType) {
+		case 'firing':
+			return 'Firing';
+		case 'resolved':
+			return 'Resolved';
+		case 'test':
+			return 'Test';
+		default:
+			return eventType;
+	}
+}
+
+export function formatAlertApiError(err: unknown, fallback: string): string {
+	if (err instanceof ApiError) {
+		switch (err.code) {
+			case 'already_exists':
+				return 'An alert resource with this name already exists.';
+			case 'not_found':
+				return 'The requested alert resource no longer exists.';
+			case 'forbidden':
+				return 'You do not have permission to perform this alerting action.';
+			default:
+				return err.message && !/^HTTP \d+$/.test(err.message) ? err.message : fallback;
+		}
+	}
+	return fallback;
+}

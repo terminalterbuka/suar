@@ -127,6 +127,7 @@ type shutdownDeps struct {
 	WaitReservations func(context.Context) error
 	CloseQueue       func()
 	StopMonitoring   func(context.Context) (bool, error)
+	StopAlerts       func(context.Context) error
 	KillTerminal     func()
 	KillLogs         func(context.Context) error
 	CloseDB          func() error
@@ -191,6 +192,15 @@ func runShutdown(d shutdownDeps) error {
 		if !ok {
 			unsafe = true
 		}
+	}
+
+	if d.StopAlerts != nil {
+		alertCtx, cancelAlert := context.WithTimeout(context.Background(), d.Timeout)
+		if e := d.StopAlerts(alertCtx); e != nil {
+			err = errors.Join(err, fmt.Errorf("stop alerts dispatcher: %w", e))
+			unsafe = true
+		}
+		cancelAlert()
 	}
 
 	d.KillTerminal()

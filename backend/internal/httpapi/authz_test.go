@@ -178,14 +178,15 @@ func TestMeIncludesEffectivePermissions(t *testing.T) {
 		{auth.RoleAdmin, []authz.Permission{
 			authz.ServersRead, authz.ServersCreate, authz.ServersUpdate, authz.ServersDelete,
 			authz.ServersConnect, authz.MonitoringRefresh, authz.ServersOrganize,
-			authz.LogsRead, authz.FilesRead, authz.FilesWrite, authz.AuditRead, authz.UsersManage, authz.SettingsManage,
+			authz.LogsRead, authz.FilesRead, authz.FilesWrite, authz.AlertsRead, authz.AlertsManage,
+			authz.AuditRead, authz.UsersManage, authz.SettingsManage,
 		}},
 		{auth.RoleOperator, []authz.Permission{
 			authz.ServersRead, authz.ServersCreate, authz.ServersUpdate, authz.ServersConnect,
 			authz.MonitoringRefresh, authz.ServersOrganize, authz.LogsRead,
-			authz.FilesRead, authz.FilesWrite,
+			authz.FilesRead, authz.FilesWrite, authz.AlertsRead,
 		}},
-		{auth.RoleViewer, []authz.Permission{authz.ServersRead}},
+		{auth.RoleViewer, []authz.Permission{authz.ServersRead, authz.AlertsRead}},
 	}
 	for _, tc := range cases {
 		svc := newFakeAuth(t)
@@ -268,7 +269,11 @@ func TestMePermissionsAreNotClientInfluenced(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Role != auth.RoleViewer || len(got.Permissions) != 1 || got.Permissions[0] != authz.ServersRead {
+	permSet := map[authz.Permission]bool{}
+	for _, p := range got.Permissions {
+		permSet[p] = true
+	}
+	if got.Role != auth.RoleViewer || len(got.Permissions) != 2 || !permSet[authz.ServersRead] || !permSet[authz.AlertsRead] {
 		t.Fatalf("client input influenced /auth/me: %+v", got)
 	}
 }

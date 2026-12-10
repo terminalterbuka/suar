@@ -85,6 +85,8 @@ permission does not imply its feature exists yet; the current catalog:
 | `logs.read` | Inspect read-only server logs (targets, snapshots, and live streams) |
 | `files.read` | Browse directories, preview text files, and download files over SFTP |
 | `files.write` | Upload, edit, create folders, rename/move, and delete files over SFTP |
+| `alerts.read` | View alert overview, firing incidents, delivery history, rules, and channels |
+| `alerts.manage` | Create/edit/delete alert rules and notification channels, send channel tests, and acknowledge incidents (`admin` only) |
 | `audit.read` | Query and inspect recorded audit events (`admin` only) |
 | `users.manage` | Create, modify, disable/enable, reset passwords, or revoke sessions for user accounts (`admin` only) |
 | `settings.manage` | Change application settings |
@@ -674,6 +676,17 @@ Query parameters:
   "filters": {"actions": ["users.created"], "users": [{"id": 1, "username": "admin", "role": "admin"}]}
 }
 ```
+
+### Alerting (Rules, Stateful Evaluator & Notifications, v0.7.0)
+Mutating endpoints require `alerts.manage` (`admin` only) and CSRF `Origin` validation; read endpoints require `alerts.read` (`admin`, `operator`, `viewer`).
+
+- `GET /api/v1/alerts/overview` (`alerts.read`): returns KPI summary (`firingCount`, `acknowledgedCount`, `enabledRules`, `totalRules`, `enabledChannels`, `totalChannels`, `deliveries24h`, `failed24h`) and currently firing `alert_states` incidents.
+- `GET /api/v1/alerts/deliveries` (`alerts.read`): paginated delivery history with optional `page`, `pageSize` (`<=100`), `status` (`sent`|`failed`|`suppressed_cooldown`), `eventType` (`firing`|`resolved`|`test`), `ruleId`, and `serverId`.
+- `POST /api/v1/alerts/states/{ruleId}/{serverId}/acknowledge` (`alerts.manage`): marks a firing incident as acknowledged and records `alerts.state.acknowledged` (fail-closed).
+- `GET /api/v1/alerts/channels` (`alerts.read`): returns masked channels (`id`, `name`, `kind`, `enabled`, `targetHint`, `hasSecret`, `customHeaderName`, `createdAt`, `updatedAt`) without exposing plaintext tokens, URLs, or secrets.
+- `POST /api/v1/alerts/channels` (`alerts.manage`), `PATCH /api/v1/alerts/channels/{id}` (`alerts.manage`), `DELETE /api/v1/alerts/channels/{id}` (`alerts.manage`): manage Telegram Bot (`telegram: { botToken, chatId }`) and Webhook (`webhook: { url, secret, customHeaderName, customHeaderValue }`) channels encrypted at rest via `vault.Vault`. Empty secret fields on `PATCH` preserve existing encrypted values.
+- `POST /api/v1/alerts/channels/{id}/test` (`alerts.manage`): dispatches a live test notification, records an `alert_deliveries` row (`eventType: "test"`), audits `alerts.channel.tested` (fail-closed), and returns `{ "ok", "status", "httpStatus", "latencyMs", "error" }` with sensitive values redacted.
+- `GET /api/v1/alerts/rules` (`alerts.read`), `POST /api/v1/alerts/rules` (`alerts.manage`), `PATCH /api/v1/alerts/rules/{id}` (`alerts.manage`), `DELETE /api/v1/alerts/rules/{id}` (`alerts.manage`): manage rules (`condition`: `server_offline` | `server_degraded` | `cpu_high` | `memory_high` | `disk_high`; `severity`: `info` | `warning` | `critical`; `threshold` `0..100` for metric rules; `consecutiveSamples` `1..10`; `cooldownMinutes` `1..10080`; `notifyOnResolve`; `scopeType`: `all` | `group` | `tag` | `server`; `channelIds`).
 
 ## Planned
 

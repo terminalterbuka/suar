@@ -33,7 +33,15 @@ const ACTION_LABELS: Record<string, string> = {
 	'server_tag.updated': 'Tag updated',
 	'server_tag.deleted': 'Tag deleted',
 	'server.groups_replaced': 'Server groups updated',
-	'server.tags_replaced': 'Server tags updated'
+	'server.tags_replaced': 'Server tags updated',
+	'alerts.channel.created': 'Alert channel created',
+	'alerts.channel.updated': 'Alert channel updated',
+	'alerts.channel.deleted': 'Alert channel deleted',
+	'alerts.channel.tested': 'Alert test sent',
+	'alerts.rule.created': 'Alert rule created',
+	'alerts.rule.updated': 'Alert rule updated',
+	'alerts.rule.deleted': 'Alert rule deleted',
+	'alerts.state.acknowledged': 'Alert acknowledged'
 };
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -45,7 +53,8 @@ const CATEGORY_LABELS: Record<string, string> = {
 	monitoring: 'Monitoring',
 	server_group: 'Server groups',
 	server_tag: 'Server tags',
-	server: 'Servers'
+	server: 'Servers',
+	alerts: 'Alerts'
 };
 
 export function formatAuditAction(action: string): string {

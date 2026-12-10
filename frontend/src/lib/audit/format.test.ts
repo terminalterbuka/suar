@@ -15,6 +15,14 @@ describe('audit action formatter', () => {
 		expect(formatAuditAction('logs.snapshot.read')).toBe('Logs viewed');
 		expect(formatAuditAction('files.upload')).toBe('File uploaded');
 		expect(formatAuditAction('monitoring.refresh.completed')).toBe('Monitoring completed');
+		expect(formatAuditAction('alerts.channel.created')).toBe('Alert channel created');
+		expect(formatAuditAction('alerts.channel.updated')).toBe('Alert channel updated');
+		expect(formatAuditAction('alerts.channel.deleted')).toBe('Alert channel deleted');
+		expect(formatAuditAction('alerts.channel.tested')).toBe('Alert test sent');
+		expect(formatAuditAction('alerts.rule.created')).toBe('Alert rule created');
+		expect(formatAuditAction('alerts.rule.updated')).toBe('Alert rule updated');
+		expect(formatAuditAction('alerts.rule.deleted')).toBe('Alert rule deleted');
+		expect(formatAuditAction('alerts.state.acknowledged')).toBe('Alert acknowledged');
 	});
 
 	it('formats unknown dotted actions deterministically without raw dots', () => {
@@ -26,5 +34,6 @@ describe('audit action formatter', () => {
 		expect(formatAuditCategory('users')).toBe('Users');
 		expect(formatAuditCategory('auth')).toBe('Authentication');
 		expect(formatAuditCategory('server_group')).toBe('Server groups');
+		expect(formatAuditCategory('alerts')).toBe('Alerts');
 	});
 });

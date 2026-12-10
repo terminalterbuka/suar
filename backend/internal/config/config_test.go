@@ -279,3 +279,43 @@ func TestCookieSecure(t *testing.T) {
 		}
 	}
 }
+
+func TestAlertingConfigDefaultsAndOverrides(t *testing.T) {
+	cfg, err := FromLookup(withValidDSN(nil))
+	if err != nil {
+		t.Fatalf("unexpected defaults error: %v", err)
+	}
+	if cfg.TelegramAPIBaseURL != "https://api.telegram.org" {
+		t.Errorf("TelegramAPIBaseURL = %q, want https://api.telegram.org", cfg.TelegramAPIBaseURL)
+	}
+	if cfg.AlertAllowInsecureHTTP {
+		t.Error("AlertAllowInsecureHTTP default = true, want false")
+	}
+	if cfg.AlertHTTPTimeout != 10*time.Second {
+		t.Errorf("AlertHTTPTimeout = %v, want 10s", cfg.AlertHTTPTimeout)
+	}
+
+	if _, err := FromLookup(withValidDSN(map[string]string{
+		"SUAR_TELEGRAM_API_BASE_URL": "http://127.0.0.1:9999",
+	})); err == nil || !strings.Contains(err.Error(), "SUAR_TELEGRAM_API_BASE_URL") {
+		t.Fatalf("expected https enforcement error, got %v", err)
+	}
+
+	cfg, err = FromLookup(withValidDSN(map[string]string{
+		"SUAR_ALERT_ALLOW_INSECURE_HTTP": "true",
+		"SUAR_TELEGRAM_API_BASE_URL":     "http://127.0.0.1:9999/",
+		"SUAR_ALERT_HTTP_TIMEOUT":        "5s",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected override error: %v", err)
+	}
+	if !cfg.AlertAllowInsecureHTTP || cfg.TelegramAPIBaseURL != "http://127.0.0.1:9999" || cfg.AlertHTTPTimeout != 5*time.Second {
+		t.Errorf("unexpected alert config overrides: %+v", cfg)
+	}
+
+	if _, err := FromLookup(withValidDSN(map[string]string{
+		"SUAR_ALERT_HTTP_TIMEOUT": "500ms",
+	})); err == nil || !strings.Contains(err.Error(), "SUAR_ALERT_HTTP_TIMEOUT") {
+		t.Fatalf("expected min timeout error, got %v", err)
+	}
+}

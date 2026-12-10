@@ -28,6 +28,8 @@ const (
 	LogsRead          Permission = "logs.read"
 	FilesRead         Permission = "files.read"
 	FilesWrite        Permission = "files.write"
+	AlertsRead        Permission = "alerts.read"
+	AlertsManage      Permission = "alerts.manage"
 	AuditRead         Permission = "audit.read"
 	UsersManage       Permission = "users.manage"
 	SettingsManage    Permission = "settings.manage"
@@ -46,6 +48,8 @@ var Permissions = []Permission{
 	LogsRead,
 	FilesRead,
 	FilesWrite,
+	AlertsRead,
+	AlertsManage,
 	AuditRead,
 	UsersManage,
 	SettingsManage,
@@ -71,15 +75,16 @@ var rolePermissions = map[auth.Role][]Permission{
 	auth.RoleAdmin: {
 		ServersRead, ServersCreate, ServersUpdate, ServersDelete,
 		ServersConnect, MonitoringRefresh, ServersOrganize,
-		LogsRead, FilesRead, FilesWrite, AuditRead, UsersManage, SettingsManage,
+		LogsRead, FilesRead, FilesWrite, AlertsRead, AlertsManage,
+		AuditRead, UsersManage, SettingsManage,
 	},
 	auth.RoleOperator: {
 		ServersRead, ServersCreate, ServersUpdate,
 		ServersConnect, MonitoringRefresh, ServersOrganize, LogsRead,
-		FilesRead, FilesWrite,
+		FilesRead, FilesWrite, AlertsRead,
 	},
 	auth.RoleViewer: {
-		ServersRead,
+		ServersRead, AlertsRead,
 	},
 }
 

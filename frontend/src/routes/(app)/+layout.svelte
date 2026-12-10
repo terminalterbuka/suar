@@ -4,6 +4,7 @@
 	import { onMount } from 'svelte';
 	import {
 		AlertCircle,
+		Bell,
 		LayoutDashboard,
 		Loader2,
 		LogOut,
@@ -41,6 +42,9 @@
 							{ href: '/', label: 'Fleet', icon: LayoutDashboard },
 							...(hasPermission(data.user, 'servers.read')
 								? [{ href: '/servers', label: 'Servers', icon: Server }]
+								: []),
+							...(hasPermission(data.user, 'alerts.read')
+								? [{ href: '/alerts', label: 'Alerts', icon: Bell }]
 								: [])
 						]
 					},
@@ -142,6 +146,7 @@
 				<a
 					href={item.href}
 					title={item.label}
+					aria-label={collapsed ? item.label : undefined}
 					aria-current={active(item.href) ? 'page' : undefined}
 					onclick={onNavigate}
 					class="flex items-center rounded-md text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring {collapsed

@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"suar/internal/alerts"
 	"suar/internal/audit"
 	"suar/internal/auth"
 	"suar/internal/config"
@@ -186,11 +187,23 @@ func serve() error {
 	organizationSvc := server.NewOrganizationService(serverStore, auditStore)
 	fleetSvc := server.NewFleetService(serverStore, serverSvc, cfg.MonitoringStaleAfter)
 	userSvc := auth.NewUserService(authStore, auditStore)
+	alertsSvc := alerts.NewService(alerts.ServiceOptions{
+		DB:                 db,
+		Vault:              v,
+		Audit:              auditStore,
+		Log:                log,
+		TelegramAPIBaseURL: cfg.TelegramAPIBaseURL,
+		AllowInsecureHTTP:  cfg.AlertAllowInsecureHTTP,
+		HTTPTimeout:        cfg.AlertHTTPTimeout,
+	})
+	alertsSvc.Start()
 	// Build the monitoring runtime and activate it before the HTTP server
 	// accepts requests. StartMonitoring starts workers first, then the
 	// scheduler, so scheduled jobs can never be enqueued before a worker is
 	// ready to consume them.
-	monRuntime := newMonitoringRuntime(cfg, serverSvc, serverStore, auditStore)
+	monRuntime := newMonitoringRuntimeWith(cfg, serverSvc, serverStore, auditStore, runtimeOverrides{
+		onSnapshotPersisted: alertsSvc.NotifySnapshotPersisted,
+	})
 	monRuntime.StartMonitoring()
 
 	handler := httpapi.NewHandler(httpapi.Deps{
@@ -206,6 +219,7 @@ func serve() error {
 		Files:        filesSvc,
 		Users:        userSvc,
 		AuditQuery:   auditStore,
+		Alerts:       alertsSvc,
 		SessionTTL:   cfg.SessionTTL,
 		CookieSecure: cfg.CookieSecure,
 		WebDir:       cfg.WebDir,
@@ -240,6 +254,7 @@ func serve() error {
 		WaitReservations: monRuntime.WaitReservations,
 		CloseQueue:       monRuntime.CloseQueue,
 		StopMonitoring:   monRuntime.Stop,
+		StopAlerts:       alertsSvc.Stop,
 		KillTerminal:     registry.KillAll,
 		KillLogs:         logsRegistry.KillAll,
 		CloseDB:          closeDB,

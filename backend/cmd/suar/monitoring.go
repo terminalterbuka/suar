@@ -29,10 +29,11 @@ type monitoringRuntime struct {
 // runtimeOverrides are optional test seams. Production passes the zero value;
 // tests inject deterministic collaborators without changing startup order.
 type runtimeOverrides struct {
-	enumerator    monitorsvc.ServerEnumerator
-	collector     monitorsvc.Collector
-	snapshotStore monitorsvc.SnapshotStore
-	auditWriter   monitorsvc.AuditWriter
+	enumerator          monitorsvc.ServerEnumerator
+	collector           monitorsvc.Collector
+	snapshotStore       monitorsvc.SnapshotStore
+	auditWriter         monitorsvc.AuditWriter
+	onSnapshotPersisted func(context.Context, int64)
 }
 
 func newMonitoringRuntime(cfg config.Config, svc *server.Service, store *server.Store, auditStore *audit.Store) *monitoringRuntime {
@@ -76,17 +77,18 @@ func newMonitoringRuntimeWith(cfg config.Config, svc *server.Service, store *ser
 	runtime.runner = monitoring.NewRunner(runtime.dialer, svc, cfg.Monitoring, nil)
 
 	opts := monitorsvc.Options{
-		Interval:        cfg.MonitoringInterval,
-		JitterPercent:   cfg.MonitoringJitterPercent,
-		MinInterval:     cfg.Monitoring.TotalPoll,
-		RefreshCooldown: cfg.MonitoringRefreshCooldown,
-		StaleAfter:      cfg.MonitoringStaleAfter,
-		Workers:         cfg.MonitoringWorkers,
-		QueueSize:       cfg.MonitoringQueueSize,
-		Getter:          getter,
-		SnapshotStore:   snapshotStore,
-		AuditWriter:     auditWriter,
-		Clock:           time.Now,
+		Interval:            cfg.MonitoringInterval,
+		JitterPercent:       cfg.MonitoringJitterPercent,
+		MinInterval:         cfg.Monitoring.TotalPoll,
+		RefreshCooldown:     cfg.MonitoringRefreshCooldown,
+		StaleAfter:          cfg.MonitoringStaleAfter,
+		Workers:             cfg.MonitoringWorkers,
+		QueueSize:           cfg.MonitoringQueueSize,
+		Getter:              getter,
+		SnapshotStore:       snapshotStore,
+		AuditWriter:         auditWriter,
+		Clock:               time.Now,
+		OnSnapshotPersisted: overrides.onSnapshotPersisted,
 	}
 	runtime.svc = monitorsvc.NewService(opts, ctx, cancel)
 	runtime.scheduler = monitorsvc.NewScheduler(runtime.svc, enumerator)

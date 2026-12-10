@@ -91,6 +91,13 @@ type Config struct {
 	MonitoringWorkers int
 	// MonitoringQueueSize bounds the monitoring job queue.
 	MonitoringQueueSize int
+	// TelegramAPIBaseURL is the base URL for Telegram Bot API calls.
+	TelegramAPIBaseURL string
+	// AlertAllowInsecureHTTP allows plain HTTP or private/loopback targets for
+	// alert channels (intended for sandboxes or internal webhooks only).
+	AlertAllowInsecureHTTP bool
+	// AlertHTTPTimeout bounds outbound alert notification HTTP requests.
+	AlertHTTPTimeout time.Duration
 }
 
 // Load reads configuration from the process environment.
@@ -425,6 +432,28 @@ func FromLookupWithReadFile(lookup func(string) (string, bool), readFile func(st
 	cfg.MonitoringWorkers = monWorkers
 	cfg.MonitoringQueueSize = monQueue
 
+	allowInsecureHTTP, err := strconv.ParseBool(get("SUAR_ALERT_ALLOW_INSECURE_HTTP", "false"))
+	if err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_ALERT_ALLOW_INSECURE_HTTP: %w", err))
+	}
+	cfg.AlertAllowInsecureHTTP = allowInsecureHTTP
+
+	tgBase, err := validateTelegramBaseURL(get("SUAR_TELEGRAM_API_BASE_URL", "https://api.telegram.org"), allowInsecureHTTP)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_TELEGRAM_API_BASE_URL: %w", err))
+	} else {
+		cfg.TelegramAPIBaseURL = tgBase
+	}
+
+	alertTimeout, err := parseBoundedDuration(get("SUAR_ALERT_HTTP_TIMEOUT", "10s"), 60*time.Second)
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("SUAR_ALERT_HTTP_TIMEOUT: %w", err))
+	case alertTimeout < time.Second:
+		errs = append(errs, errors.New("SUAR_ALERT_HTTP_TIMEOUT: must be at least 1s"))
+	}
+	cfg.AlertHTTPTimeout = alertTimeout
+
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
 	}
@@ -448,6 +477,31 @@ func validateOrigin(raw string) error {
 		return errors.New("must be a bare origin (no path, query or fragment)")
 	}
 	return nil
+}
+
+// validateTelegramBaseURL normalizes and validates SUAR_TELEGRAM_API_BASE_URL.
+func validateTelegramBaseURL(raw string, allowInsecureHTTP bool) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", fmt.Errorf("not a URL: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if allowInsecureHTTP {
+		if scheme != "http" && scheme != "https" {
+			return "", errors.New("scheme must be http or https")
+		}
+	} else if scheme != "https" {
+		return "", errors.New("scheme must be https unless SUAR_ALERT_ALLOW_INSECURE_HTTP is true")
+	}
+	if u.Host == "" {
+		return "", errors.New("host is required")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("must not include userinfo, query, or fragment")
+	}
+	u.Scheme = scheme
+	u.Path = strings.TrimRight(u.Path, "/")
+	return u.String(), nil
 }
 
 // parseBoundedInt parses a decimal integer in [min, max].
@@ -626,5 +680,8 @@ func (c Config) LogValue() slog.Value {
 		slog.Duration("monitoring_stale_after", c.MonitoringStaleAfter),
 		slog.Int("monitoring_workers", c.MonitoringWorkers),
 		slog.Int("monitoring_queue_size", c.MonitoringQueueSize),
+		slog.String("telegram_api_base_url", c.TelegramAPIBaseURL),
+		slog.Bool("alert_allow_insecure_http", c.AlertAllowInsecureHTTP),
+		slog.Duration("alert_http_timeout", c.AlertHTTPTimeout),
 	)
 }

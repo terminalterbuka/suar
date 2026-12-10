@@ -190,6 +190,7 @@ type Options struct {
 	Clock                Clock
 	Retry                RetrySource
 	Jitter               JitterSource
+	OnSnapshotPersisted  func(context.Context, int64)
 }
 
 type Reservation struct {

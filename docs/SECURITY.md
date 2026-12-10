@@ -67,7 +67,8 @@ contract (they appear in `/auth/me` responses):
 
 `servers.read`, `servers.create`, `servers.update`, `servers.delete`,
 `servers.connect`, `monitoring.refresh`, `servers.organize`, `logs.read`,
-`files.read`, `files.write`, `audit.read`, `users.manage`, `settings.manage`.
+`files.read`, `files.write`, `alerts.read`, `alerts.manage`, `audit.read`,
+`users.manage`, `settings.manage`.
 
 The catalog is written for the roadmap ahead: defining a permission does not mean
 its feature exists. A permission only has effect once an endpoint is registered
@@ -88,6 +89,8 @@ The current product policy, held in one place (`authz.rolePermissions`):
 | `logs.read` | Allow | Allow | Deny |
 | `files.read` | Allow | Allow | Deny |
 | `files.write` | Allow | Allow | Deny |
+| `alerts.read` | Allow | Allow | Allow |
+| `alerts.manage` | Allow | Deny | Deny |
 | `audit.read` | Allow | Deny | Deny |
 | `users.manage` | Allow | Deny | Deny |
 | `settings.manage` | Allow | Deny | Deny |
@@ -297,6 +300,12 @@ or command execution:
   with metadata only (`path`, `target_path`, `size_bytes`, `recursive`,
   `overwrite`) — never file contents or secrets. Mutating endpoints fail closed
   (`503 service_unavailable`) if audit persistence fails.
+
+## Alerting & Outbound Notifications (v0.7.0)
+- **Channel secret encryption:** Telegram `botToken` + `chatId` and Webhook `url`, `secret`, and `customHeaderValue` are serialized and encrypted with AES-256-GCM via `vault.Vault` using domain-bound AAD (`suar:alert_channel:v1:<kind>`) and stored in `alert_channels.encrypted_config`. Plaintext secrets are never returned in API responses, logs, errors, or `audit_events.metadata` (API responses expose only masked `targetHint` and `hasSecret`).
+- **SSRF & redirect protection:** By default (`SUAR_ALERT_ALLOW_INSECURE_HTTP=false`), outbound notifications require `https://`, forbid embedded URL credentials, reject all HTTP redirects (`http.ErrUseLastResponse`), and resolve DNS at dial time to reject loopback (`127.0.0.0/8`, `::1`), unspecified, link-local/metadata (`169.254.0.0/16`, `fe80::/10`), multicast, private RFC1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), and CGNAT (`100.64.0.0/10`) addresses. Custom webhook headers are validated against CRLF injection and reserved headers (`Host`, `Content-Length`, `Authorization`, `Cookie`, `X-Suar-Signature-256`).
+- **Webhook authenticity:** When a webhook signing secret is configured, each outbound POST includes `X-Suar-Signature-256: sha256=<hex>` computed as HMAC-SHA256 over the exact JSON request body.
+- **Token redaction & fail-closed audit:** Outbound transport errors sanitize any embedded Telegram bot token or URL before returning HTTP responses or storing `alert_deliveries.error_message`. All channel/rule CRUD, channel test, and incident acknowledgment operations emit `alerts.*` audit events fail-closed.
 
 ## Dangerous operations
 Reboot, shutdown, service stop/restart, container removal and file deletion should have explicit confirmation where appropriate.

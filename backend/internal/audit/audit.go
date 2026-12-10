@@ -55,16 +55,27 @@ const (
 	ActionUserSessionsRevoked = "users.sessions_revoked"
 	ActionAuthPasswordChanged = "auth.password_changed"
 
+	ActionAlertChannelCreated    = "alerts.channel.created"
+	ActionAlertChannelUpdated    = "alerts.channel.updated"
+	ActionAlertChannelDeleted    = "alerts.channel.deleted"
+	ActionAlertChannelTested     = "alerts.channel.tested"
+	ActionAlertRuleCreated       = "alerts.rule.created"
+	ActionAlertRuleUpdated       = "alerts.rule.updated"
+	ActionAlertRuleDeleted       = "alerts.rule.deleted"
+	ActionAlertStateAcknowledged = "alerts.state.acknowledged"
+
 	// OutcomeInterrupted marks a synthetic close for a session whose
 	// backend died before it could close it normally.
 	OutcomeInterrupted = "interrupted"
 	OutcomeSuccess     = "success"
 	OutcomeFailed      = "failed"
 
-	ResourceTypeServer      = "server"
-	ResourceTypeServerGroup = "server_group"
-	ResourceTypeServerTag   = "server_tag"
-	ResourceTypeUser        = "user"
+	ResourceTypeServer       = "server"
+	ResourceTypeServerGroup  = "server_group"
+	ResourceTypeServerTag    = "server_tag"
+	ResourceTypeUser         = "user"
+	ResourceTypeAlertChannel = "alert_channel"
+	ResourceTypeAlertRule    = "alert_rule"
 
 	// CloseReasonServerRestart is the close reason written by startup
 	// recovery.

@@ -104,6 +104,9 @@ shutdown before the database is closed.
 | `SUAR_TERMINAL_REVALIDATION_INTERVAL` | `60s` | Periodic re-authorization cadence for live sessions (min 5s) |
 | `SUAR_TERMINAL_SSH_KEEPALIVE_INTERVAL` | `30s` | SSH keepalive cadence (min 5s) |
 | `SUAR_TERMINAL_WS_PING_INTERVAL` | `30s` | WebSocket ping cadence for live terminal sessions (Go duration, e.g. `30s`; min 5s, max 2m) |
+| `SUAR_TELEGRAM_API_BASE_URL` | `https://api.telegram.org` | Telegram Bot API base URL (`https://` required unless `SUAR_ALERT_ALLOW_INSECURE_HTTP=true`) |
+| `SUAR_ALERT_ALLOW_INSECURE_HTTP` | `false` | Set `true` only to permit `http://` or local/private IPs for sandbox/internal alert destinations |
+| `SUAR_ALERT_HTTP_TIMEOUT` | `10s` | Outbound alert notification request timeout (`1s`–`60s`) |
 
 Invalid values stop startup with an error naming every offending variable.
 

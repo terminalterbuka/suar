@@ -1,0 +1,1029 @@
+package alerts
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"sync"
+	"time"
+
+	"suar/internal/audit"
+	"suar/internal/server"
+	"suar/internal/vault"
+)
+
+const (
+	defaultWorkers   = 4
+	defaultQueueSize = 128
+)
+
+// ServiceOptions configures the alerting service, notifier, and background evaluator.
+type ServiceOptions struct {
+	DB                 *sql.DB
+	Vault              *vault.Vault
+	Audit              auditWriter
+	Log                *slog.Logger
+	TelegramAPIBaseURL string
+	AllowInsecureHTTP  bool
+	HTTPTimeout        time.Duration
+	Workers            int
+	QueueSize          int
+	Clock              func() time.Time
+}
+
+// Service coordinates alerting CRUD, state evaluation, notification dispatch,
+// and background evaluation triggers from monitoring snapshot updates.
+type Service struct {
+	store             *Store
+	notifier          *Notifier
+	log               *slog.Logger
+	allowInsecureHTTP bool
+	workers           int
+	queueSize         int
+
+	evalMu sync.Mutex
+
+	bgMu           sync.Mutex
+	started        bool
+	stopped        bool
+	pendingServers map[int64]struct{}
+	wakeCh         chan struct{}
+	bgCtx          context.Context
+	bgCancel       context.CancelFunc
+	wg             sync.WaitGroup
+}
+
+// NewService constructs an alerting service. Call Start to enable background
+// snapshot-triggered evaluations.
+func NewService(opts ServiceOptions) *Service {
+	log := opts.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	workers := opts.Workers
+	if workers <= 0 {
+		workers = defaultWorkers
+	}
+	queueSize := opts.QueueSize
+	if queueSize <= 0 {
+		queueSize = defaultQueueSize
+	}
+	store := NewStore(opts.DB, opts.Vault, opts.Audit)
+	if opts.Clock != nil {
+		store.now = opts.Clock
+	}
+	notifier := NewNotifier(NotifierOptions{
+		TelegramAPIBaseURL: opts.TelegramAPIBaseURL,
+		AllowInsecureHTTP:  opts.AllowInsecureHTTP,
+		HTTPTimeout:        opts.HTTPTimeout,
+	})
+	return &Service{
+		store:             store,
+		notifier:          notifier,
+		log:               log,
+		allowInsecureHTTP: opts.AllowInsecureHTTP,
+		workers:           workers,
+		queueSize:         queueSize,
+		pendingServers:    make(map[int64]struct{}),
+		wakeCh:            make(chan struct{}, 1),
+	}
+}
+
+// Start launches the background evaluation coordinator once.
+func (s *Service) Start() {
+	s.bgMu.Lock()
+	defer s.bgMu.Unlock()
+	if s.started || s.stopped {
+		return
+	}
+	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
+	s.started = true
+	s.wg.Add(1)
+	go s.runLoop()
+}
+
+// Stop signals the background evaluator to stop and waits until in-flight
+// evaluations and notifications drain or ctx expires.
+func (s *Service) Stop(ctx context.Context) error {
+	s.bgMu.Lock()
+	s.stopped = true
+	cancel := s.bgCancel
+	started := s.started
+	s.bgMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if !started {
+		return nil
+	}
+
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// NotifySnapshotPersisted queues a non-blocking coalesced evaluation for serverID.
+// Monitoring workers call this after committing a snapshot; it never blocks.
+func (s *Service) NotifySnapshotPersisted(_ context.Context, serverID int64) {
+	if serverID <= 0 {
+		return
+	}
+	s.bgMu.Lock()
+	if s.stopped || !s.started {
+		s.bgMu.Unlock()
+		return
+	}
+	s.pendingServers[serverID] = struct{}{}
+	s.bgMu.Unlock()
+
+	select {
+	case s.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Service) runLoop() {
+	defer s.wg.Done()
+	for {
+		select {
+		case <-s.bgCtx.Done():
+			return
+		case <-s.wakeCh:
+			for {
+				if s.bgCtx.Err() != nil {
+					return
+				}
+				ids := s.drainPendingServers()
+				if len(ids) == 0 {
+					break
+				}
+				if err := s.evaluateServers(s.bgCtx, ids); err != nil && !errors.Is(err, context.Canceled) {
+					s.log.Warn("alert evaluation failed", "error", err)
+				}
+			}
+		}
+	}
+}
+
+func (s *Service) drainPendingServers() []int64 {
+	s.bgMu.Lock()
+	defer s.bgMu.Unlock()
+	if len(s.pendingServers) == 0 {
+		return nil
+	}
+	ids := make([]int64, 0, len(s.pendingServers))
+	for id := range s.pendingServers {
+		ids = append(ids, id)
+	}
+	clear(s.pendingServers)
+	return ids
+}
+
+// Overview returns alerting summary metrics and all currently firing alerts.
+func (s *Service) Overview(ctx context.Context) (Overview, error) {
+	return s.store.Overview(ctx)
+}
+
+// ListDeliveries queries paginated alert delivery history.
+func (s *Service) ListDeliveries(ctx context.Context, q DeliveryQuery) (DeliveryPage, error) {
+	return s.store.ListDeliveries(ctx, q)
+}
+
+// AcknowledgeState acknowledges a currently firing alert state.
+func (s *Service) AcknowledgeState(ctx context.Context, actorID, ruleID, serverID int64) (AlertStateItem, error) {
+	return s.store.AcknowledgeState(ctx, actorID, ruleID, serverID)
+}
+
+// ListChannels returns all configured alert channels without secrets.
+func (s *Service) ListChannels(ctx context.Context) ([]Channel, error) {
+	return s.store.ListChannels(ctx)
+}
+
+// CreateChannel validates, encrypts, persists, and audits a new alert channel.
+func (s *Service) CreateChannel(ctx context.Context, actorID int64, in CreateChannelInput) (Channel, error) {
+	return s.store.CreateChannel(ctx, actorID, in, s.allowInsecureHTTP)
+}
+
+// UpdateChannel validates, updates, re-encrypts, and audits an alert channel.
+func (s *Service) UpdateChannel(ctx context.Context, actorID, id int64, in UpdateChannelInput) (Channel, error) {
+	return s.store.UpdateChannel(ctx, actorID, id, in, s.allowInsecureHTTP)
+}
+
+// DeleteChannel deletes an alert channel and records a fail-closed audit event.
+func (s *Service) DeleteChannel(ctx context.Context, actorID, id int64) error {
+	return s.store.DeleteChannel(ctx, actorID, id)
+}
+
+// TestChannel dispatches an immediate test notification, records the delivery,
+// and writes a fail-closed audit event.
+func (s *Service) TestChannel(ctx context.Context, actorID, id int64) (TestChannelResult, error) {
+	ch, cfg, err := s.store.loadChannelSecret(ctx, id)
+	if err != nil {
+		return TestChannelResult{}, err
+	}
+
+	now := s.store.clock()
+	res := s.notifier.Send(ctx, ch.Kind, cfg, NotificationPayload{
+		Event:     EventTest,
+		Severity:  SeverityInfo,
+		RuleID:    0,
+		RuleName:  "Test notification",
+		Condition: "test",
+		ServerID:  0,
+		Server:    "suar",
+		Summary:   fmt.Sprintf("Test notification for channel %s", ch.Name),
+		Timestamp: now,
+	})
+
+	cid := ch.ID
+	if err := s.store.insertDelivery(ctx, deliveryInsert{
+		RuleID:         nil,
+		RuleName:       "Test notification",
+		ServerID:       nil,
+		ServerName:     "suar",
+		ChannelID:      &cid,
+		ChannelName:    ch.Name,
+		ChannelKind:    ch.Kind,
+		EventType:      EventTest,
+		Severity:       SeverityInfo,
+		Summary:        fmt.Sprintf("Test notification for channel %s", ch.Name),
+		DeliveryStatus: res.Status,
+		HTTPStatus:     res.HTTPStatus,
+		ErrorMessage:   res.ErrorMessage,
+		CreatedAt:      now,
+	}); err != nil {
+		return TestChannelResult{}, err
+	}
+
+	outcome := audit.OutcomeSuccess
+	if !res.OK {
+		outcome = audit.OutcomeFailed
+	}
+	meta := map[string]any{
+		"channel_name":    ch.Name,
+		"kind":            ch.Kind,
+		"delivery_status": res.Status,
+		"latency_ms":      res.LatencyMS,
+	}
+	if res.HTTPStatus != nil {
+		meta["http_status"] = *res.HTTPStatus
+	}
+	if err := s.store.writeAudit(ctx, actorID, audit.ActionAlertChannelTested, audit.ResourceTypeAlertChannel, &cid, outcome, meta); err != nil {
+		return TestChannelResult{}, err
+	}
+
+	return TestChannelResult{
+		OK:         res.OK,
+		Status:     res.Status,
+		HTTPStatus: res.HTTPStatus,
+		LatencyMS:  res.LatencyMS,
+		Error:      res.ErrorMessage,
+	}, nil
+}
+
+// ListRules returns all alert rules with hydrated channels.
+func (s *Service) ListRules(ctx context.Context) ([]Rule, error) {
+	return s.store.ListRules(ctx)
+}
+
+// CreateRule validates, persists, and audits a new alert rule.
+func (s *Service) CreateRule(ctx context.Context, actorID int64, in CreateRuleInput) (Rule, error) {
+	return s.store.CreateRule(ctx, actorID, in)
+}
+
+// UpdateRule validates, updates, and audits an alert rule.
+func (s *Service) UpdateRule(ctx context.Context, actorID, id int64, in UpdateRuleInput) (Rule, error) {
+	return s.store.UpdateRule(ctx, actorID, id, in)
+}
+
+// DeleteRule deletes an alert rule and writes a fail-closed audit event.
+func (s *Service) DeleteRule(ctx context.Context, actorID, id int64) error {
+	return s.store.DeleteRule(ctx, actorID, id)
+}
+
+// EvaluateCycle synchronously evaluates all enabled alert rules across all
+// matching servers and waits for any triggered deliveries to complete.
+func (s *Service) EvaluateCycle(ctx context.Context) error {
+	return s.evaluateServers(ctx, nil)
+}
+
+// EvaluateServer synchronously evaluates all enabled alert rules matching
+// serverID and waits for any triggered deliveries to complete.
+func (s *Service) EvaluateServer(ctx context.Context, serverID int64) error {
+	if serverID <= 0 {
+		return nil
+	}
+	return s.evaluateServers(ctx, []int64{serverID})
+}
+
+type evalServer struct {
+	ID       int64
+	Name     string
+	Snapshot *evalSnapshot
+	Groups   map[int64]struct{}
+	Tags     map[int64]struct{}
+}
+
+type evalSnapshot struct {
+	OperationalStatus string
+	CPUPercent        *float64
+	MemoryUsedPercent *float64
+	DiskData          *server.DiskData
+	ErrorCode         *string
+}
+
+type evalChannel struct {
+	ID         int64
+	Name       string
+	Kind       string
+	Config     ChannelSecretConfig
+	DecryptErr error
+}
+
+type evalRule struct {
+	Rule
+	EnabledChannels []evalChannel
+}
+
+type dispatchTask struct {
+	Rule    evalRule
+	Server  evalServer
+	Channel evalChannel
+	Payload NotificationPayload
+}
+
+func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) error {
+	s.evalMu.Lock()
+	defer s.evalMu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	rules, err := s.loadEnabledRulesForEval(ctx)
+	if err != nil {
+		return err
+	}
+	if len(rules) == 0 {
+		return nil
+	}
+
+	servers, err := s.loadServersForEval(ctx, targetServerIDs)
+	if err != nil {
+		return err
+	}
+
+	serverSet := make(map[int64]evalServer, len(servers))
+	for _, srv := range servers {
+		serverSet[srv.ID] = srv
+	}
+
+	fullCycle := targetServerIDs == nil
+	var tasks []dispatchTask
+	var suppressed []deliveryInsert
+
+	for _, rule := range rules {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		matched := matchServersForRule(rule.Rule, servers)
+		if fullCycle {
+			if err := s.cleanupOutOfScopeStates(ctx, rule.ID, matched); err != nil {
+				return err
+			}
+		}
+
+		for _, srv := range matched {
+			breaching, lastValue, summary := evaluateCondition(rule.Rule, srv.Name, srv.Snapshot)
+			action, eventType, err := s.applyStateTransition(ctx, rule, srv, breaching, lastValue, summary)
+			if err != nil {
+				return err
+			}
+			now := s.store.clock()
+			switch action {
+			case evalActionNotify:
+				if len(rule.EnabledChannels) == 0 {
+					continue
+				}
+				payload := NotificationPayload{
+					Event:     eventType,
+					Severity:  rule.Severity,
+					RuleID:    rule.ID,
+					RuleName:  rule.Name,
+					Condition: rule.Condition,
+					Threshold: rule.Threshold,
+					ServerID:  srv.ID,
+					Server:    srv.Name,
+					Summary:   summary,
+					Value:     lastValue,
+					Timestamp: now,
+				}
+				for _, ch := range rule.EnabledChannels {
+					tasks = append(tasks, dispatchTask{
+						Rule:    rule,
+						Server:  srv,
+						Channel: ch,
+						Payload: payload,
+					})
+				}
+			case evalActionSuppressedCooldown:
+				for _, ch := range rule.EnabledChannels {
+					rid := rule.ID
+					sid := srv.ID
+					cid := ch.ID
+					suppressed = append(suppressed, deliveryInsert{
+						RuleID:         &rid,
+						RuleName:       rule.Name,
+						ServerID:       &sid,
+						ServerName:     srv.Name,
+						ChannelID:      &cid,
+						ChannelName:    ch.Name,
+						ChannelKind:    ch.Kind,
+						EventType:      EventFiring,
+						Severity:       rule.Severity,
+						Summary:        summary,
+						DeliveryStatus: DeliverySuppressedCooldown,
+						CreatedAt:      now,
+					})
+				}
+			}
+		}
+	}
+
+	for _, item := range suppressed {
+		if err := s.store.insertDelivery(ctx, item); err != nil {
+			s.log.Warn("insert suppressed alert delivery failed", "error", err)
+		}
+	}
+
+	if len(tasks) > 0 {
+		s.dispatchBatch(ctx, tasks)
+	}
+	return nil
+}
+
+type evalAction uint8
+
+const (
+	evalActionNone evalAction = iota
+	evalActionNotify
+	evalActionSuppressedCooldown
+)
+
+func (s *Service) applyStateTransition(
+	ctx context.Context,
+	rule evalRule,
+	srv evalServer,
+	breaching bool,
+	lastValue *float64,
+	summary string,
+) (evalAction, string, error) {
+	var action evalAction
+	var eventType string
+
+	err := s.store.runTx(ctx, func(tx *sql.Tx) error {
+		var prevStatus string
+		var prevBreachCount int
+		var prevFiredAt, prevLastNotifiedAt, prevAckAt sql.NullTime
+		rowExists := true
+
+		err := tx.QueryRowContext(ctx, `
+			SELECT status, breach_count, fired_at, last_notified_at, acknowledged_at
+			FROM alert_states
+			WHERE rule_id = $1 AND server_id = $2
+			FOR UPDATE`, rule.ID, srv.ID,
+		).Scan(&prevStatus, &prevBreachCount, &prevFiredAt, &prevLastNotifiedAt, &prevAckAt)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				rowExists = false
+				prevStatus = StateOK
+				prevBreachCount = 0
+			} else {
+				return err
+			}
+		}
+
+		now := s.store.clock()
+		cooldown := time.Duration(rule.CooldownMinutes) * time.Minute
+
+		if breaching {
+			nextBreach := prevBreachCount + 1
+			if nextBreach >= rule.ConsecutiveSamples {
+				firedAt := now
+				if prevStatus == StateFiring && prevFiredAt.Valid {
+					firedAt = prevFiredAt.Time.UTC()
+				}
+
+				var nextLastNotified *time.Time
+				if prevLastNotifiedAt.Valid {
+					t := prevLastNotifiedAt.Time.UTC()
+					nextLastNotified = &t
+				}
+
+				transitionedToFiring := prevStatus != StateFiring
+				cooldownElapsed := !prevLastNotifiedAt.Valid || now.Sub(prevLastNotifiedAt.Time.UTC()) >= cooldown
+
+				if transitionedToFiring {
+					action = evalActionNotify
+					eventType = EventFiring
+					if len(rule.EnabledChannels) > 0 {
+						t := now
+						nextLastNotified = &t
+					}
+				} else if !prevAckAt.Valid {
+					if cooldownElapsed {
+						action = evalActionNotify
+						eventType = EventFiring
+						if len(rule.EnabledChannels) > 0 {
+							t := now
+							nextLastNotified = &t
+						}
+					} else if len(rule.EnabledChannels) > 0 {
+						action = evalActionSuppressedCooldown
+					}
+				}
+
+				_, err := tx.ExecContext(ctx, `
+					INSERT INTO alert_states (
+						rule_id, server_id, status, breach_count, last_value,
+						summary, fired_at, last_notified_at, acknowledged_at, acknowledged_by, updated_at
+					)
+					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, NULL, $9)
+					ON CONFLICT (rule_id, server_id) DO UPDATE SET
+						status = EXCLUDED.status,
+						breach_count = EXCLUDED.breach_count,
+						last_value = EXCLUDED.last_value,
+						summary = EXCLUDED.summary,
+						fired_at = COALESCE(alert_states.fired_at, EXCLUDED.fired_at),
+						last_notified_at = COALESCE(EXCLUDED.last_notified_at, alert_states.last_notified_at),
+						updated_at = EXCLUDED.updated_at`,
+					rule.ID, srv.ID, StateFiring, nextBreach, lastValue,
+					summary, firedAt, nextLastNotified, now,
+				)
+				return err
+			}
+
+			_, err := tx.ExecContext(ctx, `
+				INSERT INTO alert_states (
+					rule_id, server_id, status, breach_count, last_value,
+					summary, fired_at, last_notified_at, acknowledged_at, acknowledged_by, updated_at
+				)
+				VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL, NULL, NULL, $7)
+				ON CONFLICT (rule_id, server_id) DO UPDATE SET
+					status = EXCLUDED.status,
+					breach_count = EXCLUDED.breach_count,
+					last_value = EXCLUDED.last_value,
+					summary = EXCLUDED.summary,
+					updated_at = EXCLUDED.updated_at`,
+				rule.ID, srv.ID, StateOK, nextBreach, lastValue, summary, now,
+			)
+			return err
+		}
+
+		// Not breaching.
+		if !rowExists {
+			return nil
+		}
+		if prevStatus == StateFiring {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE alert_states
+				SET status = $1, breach_count = 0, last_value = $2, summary = $3,
+				    fired_at = NULL, last_notified_at = NULL,
+				    acknowledged_at = NULL, acknowledged_by = NULL, updated_at = $4
+				WHERE rule_id = $5 AND server_id = $6`,
+				StateOK, lastValue, summary, now, rule.ID, srv.ID,
+			); err != nil {
+				return err
+			}
+			if rule.NotifyOnResolve && len(rule.EnabledChannels) > 0 {
+				action = evalActionNotify
+				eventType = EventResolved
+			}
+			return nil
+		}
+
+		if prevBreachCount > 0 {
+			_, err := tx.ExecContext(ctx, `
+				UPDATE alert_states
+				SET breach_count = 0, last_value = $1, summary = $2, updated_at = $3
+				WHERE rule_id = $4 AND server_id = $5`,
+				lastValue, summary, now, rule.ID, srv.ID,
+			)
+			return err
+		}
+		return nil
+	})
+
+	return action, eventType, err
+}
+
+func (s *Service) cleanupOutOfScopeStates(ctx context.Context, ruleID int64, matched []evalServer) error {
+	if len(matched) == 0 {
+		_, err := s.store.db.ExecContext(ctx, `
+			UPDATE alert_states
+			SET status = $1, breach_count = 0, fired_at = NULL, last_notified_at = NULL,
+			    acknowledged_at = NULL, acknowledged_by = NULL, updated_at = $2
+			WHERE rule_id = $3 AND (status = 'firing' OR breach_count > 0)`,
+			StateOK, s.store.clock(), ruleID,
+		)
+		return classifyDBError(err)
+	}
+	ids := make([]int64, len(matched))
+	for i, srv := range matched {
+		ids[i] = srv.ID
+	}
+	_, err := s.store.db.ExecContext(ctx, `
+		UPDATE alert_states
+		SET status = $1, breach_count = 0, fired_at = NULL, last_notified_at = NULL,
+		    acknowledged_at = NULL, acknowledged_by = NULL, updated_at = $2
+		WHERE rule_id = $3 AND (status = 'firing' OR breach_count > 0) AND NOT (server_id = ANY($4))`,
+		StateOK, s.store.clock(), ruleID, ids,
+	)
+	return classifyDBError(err)
+}
+
+func (s *Service) dispatchBatch(ctx context.Context, tasks []dispatchTask) {
+	workerCount := s.workers
+	if len(tasks) < workerCount {
+		workerCount = len(tasks)
+	}
+	if workerCount < 1 {
+		workerCount = 1
+	}
+
+	bufCap := s.queueSize
+	if len(tasks) < bufCap {
+		bufCap = len(tasks)
+	}
+	taskCh := make(chan dispatchTask, bufCap)
+
+	var wg sync.WaitGroup
+	for i := 0; i < workerCount; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for t := range taskCh {
+				s.executeDispatchTask(ctx, t)
+			}
+		}()
+	}
+
+	for _, t := range tasks {
+		select {
+		case taskCh <- t:
+		case <-ctx.Done():
+			close(taskCh)
+			wg.Wait()
+			return
+		}
+	}
+	close(taskCh)
+	wg.Wait()
+}
+
+func (s *Service) executeDispatchTask(ctx context.Context, t dispatchTask) {
+	rid := t.Rule.ID
+	sid := t.Server.ID
+	cid := t.Channel.ID
+	now := s.store.clock()
+
+	var res SendResult
+	if t.Channel.DecryptErr != nil {
+		res = SendResult{
+			OK:           false,
+			Status:       DeliveryFailed,
+			ErrorMessage: "channel secret decryption unavailable",
+		}
+	} else {
+		res = s.notifier.Send(ctx, t.Channel.Kind, t.Channel.Config, t.Payload)
+	}
+
+	if err := s.store.insertDelivery(ctx, deliveryInsert{
+		RuleID:         &rid,
+		RuleName:       t.Rule.Name,
+		ServerID:       &sid,
+		ServerName:     t.Server.Name,
+		ChannelID:      &cid,
+		ChannelName:    t.Channel.Name,
+		ChannelKind:    t.Channel.Kind,
+		EventType:      t.Payload.Event,
+		Severity:       t.Rule.Severity,
+		Summary:        t.Payload.Summary,
+		DeliveryStatus: res.Status,
+		HTTPStatus:     res.HTTPStatus,
+		ErrorMessage:   res.ErrorMessage,
+		CreatedAt:      now,
+	}); err != nil {
+		s.log.Warn("insert alert delivery failed", "rule_id", rid, "server_id", sid, "channel_id", cid, "error", err)
+	}
+}
+
+func (s *Service) loadEnabledRulesForEval(ctx context.Context) ([]evalRule, error) {
+	rows, err := s.store.db.QueryContext(ctx, ruleSelectSQL+` WHERE r.enabled = TRUE ORDER BY r.id ASC`)
+	if err != nil {
+		return nil, classifyDBError(err)
+	}
+	defer rows.Close()
+
+	var rules []evalRule
+	byRule := make(map[int64]int)
+	for rows.Next() {
+		r, err := scanRuleBase(rows)
+		if err != nil {
+			return nil, classifyDBError(err)
+		}
+		byRule[r.ID] = len(rules)
+		rules = append(rules, evalRule{Rule: r})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyDBError(err)
+	}
+	if len(rules) == 0 {
+		return nil, nil
+	}
+
+	chRows, err := s.store.db.QueryContext(ctx, `
+		SELECT rc.rule_id, c.id, c.name, c.kind, c.encrypted_config
+		FROM alert_rule_channels rc
+		JOIN alert_channels c ON c.id = rc.channel_id
+		JOIN alert_rules r ON r.id = rc.rule_id
+		WHERE r.enabled = TRUE AND c.enabled = TRUE
+		ORDER BY c.id ASC`)
+	if err != nil {
+		return nil, classifyDBError(err)
+	}
+	defer chRows.Close()
+
+	for chRows.Next() {
+		var ruleID, chID int64
+		var chName, chKind string
+		var encCfg []byte
+		if err := chRows.Scan(&ruleID, &chID, &chName, &chKind, &encCfg); err != nil {
+			return nil, classifyDBError(err)
+		}
+		idx, ok := byRule[ruleID]
+		if !ok {
+			continue
+		}
+		cfg, decErr := s.store.decryptChannelConfig(chKind, encCfg)
+		rules[idx].EnabledChannels = append(rules[idx].EnabledChannels, evalChannel{
+			ID:         chID,
+			Name:       chName,
+			Kind:       chKind,
+			Config:     cfg,
+			DecryptErr: decErr,
+		})
+	}
+	if err := chRows.Err(); err != nil {
+		return nil, classifyDBError(err)
+	}
+	return rules, nil
+}
+
+func (s *Service) loadServersForEval(ctx context.Context, targetServerIDs []int64) ([]evalServer, error) {
+	query := `
+		SELECT s.id, s.name, m.operational_status, m.cpu_percent, m.memory_used_percent, m.disk_data, m.error_code
+		FROM servers s
+		LEFT JOIN server_monitoring_snapshots m ON m.server_id = s.id`
+	var args []any
+	if targetServerIDs != nil {
+		if len(targetServerIDs) == 0 {
+			return nil, nil
+		}
+		query += ` WHERE s.id = ANY($1)`
+		args = append(args, targetServerIDs)
+	}
+	query += ` ORDER BY s.id ASC`
+
+	rows, err := s.store.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, classifyDBError(err)
+	}
+	defer rows.Close()
+
+	servers := make([]evalServer, 0)
+	byID := make(map[int64]int)
+	for rows.Next() {
+		var srv evalServer
+		var opStatus, diskRaw, errCode sql.NullString
+		var cpu, mem sql.NullFloat64
+		if err := rows.Scan(&srv.ID, &srv.Name, &opStatus, &cpu, &mem, &diskRaw, &errCode); err != nil {
+			return nil, classifyDBError(err)
+		}
+		srv.Groups = make(map[int64]struct{})
+		srv.Tags = make(map[int64]struct{})
+		if opStatus.Valid {
+			snap := &evalSnapshot{
+				OperationalStatus: opStatus.String,
+			}
+			if cpu.Valid {
+				v := cpu.Float64
+				snap.CPUPercent = &v
+			}
+			if mem.Valid {
+				v := mem.Float64
+				snap.MemoryUsedPercent = &v
+			}
+			if errCode.Valid && errCode.String != "" {
+				v := errCode.String
+				snap.ErrorCode = &v
+			}
+			if diskRaw.Valid && diskRaw.String != "" {
+				var d server.DiskData
+				if err := json.Unmarshal([]byte(diskRaw.String), &d); err == nil {
+					snap.DiskData = &d
+				}
+			}
+			srv.Snapshot = snap
+		}
+		byID[srv.ID] = len(servers)
+		servers = append(servers, srv)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyDBError(err)
+	}
+	if len(servers) == 0 {
+		return servers, nil
+	}
+
+	groupQuery := `SELECT server_id, group_id FROM server_group_members`
+	var groupArgs []any
+	if targetServerIDs != nil {
+		groupQuery += ` WHERE server_id = ANY($1)`
+		groupArgs = append(groupArgs, targetServerIDs)
+	}
+	gRows, err := s.store.db.QueryContext(ctx, groupQuery, groupArgs...)
+	if err != nil {
+		return nil, classifyDBError(err)
+	}
+	defer gRows.Close()
+	for gRows.Next() {
+		var sid, gid int64
+		if err := gRows.Scan(&sid, &gid); err != nil {
+			return nil, classifyDBError(err)
+		}
+		if idx, ok := byID[sid]; ok {
+			servers[idx].Groups[gid] = struct{}{}
+		}
+	}
+	if err := gRows.Err(); err != nil {
+		return nil, classifyDBError(err)
+	}
+
+	tagQuery := `SELECT server_id, tag_id FROM server_tag_members`
+	var tagArgs []any
+	if targetServerIDs != nil {
+		tagQuery += ` WHERE server_id = ANY($1)`
+		tagArgs = append(tagArgs, targetServerIDs)
+	}
+	tRows, err := s.store.db.QueryContext(ctx, tagQuery, tagArgs...)
+	if err != nil {
+		return nil, classifyDBError(err)
+	}
+	defer tRows.Close()
+	for tRows.Next() {
+		var sid, tid int64
+		if err := tRows.Scan(&sid, &tid); err != nil {
+			return nil, classifyDBError(err)
+		}
+		if idx, ok := byID[sid]; ok {
+			servers[idx].Tags[tid] = struct{}{}
+		}
+	}
+	if err := tRows.Err(); err != nil {
+		return nil, classifyDBError(err)
+	}
+
+	return servers, nil
+}
+
+func matchServersForRule(rule Rule, servers []evalServer) []evalServer {
+	var matched []evalServer
+	for _, srv := range servers {
+		switch rule.ScopeType {
+		case ScopeAll:
+			matched = append(matched, srv)
+		case ScopeServer:
+			if rule.ScopeID != nil && srv.ID == *rule.ScopeID {
+				matched = append(matched, srv)
+			}
+		case ScopeGroup:
+			if rule.ScopeID != nil {
+				if _, ok := srv.Groups[*rule.ScopeID]; ok {
+					matched = append(matched, srv)
+				}
+			}
+		case ScopeTag:
+			if rule.ScopeID != nil {
+				if _, ok := srv.Tags[*rule.ScopeID]; ok {
+					matched = append(matched, srv)
+				}
+			}
+		}
+	}
+	return matched
+}
+
+func statusLabel(snap *evalSnapshot) string {
+	if snap == nil || snap.OperationalStatus == "" {
+		return "unknown"
+	}
+	return snap.OperationalStatus
+}
+
+func isFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func extractDiskPercent(d *server.DiskData) (float64, bool) {
+	if d == nil {
+		return 0, false
+	}
+	if d.Primary != nil && isFinite(d.Primary.UsedPercent) {
+		return d.Primary.UsedPercent, true
+	}
+	if d.Root != nil && isFinite(d.Root.UsedPercent) {
+		return d.Root.UsedPercent, true
+	}
+	var maxVal float64
+	found := false
+	for _, fs := range d.Filesystems {
+		if !isFinite(fs.UsedPercent) {
+			continue
+		}
+		if !found || fs.UsedPercent > maxVal {
+			maxVal = fs.UsedPercent
+			found = true
+		}
+	}
+	return maxVal, found
+}
+
+func evaluateCondition(rule Rule, serverName string, snap *evalSnapshot) (breaching bool, lastValue *float64, summary string) {
+	switch rule.Condition {
+	case ConditionServerOffline:
+		if snap != nil && snap.OperationalStatus == "offline" {
+			if snap.ErrorCode != nil && *snap.ErrorCode != "" {
+				return true, nil, fmt.Sprintf("Server %s is offline (%s)", serverName, *snap.ErrorCode)
+			}
+			return true, nil, fmt.Sprintf("Server %s is offline", serverName)
+		}
+		return false, nil, fmt.Sprintf("Server %s recovered (status: %s)", serverName, statusLabel(snap))
+
+	case ConditionServerDegraded:
+		if snap != nil && snap.OperationalStatus == "degraded" {
+			return true, nil, fmt.Sprintf("Server %s is degraded", serverName)
+		}
+		return false, nil, fmt.Sprintf("Server %s recovered (status: %s)", serverName, statusLabel(snap))
+
+	case ConditionCPUHigh:
+		if snap == nil || snap.OperationalStatus == "offline" || snap.CPUPercent == nil || !isFinite(*snap.CPUPercent) || rule.Threshold == nil {
+			return false, nil, fmt.Sprintf("CPU usage unavailable (status: %s)", statusLabel(snap))
+		}
+		v := *snap.CPUPercent
+		if v >= *rule.Threshold {
+			return true, &v, fmt.Sprintf("CPU usage %.1f%% >= %.1f%%", v, *rule.Threshold)
+		}
+		return false, &v, fmt.Sprintf("CPU usage recovered (%.1f%% < %.1f%%)", v, *rule.Threshold)
+
+	case ConditionMemoryHigh:
+		if snap == nil || snap.OperationalStatus == "offline" || snap.MemoryUsedPercent == nil || !isFinite(*snap.MemoryUsedPercent) || rule.Threshold == nil {
+			return false, nil, fmt.Sprintf("Memory usage unavailable (status: %s)", statusLabel(snap))
+		}
+		v := *snap.MemoryUsedPercent
+		if v >= *rule.Threshold {
+			return true, &v, fmt.Sprintf("Memory usage %.1f%% >= %.1f%%", v, *rule.Threshold)
+		}
+		return false, &v, fmt.Sprintf("Memory usage recovered (%.1f%% < %.1f%%)", v, *rule.Threshold)
+
+	case ConditionDiskHigh:
+		if snap == nil || snap.OperationalStatus == "offline" || rule.Threshold == nil {
+			return false, nil, fmt.Sprintf("Disk usage unavailable (status: %s)", statusLabel(snap))
+		}
+		v, ok := extractDiskPercent(snap.DiskData)
+		if !ok {
+			return false, nil, fmt.Sprintf("Disk usage unavailable (status: %s)", statusLabel(snap))
+		}
+		if v >= *rule.Threshold {
+			return true, &v, fmt.Sprintf("Disk usage %.1f%% >= %.1f%%", v, *rule.Threshold)
+		}
+		return false, &v, fmt.Sprintf("Disk usage recovered (%.1f%% < %.1f%%)", v, *rule.Threshold)
+
+	default:
+		return false, nil, "unknown condition"
+	}
+}

@@ -1,5 +1,19 @@
 # Changelog
 
+## [v0.7.0] — 2026-12-10 — PostgreSQL Foundation, Adaptive App Shell, User Management, Audit Log Viewer & Alerting
+
+Minor release migrating Suar's persistence layer to **PostgreSQL** (`pgx/v5`), introducing an **adaptive full-width App Shell** (Dark/Light/System theme), **User Management (IAM)**, **Audit Log Viewer**, and a stateful **Alerting & Notifications** engine (Telegram Bot & Webhook).
+
+### Added
+- **PostgreSQL Persistence (`V070-PG-01`):**
+  - Replaced SQLite with `github.com/jackc/pgx/v5/stdlib`, `SUAR_DATABASE_URL` / `SUAR_DATABASE_URL_FILE` with password redaction, `pg_advisory_lock` migration runner, native `TIMESTAMPTZ` / `JSONB` / GIN indexes, and schema-isolated parallel test harness.
+- **Full-Width App Shell & Adaptive Theme (`V070-UI-SHELL-01`):**
+  - Added `System` / `Light` / `Dark` theme switcher with anti-FOUC initialization, collapsible categorized sidebar, slim `h-14` top bar, and ergonomic full-width layouts across Fleet, Servers, Terminal, Logs, Files, and Settings.
+- **User Management (IAM) & Audit Log Viewer (`V070-IAM-01`):**
+  - Added migration `0006_user_management.sql`, `users.manage` and `audit.read` permissions (`admin` only), `/users` management UI with atomic last-admin protection, self-action guards, real-time `KillUser` WebSocket termination, self-service password change (`POST /api/v1/auth/password`), and `/audit` viewer with `JSONB` detail panel.
+- **Alert Rules, Stateful Evaluator & Notifications (`V070-ALERT-01`):**
+  - Added migration `0007_alerting.sql`, `alerts.read` (`admin`, `operator`, `viewer`) and `alerts.manage` (`admin` only) permissions, vault-encrypted Telegram Bot & Webhook channels, SSRF-hardened outbound HTTP client with HMAC-SHA256 webhook signing (`X-Suar-Signature-256`), stateful evaluator (`consecutive_samples`, `cooldown_minutes`, `notify_on_resolve`, `acknowledge`), and `/alerts` workspace (`Active & History`, `Alert Rules`, `Notification Channels`).
+
 ## [v0.6.0] — 2026-12-10 — Structured Log Viewer, SFTP File Manager & UI Polish
 
 Minor release adding an agentless, RBAC-gated **Structured Read-Only Log Viewer**
