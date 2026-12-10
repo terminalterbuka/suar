@@ -101,6 +101,7 @@ import type {
 	let managementSeq = 0;
 	let monitoringController: AbortController | null = null;
 	let deactivated = false;
+	let telemetryRefreshKey = $state(0);
 
 	const canRefresh = $derived(hasPermission(page.data?.user, 'monitoring.refresh'));
 
@@ -161,6 +162,7 @@ import type {
 			const next = monitoringStateAfterSuccess(monitoringData, overview, monitoring, reason);
 			monitoringData = next.data;
 			monitoringAttempt = next.attempt;
+			if (reason !== 'initial') telemetryRefreshKey += 1;
 			return { ok: true, error: null };
 		} catch (e) {
 			if (token !== monitoringEpoch) return { ok: false, error: abortError() };
@@ -184,6 +186,7 @@ import type {
 	async function onRefresh(): Promise<RefreshResult> {
 		try {
 			const result = await refreshMonitoring(serverId);
+			telemetryRefreshKey += 1;
 			return { ok: true, joinedExisting: result.joinedExisting, error: null };
 		} catch (e) {
 			return { ok: false, joinedExisting: false, error: asApiError(e) };
@@ -493,6 +496,7 @@ import type {
 				data={monitoringData}
 				attempt={monitoringAttempt}
 				{canRefresh}
+				{telemetryRefreshKey}
 				{onRefresh}
 				{onReloadMonitoring}
 				{onRetryMonitoring}

@@ -18,6 +18,7 @@ type FleetService interface {
 	Overview(ctx context.Context, q server.FleetQuery) (server.FleetPage, error)
 	ServerOverview(ctx context.Context, id int64) (server.ServerOverview, error)
 	Monitoring(ctx context.Context, id int64) (server.MonitoringView, error)
+	TelemetryHistory(ctx context.Context, id int64, rawRange string) (server.TelemetryHistory, error)
 }
 
 type orgRefDTO struct {
@@ -199,7 +200,7 @@ func parseFleetQuery(r *http.Request) (server.FleetQuery, error) {
 }
 
 func writeFleetError(w http.ResponseWriter, log *slog.Logger, err error) {
-	if errors.Is(err, server.ErrInvalidFleetQuery) {
+	if errors.Is(err, server.ErrInvalidFleetQuery) || errors.Is(err, server.ErrInvalidTelemetryRange) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid query parameters")
 		return
 	}
@@ -213,6 +214,7 @@ func registerFleetRoutes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("GET /api/v1/fleet/overview", read(handleFleetOverview(d)))
 	mux.HandleFunc("GET /api/v1/servers/{id}/overview", read(handleServerOverview(d)))
 	mux.HandleFunc("GET /api/v1/servers/{id}/monitoring", read(handleServerMonitoring(d)))
+	mux.HandleFunc("GET /api/v1/servers/{id}/telemetry/history", read(handleServerTelemetryHistory(d)))
 }
 
 func handleFleetOverview(d Deps) http.HandlerFunc {
@@ -258,6 +260,31 @@ func handleServerMonitoring(d Deps) http.HandlerFunc {
 			return
 		}
 		writeJSON(w, http.StatusOK, toMonitoringDTO(view))
+	}
+}
+
+func handleServerTelemetryHistory(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil || id <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid_request", "invalid server id")
+			return
+		}
+		ranges := r.URL.Query()["range"]
+		if len(ranges) > 1 {
+			writeError(w, http.StatusBadRequest, "invalid_request", "invalid query parameters")
+			return
+		}
+		rawRange := ""
+		if len(ranges) == 1 {
+			rawRange = ranges[0]
+		}
+		history, err := d.Fleet.TelemetryHistory(r.Context(), id, rawRange)
+		if err != nil {
+			writeFleetError(w, d.Log, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, toTelemetryHistoryDTO(history))
 	}
 }
 
@@ -396,4 +423,118 @@ func toMonitoringDTO(v server.MonitoringView) monitoringDTO {
 		Collectors: s.CollectorStatus, ErrorCode: s.ErrorCode,
 	}
 	return out
+}
+
+type telemetryHistoryDTO struct {
+	ServerID      int64                     `json:"serverId"`
+	Range         string                    `json:"range"`
+	BucketSeconds int64                     `json:"bucketSeconds"`
+	From          string                    `json:"from"`
+	To            string                    `json:"to"`
+	Summary       telemetrySummaryDTO       `json:"summary"`
+	Points        []telemetryPointDTO       `json:"points"`
+	Alerts        []telemetryAlertMarkerDTO `json:"alerts"`
+}
+
+type metricSummaryStatsDTO struct {
+	Min    *float64 `json:"min"`
+	Avg    *float64 `json:"avg"`
+	Max    *float64 `json:"max"`
+	Latest *float64 `json:"latest"`
+}
+
+type telemetrySummaryDTO struct {
+	TotalSamples  int64                 `json:"totalSamples"`
+	UptimePercent *float64              `json:"uptimePercent"`
+	CPUPercent    metricSummaryStatsDTO `json:"cpuPercent"`
+	MemoryPercent metricSummaryStatsDTO `json:"memoryPercent"`
+	DiskPercent   metricSummaryStatsDTO `json:"diskPercent"`
+	Load1         metricSummaryStatsDTO `json:"load1"`
+	LatencyMS     metricSummaryStatsDTO `json:"latencyMs"`
+}
+
+type telemetryPointDTO struct {
+	Timestamp        string   `json:"timestamp"`
+	SampleCount      int64    `json:"sampleCount"`
+	Status           string   `json:"status"`
+	CPUPercentAvg    *float64 `json:"cpuPercentAvg"`
+	CPUPercentMax    *float64 `json:"cpuPercentMax"`
+	MemoryPercentAvg *float64 `json:"memoryPercentAvg"`
+	MemoryPercentMax *float64 `json:"memoryPercentMax"`
+	DiskPercentAvg   *float64 `json:"diskPercentAvg"`
+	DiskPercentMax   *float64 `json:"diskPercentMax"`
+	Load1Avg         *float64 `json:"load1Avg"`
+	Load1Max         *float64 `json:"load1Max"`
+	LatencyMSAvg     *float64 `json:"latencyMsAvg"`
+	LatencyMSMax     *float64 `json:"latencyMsMax"`
+}
+
+type telemetryAlertMarkerDTO struct {
+	ID        int64  `json:"id"`
+	RuleID    *int64 `json:"ruleId"`
+	RuleName  string `json:"ruleName"`
+	EventType string `json:"eventType"`
+	Severity  string `json:"severity"`
+	Summary   string `json:"summary"`
+	Timestamp string `json:"timestamp"`
+}
+
+func toMetricSummaryStatsDTO(s server.MetricSummaryStats) metricSummaryStatsDTO {
+	return metricSummaryStatsDTO{
+		Min:    s.Min,
+		Avg:    s.Avg,
+		Max:    s.Max,
+		Latest: s.Latest,
+	}
+}
+
+func toTelemetryHistoryDTO(h server.TelemetryHistory) telemetryHistoryDTO {
+	points := make([]telemetryPointDTO, 0, len(h.Points))
+	for _, p := range h.Points {
+		points = append(points, telemetryPointDTO{
+			Timestamp:        timeString(p.Timestamp),
+			SampleCount:      p.SampleCount,
+			Status:           p.Status,
+			CPUPercentAvg:    p.CPUPercentAvg,
+			CPUPercentMax:    p.CPUPercentMax,
+			MemoryPercentAvg: p.MemoryPercentAvg,
+			MemoryPercentMax: p.MemoryPercentMax,
+			DiskPercentAvg:   p.DiskPercentAvg,
+			DiskPercentMax:   p.DiskPercentMax,
+			Load1Avg:         p.Load1Avg,
+			Load1Max:         p.Load1Max,
+			LatencyMSAvg:     p.LatencyMSAvg,
+			LatencyMSMax:     p.LatencyMSMax,
+		})
+	}
+	alerts := make([]telemetryAlertMarkerDTO, 0, len(h.Alerts))
+	for _, a := range h.Alerts {
+		alerts = append(alerts, telemetryAlertMarkerDTO{
+			ID:        a.ID,
+			RuleID:    a.RuleID,
+			RuleName:  a.RuleName,
+			EventType: a.EventType,
+			Severity:  a.Severity,
+			Summary:   a.Summary,
+			Timestamp: timeString(a.Timestamp),
+		})
+	}
+	return telemetryHistoryDTO{
+		ServerID:      h.ServerID,
+		Range:         h.Range,
+		BucketSeconds: h.BucketSeconds,
+		From:          timeString(h.From),
+		To:            timeString(h.To),
+		Summary: telemetrySummaryDTO{
+			TotalSamples:  h.Summary.TotalSamples,
+			UptimePercent: h.Summary.UptimePercent,
+			CPUPercent:    toMetricSummaryStatsDTO(h.Summary.CPUPercent),
+			MemoryPercent: toMetricSummaryStatsDTO(h.Summary.MemoryPercent),
+			DiskPercent:   toMetricSummaryStatsDTO(h.Summary.DiskPercent),
+			Load1:         toMetricSummaryStatsDTO(h.Summary.Load1),
+			LatencyMS:     toMetricSummaryStatsDTO(h.Summary.LatencyMS),
+		},
+		Points: points,
+		Alerts: alerts,
+	}
 }

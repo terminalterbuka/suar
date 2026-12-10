@@ -107,6 +107,8 @@ shutdown before the database is closed.
 | `SUAR_TELEGRAM_API_BASE_URL` | `https://api.telegram.org` | Telegram Bot API base URL (`https://` required unless `SUAR_ALERT_ALLOW_INSECURE_HTTP=true`) |
 | `SUAR_ALERT_ALLOW_INSECURE_HTTP` | `false` | Set `true` only to permit `http://` or local/private IPs for sandbox/internal alert destinations |
 | `SUAR_ALERT_HTTP_TIMEOUT` | `10s` | Outbound alert notification request timeout (`1s`–`60s`) |
+| `SUAR_TELEMETRY_RETENTION` | `720h` | Retention window for historical `server_metric_samples` (`1h`–`8760h`, default 30 days) |
+| `SUAR_TELEMETRY_PRUNE_INTERVAL` | `1h` | Background cadence for batched retention pruning (`1m`–`24h`) |
 
 Invalid values stop startup with an error naming every offending variable.
 

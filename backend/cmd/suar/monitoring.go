@@ -72,23 +72,30 @@ func newMonitoringRuntimeWith(cfg config.Config, svc *server.Service, store *ser
 	if svc != nil {
 		getter = svc
 	}
+	var samplePruner monitorsvc.SamplePruner
+	if store != nil {
+		samplePruner = store
+	}
 
 	runtime.dialer = ssh.NewMonitor(cfg.Monitoring.Connect, cfg.Monitoring.Collector)
 	runtime.runner = monitoring.NewRunner(runtime.dialer, svc, cfg.Monitoring, nil)
 
 	opts := monitorsvc.Options{
-		Interval:            cfg.MonitoringInterval,
-		JitterPercent:       cfg.MonitoringJitterPercent,
-		MinInterval:         cfg.Monitoring.TotalPoll,
-		RefreshCooldown:     cfg.MonitoringRefreshCooldown,
-		StaleAfter:          cfg.MonitoringStaleAfter,
-		Workers:             cfg.MonitoringWorkers,
-		QueueSize:           cfg.MonitoringQueueSize,
-		Getter:              getter,
-		SnapshotStore:       snapshotStore,
-		AuditWriter:         auditWriter,
-		Clock:               time.Now,
-		OnSnapshotPersisted: overrides.onSnapshotPersisted,
+		Interval:               cfg.MonitoringInterval,
+		JitterPercent:          cfg.MonitoringJitterPercent,
+		MinInterval:            cfg.Monitoring.TotalPoll,
+		RefreshCooldown:        cfg.MonitoringRefreshCooldown,
+		StaleAfter:             cfg.MonitoringStaleAfter,
+		TelemetryRetention:     cfg.TelemetryRetention,
+		TelemetryPruneInterval: cfg.TelemetryPruneInterval,
+		Workers:                cfg.MonitoringWorkers,
+		QueueSize:              cfg.MonitoringQueueSize,
+		Getter:                 getter,
+		SnapshotStore:          snapshotStore,
+		SamplePruner:           samplePruner,
+		AuditWriter:            auditWriter,
+		Clock:                  time.Now,
+		OnSnapshotPersisted:    overrides.onSnapshotPersisted,
 	}
 	runtime.svc = monitorsvc.NewService(opts, ctx, cancel)
 	runtime.scheduler = monitorsvc.NewScheduler(runtime.svc, enumerator)

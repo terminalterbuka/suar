@@ -1,0 +1,381 @@
+// Historical server telemetry queries and retention pruning.
+package server
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"time"
+)
+
+const (
+	defaultTelemetryRangeName  = "24h"
+	defaultTelemetryPruneBatch = 5000
+	telemetryAlertMarkerLimit  = 50
+)
+
+// ErrInvalidTelemetryRange is returned when a requested telemetry window is unsupported.
+var ErrInvalidTelemetryRange = errors.New("invalid telemetry range")
+
+// TelemetryRange describes a supported historical window and bucket size.
+type TelemetryRange struct {
+	Name          string
+	Window        time.Duration
+	BucketSeconds int64
+}
+
+var telemetryRanges = map[string]TelemetryRange{
+	"15m": {Name: "15m", Window: 15 * time.Minute, BucketSeconds: 15},
+	"30m": {Name: "30m", Window: 30 * time.Minute, BucketSeconds: 30},
+	"1h":  {Name: "1h", Window: 1 * time.Hour, BucketSeconds: 60},
+	"6h":  {Name: "6h", Window: 6 * time.Hour, BucketSeconds: 300},
+	"24h": {Name: "24h", Window: 24 * time.Hour, BucketSeconds: 900},
+	"7d":  {Name: "7d", Window: 7 * 24 * time.Hour, BucketSeconds: 3600},
+	"30d": {Name: "30d", Window: 30 * 24 * time.Hour, BucketSeconds: 21600},
+}
+
+// ParseTelemetryRange resolves a query range string into its window and bucket
+// duration. An empty string defaults to "24h".
+func ParseTelemetryRange(raw string) (TelemetryRange, error) {
+	if raw == "" {
+		return telemetryRanges[defaultTelemetryRangeName], nil
+	}
+	tr, ok := telemetryRanges[raw]
+	if !ok {
+		return TelemetryRange{}, fmt.Errorf("%w: %w: %q", ErrInvalid, ErrInvalidTelemetryRange, raw)
+	}
+	return tr, nil
+}
+
+// MetricSummaryStats holds min/avg/max/latest aggregates for one metric over a
+// telemetry window. Fields are nil when no non-null samples exist.
+type MetricSummaryStats struct {
+	Min    *float64 `json:"min"`
+	Avg    *float64 `json:"avg"`
+	Max    *float64 `json:"max"`
+	Latest *float64 `json:"latest"`
+}
+
+// TelemetrySummary summarizes sample counts, uptime and metric aggregates.
+type TelemetrySummary struct {
+	TotalSamples  int64              `json:"totalSamples"`
+	UptimePercent *float64           `json:"uptimePercent"`
+	CPUPercent    MetricSummaryStats `json:"cpuPercent"`
+	MemoryPercent MetricSummaryStats `json:"memoryPercent"`
+	DiskPercent   MetricSummaryStats `json:"diskPercent"`
+	Load1         MetricSummaryStats `json:"load1"`
+	LatencyMS     MetricSummaryStats `json:"latencyMs"`
+}
+
+// TelemetryPoint is one downsampled time bucket in a telemetry series.
+type TelemetryPoint struct {
+	Timestamp        time.Time
+	SampleCount      int64
+	Status           string
+	CPUPercentAvg    *float64
+	CPUPercentMax    *float64
+	MemoryPercentAvg *float64
+	MemoryPercentMax *float64
+	DiskPercentAvg   *float64
+	DiskPercentMax   *float64
+	Load1Avg         *float64
+	Load1Max         *float64
+	LatencyMSAvg     *float64
+	LatencyMSMax     *float64
+}
+
+// TelemetryAlertMarker is a deduplicated alert firing/resolved event in the window.
+type TelemetryAlertMarker struct {
+	ID        int64
+	RuleID    *int64
+	RuleName  string
+	EventType string
+	Severity  string
+	Summary   string
+	Timestamp time.Time
+}
+
+// TelemetryHistory is the complete downsampled telemetry response for one server.
+type TelemetryHistory struct {
+	ServerID      int64
+	Range         string
+	BucketSeconds int64
+	From          time.Time
+	To            time.Time
+	Summary       TelemetrySummary
+	Points        []TelemetryPoint
+	Alerts        []TelemetryAlertMarker
+}
+
+// QueryTelemetryHistory returns downsampled telemetry, summary statistics, and
+// alert markers for serverID within [from, to].
+func (s *Store) QueryTelemetryHistory(ctx context.Context, serverID int64, tr TelemetryRange, from, to time.Time) (TelemetryHistory, error) {
+	if serverID <= 0 {
+		return TelemetryHistory{}, fmt.Errorf("%w: invalid server id", ErrInvalid)
+	}
+	if tr.BucketSeconds <= 0 || tr.Name == "" {
+		return TelemetryHistory{}, fmt.Errorf("%w: %w", ErrInvalid, ErrInvalidTelemetryRange)
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return TelemetryHistory{}, fmt.Errorf("begin telemetry read: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := getServerExec(ctx, tx, serverID); err != nil {
+		return TelemetryHistory{}, err
+	}
+	history, err := s.queryTelemetryHistoryExec(ctx, tx, serverID, tr, from, to)
+	if err != nil {
+		return TelemetryHistory{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return TelemetryHistory{}, fmt.Errorf("commit telemetry read: %w", err)
+	}
+	return history, nil
+}
+
+func (s *Store) queryTelemetryHistoryExec(ctx context.Context, exec dbExecer, serverID int64, tr TelemetryRange, from, to time.Time) (TelemetryHistory, error) {
+	fromUTC := from.UTC()
+	toUTC := to.UTC()
+
+	summary, err := queryTelemetrySummary(ctx, exec, serverID, fromUTC, toUTC)
+	if err != nil {
+		return TelemetryHistory{}, err
+	}
+	points, err := queryTelemetryPoints(ctx, exec, serverID, fromUTC, toUTC, tr.BucketSeconds)
+	if err != nil {
+		return TelemetryHistory{}, err
+	}
+	alerts, err := queryTelemetryAlerts(ctx, exec, serverID, fromUTC, toUTC)
+	if err != nil {
+		return TelemetryHistory{}, err
+	}
+
+	return TelemetryHistory{
+		ServerID:      serverID,
+		Range:         tr.Name,
+		BucketSeconds: tr.BucketSeconds,
+		From:          fromUTC,
+		To:            toUTC,
+		Summary:       summary,
+		Points:        points,
+		Alerts:        alerts,
+	}, nil
+}
+
+func queryTelemetrySummary(ctx context.Context, exec dbExecer, serverID int64, from, to time.Time) (TelemetrySummary, error) {
+	var totalSamples, upSamples int64
+	var cpuMin, cpuAvg, cpuMax, cpuLatest sql.NullFloat64
+	var memMin, memAvg, memMax, memLatest sql.NullFloat64
+	var diskMin, diskAvg, diskMax, diskLatest sql.NullFloat64
+	var loadMin, loadAvg, loadMax, loadLatest sql.NullFloat64
+	var latMin, latAvg, latMax, latLatest sql.NullFloat64
+
+	err := exec.QueryRowContext(ctx, `
+		SELECT
+			COUNT(*),
+			COUNT(*) FILTER (WHERE status IN ('online', 'degraded')),
+			MIN(cpu_percent), AVG(cpu_percent), MAX(cpu_percent),
+			(SELECT cpu_percent FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND cpu_percent IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1),
+			MIN(memory_percent), AVG(memory_percent), MAX(memory_percent),
+			(SELECT memory_percent FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND memory_percent IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1),
+			MIN(disk_percent), AVG(disk_percent), MAX(disk_percent),
+			(SELECT disk_percent FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND disk_percent IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1),
+			MIN(load_1), AVG(load_1), MAX(load_1),
+			(SELECT load_1 FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND load_1 IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1),
+			MIN(latency_ms), AVG(latency_ms), MAX(latency_ms),
+			(SELECT latency_ms FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND latency_ms IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1)
+		FROM server_metric_samples
+		WHERE server_id = $1
+		  AND sampled_at >= $2
+		  AND sampled_at <= $3`,
+		serverID, from, to,
+	).Scan(
+		&totalSamples, &upSamples,
+		&cpuMin, &cpuAvg, &cpuMax, &cpuLatest,
+		&memMin, &memAvg, &memMax, &memLatest,
+		&diskMin, &diskAvg, &diskMax, &diskLatest,
+		&loadMin, &loadAvg, &loadMax, &loadLatest,
+		&latMin, &latAvg, &latMax, &latLatest,
+	)
+	if err != nil {
+		return TelemetrySummary{}, fmt.Errorf("query telemetry summary: %w", err)
+	}
+
+	var uptimePct *float64
+	if totalSamples > 0 {
+		pct := math.Round((float64(upSamples)/float64(totalSamples))*10000) / 100
+		uptimePct = &pct
+	}
+
+	return TelemetrySummary{
+		TotalSamples:  totalSamples,
+		UptimePercent: uptimePct,
+		CPUPercent: MetricSummaryStats{
+			Min: float64Ptr(cpuMin), Avg: float64Ptr(cpuAvg), Max: float64Ptr(cpuMax), Latest: float64Ptr(cpuLatest),
+		},
+		MemoryPercent: MetricSummaryStats{
+			Min: float64Ptr(memMin), Avg: float64Ptr(memAvg), Max: float64Ptr(memMax), Latest: float64Ptr(memLatest),
+		},
+		DiskPercent: MetricSummaryStats{
+			Min: float64Ptr(diskMin), Avg: float64Ptr(diskAvg), Max: float64Ptr(diskMax), Latest: float64Ptr(diskLatest),
+		},
+		Load1: MetricSummaryStats{
+			Min: float64Ptr(loadMin), Avg: float64Ptr(loadAvg), Max: float64Ptr(loadMax), Latest: float64Ptr(loadLatest),
+		},
+		LatencyMS: MetricSummaryStats{
+			Min: float64Ptr(latMin), Avg: float64Ptr(latAvg), Max: float64Ptr(latMax), Latest: float64Ptr(latLatest),
+		},
+	}, nil
+}
+
+func queryTelemetryPoints(ctx context.Context, exec dbExecer, serverID int64, from, to time.Time, bucketSeconds int64) ([]TelemetryPoint, error) {
+	rows, err := exec.QueryContext(ctx, `
+		SELECT
+			to_timestamp((floor(extract(epoch from sampled_at)::numeric / $4::numeric) * $4::numeric)::double precision) AS bucket_ts,
+			COUNT(*) AS sample_count,
+			CASE
+				WHEN BOOL_OR(status = 'offline') THEN 'offline'
+				WHEN BOOL_OR(status = 'degraded') THEN 'degraded'
+				WHEN BOOL_OR(status = 'online') THEN 'online'
+				ELSE 'unknown'
+			END AS status,
+			AVG(cpu_percent), MAX(cpu_percent),
+			AVG(memory_percent), MAX(memory_percent),
+			AVG(disk_percent), MAX(disk_percent),
+			AVG(load_1), MAX(load_1),
+			AVG(latency_ms), MAX(latency_ms)
+		FROM server_metric_samples
+		WHERE server_id = $1
+		  AND sampled_at >= $2
+		  AND sampled_at <= $3
+		GROUP BY 1
+		ORDER BY 1 ASC`,
+		serverID, from, to, bucketSeconds,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query telemetry points: %w", err)
+	}
+	defer rows.Close()
+
+	points := make([]TelemetryPoint, 0)
+	for rows.Next() {
+		var bucketTS time.Time
+		var pt TelemetryPoint
+		var cpuAvg, cpuMax sql.NullFloat64
+		var memAvg, memMax sql.NullFloat64
+		var diskAvg, diskMax sql.NullFloat64
+		var loadAvg, loadMax sql.NullFloat64
+		var latAvg, latMax sql.NullFloat64
+
+		if err := rows.Scan(
+			&bucketTS, &pt.SampleCount, &pt.Status,
+			&cpuAvg, &cpuMax,
+			&memAvg, &memMax,
+			&diskAvg, &diskMax,
+			&loadAvg, &loadMax,
+			&latAvg, &latMax,
+		); err != nil {
+			return nil, fmt.Errorf("scan telemetry point: %w", err)
+		}
+		pt.Timestamp = bucketTS.UTC()
+		pt.CPUPercentAvg = float64Ptr(cpuAvg)
+		pt.CPUPercentMax = float64Ptr(cpuMax)
+		pt.MemoryPercentAvg = float64Ptr(memAvg)
+		pt.MemoryPercentMax = float64Ptr(memMax)
+		pt.DiskPercentAvg = float64Ptr(diskAvg)
+		pt.DiskPercentMax = float64Ptr(diskMax)
+		pt.Load1Avg = float64Ptr(loadAvg)
+		pt.Load1Max = float64Ptr(loadMax)
+		pt.LatencyMSAvg = float64Ptr(latAvg)
+		pt.LatencyMSMax = float64Ptr(latMax)
+		points = append(points, pt)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate telemetry points: %w", err)
+	}
+	return points, nil
+}
+
+func queryTelemetryAlerts(ctx context.Context, exec dbExecer, serverID int64, from, to time.Time) ([]TelemetryAlertMarker, error) {
+	rows, err := exec.QueryContext(ctx, `
+		SELECT id, rule_id, rule_name, event_type, severity, summary, created_at
+		FROM (
+			SELECT DISTINCT ON (COALESCE(rule_id, 0), rule_name, event_type, date_trunc('second', created_at))
+				id, rule_id, rule_name, event_type, severity, summary, created_at
+			FROM alert_deliveries
+			WHERE server_id = $1
+			  AND created_at >= $2
+			  AND created_at <= $3
+			  AND event_type IN ('firing', 'resolved')
+			ORDER BY COALESCE(rule_id, 0), rule_name, event_type, date_trunc('second', created_at), created_at DESC, id DESC
+		) AS deduped
+		ORDER BY created_at DESC, id DESC
+		LIMIT $4`,
+		serverID, from, to, telemetryAlertMarkerLimit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query telemetry alerts: %w", err)
+	}
+	defer rows.Close()
+
+	alerts := make([]TelemetryAlertMarker, 0)
+	for rows.Next() {
+		var marker TelemetryAlertMarker
+		var ruleID sql.NullInt64
+		var createdAt time.Time
+		if err := rows.Scan(
+			&marker.ID, &ruleID, &marker.RuleName, &marker.EventType,
+			&marker.Severity, &marker.Summary, &createdAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan telemetry alert marker: %w", err)
+		}
+		if ruleID.Valid {
+			v := ruleID.Int64
+			marker.RuleID = &v
+		}
+		marker.Timestamp = createdAt.UTC()
+		alerts = append(alerts, marker)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate telemetry alerts: %w", err)
+	}
+	slices.Reverse(alerts)
+	return alerts, nil
+}
+
+// PruneMetricSamples deletes samples older than olderThan in bounded batches.
+func (s *Store) PruneMetricSamples(ctx context.Context, olderThan time.Time, batchSize int) (int64, error) {
+	if batchSize <= 0 {
+		batchSize = defaultTelemetryPruneBatch
+	}
+	cutoff := olderThan.UTC()
+	var totalDeleted int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return totalDeleted, err
+		}
+		res, err := s.db.ExecContext(ctx, `
+			DELETE FROM server_metric_samples
+			WHERE ctid IN (
+				SELECT ctid FROM server_metric_samples
+				WHERE sampled_at < $1
+				LIMIT $2
+			)`, cutoff, batchSize)
+		if err != nil {
+			return totalDeleted, fmt.Errorf("prune metric samples: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return totalDeleted, fmt.Errorf("prune metric samples rows affected: %w", err)
+		}
+		totalDeleted += n
+		if n < int64(batchSize) {
+			return totalDeleted, nil
+		}
+	}
+}

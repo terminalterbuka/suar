@@ -73,6 +73,14 @@ func (s *Scheduler) run(registered chan<- struct{}) {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 
+	var pruneTicker *time.Ticker
+	var pruneC <-chan time.Time
+	if s.svc.opts.SamplePruner != nil && s.svc.opts.TelemetryRetention > 0 && s.svc.opts.TelemetryPruneInterval > 0 {
+		pruneTicker = time.NewTicker(s.svc.opts.TelemetryPruneInterval)
+		defer pruneTicker.Stop()
+		pruneC = pruneTicker.C
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -82,6 +90,8 @@ func (s *Scheduler) run(registered chan<- struct{}) {
 			timer.Reset(s.nextInterval())
 		case <-s.svc.wake:
 			s.refill(ctx)
+		case <-pruneC:
+			_, _ = s.svc.PruneTelemetry(ctx)
 		}
 	}
 }

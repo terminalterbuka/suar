@@ -319,3 +319,41 @@ func TestAlertingConfigDefaultsAndOverrides(t *testing.T) {
 		t.Fatalf("expected min timeout error, got %v", err)
 	}
 }
+
+func TestTelemetryRetentionConfig(t *testing.T) {
+	cfg, err := FromLookup(withValidDSN(nil))
+	if err != nil {
+		t.Fatalf("unexpected defaults error: %v", err)
+	}
+	if cfg.TelemetryRetention != 720*time.Hour {
+		t.Errorf("TelemetryRetention = %v, want 720h", cfg.TelemetryRetention)
+	}
+	if cfg.TelemetryPruneInterval != time.Hour {
+		t.Errorf("TelemetryPruneInterval = %v, want 1h", cfg.TelemetryPruneInterval)
+	}
+
+	cfg, err = FromLookup(withValidDSN(map[string]string{
+		"SUAR_TELEMETRY_RETENTION":      "168h",
+		"SUAR_TELEMETRY_PRUNE_INTERVAL": "15m",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected override error: %v", err)
+	}
+	if cfg.TelemetryRetention != 168*time.Hour || cfg.TelemetryPruneInterval != 15*time.Minute {
+		t.Errorf("unexpected telemetry config overrides: %+v", cfg)
+	}
+
+	for _, tc := range []struct {
+		key string
+		val string
+	}{
+		{"SUAR_TELEMETRY_RETENTION", "30m"},
+		{"SUAR_TELEMETRY_RETENTION", "9000h"},
+		{"SUAR_TELEMETRY_PRUNE_INTERVAL", "30s"},
+		{"SUAR_TELEMETRY_PRUNE_INTERVAL", "48h"},
+	} {
+		if _, err := FromLookup(withValidDSN(map[string]string{tc.key: tc.val})); err == nil || !strings.Contains(err.Error(), tc.key) {
+			t.Errorf("%s=%q expected validation error, got %v", tc.key, tc.val, err)
+		}
+	}
+}

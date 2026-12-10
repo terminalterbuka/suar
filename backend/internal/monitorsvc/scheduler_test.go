@@ -3,6 +3,7 @@ package monitorsvc
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -309,5 +310,100 @@ func TestTickDoesNotRestartActiveScan(t *testing.T) {
 	defer svc.mu.Unlock()
 	if svc.cursorID != 77 || !svc.scanActive {
 		t.Fatalf("cursor=%d active=%v", svc.cursorID, svc.scanActive)
+	}
+}
+
+type fakeSamplePruner struct {
+	mu      sync.Mutex
+	calls   int
+	cutoffs []time.Time
+	batches []int
+	deleted int64
+	err     error
+	ch      chan time.Time
+}
+
+func (f *fakeSamplePruner) PruneMetricSamples(ctx context.Context, olderThan time.Time, batchSize int) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	f.mu.Lock()
+	f.calls++
+	f.cutoffs = append(f.cutoffs, olderThan)
+	f.batches = append(f.batches, batchSize)
+	del := f.deleted
+	err := f.err
+	f.mu.Unlock()
+	if f.ch != nil {
+		select {
+		case f.ch <- olderThan:
+		default:
+		}
+	}
+	return del, err
+}
+
+func (f *fakeSamplePruner) CallCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func TestPruneTelemetryUsesConfiguredRetentionAndClock(t *testing.T) {
+	pruner := &fakeSamplePruner{deleted: 7}
+	svc, clock := newTestService(t, func(o *Options) {
+		o.SamplePruner = pruner
+		o.TelemetryRetention = 720 * time.Hour
+	}, nil)
+	clock.Advance(2 * time.Hour)
+
+	deleted, err := svc.PruneTelemetry(context.Background())
+	if err != nil {
+		t.Fatalf("PruneTelemetry: %v", err)
+	}
+	if deleted != 7 {
+		t.Fatalf("deleted = %d, want 7", deleted)
+	}
+	pruner.mu.Lock()
+	defer pruner.mu.Unlock()
+	wantCutoff := clock.Now().UTC().Add(-720 * time.Hour)
+	if len(pruner.cutoffs) != 1 || !pruner.cutoffs[0].Equal(wantCutoff) || pruner.batches[0] != telemetryPruneBatchSize {
+		t.Fatalf("cutoffs=%v batches=%v, want cutoff=%v batch=%d", pruner.cutoffs, pruner.batches, wantCutoff, telemetryPruneBatchSize)
+	}
+}
+
+func TestPruneTelemetryDisabledWhenUnconfigured(t *testing.T) {
+	svc, _ := newTestService(t, nil, nil)
+	deleted, err := svc.PruneTelemetry(context.Background())
+	if err != nil || deleted != 0 {
+		t.Fatalf("disabled prune = %d, %v; want 0, nil", deleted, err)
+	}
+}
+
+func TestSchedulerPruneTickerRunsAndStopsCleanly(t *testing.T) {
+	pruner := &fakeSamplePruner{deleted: 3, ch: make(chan time.Time, 16)}
+	svc, _ := newTestService(t, func(o *Options) {
+		o.SamplePruner = pruner
+		o.TelemetryRetention = 24 * time.Hour
+		o.TelemetryPruneInterval = 10 * time.Millisecond
+		o.Interval = time.Hour
+	}, nil)
+	scheduler := NewScheduler(svc, newFakeEnumerator(nil))
+	scheduler.Start()
+
+	for i := 0; i < 2; i++ {
+		select {
+		case <-pruner.ch:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("expected prune tick %d", i+1)
+		}
+	}
+
+	svc.BeginShutdown()
+	waitProducer(t, svc)
+	stoppedCount := pruner.CallCount()
+	time.Sleep(40 * time.Millisecond)
+	if pruner.CallCount() != stoppedCount {
+		t.Fatalf("prune called after shutdown: %d -> %d", stoppedCount, pruner.CallCount())
 	}
 }

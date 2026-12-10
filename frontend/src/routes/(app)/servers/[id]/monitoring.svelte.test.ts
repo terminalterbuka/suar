@@ -18,6 +18,10 @@ import {
 	type ServerResponse
 } from '$lib/api/client';
 import { monitoringStateAfterFailure, monitoringStateAfterSuccess } from '$lib/monitoring/state';
+import {
+	fetchServerTelemetryHistory,
+	type TelemetryHistoryResponse
+} from '$lib/monitoring/telemetry';
 import ServerDetail from './+page.svelte';
 import { goto } from '$app/navigation';
 
@@ -25,6 +29,13 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$app/state', async () => {
 	const { reactivePage } = await import('$lib/testing/reactive-page.svelte');
 	return { page: reactivePage };
+});
+vi.mock('$lib/monitoring/telemetry', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/monitoring/telemetry')>();
+	return {
+		...actual,
+		fetchServerTelemetryHistory: vi.fn()
+	};
 });
 vi.mock('$lib/api/client', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/api/client')>();
@@ -109,6 +120,28 @@ function monitoring(cpuPercent: number | null = 12.5): ServerMonitoringResponse 
 	};
 }
 
+function emptyTelemetryHistory(serverId = 42): TelemetryHistoryResponse {
+	const emptyStat = { min: null, avg: null, max: null, latest: null };
+	return {
+		serverId,
+		range: '24h',
+		bucketSeconds: 300,
+		from: '2026-11-19T12:00:00Z',
+		to: '2026-11-20T12:00:00Z',
+		summary: {
+			totalSamples: 0,
+			uptimePercent: null,
+			cpuPercent: emptyStat,
+			memoryPercent: emptyStat,
+			diskPercent: emptyStat,
+			load1: emptyStat,
+			latencyMs: emptyStat
+		},
+		points: [],
+		alerts: []
+	};
+}
+
 const DEFAULT_PERMISSIONS = [...reactivePage.data.user.permissions];
 
 function setPermissions(permissions: string[]): void {
@@ -130,6 +163,9 @@ beforeEach(() => {
 	vi.mocked(listTags).mockReset().mockResolvedValue([]);
 	vi.mocked(replaceServerGroups).mockReset().mockResolvedValue([]);
 	vi.mocked(replaceServerTags).mockReset().mockResolvedValue([]);
+	vi.mocked(fetchServerTelemetryHistory)
+		.mockReset()
+		.mockImplementation(async (id) => emptyTelemetryHistory(id));
 });
 
 afterEach(() => vi.useRealTimers());
@@ -316,6 +352,7 @@ describe('monitoring presentation', () => {
 		};
 		vi.mocked(getMonitoring).mockResolvedValueOnce(data);
 		await renderDetail();
+		await fireEvent.click(screen.getByRole('tab', { name: 'Collectors & Capabilities' }));
 		expect(screen.queryByText('Not run')).toBeNull();
 		expect(screen.getByText('Unsupported')).toBeTruthy();
 		expect(screen.getByText('systemctl')).toBeTruthy();
@@ -853,24 +890,16 @@ describe('system identity display', () => {
 		vi.mocked(getMonitoring).mockResolvedValueOnce(mon);
 
 		await renderDetail();
-		expect(screen.getAllByText('Debian GNU/Linux 12').length).toBe(2);
-		expect(screen.getAllByText('6.1.0-18').length).toBe(2);
-		expect(screen.getAllByText('aarch64').length).toBe(2);
-		expect(screen.getAllByText('edge-01.lan').length).toBe(2);
+		expect(screen.getAllByText('Debian GNU/Linux 12').length).toBe(1);
+		expect(screen.getAllByText('6.1.0-18').length).toBe(1);
+		expect(screen.getAllByText('aarch64').length).toBe(1);
+		expect(screen.getAllByText('edge-01.lan').length).toBe(1);
 		expect(screen.queryByText('Not detected')).toBeNull();
 	});
 
-	it('renders system identity strip inside MonitoringPanel when snapshot.system has values', async () => {
+	it('does not render redundant system identity strip inside MonitoringPanel', async () => {
 		await renderDetail();
-		const strip = screen.getByTestId('monitoring-system-identity');
-		expect(strip.textContent).toContain('Hostname');
-		expect(strip.textContent).toContain('web-prod-01');
-		expect(strip.textContent).toContain('OS');
-		expect(strip.textContent).toContain('Ubuntu 24.04');
-		expect(strip.textContent).toContain('Kernel');
-		expect(strip.textContent).toContain('6.8');
-		expect(strip.textContent).toContain('Arch');
-		expect(strip.textContent).toContain('x86_64');
+		expect(screen.queryByTestId('monitoring-system-identity')).toBeNull();
 	});
 });
 
@@ -962,5 +991,83 @@ describe('server detail logs navigation', () => {
 		expect(filesButton).toBeTruthy();
 		fireEvent.click(filesButton);
 		expect(goto).toHaveBeenCalledWith('/servers/42/files');
+	});
+});
+
+describe('telemetry history integration', () => {
+	it('renders TelemetryHistoryPanel and triggers reload on successful monitoring refresh', async () => {
+		await renderDetail();
+		expect(screen.getByRole('heading', { name: 'Telemetry History' })).toBeTruthy();
+		await waitFor(() =>
+			expect(vi.mocked(fetchServerTelemetryHistory)).toHaveBeenCalledWith(
+				42,
+				'24h',
+				expect.any(Function),
+				expect.objectContaining({ signal: expect.any(AbortSignal) })
+			)
+		);
+
+		const beforeCalls = vi.mocked(fetchServerTelemetryHistory).mock.calls.length;
+		fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+		await waitFor(() =>
+			expect(vi.mocked(fetchServerTelemetryHistory).mock.calls.length).toBeGreaterThan(beforeCalls)
+		);
+	});
+
+	it('switches between Trends & Storage and Collectors & Capabilities tabs', async () => {
+		await renderDetail();
+		const trendsTab = screen.getByRole('tab', { name: 'Trends & Storage' });
+		const collectorsTab = screen.getByRole('tab', { name: 'Collectors & Capabilities' });
+		expect(trendsTab).toHaveAttribute('aria-selected', 'true');
+		expect(collectorsTab).toHaveAttribute('aria-selected', 'false');
+		expect(screen.getByTestId('telemetry-history-panel')).toBeTruthy();
+
+		await fireEvent.click(collectorsTab);
+		expect(collectorsTab).toHaveAttribute('aria-selected', 'true');
+		expect(screen.queryByTestId('telemetry-history-panel')).toBeNull();
+		expect(screen.getByText('Collectors')).toBeTruthy();
+		expect(screen.getByText('Monitoring capabilities')).toBeTruthy();
+
+		await fireEvent.click(trendsTab);
+		expect(screen.getByTestId('telemetry-history-panel')).toBeTruthy();
+	});
+
+	it('toggles Live 15s auto-refresh and pauses when document is hidden', async () => {
+		vi.useFakeTimers();
+		let hiddenState = false;
+		const origHidden = Object.getOwnPropertyDescriptor(document, 'hidden');
+		Object.defineProperty(document, 'hidden', { configurable: true, get: () => hiddenState });
+
+		try {
+			await renderDetail();
+			const liveBtn = screen.getByRole('button', { name: 'Live 15s' });
+			expect(liveBtn).toHaveAttribute('aria-pressed', 'false');
+
+			await fireEvent.click(liveBtn);
+			expect(liveBtn).toHaveAttribute('aria-pressed', 'true');
+
+			const callsBefore = vi.mocked(refreshMonitoring).mock.calls.length;
+			await vi.advanceTimersByTimeAsync(15000);
+			expect(vi.mocked(refreshMonitoring).mock.calls.length).toBe(callsBefore + 1);
+
+			// Pause when tab becomes hidden
+			hiddenState = true;
+			document.dispatchEvent(new Event('visibilitychange'));
+			await vi.advanceTimersByTimeAsync(30000);
+			expect(vi.mocked(refreshMonitoring).mock.calls.length).toBe(callsBefore + 1);
+
+			// Resume when tab becomes visible again
+			hiddenState = false;
+			document.dispatchEvent(new Event('visibilitychange'));
+			await vi.advanceTimersByTimeAsync(15000);
+			expect(vi.mocked(refreshMonitoring).mock.calls.length).toBe(callsBefore + 2);
+		} finally {
+			if (origHidden) {
+				Object.defineProperty(document, 'hidden', origHidden);
+			} else {
+				delete (document as unknown as Record<string, unknown>).hidden;
+			}
+			vi.useRealTimers();
+		}
 	});
 });

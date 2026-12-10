@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { AlertCircle, Loader2, RefreshCw } from '@lucide/svelte';
+	import { AlertCircle, Loader2, Radio, RefreshCw } from '@lucide/svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
+	import TelemetryHistoryPanel from '$lib/components/monitoring/TelemetryHistoryPanel.svelte';
 	import {
 		formatAbsoluteTime,
 		formatBytes,
@@ -14,7 +15,6 @@
 		formatPercent
 	} from '$lib/fleet/format';
 	import { evaluateMetricStatus, type EvaluatedMetricStatus } from '$lib/fleet/metric-validity';
-	import type { MonitoringSystem } from '$lib/fleet/types';
 	import type { MonitoringAttempt, MonitoringData, MonitoringLoadResult, RefreshResult } from '$lib/monitoring/types';
 
 	let {
@@ -22,6 +22,7 @@
 		data,
 		attempt,
 		canRefresh,
+		telemetryRefreshKey = 0,
 		onRefresh,
 		onReloadMonitoring,
 		onRetryMonitoring,
@@ -31,6 +32,7 @@
 		data: MonitoringData | null;
 		attempt: MonitoringAttempt;
 		canRefresh: boolean;
+		telemetryRefreshKey?: number;
 		onRefresh: () => Promise<RefreshResult>;
 		onReloadMonitoring: () => Promise<MonitoringLoadResult>;
 		onRetryMonitoring: () => Promise<MonitoringLoadResult>;
@@ -38,15 +40,21 @@
 	} = $props();
 
 	type Interaction = 'idle' | 'submitting' | 'accepted' | 'cooldown' | 'queue_full' | 'unavailable' | 'error';
+	type MonitoringSubTab = 'trends' | 'collectors';
 
 	const POLL_INTERVAL_MS = 2000;
 	const MAX_POLL_ATTEMPTS = 4;
+	const LIVE_WATCH_INTERVAL_MS = 15000;
 
 	let interaction = $state<Interaction>('idle');
 	let feedback = $state<string | null>(null);
+	let activeTab = $state<MonitoringSubTab>('trends');
+	let liveWatch = $state(false);
 
 	let reloadTimer: ReturnType<typeof setTimeout> | null = null;
 	let cooldownTimer: ReturnType<typeof setTimeout> | null = null;
+	let liveTimer: ReturnType<typeof setInterval> | null = null;
+	let liveInFlight = false;
 	let reloadSeq = 0;
 	let deactivated = false;
 	let lastServerId: number | null = null;
@@ -58,24 +66,74 @@
 		if (lastServerId === serverId) return;
 		lastServerId = serverId;
 		clearTimers();
+		stopLiveTimer();
+		liveWatch = false;
+		activeTab = 'trends';
 		interaction = 'idle';
 		feedback = null;
+	});
+
+	$effect(() => {
+		const enabled = liveWatch && canRefresh;
+		void serverId;
+		if (!enabled) {
+			stopLiveTimer();
+			return;
+		}
+
+		const tickLive = async () => {
+			if (
+				deactivated ||
+				!liveWatch ||
+				!canRefresh ||
+				(typeof document !== 'undefined' && document.hidden) ||
+				liveInFlight ||
+				interaction === 'submitting' ||
+				attempt.status === 'loading'
+			) {
+				return;
+			}
+			liveInFlight = true;
+			try {
+				await handleRefresh();
+			} finally {
+				liveInFlight = false;
+			}
+		};
+
+		const startLiveTimer = () => {
+			if (deactivated || liveTimer !== null) return;
+			if (typeof document !== 'undefined' && document.hidden) return;
+			liveTimer = setInterval(() => {
+				void tickLive();
+			}, LIVE_WATCH_INTERVAL_MS);
+		};
+
+		const onVisibilityChange = () => {
+			if (typeof document !== 'undefined' && document.hidden) {
+				stopLiveTimer();
+			} else if (liveWatch && canRefresh) {
+				startLiveTimer();
+			}
+		};
+
+		startLiveTimer();
+		if (typeof document !== 'undefined') {
+			document.addEventListener('visibilitychange', onVisibilityChange);
+		}
+
+		return () => {
+			stopLiveTimer();
+			if (typeof document !== 'undefined') {
+				document.removeEventListener('visibilitychange', onVisibilityChange);
+			}
+		};
 	});
 
 	const snapshot = $derived(data?.monitoring.snapshot ?? null);
 	const health = $derived(data?.overview.health ?? 'unknown');
 	const freshness = $derived(data?.monitoring.freshness ?? 'unknown');
 	const checkedAt = $derived(snapshot?.checkedAt ?? data?.overview.checkedAt ?? null);
-
-	function formatSystemOs(system: MonitoringSystem | null | undefined): string | null {
-		if (!system) return null;
-		const name = system.osName?.trim();
-		const version = system.osVersion?.trim();
-		if (name && version) {
-			return name.includes(version) ? name : `${name} ${version}`;
-		}
-		return name || system.osId?.trim() || null;
-	}
 
 	function metricStatus(name: string): EvaluatedMetricStatus {
 		return evaluateMetricStatus(snapshot?.metricValidity, name).status;
@@ -95,6 +153,13 @@
 		if (evaluated.status === 'unavailable') return `${name}: data unavailable`;
 		if (evaluated.status === 'invalid') return `${name}: ${metricValue(name, formatted)}`;
 		return `${name}: ${formatted ?? 'data unavailable'}`;
+	}
+
+	function stopLiveTimer() {
+		if (liveTimer !== null) {
+			clearInterval(liveTimer);
+			liveTimer = null;
+		}
 	}
 
 	function clearTimers() {
@@ -178,6 +243,7 @@
 	onDestroy(() => {
 		deactivated = true;
 		clearTimers();
+		stopLiveTimer();
 		onDeactivate();
 	});
 </script>
@@ -195,7 +261,20 @@
 				</Badge>
 			{/if}
 		</div>
-		<div class="flex items-center gap-2">
+		<div class="flex flex-wrap items-center gap-2">
+			{#if canRefresh}
+				<Button
+					type="button"
+					variant={liveWatch ? 'secondary' : 'outline'}
+					size="sm"
+					aria-pressed={liveWatch}
+					onclick={() => (liveWatch = !liveWatch)}
+					class={liveWatch ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-500/15 dark:text-emerald-300' : ''}
+				>
+					<Radio class={`size-3.5 ${liveWatch ? 'animate-pulse' : ''}`} aria-hidden="true" />
+					Live 15s
+				</Button>
+			{/if}
 			<Button type="button" variant="outline" size="sm" onclick={onRetryMonitoring} disabled={attempt.status === 'loading'}>
 				{#if attempt.status === 'loading'}
 					<Loader2 class="size-4 animate-spin" aria-hidden="true" />
@@ -259,37 +338,6 @@
 			{#if !snapshot}
 				<p class="py-4 text-sm text-muted-foreground">No monitoring snapshot yet for this server.</p>
 			{:else}
-				{@const systemOs = formatSystemOs(snapshot.system)}
-				{@const hasSystemIdentity = Boolean(
-					snapshot.system?.detectedHostname ||
-					systemOs ||
-					snapshot.system?.kernelVersion ||
-					snapshot.system?.architecture
-				)}
-				{#if hasSystemIdentity}
-					<dl
-						data-testid="monitoring-system-identity"
-						class="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-md border bg-muted/20 px-3 py-2 text-xs"
-					>
-						<div class="flex items-center gap-1.5">
-							<dt class="text-muted-foreground">Hostname</dt>
-							<dd class="font-mono text-foreground">{snapshot.system.detectedHostname ?? '—'}</dd>
-						</div>
-						<div class="flex items-center gap-1.5">
-							<dt class="text-muted-foreground">OS</dt>
-							<dd class="text-foreground">{systemOs ?? '—'}</dd>
-						</div>
-						<div class="flex items-center gap-1.5">
-							<dt class="text-muted-foreground">Kernel</dt>
-							<dd class="font-mono text-foreground">{snapshot.system.kernelVersion ?? '—'}</dd>
-						</div>
-						<div class="flex items-center gap-1.5">
-							<dt class="text-muted-foreground">Arch</dt>
-							<dd class="font-mono text-foreground">{snapshot.system.architecture ?? '—'}</dd>
-						</div>
-					</dl>
-				{/if}
-
 				<dl class="grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-4">
 					<div><dt class="text-xs text-muted-foreground">CPU</dt><dd class="tabular-nums" data-metric-status={metricStatus('cpu')} aria-label={metricLabel('cpu', formatPercent(snapshot.cpuPercent))}>{metricValue('cpu', formatPercent(snapshot.cpuPercent))}</dd></div>
 					<div><dt class="text-xs text-muted-foreground">Memory used</dt><dd class="tabular-nums" data-metric-status={metricStatus('memory')} aria-label={metricLabel('memory', formatPercent(snapshot.memory.usedPercent))}>{metricValue('memory', formatPercent(snapshot.memory.usedPercent))}</dd></div>
@@ -302,103 +350,164 @@
 					<div class="col-span-2"><dt class="text-xs text-muted-foreground">Memory</dt><dd class="tabular-nums" data-metric-status={metricStatus('memory')} aria-label={metricLabel('memory', `${formatBytes(snapshot.memory.availableBytes) ?? '—'} available of ${formatBytes(snapshot.memory.totalBytes) ?? '—'}`)}>{metricValue('memory', `${formatBytes(snapshot.memory.availableBytes) ?? '—'} available of ${formatBytes(snapshot.memory.totalBytes) ?? '—'}`)}</dd></div>
 				</dl>
 
-				{#if snapshot.disk?.filesystems && snapshot.disk.filesystems.length > 0}
-					{@const primaryDisk = snapshot.disk.primary}
-					<div>
-						<h3 class="text-xs font-semibold">Mounted filesystems</h3>
-						<div class="mt-1.5 overflow-hidden rounded-md border">
-							<table class="w-full table-fixed border-collapse text-xs">
-								<thead class="border-b bg-muted/40 text-[11px] text-muted-foreground">
-									<tr>
-										<th scope="col" class="w-[42%] px-2.5 py-1.5 text-left font-medium sm:w-[36%] md:w-[28%]">Mount</th>
-										<th scope="col" class="hidden px-2.5 py-1.5 text-left font-medium md:table-cell md:w-[24%]">Source</th>
-										<th scope="col" class="w-[36%] px-2.5 py-1.5 text-right font-medium sm:w-[30%] md:w-[24%]">Used / Total</th>
-										<th scope="col" class="hidden px-2.5 py-1.5 text-right font-medium sm:table-cell sm:w-[20%] md:w-[14%]">Available</th>
-										<th scope="col" class="w-[22%] px-2.5 py-1.5 text-right font-medium sm:w-[14%] md:w-[10%]">Use</th>
-									</tr>
-								</thead>
-								<tbody class="divide-y">
-									{#each snapshot.disk.filesystems as disk (disk.filesystem + ':' + disk.mountPoint)}
-										{@const isPrimary =
-											primaryDisk != null &&
-											primaryDisk.filesystem === disk.filesystem &&
-											primaryDisk.mountPoint === disk.mountPoint}
-										{@const sourceLabel = disk.type ? `${disk.filesystem} · ${disk.type}` : disk.filesystem}
-										<tr class={isPrimary ? 'bg-muted/20' : ''}>
-											<td class="px-2.5 py-1.5 align-middle">
-												<div class="flex min-w-0 items-center gap-1.5">
-													<span class="truncate font-mono" title={disk.mountPoint}>{disk.mountPoint}{disk.mountPoint === '/' ? ' (root)' : ''}</span>
-													{#if isPrimary}
-														<span class="shrink-0 rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-foreground">Primary</span>
-													{/if}
-												</div>
-											</td>
-											<td class="hidden px-2.5 py-1.5 align-middle md:table-cell">
-												<span class="block truncate font-mono text-muted-foreground" title={sourceLabel}>{sourceLabel}</span>
-											</td>
-											<td class="px-2.5 py-1.5 text-right align-middle font-mono tabular-nums whitespace-nowrap">
-												{formatBytes(disk.usedBytes) ?? '—'} / {formatBytes(disk.totalBytes) ?? '—'}
-											</td>
-											<td class="hidden px-2.5 py-1.5 text-right align-middle font-mono tabular-nums whitespace-nowrap text-muted-foreground sm:table-cell">
-												{formatBytes(disk.availableBytes) ?? '—'}
-											</td>
-											<td class="px-2.5 py-1.5 text-right align-middle font-mono font-medium tabular-nums whitespace-nowrap">
-												{formatPercent(disk.usedPercent) ?? '—'}
-											</td>
-										</tr>
-									{/each}
-								</tbody>
-							</table>
-						</div>
-					</div>
-				{/if}
-
 				{#if snapshot.errorCode}
 					<p class="text-xs text-muted-foreground">Error code: <span class="font-mono">{snapshot.errorCode}</span></p>
 				{/if}
 
-				{#if snapshot.collectors && Object.keys(snapshot.collectors).length > 0}
-					<div>
-						<h3 class="text-xs font-semibold">Collectors</h3>
-						<ul class="mt-1 flex flex-wrap gap-2">
-							{#each Object.entries(snapshot.collectors) as [name, result] (name)}
-								<li class="rounded-md border px-2 py-1 text-xs">
-									<span class="font-mono">{name}</span>
-									<span class="text-muted-foreground">{formatCollectorState(result.state)}</span>
-									{#if result.code}<span class="font-mono text-muted-foreground">{result.code}</span>{/if}
-									{#if result.durationMs !== undefined}<span class="text-muted-foreground">{formatDurationMs(result.durationMs)}</span>{/if}
-								</li>
-							{/each}
-						</ul>
+				<div class="border-t border-border pt-4">
+					<div
+						role="tablist"
+						aria-label="Monitoring sections"
+						class="inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5"
+					>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={activeTab === 'trends'}
+							onclick={() => (activeTab = 'trends')}
+							class={`rounded-xs px-3 py-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+								activeTab === 'trends'
+									? 'bg-background text-foreground shadow-xs'
+									: 'text-muted-foreground hover:text-foreground'
+							}`}
+						>
+							Trends &amp; Storage
+						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={activeTab === 'collectors'}
+							onclick={() => (activeTab = 'collectors')}
+							class={`rounded-xs px-3 py-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+								activeTab === 'collectors'
+									? 'bg-background text-foreground shadow-xs'
+									: 'text-muted-foreground hover:text-foreground'
+							}`}
+						>
+							Collectors &amp; Capabilities
+						</button>
 					</div>
-				{/if}
 
-				{#if snapshot.capabilityData}
-					<div>
-						<h3 class="text-xs font-semibold">Monitoring capabilities</h3>
-						<ul class="mt-1.5 flex flex-wrap gap-2">
-							{#each snapshot.capabilityData.capabilities as cap (cap.capability)}
-								{@const capError = snapshot.capabilityData.errors.find((e) => e.capability === cap.capability)}
-								<li class="flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs">
-									<span class="font-mono">{cap.capability}</span>
-									{#if cap.available}
-										<Badge variant="secondary">Available</Badge>
-										{#if cap.version}
-											<span class="font-mono text-[11px] tabular-nums text-muted-foreground">{cap.version}</span>
-										{/if}
-									{:else if capError}
-										<Badge variant="outline" class="border-destructive/50 text-destructive">Check failed</Badge>
-									{:else}
-										<Badge variant="outline" class="text-muted-foreground">Not installed</Badge>
-									{/if}
-								</li>
-							{/each}
-						</ul>
-						{#each snapshot.capabilityData.errors as err (err.capability)}
-							<p class="mt-1 text-xs text-destructive">{err.capability}: <span class="font-mono">{err.code}</span></p>
-						{/each}
+					<div class="mt-4 space-y-5">
+						{#if activeTab === 'trends'}
+							<TelemetryHistoryPanel {serverId} refreshSignal={telemetryRefreshKey} embedded />
+
+							{#if snapshot.disk?.filesystems && snapshot.disk.filesystems.length > 0}
+								{@const primaryDisk = snapshot.disk.primary}
+								<div>
+									<h3 class="text-xs font-semibold">Mounted filesystems</h3>
+									<div class="mt-1.5 overflow-hidden rounded-md border">
+										<table class="w-full table-fixed border-collapse text-xs">
+											<thead class="border-b bg-muted/40 text-[11px] text-muted-foreground">
+												<tr>
+													<th scope="col" class="w-[42%] px-2.5 py-1.5 text-left font-medium sm:w-[36%] md:w-[28%]">Mount</th>
+													<th scope="col" class="hidden px-2.5 py-1.5 text-left font-medium md:table-cell md:w-[24%]">Source</th>
+													<th scope="col" class="w-[36%] px-2.5 py-1.5 text-right font-medium sm:w-[30%] md:w-[24%]">Used / Total</th>
+													<th scope="col" class="hidden px-2.5 py-1.5 text-right font-medium sm:table-cell sm:w-[20%] md:w-[14%]">Available</th>
+													<th scope="col" class="w-[22%] px-2.5 py-1.5 text-right font-medium sm:w-[14%] md:w-[10%]">Use</th>
+												</tr>
+											</thead>
+											<tbody class="divide-y">
+												{#each snapshot.disk.filesystems as disk (disk.filesystem + ':' + disk.mountPoint)}
+													{@const isPrimary =
+														primaryDisk != null &&
+														primaryDisk.filesystem === disk.filesystem &&
+														primaryDisk.mountPoint === disk.mountPoint}
+													{@const sourceLabel = disk.type ? `${disk.filesystem} · ${disk.type}` : disk.filesystem}
+													<tr class={isPrimary ? 'bg-muted/20' : ''}>
+														<td class="px-2.5 py-1.5 align-middle">
+															<div class="flex min-w-0 items-center gap-1.5">
+																<span class="truncate font-mono" title={disk.mountPoint}>{disk.mountPoint}{disk.mountPoint === '/' ? ' (root)' : ''}</span>
+																{#if isPrimary}
+																	<span class="shrink-0 rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-foreground">Primary</span>
+																{/if}
+															</div>
+														</td>
+														<td class="hidden px-2.5 py-1.5 align-middle md:table-cell">
+															<span class="block truncate font-mono text-muted-foreground" title={sourceLabel}>{sourceLabel}</span>
+														</td>
+														<td class="px-2.5 py-1.5 text-right align-middle font-mono tabular-nums whitespace-nowrap">
+															{formatBytes(disk.usedBytes) ?? '—'} / {formatBytes(disk.totalBytes) ?? '—'}
+														</td>
+														<td class="hidden px-2.5 py-1.5 text-right align-middle font-mono tabular-nums whitespace-nowrap text-muted-foreground sm:table-cell">
+															{formatBytes(disk.availableBytes) ?? '—'}
+														</td>
+														<td class="px-2.5 py-1.5 text-right align-middle font-mono font-medium tabular-nums whitespace-nowrap">
+															{formatPercent(disk.usedPercent) ?? '—'}
+														</td>
+													</tr>
+												{/each}
+											</tbody>
+										</table>
+									</div>
+								</div>
+							{/if}
+						{:else}
+							{#if snapshot.collectors && Object.keys(snapshot.collectors).length > 0}
+								<div>
+									<h3 class="text-xs font-semibold text-foreground">Collectors</h3>
+									<ul class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+										{#each Object.entries(snapshot.collectors) as [name, result] (name)}
+											<li class="flex items-center justify-between gap-2 rounded-md border border-border/80 bg-muted/20 px-2.5 py-1.5 text-xs">
+												<span class="truncate font-mono font-medium text-foreground">{name}</span>
+												<div class="flex shrink-0 items-center gap-1.5 tabular-nums">
+													<span
+														class={result.state === 'ok'
+															? 'font-medium text-emerald-700 dark:text-emerald-300'
+															: result.state === 'failed' || result.state === 'timeout'
+																? 'font-medium text-destructive'
+																: 'text-muted-foreground'}
+													>
+														{formatCollectorState(result.state)}
+													</span>
+													{#if result.code}
+														<span class="font-mono text-[11px] text-muted-foreground">{result.code}</span>
+													{/if}
+													{#if result.durationMs !== undefined}
+														<span class="font-mono text-[11px] text-muted-foreground">{formatDurationMs(result.durationMs)}</span>
+													{/if}
+												</div>
+											</li>
+										{/each}
+									</ul>
+								</div>
+							{/if}
+
+							{#if snapshot.capabilityData}
+								<div>
+									<h3 class="text-xs font-semibold text-foreground">Monitoring capabilities</h3>
+									<ul class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+										{#each snapshot.capabilityData.capabilities as cap (cap.capability)}
+											{@const capError = snapshot.capabilityData.errors.find((e) => e.capability === cap.capability)}
+											<li class="flex items-center justify-between gap-2 rounded-md border border-border/80 bg-muted/20 px-2.5 py-1.5 text-xs">
+												<span class="truncate font-mono font-medium text-foreground">{cap.capability}</span>
+												<div class="flex shrink-0 items-center gap-1.5">
+													{#if cap.available}
+														{#if cap.version}
+															<span class="font-mono text-[11px] tabular-nums text-muted-foreground">{cap.version}</span>
+														{/if}
+														<Badge variant="secondary">Available</Badge>
+													{:else if capError}
+														<Badge variant="outline" class="border-destructive/50 text-destructive">Check failed</Badge>
+													{:else}
+														<Badge variant="outline" class="text-muted-foreground">Not installed</Badge>
+													{/if}
+												</div>
+											</li>
+										{/each}
+									</ul>
+									{#each snapshot.capabilityData.errors as err (err.capability)}
+										<p class="mt-1 text-xs text-destructive">{err.capability}: <span class="font-mono">{err.code}</span></p>
+									{/each}
+								</div>
+							{/if}
+
+							{#if (!snapshot.collectors || Object.keys(snapshot.collectors).length === 0) && !snapshot.capabilityData}
+								<p class="py-4 text-sm text-muted-foreground">No collector or capability details recorded in this snapshot yet.</p>
+							{/if}
+						{/if}
 					</div>
-				{/if}
+				</div>
 			{/if}
 		{:else}
 			<p class="py-4 text-sm text-muted-foreground">Monitoring data is unavailable.</p>

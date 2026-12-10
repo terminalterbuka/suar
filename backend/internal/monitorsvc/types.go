@@ -153,6 +153,11 @@ type SnapshotStore interface {
 	UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch server.MonitoringSnapshotPatch) error
 }
 
+// SamplePruner deletes expired telemetry samples in bounded batches.
+type SamplePruner interface {
+	PruneMetricSamples(ctx context.Context, olderThan time.Time, batchSize int) (int64, error)
+}
+
 type AuditWriter interface {
 	Insert(ctx context.Context, e audit.Event) error
 }
@@ -176,21 +181,24 @@ type JitterSource interface {
 }
 
 type Options struct {
-	Interval             time.Duration
-	JitterPercent        int
-	MinInterval          time.Duration
-	RefreshCooldown      time.Duration
-	StaleAfter           time.Duration
-	CapabilitiesInterval time.Duration
-	Workers              int
-	QueueSize            int
-	Getter               ServerGetter
-	SnapshotStore        SnapshotStore
-	AuditWriter          AuditWriter
-	Clock                Clock
-	Retry                RetrySource
-	Jitter               JitterSource
-	OnSnapshotPersisted  func(context.Context, int64)
+	Interval               time.Duration
+	JitterPercent          int
+	MinInterval            time.Duration
+	RefreshCooldown        time.Duration
+	StaleAfter             time.Duration
+	CapabilitiesInterval   time.Duration
+	TelemetryRetention     time.Duration
+	TelemetryPruneInterval time.Duration
+	Workers                int
+	QueueSize              int
+	Getter                 ServerGetter
+	SnapshotStore          SnapshotStore
+	SamplePruner           SamplePruner
+	AuditWriter            AuditWriter
+	Clock                  Clock
+	Retry                  RetrySource
+	Jitter                 JitterSource
+	OnSnapshotPersisted    func(context.Context, int64)
 }
 
 type Reservation struct {

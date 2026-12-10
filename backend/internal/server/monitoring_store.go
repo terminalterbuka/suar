@@ -779,6 +779,29 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			nullIntPtr(current.MemoryAvailableBytes), nullFloatPtr(current.MemoryUsedPercent),
 			diskJSON, capabilityJSON, statusJSON, nullStringPtr(current.ErrorCode),
 			current.UpdatedAt.UTC())
+		if err != nil {
+			return err
+		}
+
+		sampledAt := current.CheckedAt.UTC().Truncate(time.Second)
+		var cpuPercent, memoryPercent, diskPercent, load1, latencyMS *float64
+		if current.OperationalStatus == "online" || current.OperationalStatus == "degraded" {
+			cpuPercent = current.CPUPercent
+			memoryPercent = current.MemoryUsedPercent
+			diskPercent = extractDiskPercent(current.DiskData)
+			load1 = current.Load1
+			if current.LatencyMS != nil {
+				v := float64(*current.LatencyMS)
+				latencyMS = &v
+			}
+		}
+		_, err = exec.ExecContext(ctx, `INSERT INTO server_metric_samples (
+			server_id, sampled_at, status,
+			cpu_percent, memory_percent, disk_percent, load_1, latency_ms
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			current.ServerID, sampledAt, current.OperationalStatus,
+			nullFloatPtr(cpuPercent), nullFloatPtr(memoryPercent),
+			nullFloatPtr(diskPercent), nullFloatPtr(load1), nullFloatPtr(latencyMS))
 		return err
 	})
 }
@@ -809,4 +832,28 @@ func nullStringPtr(v *string) any {
 		return nil
 	}
 	return *v
+}
+
+func extractDiskPercent(d *DiskData) *float64 {
+	if d == nil {
+		return nil
+	}
+	if d.Root != nil {
+		v := d.Root.UsedPercent
+		return &v
+	}
+	if d.Primary != nil {
+		v := d.Primary.UsedPercent
+		return &v
+	}
+	if len(d.Filesystems) == 0 {
+		return nil
+	}
+	maxUsed := d.Filesystems[0].UsedPercent
+	for _, fs := range d.Filesystems[1:] {
+		if fs.UsedPercent > maxUsed {
+			maxUsed = fs.UsedPercent
+		}
+	}
+	return &maxUsed
 }

@@ -1,0 +1,387 @@
+<script lang="ts">
+	import { Activity, AlertCircle, Info, Loader2, RefreshCw } from '@lucide/svelte';
+	import { ApiError } from '$lib/api/client';
+	import { Badge } from '$lib/components/ui/badge';
+	import { Button } from '$lib/components/ui/button';
+	import MetricTrendChart from '$lib/components/monitoring/MetricTrendChart.svelte';
+	import {
+		fetchServerTelemetryHistory,
+		formatMetricValue,
+		formatTelemetryTimestamp,
+		type TelemetryHistoryResponse,
+		type TelemetryRange
+	} from '$lib/monitoring/telemetry';
+
+	let {
+		serverId,
+		refreshSignal = 0,
+		embedded = false
+	}: {
+		serverId: number;
+		refreshSignal?: number;
+		embedded?: boolean;
+	} = $props();
+
+	const RANGE_OPTIONS: Array<{ value: TelemetryRange; label: string }> = [
+		{ value: '15m', label: '15M' },
+		{ value: '30m', label: '30M' },
+		{ value: '1h', label: '1H' },
+		{ value: '6h', label: '6H' },
+		{ value: '24h', label: '24H' },
+		{ value: '7d', label: '7D' },
+		{ value: '30d', label: '30D' }
+	];
+
+	function formatBucketWindow(seconds: number): string {
+		if (seconds < 60) return `${seconds}-second`;
+		if (seconds < 3600) return `${Math.round(seconds / 60)}-minute`;
+		return `${Math.round(seconds / 3600)}-hour`;
+	}
+
+	let selectedRange = $state<TelemetryRange>('24h');
+	let manualReloadTick = $state(0);
+	let data = $state<TelemetryHistoryResponse | null>(null);
+	let loading = $state(true);
+	let error = $state<string | null>(null);
+
+	let lastServerId: number | null = null;
+	let requestSeq = 0;
+
+	$effect(() => {
+		const currentServerId = serverId;
+		const currentRange = selectedRange;
+		void refreshSignal;
+		void manualReloadTick;
+
+		if (lastServerId !== currentServerId) {
+			lastServerId = currentServerId;
+			data = null;
+			error = null;
+		}
+
+		if (!Number.isFinite(currentServerId) || currentServerId <= 0) {
+			loading = false;
+			data = null;
+			return;
+		}
+
+		const seq = ++requestSeq;
+		const controller = new AbortController();
+		loading = true;
+		error = null;
+
+		fetchServerTelemetryHistory(currentServerId, currentRange, fetch, {
+			signal: controller.signal
+		})
+			.then((res) => {
+				if (controller.signal.aborted || seq !== requestSeq) return;
+				data = res;
+				loading = false;
+			})
+			.catch((err) => {
+				if (controller.signal.aborted || seq !== requestSeq) return;
+				if (err instanceof ApiError && err.code === 'aborted') return;
+				error =
+					err instanceof Error && err.message
+						? err.message
+						: 'Unable to load telemetry history.';
+				loading = false;
+			});
+
+		return () => {
+			controller.abort();
+		};
+	});
+
+	function selectRange(next: TelemetryRange) {
+		if (selectedRange === next) return;
+		selectedRange = next;
+	}
+
+	function handleReload() {
+		manualReloadTick += 1;
+	}
+
+	const hasSamples = $derived(
+		Boolean(data && data.points.length > 0 && data.summary.totalSamples > 0)
+	);
+	const firingAlertCount = $derived(
+		data ? data.alerts.filter((a) => a.eventType === 'firing').length : 0
+	);
+	const resolvedAlertCount = $derived(
+		data ? data.alerts.filter((a) => a.eventType === 'resolved').length : 0
+	);
+</script>
+
+{#snippet telemetryBody()}
+	{#if error}
+			<div
+				role="alert"
+				class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm text-destructive"
+			>
+				<div class="flex items-center gap-2">
+					<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+					<span>{error}</span>
+				</div>
+				<Button type="button" variant="outline" size="sm" onclick={handleReload}>
+					Retry
+				</Button>
+			</div>
+		{/if}
+
+		{#if loading && !data}
+			<div
+				class="grid grid-cols-1 gap-4 lg:grid-cols-2"
+				aria-busy="true"
+				aria-label="Loading telemetry history"
+				data-testid="telemetry-skeleton"
+			>
+				{#each [0, 1, 2, 3, 4] as idx (idx)}
+					<div
+						class={`rounded-lg border border-border bg-card p-4 ${idx === 4 ? 'lg:col-span-2' : ''}`}
+					>
+						<div class="mb-3 flex items-center justify-between gap-2">
+							<div class="h-4 w-28 animate-pulse rounded bg-muted"></div>
+							<div class="h-3 w-40 animate-pulse rounded bg-muted"></div>
+						</div>
+						<div class="h-36 w-full animate-pulse rounded bg-muted/60"></div>
+					</div>
+				{/each}
+			</div>
+		{:else if data && !hasSamples}
+			<div
+				class="flex items-start gap-2.5 rounded-md border border-border bg-muted/20 px-3.5 py-4 text-sm text-muted-foreground"
+				data-testid="telemetry-empty-state"
+			>
+				<Info class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+				<p>
+					No telemetry samples recorded in this time range yet. Samples are collected
+					automatically during monitoring polls and manual refreshes.
+				</p>
+			</div>
+		{:else if data}
+			{#if data.points.length === 1}
+				<div
+					class="flex items-center gap-2 rounded-md border border-border bg-muted/20 px-3 py-2 text-xs text-muted-foreground"
+					data-testid="telemetry-single-point-note"
+				>
+					<Info class="size-3.5 shrink-0" aria-hidden="true" />
+					<span>
+						{#if data.summary.totalSamples === 1}
+							Single sample recorded in this time range — trend lines expand as more samples arrive.
+						{:else}
+							All {data.summary.totalSamples} samples fall within a single {formatBucketWindow(data.bucketSeconds)} bucket — switch to a shorter range or wait for additional intervals to expand trend lines.
+						{/if}
+					</span>
+				</div>
+			{/if}
+
+			{#if data.alerts.length > 0}
+				<div
+					class="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/20 px-3 py-2 text-xs"
+					data-testid="telemetry-alert-legend"
+				>
+					<span class="font-medium text-foreground">
+						Incidents in range ({data.alerts.length}):
+					</span>
+					{#if firingAlertCount > 0}
+						<span class="inline-flex items-center gap-1.5 text-destructive">
+							<span class="size-2 rounded-full bg-destructive" aria-hidden="true"></span>
+							<span>{firingAlertCount} firing</span>
+						</span>
+					{/if}
+					{#if resolvedAlertCount > 0}
+						<span class="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300">
+							<span class="size-2 rounded-full bg-emerald-600 dark:bg-emerald-400" aria-hidden="true"></span>
+							<span>{resolvedAlertCount} resolved</span>
+						</span>
+					{/if}
+					<div class="flex flex-wrap items-center gap-1.5">
+						{#each data.alerts as alert (alert.id + '-' + alert.timestamp)}
+							<Badge
+								variant={alert.eventType === 'firing' ? 'destructive' : 'outline'}
+								class={alert.eventType === 'resolved'
+									? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-500/15 dark:text-emerald-300'
+									: ''}
+								title={`${alert.summary} (${formatTelemetryTimestamp(alert.timestamp)})`}
+							>
+								{alert.ruleName} · {alert.eventType}
+							</Badge>
+						{/each}
+					</div>
+				</div>
+			{/if}
+
+			<div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+				<MetricTrendChart
+					title="CPU Usage"
+					unit="%"
+					stats={data.summary.cpuPercent}
+					points={data.points}
+					alerts={data.alerts}
+					from={data.from}
+					to={data.to}
+					getAvg={(p) => p.cpuPercentAvg}
+					getMax={(p) => p.cpuPercentMax}
+					fixedMin={0}
+					fixedMax={100}
+					decimals={1}
+					accent="sky"
+				/>
+
+				<MetricTrendChart
+					title="Memory Usage"
+					unit="%"
+					stats={data.summary.memoryPercent}
+					points={data.points}
+					alerts={data.alerts}
+					from={data.from}
+					to={data.to}
+					getAvg={(p) => p.memoryPercentAvg}
+					getMax={(p) => p.memoryPercentMax}
+					fixedMin={0}
+					fixedMax={100}
+					decimals={1}
+					accent="emerald"
+				/>
+
+				<MetricTrendChart
+					title="Disk Usage"
+					unit="%"
+					stats={data.summary.diskPercent}
+					points={data.points}
+					alerts={data.alerts}
+					from={data.from}
+					to={data.to}
+					getAvg={(p) => p.diskPercentAvg}
+					getMax={(p) => p.diskPercentMax}
+					fixedMin={0}
+					fixedMax={100}
+					decimals={1}
+					accent="amber"
+				/>
+
+				<MetricTrendChart
+					title="Load Average (1m)"
+					unit=""
+					stats={data.summary.load1}
+					points={data.points}
+					alerts={data.alerts}
+					from={data.from}
+					to={data.to}
+					getAvg={(p) => p.load1Avg}
+					getMax={(p) => p.load1Max}
+					fixedMin={0}
+					decimals={2}
+					accent="violet"
+				/>
+
+				<div class="lg:col-span-2">
+					<MetricTrendChart
+						title="SSH Latency"
+						unit="ms"
+						stats={data.summary.latencyMs}
+						points={data.points}
+						alerts={data.alerts}
+						from={data.from}
+						to={data.to}
+						getAvg={(p) => p.latencyMsAvg}
+						getMax={(p) => p.latencyMsMax}
+						fixedMin={0}
+						decimals={0}
+						accent="cyan"
+					/>
+				</div>
+			</div>
+		{/if}
+{/snippet}
+
+{#snippet telemetryHeader()}
+	<div class={embedded ? 'flex flex-wrap items-center justify-between gap-3' : 'flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3'}>
+		<div class="flex flex-wrap items-center gap-2.5">
+			<div class="flex items-center gap-2">
+				<Activity class="size-4 text-muted-foreground" aria-hidden="true" />
+				{#if embedded}
+					<h3 id="telemetry-history-heading" class="text-xs font-semibold">Telemetry History</h3>
+				{:else}
+					<h2 id="telemetry-history-heading" class="text-sm font-semibold">Telemetry History</h2>
+				{/if}
+			</div>
+
+			{#if data}
+				<div class="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+					<Badge variant="outline" aria-label="Telemetry uptime">
+						Uptime {data.summary.uptimePercent !== null
+							? formatMetricValue(data.summary.uptimePercent, '%', 1)
+							: '—'}
+					</Badge>
+					<span class="text-muted-foreground" data-testid="telemetry-sample-count">
+						{`${data.summary.totalSamples} ${data.summary.totalSamples === 1 ? 'sample' : 'samples'}`}
+					</span>
+				</div>
+			{/if}
+		</div>
+
+		<div class="flex flex-wrap items-center gap-2">
+			<div
+				role="group"
+				aria-label="Telemetry time range"
+				class="inline-flex items-center rounded-md border border-border bg-muted/50 p-0.5"
+			>
+				{#each RANGE_OPTIONS as option (option.value)}
+					{@const active = selectedRange === option.value}
+					<button
+						type="button"
+						aria-pressed={active}
+						onclick={() => selectRange(option.value)}
+						class={`rounded-xs px-2 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+							active
+								? 'bg-background text-foreground shadow-xs'
+								: 'text-muted-foreground hover:text-foreground'
+						}`}
+					>
+						{option.label}
+					</button>
+				{/each}
+			</div>
+
+			{#if !embedded}
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					onclick={handleReload}
+					disabled={loading}
+					aria-label="Refresh telemetry history"
+				>
+					{#if loading}
+						<Loader2 class="size-4 animate-spin" aria-hidden="true" />
+					{:else}
+						<RefreshCw class="size-4" aria-hidden="true" />
+					{/if}
+					Refresh
+				</Button>
+			{/if}
+		</div>
+	</div>
+{/snippet}
+
+{#if embedded}
+	<div class="space-y-4" data-testid="telemetry-history-panel">
+		{@render telemetryHeader()}
+		<div class="space-y-4">
+			{@render telemetryBody()}
+		</div>
+	</div>
+{:else}
+	<section
+		aria-labelledby="telemetry-history-heading"
+		class="rounded-md border bg-card"
+		data-testid="telemetry-history-panel"
+	>
+		{@render telemetryHeader()}
+		<div class="space-y-4 px-4 py-4">
+			{@render telemetryBody()}
+		</div>
+	</section>
+{/if}

@@ -98,6 +98,10 @@ type Config struct {
 	AlertAllowInsecureHTTP bool
 	// AlertHTTPTimeout bounds outbound alert notification HTTP requests.
 	AlertHTTPTimeout time.Duration
+	// TelemetryRetention bounds how long historical metric samples are kept.
+	TelemetryRetention time.Duration
+	// TelemetryPruneInterval controls how often expired metric samples are pruned.
+	TelemetryPruneInterval time.Duration
 }
 
 // Load reads configuration from the process environment.
@@ -454,6 +458,24 @@ func FromLookupWithReadFile(lookup func(string) (string, bool), readFile func(st
 	}
 	cfg.AlertHTTPTimeout = alertTimeout
 
+	telemetryRetention, err := parseBoundedDuration(get("SUAR_TELEMETRY_RETENTION", "720h"), 8760*time.Hour)
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("SUAR_TELEMETRY_RETENTION: %w", err))
+	case telemetryRetention < time.Hour:
+		errs = append(errs, errors.New("SUAR_TELEMETRY_RETENTION: must be at least 1h"))
+	}
+	cfg.TelemetryRetention = telemetryRetention
+
+	telemetryPruneInterval, err := parseBoundedDuration(get("SUAR_TELEMETRY_PRUNE_INTERVAL", "1h"), 24*time.Hour)
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("SUAR_TELEMETRY_PRUNE_INTERVAL: %w", err))
+	case telemetryPruneInterval < time.Minute:
+		errs = append(errs, errors.New("SUAR_TELEMETRY_PRUNE_INTERVAL: must be at least 1m"))
+	}
+	cfg.TelemetryPruneInterval = telemetryPruneInterval
+
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
 	}
@@ -683,5 +705,7 @@ func (c Config) LogValue() slog.Value {
 		slog.String("telegram_api_base_url", c.TelegramAPIBaseURL),
 		slog.Bool("alert_allow_insecure_http", c.AlertAllowInsecureHTTP),
 		slog.Duration("alert_http_timeout", c.AlertHTTPTimeout),
+		slog.Duration("telemetry_retention", c.TelemetryRetention),
+		slog.Duration("telemetry_prune_interval", c.TelemetryPruneInterval),
 	)
 }

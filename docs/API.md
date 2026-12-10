@@ -688,6 +688,9 @@ Mutating endpoints require `alerts.manage` (`admin` only) and CSRF `Origin` vali
 - `POST /api/v1/alerts/channels/{id}/test` (`alerts.manage`): dispatches a live test notification, records an `alert_deliveries` row (`eventType: "test"`), audits `alerts.channel.tested` (fail-closed), and returns `{ "ok", "status", "httpStatus", "latencyMs", "error" }` with sensitive values redacted.
 - `GET /api/v1/alerts/rules` (`alerts.read`), `POST /api/v1/alerts/rules` (`alerts.manage`), `PATCH /api/v1/alerts/rules/{id}` (`alerts.manage`), `DELETE /api/v1/alerts/rules/{id}` (`alerts.manage`): manage rules (`condition`: `server_offline` | `server_degraded` | `cpu_high` | `memory_high` | `disk_high`; `severity`: `info` | `warning` | `critical`; `threshold` `0..100` for metric rules; `consecutiveSamples` `1..10`; `cooldownMinutes` `1..10080`; `notifyOnResolve`; `scopeType`: `all` | `group` | `tag` | `server`; `channelIds`).
 
+### Historical Telemetry & Metric Charts (v0.8.0-dev)
+- `GET /api/v1/servers/{id}/telemetry/history?range=15m|30m|1h|6h|24h|7d|30d` (`servers.read`): returns downsampled metric buckets (`15s` for `15m`, `30s` for `30m`, `60s` for `1h`, `300s` for `6h`, `900s` for `24h` default, `3600s` for `7d`, `21600s` for `30d`), window `summary` (`totalSamples`, `uptimePercent`, `min`/`avg`/`max`/`latest` for `cpuPercent`, `memoryPercent`, `diskPercent`, `load1`, and `latencyMs`), chronological `points` (`timestamp`, `sampleCount`, `status`, `*Avg`/`*Max`), and up to `50` deduplicated read-only `alerts` incident markers (`firing`/`resolved` from `alert_deliveries`) within the selected window. Returns `400 invalid_request` for invalid `range` or `{id}`, and `404 not_found` when the server does not exist.
+
 ## Planned
 
 ## Servers

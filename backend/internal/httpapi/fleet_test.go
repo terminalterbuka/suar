@@ -185,6 +185,19 @@ func TestFleetServerEndpoints(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("invalid id = %d", rec.Code)
 	}
+
+	rec = f.do("/api/v1/servers/" + strconv.FormatInt(id, 10) + "/telemetry/history?range=1h")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("telemetry history = %d: %s", rec.Code, rec.Body.String())
+	}
+	var history telemetryHistoryDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &history); err != nil {
+		t.Fatal(err)
+	}
+	if history.ServerID != id || history.Range != "1h" || history.BucketSeconds != 60 ||
+		history.Points == nil || history.Alerts == nil {
+		t.Fatalf("telemetry history = %+v", history)
+	}
 }
 
 func TestStaleAfterPrecisionInResponses(t *testing.T) {

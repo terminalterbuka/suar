@@ -210,6 +210,29 @@ func (s *FleetService) Monitoring(ctx context.Context, id int64) (MonitoringView
 	return view, err
 }
 
+// TelemetryHistory returns downsampled historical metrics and alert markers for one server.
+func (s *FleetService) TelemetryHistory(ctx context.Context, serverID int64, rawRange string) (TelemetryHistory, error) {
+	if serverID <= 0 {
+		return TelemetryHistory{}, fmt.Errorf("%w: invalid server id", ErrInvalid)
+	}
+	tr, err := ParseTelemetryRange(rawRange)
+	if err != nil {
+		return TelemetryHistory{}, err
+	}
+	to := s.clock()
+	from := to.Add(-tr.Window)
+	var history TelemetryHistory
+	err = s.withRead(ctx, func(exec dbExecer) error {
+		if _, err := getServerExec(ctx, exec, serverID); err != nil {
+			return err
+		}
+		var err error
+		history, err = s.store.queryTelemetryHistoryExec(ctx, exec, serverID, tr, from, to)
+		return err
+	})
+	return history, err
+}
+
 func stringOrNil(v string) *string {
 	if v == "" {
 		return nil

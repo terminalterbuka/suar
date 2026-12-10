@@ -20,6 +20,8 @@ import (
 // the job context so a post-commit cancellation cannot extend worker drain.
 const auditTimeout = 2 * time.Second
 
+const telemetryPruneBatchSize = 5000
+
 // Service owns all Gate 2 concurrency state. Constructors start no goroutine.
 type Service struct {
 	opts Options
@@ -476,6 +478,26 @@ func (s *Service) CleanupExpired(ctx context.Context) {
 		delete(s.lastJob, oldestID)
 	}
 	s.mu.Unlock()
+}
+
+// PruneTelemetry deletes expired telemetry samples beyond the configured
+// retention window in bounded batches.
+func (s *Service) PruneTelemetry(ctx context.Context) (int64, error) {
+	if s.opts.SamplePruner == nil || s.opts.TelemetryRetention <= 0 {
+		return 0, nil
+	}
+	cutoff := s.now().UTC().Add(-s.opts.TelemetryRetention)
+	deleted, err := s.opts.SamplePruner.PruneMetricSamples(ctx, cutoff, telemetryPruneBatchSize)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Default().Warn("telemetry retention prune failed", "error", err)
+		}
+		return deleted, err
+	}
+	if deleted > 0 {
+		slog.Default().Info("telemetry retention pruned", "deleted", deleted, "cutoff", cutoff)
+	}
+	return deleted, nil
 }
 
 func (s *Service) getServer(ctx context.Context, id int64) (server.Server, error) {

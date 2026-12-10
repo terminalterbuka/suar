@@ -91,7 +91,20 @@ collector_status, error_code, updated_at
 - Offline and degraded attempts preserve previously valid metric columns.
 - `disk_data`, `capability_data`, and `collector_status` are bounded `JSONB`
   columns described by the Phase 1 snapshot JSON contract.
-- Historical metrics and time-series tables remain out of scope.
+
+### server_metric_samples (v0.8.0-dev, migration `0008_telemetry_history`)
+id, server_id, sampled_at, status, cpu_percent, memory_percent, disk_percent,
+load_1, latency_ms
+
+- Append-only time-series samples captured inside the same transaction as
+  `UpsertMonitoringSnapshot` (both scheduled polls and manual refreshes).
+- `server_id` references `servers(id)` with `ON DELETE CASCADE`.
+- When `status` is `offline` or `unknown`, metric value columns (`cpu_percent`,
+  `memory_percent`, `disk_percent`, `load_1`, `latency_ms`) are stored as `NULL`
+  so stale snapshot carry-forwards never appear as live readings.
+- Indexes: `server_metric_samples_server_sampled_at (server_id, sampled_at DESC)`
+  for time-range history queries and `server_metric_samples_sampled_at (sampled_at)`
+  for batched retention pruning (`SUAR_TELEMETRY_RETENTION`, `SUAR_TELEMETRY_PRUNE_INTERVAL`).
 
 ### capabilities (v0.3.0, migration `0003_servers`)
 server_id, capability, available, version, detected_at
@@ -160,6 +173,9 @@ migration in its own transaction, and releases the lock before returning.
   `servers(id)`, `TIMESTAMPTZ` UTC timestamps, `DOUBLE PRECISION` float metrics,
   `JSONB` snapshot payloads, and one snapshot row per server. Migration tests
   cover a fresh database and upgrades from prior schema versions.
+- `0006_user_management` (v0.7.0): lifecycle columns (`disabled_at`, `last_login_at`, `updated_at`) and partial active-role index `users_role_active` on `users`.
+- `0007_alerting` (v0.7.0): `alert_channels`, `alert_rules`, `alert_rule_channels`, `alert_states`, and `alert_deliveries`.
+- `0008_telemetry_history` (v0.8.0-dev): `server_metric_samples` with `(server_id, sampled_at DESC)` and `(sampled_at)` indexes for time-range downsampling and batched retention pruning.
 
   Migrations are forward-only: no reverse migration is provided. A binary
   refuses to start against a database that recorded a higher version in

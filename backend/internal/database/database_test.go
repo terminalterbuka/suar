@@ -46,8 +46,8 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 7 || applied[0] != 1 || applied[6] != 7 {
-		t.Fatalf("applied = %v, want [1 2 3 4 5 6 7]", applied)
+	if len(applied) != 8 || applied[0] != 1 || applied[7] != 8 {
+		t.Fatalf("applied = %v, want [1 2 3 4 5 6 7 8]", applied)
 	}
 
 	var roleIdx int
@@ -110,6 +110,23 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 		WHERE schemaname = current_schema()
 		  AND indexname IN ('alert_rule_channels_channel_id', 'alert_states_firing', 'alert_deliveries_created_at_desc', 'alert_deliveries_status_created_at')`).Scan(&alertIdxCount); err != nil || alertIdxCount != 4 {
 		t.Fatalf("alerting index count = %d, err = %v, want 4", alertIdxCount, err)
+	}
+
+	// Verify telemetry samples table and indexes exist.
+	var telemetryTableCount int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.tables
+		WHERE table_schema = current_schema()
+		  AND table_name = 'server_metric_samples'`).Scan(&telemetryTableCount); err != nil || telemetryTableCount != 1 {
+		t.Fatalf("telemetry table count = %d, err = %v, want 1", telemetryTableCount, err)
+	}
+	var telemetryIdxCount int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM pg_indexes
+		WHERE schemaname = current_schema()
+		  AND tablename = 'server_metric_samples'
+		  AND indexname IN ('server_metric_samples_server_sampled_at', 'server_metric_samples_sampled_at')`).Scan(&telemetryIdxCount); err != nil || telemetryIdxCount != 2 {
+		t.Fatalf("telemetry index count = %d, err = %v, want 2", telemetryIdxCount, err)
 	}
 }
 
@@ -194,8 +211,8 @@ func TestMigrateConcurrentAdvisoryLock(t *testing.T) {
 	for n := range appliedCounts {
 		totalApplied += n
 	}
-	if totalApplied != 7 {
-		t.Fatalf("total applied across concurrent runners = %d, want 7", totalApplied)
+	if totalApplied != 8 {
+		t.Fatalf("total applied across concurrent runners = %d, want 8", totalApplied)
 	}
 }
 
@@ -215,8 +232,8 @@ func TestUpgradeFromV012Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 6 || applied[0] != 2 || applied[1] != 3 || applied[2] != 4 || applied[3] != 5 || applied[4] != 6 || applied[5] != 7 {
-		t.Fatalf("applied = %v, want [2 3 4 5 6 7]", applied)
+	if len(applied) != 7 || applied[0] != 2 || applied[1] != 3 || applied[2] != 4 || applied[3] != 5 || applied[4] != 6 || applied[5] != 7 || applied[6] != 8 {
+		t.Fatalf("applied = %v, want [2 3 4 5 6 7 8]", applied)
 	}
 
 	if _, err := db.Exec(`INSERT INTO users (username, password_hash, role, created_at, updated_at)
@@ -261,11 +278,11 @@ func TestUpgradeFromV021Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 5 || applied[0] != 3 || applied[1] != 4 || applied[2] != 5 || applied[3] != 6 || applied[4] != 7 {
-		t.Fatalf("applied = %v, want [3 4 5 6 7]", applied)
+	if len(applied) != 6 || applied[0] != 3 || applied[1] != 4 || applied[2] != 5 || applied[3] != 6 || applied[4] != 7 || applied[5] != 8 {
+		t.Fatalf("applied = %v, want [3 4 5 6 7 8]", applied)
 	}
-	if v, _ := CurrentVersion(ctx, db); v != 7 {
-		t.Fatalf("current version = %d, want 7", v)
+	if v, _ := CurrentVersion(ctx, db); v != 8 {
+		t.Fatalf("current version = %d, want 8", v)
 	}
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil || n != 1 {
