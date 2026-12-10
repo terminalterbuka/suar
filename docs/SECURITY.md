@@ -67,7 +67,7 @@ contract (they appear in `/auth/me` responses):
 
 `servers.read`, `servers.create`, `servers.update`, `servers.delete`,
 `servers.connect`, `monitoring.refresh`, `servers.organize`, `logs.read`,
-`files.read`, `files.write`, `users.manage`, `settings.manage`.
+`files.read`, `files.write`, `audit.read`, `users.manage`, `settings.manage`.
 
 The catalog is written for the roadmap ahead: defining a permission does not mean
 its feature exists. A permission only has effect once an endpoint is registered
@@ -88,6 +88,7 @@ The current product policy, held in one place (`authz.rolePermissions`):
 | `logs.read` | Allow | Allow | Deny |
 | `files.read` | Allow | Allow | Deny |
 | `files.write` | Allow | Allow | Deny |
+| `audit.read` | Allow | Deny | Deny |
 | `users.manage` | Allow | Deny | Deny |
 | `settings.manage` | Allow | Deny | Deny |
 
@@ -112,10 +113,32 @@ The current product policy, held in one place (`authz.rolePermissions`):
   patch and host-key trust/revoke → `servers.update`, delete → `servers.delete`,
   scan and connectivity test → `servers.connect`.
 
-### User management
-There is no user administration API or role-editing endpoint. Accounts
-exist only through first-run bootstrap; role changes require direct database
-access by the operator (documented in docs/DEVELOPMENT.md as it applies).
+### User management & account lifecycle (v0.7.0)
+Administrator user management (`/api/v1/users*`, gated by `users.manage`) and
+self-service password updates (`POST /api/v1/auth/password`, any authenticated user)
+are backed by PostgreSQL transactions and fail-closed auditing:
+
+- **Disabled accounts:** Accounts with `disabled_at IS NOT NULL` are rejected at
+  both login (`401 invalid_credentials` without leaking account existence or disabled
+  status) and active session resolution (`ErrUnauthenticated`, terminating HTTP and
+  WebSocket revalidation).
+- **Self-lockout & atomic last-admin protection:** Admins cannot demote or disable
+  their own account (`400 self_action_forbidden`). Within PostgreSQL transactions,
+  active admin rows (`role = 'admin' AND disabled_at IS NULL`) are locked in canonical
+  ID order (`FOR UPDATE`) so concurrent requests cannot demote or disable the last
+  remaining active administrator (`409 last_admin_protected`).
+- **Immediate session & WebSocket revocation:** Disabling an account, revoking
+  sessions, resetting another user's password, or downgrading a user's role deletes
+  DB sessions as specified and calls `KillUser` on both the interactive Terminal
+  and live Log Stream registries so active shells and streams terminate promptly.
+- **No credential exposure:** `UserRecord` projections omit `password_hash` at SQL
+  selection and JSON serialization boundaries. Audit events (`users.created`,
+  `users.role_updated`, `users.disabled`, `users.enabled`, `users.password_reset`,
+  `users.sessions_revoked`, `auth.password_changed`) record non-sensitive IDs,
+  usernames, roles, and session counts only — never passwords or Argon2id hashes.
+- **Audit Log Viewer (`audit.read`):** Admin-only paginated inspection over
+  `audit_events` joined with `users` (`metadata::text` and `JSONB` payloads),
+  preserving actor attribution and strict parameterized SQL filtering.
 
 ## Server credentials (v0.3.0)
 

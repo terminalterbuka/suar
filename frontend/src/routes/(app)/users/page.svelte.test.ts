@@ -1,0 +1,337 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import UsersPage from './+page.svelte';
+import { ApiError } from '$lib/api/client';
+import {
+	createUser,
+	disableUser,
+	enableUser,
+	listUsers,
+	resetUserPassword,
+	revokeUserSessions,
+	updateUserRole
+} from '$lib/users/client';
+import type { UserRecord, UsersListResponse } from '$lib/users/types';
+import { goto } from '$app/navigation';
+
+const mocks = vi.hoisted(() => ({
+	user: {
+		id: 1,
+		username: 'admin',
+		role: 'admin' as 'admin' | 'operator' | 'viewer',
+		createdAt: '2026-01-01T00:00:00Z',
+		permissions: ['servers.read', 'users.manage', 'audit.read']
+	}
+}));
+
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$app/state', () => ({
+	page: {
+		get data() {
+			return { user: mocks.user };
+		}
+	}
+}));
+vi.mock('$lib/users/client', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/users/client')>();
+	return {
+		...actual,
+		listUsers: vi.fn(),
+		createUser: vi.fn(),
+		updateUserRole: vi.fn(),
+		disableUser: vi.fn(),
+		enableUser: vi.fn(),
+		resetUserPassword: vi.fn(),
+		revokeUserSessions: vi.fn()
+	};
+});
+
+const sampleUsers: UserRecord[] = [
+	{
+		id: 1,
+		username: 'admin',
+		role: 'admin',
+		status: 'active',
+		disabledAt: null,
+		activeSessions: 2,
+		lastLoginAt: '2026-12-09T12:00:00Z',
+		createdAt: '2026-01-01T00:00:00Z',
+		updatedAt: '2026-12-09T12:00:00Z'
+	},
+	{
+		id: 2,
+		username: 'alice',
+		role: 'operator',
+		status: 'active',
+		disabledAt: null,
+		activeSessions: 3,
+		lastLoginAt: '2026-12-09T10:00:00Z',
+		createdAt: '2026-06-01T00:00:00Z',
+		updatedAt: '2026-12-09T10:00:00Z'
+	},
+	{
+		id: 3,
+		username: 'bob',
+		role: 'viewer',
+		status: 'disabled',
+		disabledAt: '2026-12-08T09:00:00Z',
+		activeSessions: 0,
+		lastLoginAt: null,
+		createdAt: '2026-07-01T00:00:00Z',
+		updatedAt: '2026-12-08T09:00:00Z'
+	}
+];
+
+function makeResponse(users = sampleUsers): UsersListResponse {
+	return {
+		users,
+		summary: {
+			total: users.length,
+			active: users.filter((u) => u.status === 'active').length,
+			disabled: users.filter((u) => u.status === 'disabled').length,
+			admins: users.filter((u) => u.role === 'admin').length
+		}
+	};
+}
+
+beforeEach(() => {
+	mocks.user = {
+		id: 1,
+		username: 'admin',
+		role: 'admin',
+		createdAt: '2026-01-01T00:00:00Z',
+		permissions: ['servers.read', 'users.manage', 'audit.read']
+	};
+	vi.mocked(goto).mockReset();
+	vi.mocked(listUsers).mockReset().mockResolvedValue(makeResponse());
+	vi.mocked(createUser).mockReset();
+	vi.mocked(updateUserRole).mockReset();
+	vi.mocked(disableUser).mockReset();
+	vi.mocked(enableUser).mockReset();
+	vi.mocked(resetUserPassword).mockReset();
+	vi.mocked(revokeUserSessions).mockReset();
+});
+
+describe('users page', () => {
+	it('renders access denied without calling listUsers when users.manage is missing', () => {
+		mocks.user = {
+			...mocks.user,
+			role: 'operator',
+			permissions: ['servers.read']
+		};
+		render(UsersPage);
+		expect(screen.getByTestId('users-access-denied')).toBeTruthy();
+		expect(screen.getByText('Access denied')).toBeTruthy();
+		expect(vi.mocked(listUsers)).not.toHaveBeenCalled();
+	});
+
+	it('renders KPI strip, You badge, and disables self role change and self disable', async () => {
+		render(UsersPage);
+		await waitFor(() => expect(screen.getByTestId('user-row-1')).toBeTruthy());
+
+		const summarySection = screen.getByRole('region', { name: 'User summary' });
+		expect(within(summarySection).getByText('Total')).toBeTruthy();
+		expect(within(summarySection).getByText('3')).toBeTruthy();
+
+		const selfRow = screen.getByTestId('user-row-1');
+		expect(within(selfRow).getByText('You')).toBeTruthy();
+		expect(within(selfRow).getByRole('button', { name: 'Change role' })).toBeDisabled();
+		expect(within(selfRow).getByRole('button', { name: 'Disable' })).toBeDisabled();
+
+		const aliceRow = screen.getByTestId('user-row-2');
+		expect(within(aliceRow).getByRole('button', { name: 'Change role' })).not.toBeDisabled();
+		expect(within(aliceRow).getByRole('button', { name: 'Disable' })).not.toBeDisabled();
+	});
+
+	it('filters users by search, role, and status and clears filters', async () => {
+		render(UsersPage);
+		await waitFor(() => expect(screen.getByTestId('user-row-2')).toBeTruthy());
+
+		await fireEvent.input(screen.getByLabelText('Search username'), {
+			target: { value: 'alice' }
+		});
+		await fireEvent.submit(screen.getByRole('search'));
+		await waitFor(() => {
+			expect(vi.mocked(listUsers)).toHaveBeenLastCalledWith(
+				{ q: 'alice', role: undefined, status: undefined },
+				undefined,
+				expect.any(Object)
+			);
+		});
+
+		await fireEvent.click(screen.getByRole('combobox', { name: 'Filter by role' }));
+		await fireEvent.click(screen.getByRole('option', { name: 'Viewer' }));
+		await waitFor(() => {
+			expect(vi.mocked(listUsers)).toHaveBeenLastCalledWith(
+				{ q: 'alice', role: 'viewer', status: undefined },
+				undefined,
+				expect.any(Object)
+			);
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+		await waitFor(() => {
+			expect(vi.mocked(listUsers)).toHaveBeenLastCalledWith(
+				{ q: undefined, role: undefined, status: undefined },
+				undefined,
+				expect.any(Object)
+			);
+		});
+	});
+
+	it('validates create user form and maps already_exists error', async () => {
+		vi.mocked(createUser).mockRejectedValueOnce(
+			new ApiError(409, 'already_exists', 'username already taken')
+		);
+		render(UsersPage);
+		await waitFor(() => expect(screen.getByTestId('user-row-1')).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Create User' }));
+		const dialog = screen.getByRole('dialog');
+
+		await fireEvent.input(within(dialog).getByLabelText('Username'), {
+			target: { value: 'alice' }
+		});
+		await fireEvent.input(within(dialog).getByLabelText('Password'), {
+			target: { value: 'short' }
+		});
+		await fireEvent.input(within(dialog).getByLabelText('Confirm password'), {
+			target: { value: 'short' }
+		});
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Create user' }));
+		expect(within(dialog).getByTestId('user-modal-error')).toHaveTextContent(
+			'Password must be at least 8 characters.'
+		);
+		expect(vi.mocked(createUser)).not.toHaveBeenCalled();
+
+		await fireEvent.input(within(dialog).getByLabelText('Password'), {
+			target: { value: 'strong-pass-123' }
+		});
+		await fireEvent.input(within(dialog).getByLabelText('Confirm password'), {
+			target: { value: 'strong-pass-123' }
+		});
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Create user' }));
+
+		await waitFor(() => {
+			expect(within(dialog).getByTestId('user-modal-error')).toHaveTextContent(
+				'A user with this username already exists.'
+			);
+		});
+	});
+
+	it('creates a user successfully and reloads the list', async () => {
+		vi.mocked(createUser).mockResolvedValue({
+			id: 4,
+			username: 'carol',
+			role: 'viewer',
+			status: 'active',
+			disabledAt: null,
+			activeSessions: 0,
+			lastLoginAt: null,
+			createdAt: '2026-12-10T00:00:00Z',
+			updatedAt: '2026-12-10T00:00:00Z'
+		});
+		render(UsersPage);
+		await waitFor(() => expect(screen.getByTestId('user-row-1')).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Create User' }));
+		const dialog = screen.getByRole('dialog');
+
+		await fireEvent.input(within(dialog).getByLabelText('Username'), {
+			target: { value: 'carol' }
+		});
+		await fireEvent.click(within(dialog).getByRole('combobox', { name: 'Role' }));
+		await fireEvent.click(screen.getByRole('option', { name: 'Viewer' }));
+		await fireEvent.input(within(dialog).getByLabelText('Password'), {
+			target: { value: 'carol-secret-123' }
+		});
+		await fireEvent.input(within(dialog).getByLabelText('Confirm password'), {
+			target: { value: 'carol-secret-123' }
+		});
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Create user' }));
+
+		await waitFor(() => {
+			expect(vi.mocked(createUser)).toHaveBeenCalledWith({
+				username: 'carol',
+				password: 'carol-secret-123',
+				role: 'viewer'
+			});
+		});
+		expect(screen.queryByRole('dialog')).toBeNull();
+		expect(screen.getByTestId('users-status-notice')).toHaveTextContent('Created user "carol".');
+	});
+
+	it('handles change role with last_admin_protected error and reset password', async () => {
+		vi.mocked(updateUserRole).mockRejectedValueOnce(
+			new ApiError(409, 'last_admin_protected', 'cannot demote last admin')
+		);
+		vi.mocked(resetUserPassword).mockResolvedValue({
+			user: sampleUsers[1],
+			revokedSessions: 3
+		});
+
+		render(UsersPage);
+		await waitFor(() => expect(screen.getByTestId('user-row-2')).toBeTruthy());
+
+		const aliceRow = screen.getByTestId('user-row-2');
+		await fireEvent.click(within(aliceRow).getByRole('button', { name: 'Change role' }));
+		const roleDialog = screen.getByRole('dialog');
+		await fireEvent.click(within(roleDialog).getByRole('button', { name: 'Save role' }));
+
+		await waitFor(() => {
+			expect(within(roleDialog).getByTestId('user-modal-error')).toHaveTextContent(
+				'Cannot demote or disable the last active admin account.'
+			);
+		});
+		await fireEvent.click(within(roleDialog).getByRole('button', { name: 'Cancel' }));
+
+		await fireEvent.click(within(aliceRow).getByRole('button', { name: 'Reset password' }));
+		const resetDialog = screen.getByRole('dialog');
+		expect(resetDialog).toHaveTextContent('All active user sessions will be revoked immediately');
+		await fireEvent.input(within(resetDialog).getByLabelText('New password'), {
+			target: { value: 'reset-secret-999' }
+		});
+		await fireEvent.input(within(resetDialog).getByLabelText('Confirm password'), {
+			target: { value: 'reset-secret-999' }
+		});
+		await fireEvent.click(within(resetDialog).getByRole('button', { name: 'Reset password' }));
+
+		await waitFor(() => {
+			expect(vi.mocked(resetUserPassword)).toHaveBeenCalledWith(2, 'reset-secret-999');
+		});
+		expect(screen.getByTestId('users-status-notice')).toHaveTextContent('3 sessions revoked');
+	});
+
+	it('handles disable, enable, and revoke sessions actions', async () => {
+		vi.mocked(disableUser).mockResolvedValue({
+			user: { ...sampleUsers[1], status: 'disabled', activeSessions: 0 },
+			revokedSessions: 3
+		});
+		vi.mocked(enableUser).mockResolvedValue({ ...sampleUsers[2], status: 'active' });
+		vi.mocked(revokeUserSessions).mockResolvedValue({
+			user: { ...sampleUsers[1], activeSessions: 0 },
+			revokedSessions: 3
+		});
+
+		render(UsersPage);
+		await waitFor(() => expect(screen.getByTestId('user-row-2')).toBeTruthy());
+
+		const aliceRow = screen.getByTestId('user-row-2');
+		await fireEvent.click(within(aliceRow).getByRole('button', { name: 'Disable' }));
+		const disableDialog = screen.getByRole('dialog');
+		expect(disableDialog).toHaveTextContent('terminal or log streams');
+		await fireEvent.click(within(disableDialog).getByRole('button', { name: 'Disable user' }));
+		await waitFor(() => expect(vi.mocked(disableUser)).toHaveBeenCalledWith(2));
+
+		const bobRow = screen.getByTestId('user-row-3');
+		await fireEvent.click(within(bobRow).getByRole('button', { name: 'Enable' }));
+		await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Enable user' }));
+		await waitFor(() => expect(vi.mocked(enableUser)).toHaveBeenCalledWith(3));
+
+		await fireEvent.click(within(aliceRow).getByRole('button', { name: 'Revoke sessions' }));
+		await fireEvent.click(
+			within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke sessions' })
+		);
+		await waitFor(() => expect(vi.mocked(revokeUserSessions)).toHaveBeenCalledWith(2));
+	});
+});

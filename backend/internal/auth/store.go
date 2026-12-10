@@ -40,17 +40,32 @@ func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
 	return u, nil
 }
 
-const userColumns = `id, username, password_hash, role, created_at, updated_at`
+const userColumns = `id, username, password_hash, role, disabled_at, last_login_at, created_at, updated_at`
 
 func scanUser(row interface{ Scan(...any) error }) (User, error) {
 	var u User
-	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.CreatedAt, &u.UpdatedAt); err != nil {
+	var disabledAt, lastLoginAt sql.NullTime
+	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &disabledAt, &lastLoginAt, &u.CreatedAt, &u.UpdatedAt); err != nil {
 		return User{}, err
+	}
+	if disabledAt.Valid {
+		t := disabledAt.Time.UTC()
+		u.DisabledAt = &t
+	}
+	if lastLoginAt.Valid {
+		t := lastLoginAt.Time.UTC()
+		u.LastLoginAt = &t
 	}
 	u.CreatedAt = u.CreatedAt.UTC()
 	u.UpdatedAt = u.UpdatedAt.UTC()
 	u.Role = Role(u.Role)
 	return u, nil
+}
+
+// TouchLastLogin records the timestamp of a user's most recent successful login.
+func (s *Store) TouchLastLogin(ctx context.Context, userID int64, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE users SET last_login_at = $2 WHERE id = $1`, userID, at.UTC())
+	return err
 }
 
 // UserByUsername looks a user up case-insensitively, matching the unique

@@ -15,6 +15,7 @@
 		type VersionInfo
 	} from '$lib/api/client';
 	import { theme } from '$lib/theme.svelte';
+	import { changeOwnPassword } from '$lib/users/client';
 
 	const currentUser = $derived(
 		(page.data?.user as CurrentUserWithPermissions | null | undefined) ?? null
@@ -24,6 +25,46 @@
 	let version = $state<VersionInfo | null>(null);
 	let error = $state<string | null>(null);
 	let loading = $state(false);
+
+	let currentPassword = $state('');
+	let newPassword = $state('');
+	let confirmPassword = $state('');
+	let passwordBusy = $state(false);
+	let passwordError = $state<string | null>(null);
+	let passwordSuccess = $state<string | null>(null);
+
+	async function submitPasswordChange(event: SubmitEvent) {
+		event.preventDefault();
+		if (passwordBusy) return;
+		passwordError = null;
+		passwordSuccess = null;
+
+		if (!currentPassword) {
+			passwordError = 'Current password is required.';
+			return;
+		}
+		if (newPassword.length < 8) {
+			passwordError = 'New password must be at least 8 characters.';
+			return;
+		}
+		if (newPassword !== confirmPassword) {
+			passwordError = 'New password and confirmation do not match.';
+			return;
+		}
+
+		passwordBusy = true;
+		try {
+			await changeOwnPassword(currentPassword, newPassword);
+			currentPassword = '';
+			newPassword = '';
+			confirmPassword = '';
+			passwordSuccess = 'Password updated. Other sessions have been signed out.';
+		} catch (e) {
+			passwordError = e instanceof ApiError ? e.message : 'Unable to update password.';
+		} finally {
+			passwordBusy = false;
+		}
+	}
 
 	async function load() {
 		loading = true;
@@ -154,6 +195,83 @@
 					</p>
 				{/if}
 
+				<div class="border-t border-border pt-4">
+					<h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+						Change password
+					</h3>
+					<form class="mt-3 space-y-3" onsubmit={submitPasswordChange} novalidate>
+						{#if passwordError}
+							<div
+								role="alert"
+								data-testid="settings-password-error"
+								class="flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+							>
+								<AlertCircle class="size-3.5 shrink-0" aria-hidden="true" />
+								<span>{passwordError}</span>
+							</div>
+						{/if}
+						{#if passwordSuccess}
+							<div
+								role="status"
+								data-testid="settings-password-success"
+								class="flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300"
+							>
+								<Check class="size-3.5 shrink-0" aria-hidden="true" />
+								<span>{passwordSuccess}</span>
+							</div>
+						{/if}
+						<div class="space-y-1.5">
+							<label for="settings-current-password" class="block text-xs font-medium text-foreground">
+								Current password
+							</label>
+							<input
+								id="settings-current-password"
+								type="password"
+								autocomplete="current-password"
+								bind:value={currentPassword}
+								disabled={passwordBusy}
+								class="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+							/>
+						</div>
+						<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+							<div class="space-y-1.5">
+								<label for="settings-new-password" class="block text-xs font-medium text-foreground">
+									New password
+								</label>
+								<input
+									id="settings-new-password"
+									type="password"
+									autocomplete="new-password"
+									bind:value={newPassword}
+									disabled={passwordBusy}
+									class="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+								/>
+							</div>
+							<div class="space-y-1.5">
+								<label for="settings-confirm-password" class="block text-xs font-medium text-foreground">
+									Confirm new password
+								</label>
+								<input
+									id="settings-confirm-password"
+									type="password"
+									autocomplete="new-password"
+									bind:value={confirmPassword}
+									disabled={passwordBusy}
+									class="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+								/>
+							</div>
+						</div>
+						<div class="flex items-center justify-end">
+							<Button type="submit" size="sm" disabled={passwordBusy}>
+								{#if passwordBusy}
+									<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
+								{/if}
+								<span>Update password</span>
+							</Button>
+						</div>
+					</form>
+				</div>
+
 				<div class="divide-y divide-border border-t border-border pt-2 text-xs">
 					<div class="flex items-start gap-2.5 py-2">
 						<Shield class="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
@@ -226,28 +344,28 @@
 			</div>
 		</section>
 
-		<!-- Build Information -->
-		<section aria-labelledby="build-heading" class="rounded-lg border border-border bg-card">
-			<h2 id="build-heading" class="border-b border-border px-4 py-3 text-sm font-semibold text-foreground">
-				Build information
+		<!-- Application -->
+		<section aria-labelledby="application-heading" class="rounded-lg border border-border bg-card">
+			<h2 id="application-heading" class="border-b border-border px-4 py-3 text-sm font-semibold text-foreground">
+				Application
 			</h2>
 			<div class="px-4 py-3">
 				{#if loading && !version}
-					<div class="space-y-2 py-2" aria-label="Loading build information">
+					<div class="space-y-2 py-2" aria-label="Loading application information">
 						<div class="h-5 animate-pulse rounded bg-muted"></div>
 						<div class="h-5 animate-pulse rounded bg-muted"></div>
 						<div class="h-5 animate-pulse rounded bg-muted"></div>
 					</div>
 				{:else if version}
 					<dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2.5 text-sm">
+						<dt class="text-muted-foreground">Application</dt>
+						<dd class="font-medium text-foreground">{version.name}</dd>
 						<dt class="text-muted-foreground">Version</dt>
-						<dd class="font-mono text-foreground">v{version.version}</dd>
-						<dt class="text-muted-foreground">Commit</dt>
-						<dd class="truncate font-mono text-foreground">{version.commit}</dd>
-						<dt class="text-muted-foreground">Built</dt>
-						<dd class="font-mono text-foreground">{version.buildDate}</dd>
-						<dt class="text-muted-foreground">Go</dt>
-						<dd class="font-mono text-foreground">{version.goVersion}</dd>
+						<dd class="font-mono tabular-nums text-foreground">v{version.version}</dd>
+						<dt class="text-muted-foreground">Status</dt>
+						<dd class="font-medium text-foreground">
+							{health?.status === 'ok' ? 'Operational' : 'Degraded'}
+						</dd>
 					</dl>
 				{:else}
 					<p class="py-4 text-sm text-muted-foreground">Version information unavailable.</p>

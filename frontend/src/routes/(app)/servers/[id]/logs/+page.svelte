@@ -100,7 +100,7 @@
 	<title>{server ? `${server.name} · Logs` : 'Server Logs'} · Suar</title>
 </svelte:head>
 
-<div class="flex min-h-[calc(100svh-5.5rem)] w-full flex-col gap-3">
+<div class="flex min-h-[calc(100svh-6rem)] w-full flex-col gap-3">
 	<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
 		<div class="flex min-w-0 items-center gap-2.5">
 			<Button variant="ghost" size="sm" class="h-7 px-2" onclick={() => goto(`/servers/${serverId}`)}>

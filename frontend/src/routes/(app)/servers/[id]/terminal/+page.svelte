@@ -50,7 +50,7 @@
 	<title>{server ? `${server.name} · Terminal` : 'Interactive Terminal'} · Suar</title>
 </svelte:head>
 
-<div class="flex h-[calc(100svh-5.5rem)] min-h-[520px] w-full flex-col gap-3">
+<div class="flex h-[calc(100svh-6rem)] min-h-[520px] w-full flex-col gap-3">
 	<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
 		<div class="flex min-w-0 items-center gap-2.5">
 			<Button variant="ghost" size="sm" class="h-7 px-2" onclick={() => goto(`/servers/${serverId}`)}>

@@ -52,6 +52,11 @@ type Deps struct {
 	Logs *LogsDeps
 	// Files, if non-nil (and Auth is set), enables SFTP file management.
 	Files FilesService
+	// Users, if non-nil (and Auth is set), enables administrative user
+	// management and self-service password updates.
+	Users UsersService
+	// AuditQuery, if non-nil (and Auth is set), enables audit log queries.
+	AuditQuery AuditQueryService
 }
 
 // NewHandler builds the root HTTP handler.
@@ -82,6 +87,12 @@ func NewHandler(d Deps) http.Handler {
 	}
 	if d.Files != nil && d.Auth != nil {
 		registerFilesRoutes(mux, d)
+	}
+	if d.Users != nil && d.Auth != nil {
+		registerUserRoutes(mux, d)
+	}
+	if d.AuditQuery != nil && d.Auth != nil {
+		registerAuditRoutes(mux, d)
 	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")

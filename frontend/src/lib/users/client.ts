@@ -1,0 +1,135 @@
+import { ApiError, fetchApi, type RequestOptions } from '$lib/api/client';
+import type {
+	ChangeOwnPasswordResponse,
+	CreateUserInput,
+	UserRecord,
+	UserRole,
+	UserSessionActionResponse,
+	UsersListResponse,
+	UsersQueryParams
+} from './types';
+
+type Fetch = typeof fetch;
+
+function signalInit(options?: RequestOptions): RequestInit | undefined {
+	return options?.signal ? { signal: options.signal } : undefined;
+}
+
+function buildUsersQuery(params: UsersQueryParams): string {
+	const query = new URLSearchParams();
+	if (params.q) query.set('q', params.q);
+	if (params.role) query.set('role', params.role);
+	if (params.status) query.set('status', params.status);
+	const encoded = query.toString();
+	return encoded ? `?${encoded}` : '';
+}
+
+export function listUsers(
+	params: UsersQueryParams = {},
+	fetchFn: Fetch = fetch,
+	options?: RequestOptions
+): Promise<UsersListResponse> {
+	return fetchApi<UsersListResponse>(`/users${buildUsersQuery(params)}`, fetchFn, {
+		init: signalInit(options)
+	});
+}
+
+export function createUser(input: CreateUserInput, fetchFn: Fetch = fetch): Promise<UserRecord> {
+	return fetchApi<UserRecord>('/users', fetchFn, {
+		init: {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(input)
+		}
+	});
+}
+
+export function updateUserRole(
+	id: number,
+	role: UserRole,
+	fetchFn: Fetch = fetch
+): Promise<UserRecord> {
+	return fetchApi<UserRecord>(`/users/${encodeURIComponent(id)}/role`, fetchFn, {
+		init: {
+			method: 'PATCH',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ role })
+		}
+	});
+}
+
+export function disableUser(
+	id: number,
+	fetchFn: Fetch = fetch
+): Promise<UserSessionActionResponse> {
+	return fetchApi<UserSessionActionResponse>(`/users/${encodeURIComponent(id)}/disable`, fetchFn, {
+		init: { method: 'POST' }
+	});
+}
+
+export function enableUser(id: number, fetchFn: Fetch = fetch): Promise<UserRecord> {
+	return fetchApi<UserRecord>(`/users/${encodeURIComponent(id)}/enable`, fetchFn, {
+		init: { method: 'POST' }
+	});
+}
+
+export function resetUserPassword(
+	id: number,
+	password: string,
+	fetchFn: Fetch = fetch
+): Promise<UserSessionActionResponse> {
+	return fetchApi<UserSessionActionResponse>(
+		`/users/${encodeURIComponent(id)}/reset-password`,
+		fetchFn,
+		{
+			init: {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ password })
+			}
+		}
+	);
+}
+
+export function revokeUserSessions(
+	id: number,
+	fetchFn: Fetch = fetch
+): Promise<UserSessionActionResponse> {
+	return fetchApi<UserSessionActionResponse>(
+		`/users/${encodeURIComponent(id)}/revoke-sessions`,
+		fetchFn,
+		{
+			init: { method: 'POST' }
+		}
+	);
+}
+
+export function changeOwnPassword(
+	currentPassword: string,
+	newPassword: string,
+	fetchFn: Fetch = fetch
+): Promise<ChangeOwnPasswordResponse> {
+	return fetchApi<ChangeOwnPasswordResponse>('/auth/password', fetchFn, {
+		init: {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ currentPassword, newPassword })
+		}
+	});
+}
+
+export function formatUserApiError(err: unknown, fallback: string): string {
+	if (err instanceof ApiError) {
+		switch (err.code) {
+			case 'already_exists':
+				return 'A user with this username already exists.';
+			case 'last_admin_protected':
+				return 'Cannot demote or disable the last active admin account.';
+			case 'self_action_forbidden':
+				return 'You cannot perform this action on your own account.';
+			default:
+				return err.message && !/^HTTP \d+$/.test(err.message) ? err.message : fallback;
+		}
+	}
+	return fallback;
+}

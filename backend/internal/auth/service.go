@@ -96,6 +96,10 @@ func (s *Service) Login(ctx context.Context, clientKey, username, password strin
 		s.limiter.Add(clientKey)
 		return Identity{}, "", ErrInvalidCredentials
 	}
+	if user.Disabled() {
+		s.limiter.Add(clientKey)
+		return Identity{}, "", ErrInvalidCredentials
+	}
 
 	token, hash, err := generateToken()
 	if err != nil {
@@ -108,6 +112,9 @@ func (s *Service) Login(ctx context.Context, clientKey, username, password strin
 		CreatedAt: now,
 		ExpiresAt: now.Add(s.ttl),
 	}); err != nil {
+		return Identity{}, "", err
+	}
+	if err := s.store.TouchLastLogin(ctx, user.ID, now); err != nil {
 		return Identity{}, "", err
 	}
 
@@ -157,8 +164,14 @@ func (s *Service) identityBySessionHash(ctx context.Context, tokenHash string) (
 		return Identity{}, ErrUnauthenticated
 	}
 	user, err := s.store.UserByID(ctx, sess.UserID)
+	if errors.Is(err, ErrNoUser) {
+		return Identity{}, ErrUnauthenticated
+	}
 	if err != nil {
 		return Identity{}, err
+	}
+	if user.Disabled() {
+		return Identity{}, ErrUnauthenticated
 	}
 	return user.identity(), nil
 }

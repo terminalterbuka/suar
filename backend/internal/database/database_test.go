@@ -46,8 +46,25 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 5 || applied[0] != 1 || applied[4] != 5 {
-		t.Fatalf("applied = %v, want [1 2 3 4 5]", applied)
+	if len(applied) != 6 || applied[0] != 1 || applied[5] != 6 {
+		t.Fatalf("applied = %v, want [1 2 3 4 5 6]", applied)
+	}
+
+	var roleIdx int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM pg_indexes
+		WHERE schemaname = current_schema()
+		  AND tablename = 'users'
+		  AND indexname = 'users_role_active'`).Scan(&roleIdx); err != nil || roleIdx != 1 {
+		t.Fatalf("users_role_active index count = %d, err = %v, want 1", roleIdx, err)
+	}
+	var lifecycleCols int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.columns
+		WHERE table_schema = current_schema()
+		  AND table_name = 'users'
+		  AND column_name IN ('disabled_at', 'last_login_at', 'updated_at')`).Scan(&lifecycleCols); err != nil || lifecycleCols != 3 {
+		t.Fatalf("users lifecycle columns = %d, err = %v, want 3", lifecycleCols, err)
 	}
 
 	if _, err := db.Exec(`INSERT INTO app_settings (key, value, updated_at) VALUES ('k', 'v', '2026-01-01T00:00:00Z')`); err != nil {
@@ -161,8 +178,8 @@ func TestMigrateConcurrentAdvisoryLock(t *testing.T) {
 	for n := range appliedCounts {
 		totalApplied += n
 	}
-	if totalApplied != 5 {
-		t.Fatalf("total applied across concurrent runners = %d, want 5", totalApplied)
+	if totalApplied != 6 {
+		t.Fatalf("total applied across concurrent runners = %d, want 6", totalApplied)
 	}
 }
 
@@ -182,8 +199,8 @@ func TestUpgradeFromV012Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 4 || applied[0] != 2 || applied[1] != 3 || applied[2] != 4 || applied[3] != 5 {
-		t.Fatalf("applied = %v, want [2 3 4 5]", applied)
+	if len(applied) != 5 || applied[0] != 2 || applied[1] != 3 || applied[2] != 4 || applied[3] != 5 || applied[4] != 6 {
+		t.Fatalf("applied = %v, want [2 3 4 5 6]", applied)
 	}
 
 	if _, err := db.Exec(`INSERT INTO users (username, password_hash, role, created_at, updated_at)
@@ -228,11 +245,11 @@ func TestUpgradeFromV021Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 3 || applied[0] != 3 || applied[1] != 4 || applied[2] != 5 {
-		t.Fatalf("applied = %v, want [3 4 5]", applied)
+	if len(applied) != 4 || applied[0] != 3 || applied[1] != 4 || applied[2] != 5 || applied[3] != 6 {
+		t.Fatalf("applied = %v, want [3 4 5 6]", applied)
 	}
-	if v, _ := CurrentVersion(ctx, db); v != 5 {
-		t.Fatalf("current version = %d, want 5", v)
+	if v, _ := CurrentVersion(ctx, db); v != 6 {
+		t.Fatalf("current version = %d, want 6", v)
 	}
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil || n != 1 {

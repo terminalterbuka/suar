@@ -10,8 +10,10 @@
 		Menu,
 		PanelLeft,
 		RadioTower,
+		ScrollText,
 		Server,
 		Settings,
+		Users,
 		X
 	} from '@lucide/svelte';
 	import { getVersion, logout } from '$lib/api/client';
@@ -44,7 +46,15 @@
 					},
 					{
 						heading: 'System',
-						items: [{ href: '/settings', label: 'Settings', icon: Settings }]
+						items: [
+							...(hasPermission(data.user, 'users.manage')
+								? [{ href: '/users', label: 'Users', icon: Users }]
+								: []),
+							...(hasPermission(data.user, 'audit.read')
+								? [{ href: '/audit', label: 'Audit Events', icon: ScrollText }]
+								: []),
+							{ href: '/settings', label: 'Settings', icon: Settings }
+						]
 					}
 				]
 			: []
@@ -172,8 +182,8 @@
 {:else}
 	<div class="flex min-h-svh flex-col bg-background text-foreground">
 		<!-- Slim Sticky Top Bar -->
-		<header class="sticky top-0 z-30 flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border bg-sidebar/95 px-3 backdrop-blur-xs lg:px-4">
-			<div class="flex items-center gap-2">
+		<header class="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-border bg-sidebar/95 px-3.5 backdrop-blur-xs lg:px-5">
+			<div class="flex items-center gap-2.5">
 				<Button
 					variant="ghost"
 					size="icon-sm"
@@ -189,10 +199,16 @@
 					{/if}
 				</Button>
 
+				<a href="/" class="flex items-center gap-2 rounded-md px-1 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+					<RadioTower class="size-4 text-primary" aria-hidden="true" />
+					<span class="text-sm font-semibold tracking-tight">Suar</span>
+					<span class="hidden text-xs text-muted-foreground lg:inline">Observe. Access. Operate.</span>
+				</a>
+
 				<Button
 					variant="ghost"
 					size="icon-sm"
-					class="hidden md:inline-flex"
+					class="hidden md:inline-flex text-muted-foreground hover:text-foreground"
 					onclick={toggleSidebar}
 					aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
 					aria-expanded={!sidebarCollapsed}
@@ -200,12 +216,6 @@
 				>
 					<PanelLeft class="size-4" aria-hidden="true" />
 				</Button>
-
-				<a href="/" class="flex items-center gap-2 rounded-md px-1 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-					<RadioTower class="size-4 text-primary" aria-hidden="true" />
-					<span class="text-sm font-semibold tracking-tight">Suar</span>
-					<span class="hidden text-xs text-muted-foreground lg:inline">Observe. Access. Operate.</span>
-				</a>
 			</div>
 
 			<div class="flex items-center gap-2.5 sm:gap-3">

@@ -1,0 +1,342 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"suar/internal/auth"
+	"suar/internal/authz"
+)
+
+// UsersService is the API-facing contract for administrative user lifecycle
+// management and self-service password updates.
+type UsersService interface {
+	ListUsers(ctx context.Context, q auth.UserListQuery) (auth.UserListResult, error)
+	CreateUser(ctx context.Context, actorID int64, username, password string, role auth.Role) (auth.UserRecord, error)
+	UpdateRole(ctx context.Context, actorID, targetID int64, role auth.Role) (bool, auth.UserRecord, error)
+	DisableUser(ctx context.Context, actorID, targetID int64) (auth.UserRecord, int64, error)
+	EnableUser(ctx context.Context, actorID, targetID int64) (auth.UserRecord, error)
+	ResetPassword(ctx context.Context, actorID, targetID int64, currentTokenHash, newPassword string) (auth.UserRecord, int64, error)
+	RevokeSessions(ctx context.Context, actorID, targetID int64) (auth.UserRecord, int64, error)
+	ChangePassword(ctx context.Context, userID int64, currentTokenHash, currentPassword, newPassword string) (int64, error)
+}
+
+const maxUserBody = 16 << 10
+
+type createUserRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Role     string `json:"role"`
+}
+
+type updateRoleRequest struct {
+	Role string `json:"role"`
+}
+
+type resetPasswordRequest struct {
+	Password string `json:"password"`
+}
+
+type changePasswordRequest struct {
+	CurrentPassword string `json:"currentPassword"`
+	NewPassword     string `json:"newPassword"`
+}
+
+type userDTO struct {
+	ID             int64   `json:"id"`
+	Username       string  `json:"username"`
+	Role           string  `json:"role"`
+	Status         string  `json:"status"`
+	DisabledAt     *string `json:"disabledAt"`
+	ActiveSessions int64   `json:"activeSessions"`
+	LastLoginAt    *string `json:"lastLoginAt"`
+	CreatedAt      string  `json:"createdAt"`
+	UpdatedAt      string  `json:"updatedAt"`
+}
+
+type usersSummaryDTO struct {
+	Total    int64 `json:"total"`
+	Active   int64 `json:"active"`
+	Disabled int64 `json:"disabled"`
+	Admins   int64 `json:"admins"`
+}
+
+type usersListResponse struct {
+	Users   []userDTO       `json:"users"`
+	Summary usersSummaryDTO `json:"summary"`
+}
+
+type userSessionActionResponse struct {
+	User            userDTO `json:"user"`
+	RevokedSessions int64   `json:"revokedSessions"`
+}
+
+type changeOwnPasswordResponse struct {
+	OK              bool  `json:"ok"`
+	RevokedSessions int64 `json:"revokedSessions"`
+}
+
+func toUserDTO(r auth.UserRecord) userDTO {
+	status := "active"
+	if r.Disabled() {
+		status = "disabled"
+	}
+	return userDTO{
+		ID:             r.ID,
+		Username:       r.Username,
+		Role:           string(r.Role),
+		Status:         status,
+		DisabledAt:     timeOrNilTime(r.DisabledAt),
+		ActiveSessions: r.ActiveSessions,
+		LastLoginAt:    timeOrNilTime(r.LastLoginAt),
+		CreatedAt:      timeString(r.CreatedAt),
+		UpdatedAt:      timeString(r.UpdatedAt),
+	}
+}
+
+func killUserStreams(d Deps, userID int64) {
+	if d.Terminal != nil && d.Terminal.Registry != nil {
+		d.Terminal.Registry.KillUser(userID)
+	}
+	if d.Logs != nil && d.Logs.Registry != nil {
+		d.Logs.Registry.KillUser(userID)
+	}
+}
+
+func currentSessionTokenHash(r *http.Request) string {
+	c, err := r.Cookie(auth.SessionCookieName)
+	if err != nil || c.Value == "" {
+		return ""
+	}
+	return auth.HashToken(c.Value)
+}
+
+func writeUsersError(w http.ResponseWriter, log *slog.Logger, err error) bool {
+	if err == nil {
+		return false
+	}
+	switch {
+	case errors.Is(err, auth.ErrSelfActionForbidden):
+		writeError(w, http.StatusBadRequest, "self_action_forbidden", "you cannot perform this action on your own account")
+	case errors.Is(err, auth.ErrLastAdminProtected):
+		writeError(w, http.StatusConflict, "last_admin_protected", "cannot demote or disable the last active admin account")
+	case errors.Is(err, auth.ErrDuplicateUsername):
+		writeError(w, http.StatusConflict, "already_exists", "username already exists")
+	case errors.Is(err, auth.ErrNoUser):
+		writeError(w, http.StatusNotFound, "not_found", "user not found")
+	case errors.Is(err, auth.ErrInvalidCredentials):
+		writeError(w, http.StatusUnauthorized, "invalid_credentials", "current password is incorrect")
+	case errors.Is(err, auth.ErrAuditUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable")
+	case errors.Is(err, auth.ErrInvalidUserInput), errors.Is(err, auth.ErrUnknownRole):
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
+	default:
+		log.Error("user service error", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+	}
+	return true
+}
+
+func registerUserRoutes(mux *http.ServeMux, d Deps) {
+	manage := func(h http.HandlerFunc) http.HandlerFunc {
+		return requirePermission(authz.UsersManage, d.Auth, h)
+	}
+
+	mux.HandleFunc("GET /api/v1/users", manage(handleListUsers(d)))
+	mux.HandleFunc("POST /api/v1/users", manage(handleCreateUser(d)))
+	mux.HandleFunc("PATCH /api/v1/users/{id}/role", manage(handleUpdateUserRole(d)))
+	mux.HandleFunc("POST /api/v1/users/{id}/disable", manage(handleDisableUser(d)))
+	mux.HandleFunc("POST /api/v1/users/{id}/enable", manage(handleEnableUser(d)))
+	mux.HandleFunc("POST /api/v1/users/{id}/reset-password", manage(handleResetUserPassword(d)))
+	mux.HandleFunc("POST /api/v1/users/{id}/revoke-sessions", manage(handleRevokeUserSessions(d)))
+	mux.HandleFunc("POST /api/v1/auth/password", requireAuth(d.Auth, handleChangeOwnPassword(d)))
+}
+
+func handleListUsers(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		values := r.URL.Query()
+		for _, name := range []string{"q", "role", "status"} {
+			if len(values[name]) > 1 {
+				writeError(w, http.StatusBadRequest, "invalid_request", "invalid query parameters")
+				return
+			}
+		}
+		res, err := d.Users.ListUsers(r.Context(), auth.UserListQuery{
+			Q:      values.Get("q"),
+			Role:   values.Get("role"),
+			Status: values.Get("status"),
+		})
+		if writeUsersError(w, d.Log, err) {
+			return
+		}
+		out := make([]userDTO, 0, len(res.Users))
+		for _, u := range res.Users {
+			out = append(out, toUserDTO(u))
+		}
+		writeJSON(w, http.StatusOK, usersListResponse{
+			Users: out,
+			Summary: usersSummaryDTO{
+				Total:    res.Summary.Total,
+				Active:   res.Summary.Active,
+				Disabled: res.Summary.Disabled,
+				Admins:   res.Summary.Admins,
+			},
+		})
+	}
+}
+
+func handleCreateUser(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req createUserRequest
+		if !decodeBody(w, r, maxUserBody, &req) {
+			return
+		}
+		actorID, ok := organizationActor(w, r)
+		if !ok {
+			return
+		}
+		rec, err := d.Users.CreateUser(r.Context(), actorID, req.Username, req.Password, auth.Role(req.Role))
+		if writeUsersError(w, d.Log, err) {
+			return
+		}
+		writeJSON(w, http.StatusCreated, toUserDTO(rec))
+	}
+}
+
+func handleUpdateUserRole(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		targetID, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		var req updateRoleRequest
+		if !decodeBody(w, r, maxUserBody, &req) {
+			return
+		}
+		actorID, ok := organizationActor(w, r)
+		if !ok {
+			return
+		}
+		downgraded, rec, err := d.Users.UpdateRole(r.Context(), actorID, targetID, auth.Role(req.Role))
+		if writeUsersError(w, d.Log, err) {
+			return
+		}
+		if downgraded {
+			killUserStreams(d, targetID)
+		}
+		writeJSON(w, http.StatusOK, toUserDTO(rec))
+	}
+}
+
+func handleDisableUser(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		targetID, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		actorID, ok := organizationActor(w, r)
+		if !ok {
+			return
+		}
+		rec, revoked, err := d.Users.DisableUser(r.Context(), actorID, targetID)
+		if writeUsersError(w, d.Log, err) {
+			return
+		}
+		killUserStreams(d, targetID)
+		writeJSON(w, http.StatusOK, userSessionActionResponse{
+			User:            toUserDTO(rec),
+			RevokedSessions: revoked,
+		})
+	}
+}
+
+func handleEnableUser(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		targetID, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		actorID, ok := organizationActor(w, r)
+		if !ok {
+			return
+		}
+		rec, err := d.Users.EnableUser(r.Context(), actorID, targetID)
+		if writeUsersError(w, d.Log, err) {
+			return
+		}
+		writeJSON(w, http.StatusOK, toUserDTO(rec))
+	}
+}
+
+func handleResetUserPassword(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		targetID, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		var req resetPasswordRequest
+		if !decodeBody(w, r, maxUserBody, &req) {
+			return
+		}
+		actorID, ok := organizationActor(w, r)
+		if !ok {
+			return
+		}
+		rec, revoked, err := d.Users.ResetPassword(r.Context(), actorID, targetID, currentSessionTokenHash(r), req.Password)
+		if writeUsersError(w, d.Log, err) {
+			return
+		}
+		if targetID != actorID {
+			killUserStreams(d, targetID)
+		}
+		writeJSON(w, http.StatusOK, userSessionActionResponse{
+			User:            toUserDTO(rec),
+			RevokedSessions: revoked,
+		})
+	}
+}
+
+func handleRevokeUserSessions(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		targetID, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		actorID, ok := organizationActor(w, r)
+		if !ok {
+			return
+		}
+		rec, revoked, err := d.Users.RevokeSessions(r.Context(), actorID, targetID)
+		if writeUsersError(w, d.Log, err) {
+			return
+		}
+		killUserStreams(d, targetID)
+		writeJSON(w, http.StatusOK, userSessionActionResponse{
+			User:            toUserDTO(rec),
+			RevokedSessions: revoked,
+		})
+	}
+}
+
+func handleChangeOwnPassword(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req changePasswordRequest
+		if !decodeBody(w, r, maxUserBody, &req) {
+			return
+		}
+		userID, ok := organizationActor(w, r)
+		if !ok {
+			return
+		}
+		revoked, err := d.Users.ChangePassword(r.Context(), userID, currentSessionTokenHash(r), req.CurrentPassword, req.NewPassword)
+		if writeUsersError(w, d.Log, err) {
+			return
+		}
+		writeJSON(w, http.StatusOK, changeOwnPasswordResponse{
+			OK:              true,
+			RevokedSessions: revoked,
+		})
+	}
+}

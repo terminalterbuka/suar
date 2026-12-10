@@ -47,6 +47,7 @@ const user: CurrentUserWithPermissions = {
 		'servers.delete',
 		'servers.connect',
 		'users.manage',
+		'audit.read',
 		'settings.manage'
 	]
 };
@@ -98,7 +99,17 @@ describe('authenticated application shell', () => {
 		const nav = mainNav();
 		expect(within(nav).getByRole('link', { name: /Fleet/i })).toHaveAttribute('href', '/');
 		expect(within(nav).getByRole('link', { name: /Servers/i })).toHaveAttribute('href', '/servers');
+		expect(within(nav).getByRole('link', { name: /Users/i })).toHaveAttribute('href', '/users');
+		expect(within(nav).getByRole('link', { name: /Audit Events/i })).toHaveAttribute('href', '/audit');
 		expect(within(nav).getByRole('link', { name: /Settings/i })).toHaveAttribute('href', '/settings');
+	});
+
+	it('hides Users and Audit Events for operator and viewer roles without those permissions', () => {
+		renderShell('/', ['servers.read', 'servers.connect', 'logs.read', 'files.read']);
+		const nav = mainNav();
+		expect(within(nav).queryByRole('link', { name: /Users/i })).toBeNull();
+		expect(within(nav).queryByRole('link', { name: /Audit Events/i })).toBeNull();
+		expect(within(nav).getByRole('link', { name: /Settings/i })).toBeTruthy();
 	});
 
 	it('hides Servers but keeps Fleet and Settings without servers.read', () => {
@@ -189,6 +200,16 @@ describe('active navigation state', () => {
 	it('activates Settings on its route', () => {
 		renderShell('/settings');
 		expect(currentLabel()).toBe('Settings');
+	});
+
+	it('activates Users on /users', () => {
+		renderShell('/users');
+		expect(currentLabel()).toBe('Users');
+	});
+
+	it('activates Audit Events on /audit', () => {
+		renderShell('/audit');
+		expect(currentLabel()).toBe('Audit Events');
 	});
 
 	it('does not match unrelated paths by substring', () => {

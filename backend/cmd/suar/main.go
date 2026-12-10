@@ -109,7 +109,8 @@ func serve() error {
 	schema, _ := database.CurrentVersion(startupCtx, db)
 	log.Info("database ready", "schema_version", schema, "applied", applied)
 
-	authSvc := auth.NewService(auth.NewStore(db), cfg.SessionTTL, log)
+	authStore := auth.NewStore(db)
+	authSvc := auth.NewService(authStore, cfg.SessionTTL, log)
 	// Bootstrap credentials come straight from the environment; they are
 	// never logged, and repeated startups against an initialized database
 	// are a no-op.
@@ -184,6 +185,7 @@ func serve() error {
 	})
 	organizationSvc := server.NewOrganizationService(serverStore, auditStore)
 	fleetSvc := server.NewFleetService(serverStore, serverSvc, cfg.MonitoringStaleAfter)
+	userSvc := auth.NewUserService(authStore, auditStore)
 	// Build the monitoring runtime and activate it before the HTTP server
 	// accepts requests. StartMonitoring starts workers first, then the
 	// scheduler, so scheduled jobs can never be enqueued before a worker is
@@ -202,6 +204,8 @@ func serve() error {
 		Terminal:     &httpapi.TerminalDeps{Registry: registry, Dialer: terminalDialer, TrustedOrigin: cfg.TrustedOrigin, Development: cfg.IsDevelopment()},
 		Logs:         &httpapi.LogsDeps{Service: logsSvc, Registry: logsRegistry, Dialer: logsDialer, TrustedOrigin: cfg.TrustedOrigin, Development: cfg.IsDevelopment()},
 		Files:        filesSvc,
+		Users:        userSvc,
+		AuditQuery:   auditStore,
 		SessionTTL:   cfg.SessionTTL,
 		CookieSecure: cfg.CookieSecure,
 		WebDir:       cfg.WebDir,

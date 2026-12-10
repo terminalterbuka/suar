@@ -85,7 +85,8 @@ permission does not imply its feature exists yet; the current catalog:
 | `logs.read` | Inspect read-only server logs (targets, snapshots, and live streams) |
 | `files.read` | Browse directories, preview text files, and download files over SFTP |
 | `files.write` | Upload, edit, create folders, rename/move, and delete files over SFTP |
-| `users.manage` | Create, modify or remove user accounts |
+| `audit.read` | Query and inspect recorded audit events (`admin` only) |
+| `users.manage` | Create, modify, disable/enable, reset passwords, or revoke sessions for user accounts (`admin` only) |
 | `settings.manage` | Change application settings |
 
 Roles resolve to permissions centrally (`backend/internal/authz`); see the role
@@ -594,6 +595,85 @@ All file operations execute purely over the SSH `sftp` subsystem (`github.com/pk
 - `DELETE /api/v1/servers/{id}/files?path=...&recursive=false` — Deletes file, symlink (link only), empty directory, or bounded recursive tree (`{ path, deletedCount }`). Non-empty directories with `recursive=false` return `409 directory_not_empty`.
 
 Common SFTP errors: `400 invalid_path` / `invalid_request` / `protected_path` / `is_directory` / `delete_limit_exceeded`, `403 forbidden` / `permission_denied`, `404 not_found`, `409 host_key_untrusted` / `credential_missing` / `already_exists` / `directory_not_empty`, `413 file_too_large`, `502 ssh_error`, `503 vault_unavailable` / `sftp_unavailable` / `service_unavailable`, `504 ssh_timeout`.
+
+### User Management (IAM), Self-Service Password & Audit Log Viewer (v0.7.0)
+All IAM mutating endpoints require same-origin `checkOrigin`, write a fail-closed audit event in the same PostgreSQL transaction (`503 audit_unavailable` on audit write failure), and never serialize or log `password_hash` or passwords.
+
+#### `POST /api/v1/auth/password`
+Requires an authenticated session (`requireAuth`; available to all roles). Verifies `currentPassword` against the stored Argon2id hash, enforces minimum password policy (`>= 8` characters, no leading/trailing whitespace), revokes all *other* active sessions for the user (`token_hash <> current`), keeps the caller's current session valid, and records `auth.password_changed`.
+```json
+{"currentPassword":"…","newPassword":"…"}
+```
+Response `200`: `{"ok":true,"revokedSessions":2}`
+Failures: `400 invalid_request`, `401 invalid_credentials` (wrong `currentPassword`), `401 unauthorized`, `403 forbidden` (cross-origin), `503 audit_unavailable`.
+
+#### `GET /api/v1/users`
+Requires `users.manage` (`admin` only). Lists accounts with active (non-expired) session counts and fleet-wide summary totals. Optional query parameters: `q` (case-insensitive username substring), `role` (`admin` | `operator` | `viewer`), `status` (`active` | `disabled`).
+```json
+{
+  "users": [
+    {
+      "id": 1,
+      "username": "admin",
+      "role": "admin",
+      "status": "active",
+      "disabledAt": null,
+      "activeSessions": 1,
+      "lastLoginAt": "2026-12-10T10:00:00Z",
+      "createdAt": "2026-12-01T00:00:00Z",
+      "updatedAt": "2026-12-10T10:00:00Z"
+    }
+  ],
+  "summary": {"total": 1, "active": 1, "disabled": 0, "admins": 1}
+}
+```
+
+#### `POST /api/v1/users`
+Requires `users.manage`. Creates a new user (`username`, `password`, `role`) with Argon2id hashing and records `users.created`. Returns `201 Created` with the `UserRecord`. Failures: `400 invalid_request`, `409 already_exists`, `503 audit_unavailable`.
+
+#### `PATCH /api/v1/users/{id}/role`
+Requires `users.manage`. Changes a user's role (`{"role":"operator"}`) and records `users.role_updated`. Rejects self-modification (`400 self_action_forbidden`) and atomically prevents demoting the last active admin (`409 last_admin_protected` via row-level `FOR UPDATE` locking). Role downgrades immediately invoke `KillUser` on the Terminal and Logs WebSocket registries.
+
+#### `POST /api/v1/users/{id}/disable` & `POST /api/v1/users/{id}/enable`
+Requires `users.manage`. Disables or re-enables a user account (`users.disabled` / `users.enabled`).
+- `disable` rejects self-disable (`400 self_action_forbidden`) and atomically protects the last active admin (`409 last_admin_protected`), sets `disabled_at`, deletes all DB sessions for the target user, and invokes `KillUser` on both Terminal and Logs WebSocket registries. Response `200`: `{"user":{...},"revokedSessions":2}`.
+- `enable` clears `disabled_at` and returns `200` with the updated `UserRecord`.
+
+#### `POST /api/v1/users/{id}/reset-password`
+Requires `users.manage`. Sets a new password (`{"password":"…"}`), revokes target DB sessions (preserving only the caller's current session when resetting oneself), invokes `KillUser` on Terminal and Logs WebSocket registries when targeting another user, and records `users.password_reset`. Response `200`: `{"user":{...},"revokedSessions":1}`.
+
+#### `POST /api/v1/users/{id}/revoke-sessions`
+Requires `users.manage`. Deletes all DB sessions for the target user, invokes `KillUser` on Terminal and Logs WebSocket registries, and records `users.sessions_revoked`. Response `200`: `{"user":{...},"revokedSessions":2}`.
+
+#### `GET /api/v1/audit-events`
+Requires `audit.read` (`admin` only). Returns paginated audit records ordered `created_at DESC, id DESC` with actor username/role joined from `users` and PostgreSQL `JSONB` metadata.
+Query parameters:
+- `page` (default `1`), `pageSize` (`1..100`, default `25`).
+- `q`: case-insensitive (`ILIKE`) search across `action`, actor `username`, `correlation_id`, and `metadata::text`.
+- `action`: exact action (e.g. `users.created`) when containing `.`, or category prefix (e.g. `users`, `auth`, `files`, `logs`, `terminal`).
+- `userId`: positive integer actor ID.
+- `from`, `to`: RFC3339 timestamps (`400 invalid_request` if malformed or `from > to`).
+```json
+{
+  "items": [
+    {
+      "id": 42,
+      "userId": 1,
+      "username": "admin",
+      "userRole": "admin",
+      "action": "users.created",
+      "resourceType": "user",
+      "resourceId": 2,
+      "outcome": "success",
+      "correlationId": "…",
+      "metadata": {"target_user_id": 2, "target_username": "op1", "role": "operator"},
+      "createdAt": "2026-12-10T10:00:00Z"
+    }
+  ],
+  "pagination": {"page": 1, "pageSize": 25, "total": 1, "totalPages": 1},
+  "filters": {"actions": ["users.created"], "users": [{"id": 1, "username": "admin", "role": "admin"}]}
+}
+```
 
 ## Planned
 

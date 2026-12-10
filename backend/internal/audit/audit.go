@@ -47,6 +47,14 @@ const (
 	ActionFilesRename   = "files.rename"
 	ActionFilesDelete   = "files.delete"
 
+	ActionUserCreated         = "users.created"
+	ActionUserRoleUpdated     = "users.role_updated"
+	ActionUserDisabled        = "users.disabled"
+	ActionUserEnabled         = "users.enabled"
+	ActionUserPasswordReset   = "users.password_reset"
+	ActionUserSessionsRevoked = "users.sessions_revoked"
+	ActionAuthPasswordChanged = "auth.password_changed"
+
 	// OutcomeInterrupted marks a synthetic close for a session whose
 	// backend died before it could close it normally.
 	OutcomeInterrupted = "interrupted"
@@ -56,6 +64,7 @@ const (
 	ResourceTypeServer      = "server"
 	ResourceTypeServerGroup = "server_group"
 	ResourceTypeServerTag   = "server_tag"
+	ResourceTypeUser        = "user"
 
 	// CloseReasonServerRestart is the close reason written by startup
 	// recovery.

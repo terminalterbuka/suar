@@ -41,8 +41,15 @@ type User struct {
 	Username     string
 	PasswordHash string
 	Role         Role
+	DisabledAt   *time.Time
+	LastLoginAt  *time.Time
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+}
+
+// Disabled reports whether the account has been disabled by an administrator.
+func (u User) Disabled() bool {
+	return u.DisabledAt != nil
 }
 
 // Identity is the API-safe projection of a user.
