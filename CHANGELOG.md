@@ -1,5 +1,15 @@
 # Changelog
 
+## [v0.9.0] — 2026-12-11 — Fleet Runbooks, Parameterized Bulk SSH Execution & Per-Host Output Inspector
+
+Minor release adding **Fleet Runbooks** with parameterized bulk SSH execution, secret redaction, active cancellation, and a live per-host output inspector at `/runbooks`.
+
+### Added
+- **Fleet Runbooks & Bulk SSH Execution (`V090-RUNBOOK-01`):**
+  - Added migration `0009_fleet_runbooks.sql` (`runbooks`, `runbook_runs`, `runbook_run_targets`), `runbooks.read` / `runbooks.execute` / `runbooks.manage` RBAC permissions, and fail-closed `runbooks.*` audit events (`runbooks.created`, `runbooks.updated`, `runbooks.deleted`, `runbooks.executed`, `runbooks.run.canceled`).
+  - Built bounded SSH script execution via `stdin` (`sh -s` / `bash -s`) with POSIX single-quoted `SUAR_PARAM_*` environment injection, `secret: true` parameter redaction (`"[REDACTED]"`), `max_concurrency` semaphore, per-host timeouts, active `CancelRun` / graceful shutdown (`SIGKILL`), and `256 KiB` combined output cap.
+  - Added 9 REST endpoints under `/api/v1/runbooks/*` and full-width `/runbooks` UI (`Runbook Library`, `Execution History`, `RunbookEditorModal`, `RunbookExecuteModal`, and live `RunbookRunDetailPanel`).
+
 ## [v0.8.0] — 2026-12-11 — Historical Telemetry, Unified Monitoring Workspace & Agentless Runtime Inspector
 
 Minor release adding **Historical Telemetry & Interactive Metric Charts**, a unified **tabbed Monitoring Workspace** with opt-in `Live 15s` watch, and an **Agentless Systemd Service & Container Inspector** (`docker` / `podman`).

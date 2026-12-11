@@ -25,6 +25,11 @@ describe('audit action formatter', () => {
 		expect(formatAuditAction('alerts.state.acknowledged')).toBe('Alert acknowledged');
 		expect(formatAuditAction('runtime.service.action')).toBe('Service action executed');
 		expect(formatAuditAction('runtime.container.action')).toBe('Container action executed');
+		expect(formatAuditAction('runbooks.created')).toBe('Runbook created');
+		expect(formatAuditAction('runbooks.updated')).toBe('Runbook updated');
+		expect(formatAuditAction('runbooks.deleted')).toBe('Runbook deleted');
+		expect(formatAuditAction('runbooks.executed')).toBe('Runbook executed');
+		expect(formatAuditAction('runbooks.run.canceled')).toBe('Runbook run canceled');
 	});
 
 	it('formats unknown dotted actions deterministically without raw dots', () => {
@@ -38,5 +43,6 @@ describe('audit action formatter', () => {
 		expect(formatAuditCategory('server_group')).toBe('Server groups');
 		expect(formatAuditCategory('alerts')).toBe('Alerts');
 		expect(formatAuditCategory('runtime')).toBe('Runtime');
+		expect(formatAuditCategory('runbooks')).toBe('Runbooks');
 	});
 });

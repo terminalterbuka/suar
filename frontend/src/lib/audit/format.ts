@@ -43,7 +43,12 @@ const ACTION_LABELS: Record<string, string> = {
 	'alerts.rule.deleted': 'Alert rule deleted',
 	'alerts.state.acknowledged': 'Alert acknowledged',
 	'runtime.service.action': 'Service action executed',
-	'runtime.container.action': 'Container action executed'
+	'runtime.container.action': 'Container action executed',
+	'runbooks.created': 'Runbook created',
+	'runbooks.updated': 'Runbook updated',
+	'runbooks.deleted': 'Runbook deleted',
+	'runbooks.executed': 'Runbook executed',
+	'runbooks.run.canceled': 'Runbook run canceled'
 };
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -57,7 +62,8 @@ const CATEGORY_LABELS: Record<string, string> = {
 	server_tag: 'Server tags',
 	server: 'Servers',
 	alerts: 'Alerts',
-	runtime: 'Runtime'
+	runtime: 'Runtime',
+	runbooks: 'Runbooks'
 };
 
 export function formatAuditAction(action: string): string {

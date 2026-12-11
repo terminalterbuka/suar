@@ -14,6 +14,7 @@
 		ScrollText,
 		Server,
 		Settings,
+		TerminalSquare,
 		Users,
 		X
 	} from '@lucide/svelte';
@@ -45,6 +46,9 @@
 								: []),
 							...(hasPermission(data.user, 'alerts.read')
 								? [{ href: '/alerts', label: 'Alerts', icon: Bell }]
+								: []),
+							...(hasPermission(data.user, 'runbooks.read')
+								? [{ href: '/runbooks', label: 'Runbooks', icon: TerminalSquare }]
 								: [])
 						]
 					},

@@ -14,7 +14,9 @@ func TestCatalogContainsExactlyTheDocumentedPermissions(t *testing.T) {
 		"servers.delete", "servers.connect",
 		"monitoring.refresh", "servers.organize",
 		"logs.read",
-		"files.read", "files.write", "runtime.manage", "alerts.read", "alerts.manage", "audit.read",
+		"files.read", "files.write", "runtime.manage",
+		"runbooks.read", "runbooks.execute", "runbooks.manage",
+		"alerts.read", "alerts.manage", "audit.read",
 	}
 	got := slices.Clone(Permissions)
 	slices.Sort(got)
@@ -52,8 +54,9 @@ func TestPermissionsForRoleMatrix(t *testing.T) {
 	all := []Permission{
 		ServersRead, ServersCreate, ServersUpdate, ServersDelete,
 		ServersConnect, MonitoringRefresh, ServersOrganize,
-		LogsRead, FilesRead, FilesWrite, RuntimeManage, AlertsRead, AlertsManage,
-		AuditRead, UsersManage, SettingsManage,
+		LogsRead, FilesRead, FilesWrite, RuntimeManage,
+		RunbooksRead, RunbooksExecute, RunbooksManage,
+		AlertsRead, AlertsManage, AuditRead, UsersManage, SettingsManage,
 	}
 	cases := []struct {
 		role auth.Role
@@ -63,9 +66,10 @@ func TestPermissionsForRoleMatrix(t *testing.T) {
 		{auth.RoleOperator, []Permission{
 			ServersRead, ServersCreate, ServersUpdate, ServersConnect,
 			MonitoringRefresh, ServersOrganize, LogsRead,
-			FilesRead, FilesWrite, RuntimeManage, AlertsRead,
+			FilesRead, FilesWrite, RuntimeManage,
+			RunbooksRead, RunbooksExecute, AlertsRead,
 		}},
-		{auth.RoleViewer, []Permission{ServersRead, AlertsRead}},
+		{auth.RoleViewer, []Permission{ServersRead, RunbooksRead, AlertsRead}},
 	}
 	for _, tc := range cases {
 		got := PermissionsForRole(tc.role)
@@ -110,11 +114,17 @@ func TestHasPermission(t *testing.T) {
 		{auth.RoleAdmin, AlertsManage, true},
 		{auth.RoleAdmin, LogsRead, true},
 		{auth.RoleAdmin, RuntimeManage, true},
+		{auth.RoleAdmin, RunbooksRead, true},
+		{auth.RoleAdmin, RunbooksExecute, true},
+		{auth.RoleAdmin, RunbooksManage, true},
 		{auth.RoleOperator, AuditRead, false},
 		{auth.RoleOperator, UsersManage, false},
 		{auth.RoleOperator, AlertsRead, true},
 		{auth.RoleOperator, AlertsManage, false},
 		{auth.RoleOperator, RuntimeManage, true},
+		{auth.RoleOperator, RunbooksRead, true},
+		{auth.RoleOperator, RunbooksExecute, true},
+		{auth.RoleOperator, RunbooksManage, false},
 		{auth.RoleOperator, ServersDelete, false},
 		{auth.RoleOperator, ServersConnect, true},
 		{auth.RoleOperator, ServersOrganize, true},
@@ -123,7 +133,10 @@ func TestHasPermission(t *testing.T) {
 		{auth.RoleOperator, FilesRead, true},
 		{auth.RoleOperator, FilesWrite, true},
 		{auth.RoleViewer, ServersRead, true},
+		{auth.RoleViewer, RunbooksRead, true},
 		{auth.RoleViewer, AlertsRead, true},
+		{auth.RoleViewer, RunbooksExecute, false},
+		{auth.RoleViewer, RunbooksManage, false},
 		{auth.RoleViewer, RuntimeManage, false},
 		{auth.RoleViewer, AlertsManage, false},
 		{auth.RoleViewer, LogsRead, false},

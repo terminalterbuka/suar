@@ -67,8 +67,9 @@ contract (they appear in `/auth/me` responses):
 
 `servers.read`, `servers.create`, `servers.update`, `servers.delete`,
 `servers.connect`, `monitoring.refresh`, `servers.organize`, `logs.read`,
-`files.read`, `files.write`, `runtime.manage`, `alerts.read`, `alerts.manage`,
-`audit.read`, `users.manage`, `settings.manage`.
+`files.read`, `files.write`, `runtime.manage`, `runbooks.read`, `runbooks.execute`,
+`runbooks.manage`, `alerts.read`, `alerts.manage`, `audit.read`, `users.manage`,
+`settings.manage`.
 
 The catalog is written for the roadmap ahead: defining a permission does not mean
 its feature exists. A permission only has effect once an endpoint is registered
@@ -90,6 +91,9 @@ The current product policy, held in one place (`authz.rolePermissions`):
 | `files.read` | Allow | Allow | Deny |
 | `files.write` | Allow | Allow | Deny |
 | `runtime.manage` | Allow | Allow | Deny |
+| `runbooks.read` | Allow | Allow | Allow |
+| `runbooks.execute` | Allow | Allow | Deny |
+| `runbooks.manage` | Allow | Deny | Deny |
 | `alerts.read` | Allow | Allow | Allow |
 | `alerts.manage` | Allow | Deny | Deny |
 | `audit.read` | Allow | Deny | Deny |
@@ -314,6 +318,12 @@ or command execution:
 - **Bounded SSH execution:** Remote command stdout/output is capped (`1 MiB` for service/container listings, `512 KiB` combined stdout+stderr for container logs with explicit `truncated` flagging, `64 KiB` for lifecycle actions) and bounded to a `10s` per-command timeout with sanitized non-control error output.
 - **Fail-closed audit logging:** Every service or container lifecycle action persists `runtime.service.action` or `runtime.container.action` metadata (`server_id`, `server_name`, `unit` or `runtime`+`container`, `action`, `exit_code`) via `audit.Store.Insert` before completing; if audit persistence fails, the endpoint fails closed with `503 audit_unavailable`.
 - **UI confirmation for disruptive actions:** In the UI, `stop` actions and all actions targeting critical SSH units (`ssh.service`, `sshd.service`) require explicit user confirmation before dispatch.
+
+## Fleet Runbooks & Bulk SSH Execution (v0.9.0-dev)
+- **Three-tier RBAC & CSRF protection:** `runbooks.read` (`admin`, `operator`, `viewer`), `runbooks.execute` (`admin`, `operator`), and `runbooks.manage` (`admin` only). Mutating endpoints (`POST`/`PATCH`/`DELETE /runbooks*`, `execute`, `cancel`) enforce global CSRF `Origin` validation.
+- **Zero script interpolation (stdin + POSIX env injection):** Scripts are streamed to remote `sh -s` or `bash -s` over SSH `stdin`, while validated parameters (`^[A-Z][A-Z0-9_]{0,63}$`, rejecting `SUAR_*`, `LD_*`, `PATH`, `IFS`) are passed strictly as POSIX single-quoted `SUAR_PARAM_<NAME>='...'` variables via `env`, preventing shell metacharacters in parameter values from altering script syntax.
+- **Secret parameter redaction:** Any parameter marked `secret: true` is replaced with `"[REDACTED]"` prior to persisting `runbook_runs.parameter_values` and `audit_events.metadata`, while real values remain in process memory only for SSH invocation.
+- **Bounded concurrency, output & fail-closed auditing:** Bulk execution enforces `max_concurrency` (`1..20`), per-host `timeout_seconds` (`5..3600`), remote `SIGKILL` + session close on timeout/cancel/shutdown, and a `256 KiB` combined `stdout`+`stderr` cap (`output_truncated: true`). All runbook CRUD, execute, and cancel operations share PostgreSQL transactions with fail-closed `runbooks.*` audit records (`503 audit_unavailable` on audit failure).
 
 ## Dangerous operations
 Reboot, shutdown, service stop/restart, container removal and file deletion should have explicit confirmation where appropriate.

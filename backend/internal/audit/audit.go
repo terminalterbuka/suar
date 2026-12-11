@@ -67,6 +67,12 @@ const (
 	ActionRuntimeServiceAction   = "runtime.service.action"
 	ActionRuntimeContainerAction = "runtime.container.action"
 
+	ActionRunbookCreated     = "runbooks.created"
+	ActionRunbookUpdated     = "runbooks.updated"
+	ActionRunbookDeleted     = "runbooks.deleted"
+	ActionRunbookExecuted    = "runbooks.executed"
+	ActionRunbookRunCanceled = "runbooks.run.canceled"
+
 	// OutcomeInterrupted marks a synthetic close for a session whose
 	// backend died before it could close it normally.
 	OutcomeInterrupted = "interrupted"
@@ -79,6 +85,8 @@ const (
 	ResourceTypeUser         = "user"
 	ResourceTypeAlertChannel = "alert_channel"
 	ResourceTypeAlertRule    = "alert_rule"
+	ResourceTypeRunbook      = "runbook"
+	ResourceTypeRunbookRun   = "runbook_run"
 
 	// CloseReasonServerRestart is the close reason written by startup
 	// recovery.

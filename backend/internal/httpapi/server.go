@@ -62,6 +62,9 @@ type Deps struct {
 	// Runtime, if non-nil (and Auth is set), enables runtime inspection and
 	// service/container control endpoints.
 	Runtime RuntimeService
+	// Runbooks, if non-nil (and Auth is set), enables fleet runbook CRUD
+	// and parameterized execution endpoints.
+	Runbooks RunbooksService
 }
 
 // NewHandler builds the root HTTP handler.
@@ -104,6 +107,9 @@ func NewHandler(d Deps) http.Handler {
 	}
 	if d.Runtime != nil && d.Auth != nil {
 		registerRuntimeRoutes(mux, d)
+	}
+	if d.Runbooks != nil && d.Auth != nil {
+		registerRunbookRoutes(mux, d)
 	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")

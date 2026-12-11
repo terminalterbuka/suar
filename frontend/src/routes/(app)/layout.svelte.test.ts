@@ -48,6 +48,9 @@ const user: CurrentUserWithPermissions = {
 		'servers.connect',
 		'alerts.read',
 		'alerts.manage',
+		'runbooks.read',
+		'runbooks.execute',
+		'runbooks.manage',
 		'users.manage',
 		'audit.read',
 		'settings.manage'
@@ -102,6 +105,7 @@ describe('authenticated application shell', () => {
 		expect(within(nav).getByRole('link', { name: /Fleet/i })).toHaveAttribute('href', '/');
 		expect(within(nav).getByRole('link', { name: /Servers/i })).toHaveAttribute('href', '/servers');
 		expect(within(nav).getByRole('link', { name: /Alerts/i })).toHaveAttribute('href', '/alerts');
+		expect(within(nav).getByRole('link', { name: /Runbooks/i })).toHaveAttribute('href', '/runbooks');
 		expect(within(nav).getByRole('link', { name: /Users/i })).toHaveAttribute('href', '/users');
 		expect(within(nav).getByRole('link', { name: /Audit Events/i })).toHaveAttribute('href', '/audit');
 		expect(within(nav).getByRole('link', { name: /Settings/i })).toHaveAttribute('href', '/settings');
@@ -116,11 +120,12 @@ describe('authenticated application shell', () => {
 		expect(within(nav).getByRole('link', { name: /Settings/i })).toBeTruthy();
 	});
 
-	it('hides Servers and Alerts without alerts.read or servers.read', () => {
+	it('hides Servers, Alerts and Runbooks without read permissions', () => {
 		renderShell('/', []);
 		const nav = mainNav();
 		expect(within(nav).queryByRole('link', { name: /Servers/i })).toBeNull();
 		expect(within(nav).queryByRole('link', { name: /Alerts/i })).toBeNull();
+		expect(within(nav).queryByRole('link', { name: /Runbooks/i })).toBeNull();
 		expect(within(nav).getByRole('link', { name: /Fleet/i })).toBeTruthy();
 		expect(within(nav).getByRole('link', { name: /Settings/i })).toBeTruthy();
 	});
@@ -213,6 +218,11 @@ describe('active navigation state', () => {
 	it('activates Alerts on /alerts', () => {
 		renderShell('/alerts');
 		expect(currentLabel()).toBe('Alerts');
+	});
+
+	it('activates Runbooks on /runbooks', () => {
+		renderShell('/runbooks');
+		expect(currentLabel()).toBe('Runbooks');
 	});
 
 	it('activates Users on /users', () => {

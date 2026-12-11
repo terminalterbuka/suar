@@ -178,15 +178,17 @@ func TestMeIncludesEffectivePermissions(t *testing.T) {
 		{auth.RoleAdmin, []authz.Permission{
 			authz.ServersRead, authz.ServersCreate, authz.ServersUpdate, authz.ServersDelete,
 			authz.ServersConnect, authz.MonitoringRefresh, authz.ServersOrganize,
-			authz.LogsRead, authz.FilesRead, authz.FilesWrite, authz.RuntimeManage, authz.AlertsRead, authz.AlertsManage,
-			authz.AuditRead, authz.UsersManage, authz.SettingsManage,
+			authz.LogsRead, authz.FilesRead, authz.FilesWrite, authz.RuntimeManage,
+			authz.RunbooksRead, authz.RunbooksExecute, authz.RunbooksManage,
+			authz.AlertsRead, authz.AlertsManage, authz.AuditRead, authz.UsersManage, authz.SettingsManage,
 		}},
 		{auth.RoleOperator, []authz.Permission{
 			authz.ServersRead, authz.ServersCreate, authz.ServersUpdate, authz.ServersConnect,
 			authz.MonitoringRefresh, authz.ServersOrganize, authz.LogsRead,
-			authz.FilesRead, authz.FilesWrite, authz.RuntimeManage, authz.AlertsRead,
+			authz.FilesRead, authz.FilesWrite, authz.RuntimeManage,
+			authz.RunbooksRead, authz.RunbooksExecute, authz.AlertsRead,
 		}},
-		{auth.RoleViewer, []authz.Permission{authz.ServersRead, authz.AlertsRead}},
+		{auth.RoleViewer, []authz.Permission{authz.ServersRead, authz.RunbooksRead, authz.AlertsRead}},
 	}
 	for _, tc := range cases {
 		svc := newFakeAuth(t)
@@ -273,7 +275,7 @@ func TestMePermissionsAreNotClientInfluenced(t *testing.T) {
 	for _, p := range got.Permissions {
 		permSet[p] = true
 	}
-	if got.Role != auth.RoleViewer || len(got.Permissions) != 2 || !permSet[authz.ServersRead] || !permSet[authz.AlertsRead] {
+	if got.Role != auth.RoleViewer || len(got.Permissions) != 3 || !permSet[authz.ServersRead] || !permSet[authz.RunbooksRead] || !permSet[authz.AlertsRead] {
 		t.Fatalf("client input influenced /auth/me: %+v", got)
 	}
 }

@@ -128,6 +128,7 @@ type shutdownDeps struct {
 	CloseQueue       func()
 	StopMonitoring   func(context.Context) (bool, error)
 	StopAlerts       func(context.Context) error
+	StopRunbooks     func(context.Context) error
 	KillTerminal     func()
 	KillLogs         func(context.Context) error
 	CloseDB          func() error
@@ -201,6 +202,15 @@ func runShutdown(d shutdownDeps) error {
 			unsafe = true
 		}
 		cancelAlert()
+	}
+
+	if d.StopRunbooks != nil {
+		rbCtx, cancelRB := context.WithTimeout(context.Background(), d.Timeout)
+		if e := d.StopRunbooks(rbCtx); e != nil {
+			err = errors.Join(err, fmt.Errorf("stop runbooks runner: %w", e))
+			unsafe = true
+		}
+		cancelRB()
 	}
 
 	d.KillTerminal()

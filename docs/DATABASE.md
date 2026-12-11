@@ -125,6 +125,12 @@ id, user_id, action, resource_type, resource_id, outcome, correlation_id, metada
   `audit_events_user_created_at_desc`, and `audit_events_metadata_gin` (GIN index
   on `metadata`).
 
+### runbooks, runbook_runs, runbook_run_targets (v0.9.0-dev, migration `0009_fleet_runbooks`)
+- `runbooks`: `id`, unique `name`, `description`, `script`, `interpreter` (`sh`|`bash`), `timeout_seconds` (`5..3600`), `max_concurrency` (`1..20`), `default_scope_type` (`all`|`group`|`tag`|`server`), `default_scope_id`, `parameters` (`JSONB`), `created_by`, `updated_by`, `created_at`, `updated_at`.
+- `runbook_runs`: immutable execution snapshot (`runbook_id` `ON DELETE SET NULL`, `runbook_name`, `script_snapshot`, `interpreter`, `timeout_seconds`, `max_concurrency`, `scope_type` including `custom`, `scope_id`, `target_count`, live `succeeded_count`/`failed_count`/`canceled_count`, `status`, redacted `parameter_values` `JSONB` where `secret: true` entries are stored as `"[REDACTED]"`, `triggered_by`, `triggered_by_username`, `started_at`, `finished_at`).
+- `runbook_run_targets`: per-host execution rows (`run_id` `ON DELETE CASCADE`, `server_id` `ON DELETE SET NULL`, `server_name`, `status` `pending|running|succeeded|failed|timed_out|canceled|skipped`, `exit_code`, `output`, `output_truncated`, `error_message`, `started_at`, `finished_at`, `UNIQUE (run_id, server_id)`).
+- Indexes: `runbook_runs_started_at_desc (started_at DESC, id DESC)`, `runbook_runs_runbook_id_started_at (runbook_id, started_at DESC)`, and `runbook_run_targets_run_id_id (run_id, id ASC)`.
+
 The `correlation_id` (random, per event pair) is the key invariant: one
 `terminal.session.open` event pairs with exactly one
 `terminal.session.close` event. Metadata JSON carries only

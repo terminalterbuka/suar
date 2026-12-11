@@ -29,6 +29,7 @@ import (
 	"suar/internal/health"
 	"suar/internal/httpapi"
 	"suar/internal/logs"
+	"suar/internal/runbooks"
 	"suar/internal/runtime"
 	"suar/internal/server"
 	"suar/internal/ssh"
@@ -190,6 +191,13 @@ func serve() error {
 		Opener:   runtimeSessionOpener{mgr: sshMgr},
 		Audit:    auditStore,
 	})
+	runbooksSvc := runbooks.NewService(runbooks.ServiceOptions{
+		DB:       db,
+		Audit:    auditStore,
+		Resolver: runbookServerResolver{servers: serverSvc},
+		Runner:   sshMgr,
+		Log:      log,
+	})
 	organizationSvc := server.NewOrganizationService(serverStore, auditStore)
 	fleetSvc := server.NewFleetService(serverStore, serverSvc, cfg.MonitoringStaleAfter)
 	userSvc := auth.NewUserService(authStore, auditStore)
@@ -227,6 +235,7 @@ func serve() error {
 		AuditQuery:   auditStore,
 		Alerts:       alertsSvc,
 		Runtime:      runtimeSvc,
+		Runbooks:     runbooksSvc,
 		SessionTTL:   cfg.SessionTTL,
 		CookieSecure: cfg.CookieSecure,
 		WebDir:       cfg.WebDir,
@@ -262,6 +271,7 @@ func serve() error {
 		CloseQueue:       monRuntime.CloseQueue,
 		StopMonitoring:   monRuntime.Stop,
 		StopAlerts:       alertsSvc.Stop,
+		StopRunbooks:     runbooksSvc.Shutdown,
 		KillTerminal:     registry.KillAll,
 		KillLogs:         logsRegistry.KillAll,
 		CloseDB:          closeDB,
