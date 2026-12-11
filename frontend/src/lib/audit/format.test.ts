@@ -23,6 +23,8 @@ describe('audit action formatter', () => {
 		expect(formatAuditAction('alerts.rule.updated')).toBe('Alert rule updated');
 		expect(formatAuditAction('alerts.rule.deleted')).toBe('Alert rule deleted');
 		expect(formatAuditAction('alerts.state.acknowledged')).toBe('Alert acknowledged');
+		expect(formatAuditAction('runtime.service.action')).toBe('Service action executed');
+		expect(formatAuditAction('runtime.container.action')).toBe('Container action executed');
 	});
 
 	it('formats unknown dotted actions deterministically without raw dots', () => {
@@ -35,5 +37,6 @@ describe('audit action formatter', () => {
 		expect(formatAuditCategory('auth')).toBe('Authentication');
 		expect(formatAuditCategory('server_group')).toBe('Server groups');
 		expect(formatAuditCategory('alerts')).toBe('Alerts');
+		expect(formatAuditCategory('runtime')).toBe('Runtime');
 	});
 });

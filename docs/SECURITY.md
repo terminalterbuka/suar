@@ -67,8 +67,8 @@ contract (they appear in `/auth/me` responses):
 
 `servers.read`, `servers.create`, `servers.update`, `servers.delete`,
 `servers.connect`, `monitoring.refresh`, `servers.organize`, `logs.read`,
-`files.read`, `files.write`, `alerts.read`, `alerts.manage`, `audit.read`,
-`users.manage`, `settings.manage`.
+`files.read`, `files.write`, `runtime.manage`, `alerts.read`, `alerts.manage`,
+`audit.read`, `users.manage`, `settings.manage`.
 
 The catalog is written for the roadmap ahead: defining a permission does not mean
 its feature exists. A permission only has effect once an endpoint is registered
@@ -89,6 +89,7 @@ The current product policy, held in one place (`authz.rolePermissions`):
 | `logs.read` | Allow | Allow | Deny |
 | `files.read` | Allow | Allow | Deny |
 | `files.write` | Allow | Allow | Deny |
+| `runtime.manage` | Allow | Allow | Deny |
 | `alerts.read` | Allow | Allow | Allow |
 | `alerts.manage` | Allow | Deny | Deny |
 | `audit.read` | Allow | Deny | Deny |
@@ -306,6 +307,13 @@ or command execution:
 - **SSRF & redirect protection:** By default (`SUAR_ALERT_ALLOW_INSECURE_HTTP=false`), outbound notifications require `https://`, forbid embedded URL credentials, reject all HTTP redirects (`http.ErrUseLastResponse`), and resolve DNS at dial time to reject loopback (`127.0.0.0/8`, `::1`), unspecified, link-local/metadata (`169.254.0.0/16`, `fe80::/10`), multicast, private RFC1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), and CGNAT (`100.64.0.0/10`) addresses. Custom webhook headers are validated against CRLF injection and reserved headers (`Host`, `Content-Length`, `Authorization`, `Cookie`, `X-Suar-Signature-256`).
 - **Webhook authenticity:** When a webhook signing secret is configured, each outbound POST includes `X-Suar-Signature-256: sha256=<hex>` computed as HMAC-SHA256 over the exact JSON request body.
 - **Token redaction & fail-closed audit:** Outbound transport errors sanitize any embedded Telegram bot token or URL before returning HTTP responses or storing `alert_deliveries.error_message`. All channel/rule CRUD, channel test, and incident acknowledgment operations emit `alerts.*` audit events fail-closed.
+
+## Agentless Runtime Inspector (Systemd & Containers, v0.8.0-dev)
+- **RBAC & CSRF protection:** Read-only inspection (`GET /runtime/overview`, `GET /runtime/containers/{runtime}/{container}/logs`) requires `servers.read` (`admin`, `operator`, `viewer`). Service and container lifecycle actions (`POST /runtime/services/action`, `POST /runtime/containers/action`) require `runtime.manage` (`admin` and `operator` only; `viewer` is denied) and global CSRF `Origin` validation.
+- **Strict command-injection prevention:** Systemd unit names are validated against `^[a-zA-Z0-9@_.:-]{1,200}$` (rejecting leading `-` and `..`), container IDs/names against `^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,199}$` (rejecting `..`), and runtimes/actions against fixed allowlists (`docker`/`podman`; `start`/`stop`/`restart`/`reload`/`enable`/`disable` for services, `start`/`stop`/`restart` for containers) before `ShellQuote` POSIX single-quoting.
+- **Bounded SSH execution:** Remote command stdout/output is capped (`1 MiB` for service/container listings, `512 KiB` combined stdout+stderr for container logs with explicit `truncated` flagging, `64 KiB` for lifecycle actions) and bounded to a `10s` per-command timeout with sanitized non-control error output.
+- **Fail-closed audit logging:** Every service or container lifecycle action persists `runtime.service.action` or `runtime.container.action` metadata (`server_id`, `server_name`, `unit` or `runtime`+`container`, `action`, `exit_code`) via `audit.Store.Insert` before completing; if audit persistence fails, the endpoint fails closed with `503 audit_unavailable`.
+- **UI confirmation for disruptive actions:** In the UI, `stop` actions and all actions targeting critical SSH units (`ssh.service`, `sshd.service`) require explicit user confirmation before dispatch.
 
 ## Dangerous operations
 Reboot, shutdown, service stop/restart, container removal and file deletion should have explicit confirmation where appropriate.

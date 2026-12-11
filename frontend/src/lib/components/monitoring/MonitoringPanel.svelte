@@ -3,6 +3,7 @@
 	import { AlertCircle, Loader2, Radio, RefreshCw } from '@lucide/svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
+	import RuntimeInspectorPanel from '$lib/components/monitoring/RuntimeInspectorPanel.svelte';
 	import TelemetryHistoryPanel from '$lib/components/monitoring/TelemetryHistoryPanel.svelte';
 	import {
 		formatAbsoluteTime,
@@ -22,6 +23,8 @@
 		data,
 		attempt,
 		canRefresh,
+		canManageRuntime = false,
+		canReadLogs = false,
 		telemetryRefreshKey = 0,
 		onRefresh,
 		onReloadMonitoring,
@@ -32,6 +35,8 @@
 		data: MonitoringData | null;
 		attempt: MonitoringAttempt;
 		canRefresh: boolean;
+		canManageRuntime?: boolean;
+		canReadLogs?: boolean;
 		telemetryRefreshKey?: number;
 		onRefresh: () => Promise<RefreshResult>;
 		onReloadMonitoring: () => Promise<MonitoringLoadResult>;
@@ -40,7 +45,7 @@
 	} = $props();
 
 	type Interaction = 'idle' | 'submitting' | 'accepted' | 'cooldown' | 'queue_full' | 'unavailable' | 'error';
-	type MonitoringSubTab = 'trends' | 'collectors';
+	type MonitoringSubTab = 'trends' | 'collectors' | 'runtime';
 
 	const POLL_INTERVAL_MS = 2000;
 	const MAX_POLL_ATTEMPTS = 4;
@@ -50,6 +55,7 @@
 	let feedback = $state<string | null>(null);
 	let activeTab = $state<MonitoringSubTab>('trends');
 	let liveWatch = $state(false);
+	let runtimeRefreshKey = $state(0);
 
 	let reloadTimer: ReturnType<typeof setTimeout> | null = null;
 	let cooldownTimer: ReturnType<typeof setTimeout> | null = null;
@@ -69,6 +75,7 @@
 		stopLiveTimer();
 		liveWatch = false;
 		activeTab = 'trends';
+		runtimeRefreshKey = 0;
 		interaction = 'idle';
 		feedback = null;
 	});
@@ -187,6 +194,13 @@
 		}, POLL_INTERVAL_MS);
 	}
 
+	function handleReloadClick() {
+		if (activeTab === 'runtime') {
+			runtimeRefreshKey += 1;
+		}
+		return onRetryMonitoring();
+	}
+
 	async function handleRefresh() {
 		if (deactivated || interaction === 'submitting' || !canRefresh) return;
 		const startedFor = serverId;
@@ -195,6 +209,9 @@
 		const result = await onRefresh();
 		if (deactivated || startedFor !== serverId) return;
 		if (result.ok) {
+			if (activeTab === 'runtime') {
+				runtimeRefreshKey += 1;
+			}
 			const baselineCheckedAt = checkedAt;
 			interaction = 'accepted';
 			feedback = result.joinedExisting
@@ -275,7 +292,7 @@
 					Live 15s
 				</Button>
 			{/if}
-			<Button type="button" variant="outline" size="sm" onclick={onRetryMonitoring} disabled={attempt.status === 'loading'}>
+			<Button type="button" variant="outline" size="sm" onclick={handleReloadClick} disabled={attempt.status === 'loading'}>
 				{#if attempt.status === 'loading'}
 					<Loader2 class="size-4 animate-spin" aria-hidden="true" />
 				{:else}
@@ -353,43 +370,58 @@
 				{#if snapshot.errorCode}
 					<p class="text-xs text-muted-foreground">Error code: <span class="font-mono">{snapshot.errorCode}</span></p>
 				{/if}
+			{/if}
 
-				<div class="border-t border-border pt-4">
-					<div
-						role="tablist"
-						aria-label="Monitoring sections"
-						class="inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5"
+			<div class="border-t border-border pt-4">
+				<div
+					role="tablist"
+					aria-label="Monitoring sections"
+					class="inline-flex flex-wrap items-center rounded-md border border-border bg-muted/40 p-0.5"
+				>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={activeTab === 'trends'}
+						onclick={() => (activeTab = 'trends')}
+						class={`rounded-xs px-3 py-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+							activeTab === 'trends'
+								? 'bg-background text-foreground shadow-xs'
+								: 'text-muted-foreground hover:text-foreground'
+						}`}
 					>
-						<button
-							type="button"
-							role="tab"
-							aria-selected={activeTab === 'trends'}
-							onclick={() => (activeTab = 'trends')}
-							class={`rounded-xs px-3 py-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-								activeTab === 'trends'
-									? 'bg-background text-foreground shadow-xs'
-									: 'text-muted-foreground hover:text-foreground'
-							}`}
-						>
-							Trends &amp; Storage
-						</button>
-						<button
-							type="button"
-							role="tab"
-							aria-selected={activeTab === 'collectors'}
-							onclick={() => (activeTab = 'collectors')}
-							class={`rounded-xs px-3 py-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-								activeTab === 'collectors'
-									? 'bg-background text-foreground shadow-xs'
-									: 'text-muted-foreground hover:text-foreground'
-							}`}
-						>
-							Collectors &amp; Capabilities
-						</button>
-					</div>
+						Trends &amp; Storage
+					</button>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={activeTab === 'collectors'}
+						onclick={() => (activeTab = 'collectors')}
+						class={`rounded-xs px-3 py-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+							activeTab === 'collectors'
+								? 'bg-background text-foreground shadow-xs'
+								: 'text-muted-foreground hover:text-foreground'
+						}`}
+					>
+						Collectors &amp; Capabilities
+					</button>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={activeTab === 'runtime'}
+						onclick={() => (activeTab = 'runtime')}
+						class={`rounded-xs px-3 py-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+							activeTab === 'runtime'
+								? 'bg-background text-foreground shadow-xs'
+								: 'text-muted-foreground hover:text-foreground'
+						}`}
+					>
+						Services &amp; Containers
+					</button>
+				</div>
 
-					<div class="mt-4 space-y-5">
-						{#if activeTab === 'trends'}
+				<div class="mt-4 space-y-5">
+					{#if activeTab === 'trends'}
+						{#if snapshot}
 							<TelemetryHistoryPanel {serverId} refreshSignal={telemetryRefreshKey} embedded />
 
 							{#if snapshot.disk?.filesystems && snapshot.disk.filesystems.length > 0}
@@ -442,7 +474,9 @@
 									</div>
 								</div>
 							{/if}
-						{:else}
+						{/if}
+					{:else if activeTab === 'collectors'}
+						{#if snapshot}
 							{#if snapshot.collectors && Object.keys(snapshot.collectors).length > 0}
 								<div>
 									<h3 class="text-xs font-semibold text-foreground">Collectors</h3>
@@ -505,10 +539,19 @@
 							{#if (!snapshot.collectors || Object.keys(snapshot.collectors).length === 0) && !snapshot.capabilityData}
 								<p class="py-4 text-sm text-muted-foreground">No collector or capability details recorded in this snapshot yet.</p>
 							{/if}
+						{:else}
+							<p class="py-4 text-sm text-muted-foreground">No collector or capability details recorded in this snapshot yet.</p>
 						{/if}
-					</div>
+					{:else}
+						<RuntimeInspectorPanel
+							{serverId}
+							{canManageRuntime}
+							{canReadLogs}
+							refreshSignal={runtimeRefreshKey}
+						/>
+					{/if}
 				</div>
-			{/if}
+			</div>
 		{:else}
 			<p class="py-4 text-sm text-muted-foreground">Monitoring data is unavailable.</p>
 		{/if}

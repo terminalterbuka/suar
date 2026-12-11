@@ -1,5 +1,17 @@
 # Changelog
 
+## [v0.8.0] — 2026-12-11 — Historical Telemetry, Unified Monitoring Workspace & Agentless Runtime Inspector
+
+Minor release adding **Historical Telemetry & Interactive Metric Charts**, a unified **tabbed Monitoring Workspace** with opt-in `Live 15s` watch, and an **Agentless Systemd Service & Container Inspector** (`docker` / `podman`).
+
+### Added
+- **Historical Telemetry & Retention (`V080-TELEMETRY-01`):**
+  - Added migration `0008_telemetry_history.sql` (`server_metric_samples`), transactional sample capture on every monitoring snapshot, configurable batch retention pruning (`SUAR_TELEMETRY_RETENTION`, `SUAR_TELEMETRY_PRUNE_INTERVAL`), and downsampled history endpoint `GET /api/v1/servers/{id}/telemetry/history` (`15m`, `30m`, `1h`, `6h`, `24h`, `7d`, `30d`) with read-only alert incident markers (`firing`/`resolved`).
+  - Built pure-SVG interactive metric charts (`CPU`, `Memory`, `Disk`, `Load 1m`, `Latency`) with `Min / Avg / Peak` summaries, hover crosshair tooltips, offline gap handling, and unified tabbed `MonitoringPanel` (`Trends & Storage` | `Collectors & Capabilities` | `Services & Containers`) with opt-in `Live 15s` auto-refresh.
+- **Agentless Systemd Service & Container Inspector (`V080-RUNTIME-01`):**
+  - Added `runtime.manage` RBAC permission (`admin` and `operator`, denied to `viewer`), bounded SSH `RuntimeSession` (`1 MiB` list cap, `512 KiB` combined container logs cap, `10s` per-command timeout), strict input validation + `ShellQuote` escaping, and 4 endpoints under `/api/v1/servers/{id}/runtime/*` with fail-closed `runtime.service.action` / `runtime.container.action` auditing.
+  - Added `Services & Containers` sub-tab in `MonitoringPanel`, `ContainerLogsModal`, confirmation dialogs for `stop` and critical SSH units (`ssh.service`/`sshd.service`), `?unit=` deep-link pre-fill in Log Viewer, and `runtime.*` labels in Audit Log Viewer.
+
 ## [v0.7.0] — 2026-12-10 — PostgreSQL Foundation, Adaptive App Shell, User Management, Audit Log Viewer & Alerting
 
 Minor release migrating Suar's persistence layer to **PostgreSQL** (`pgx/v5`), introducing an **adaptive full-width App Shell** (Dark/Light/System theme), **User Management (IAM)**, **Audit Log Viewer**, and a stateful **Alerting & Notifications** engine (Telegram Bot & Webhook).

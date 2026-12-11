@@ -22,6 +22,8 @@ import {
 	fetchServerTelemetryHistory,
 	type TelemetryHistoryResponse
 } from '$lib/monitoring/telemetry';
+import { getRuntimeOverview } from '$lib/runtime/client';
+import type { RuntimeOverview } from '$lib/runtime/types';
 import ServerDetail from './+page.svelte';
 import { goto } from '$app/navigation';
 
@@ -35,6 +37,13 @@ vi.mock('$lib/monitoring/telemetry', async (importOriginal) => {
 	return {
 		...actual,
 		fetchServerTelemetryHistory: vi.fn()
+	};
+});
+vi.mock('$lib/runtime/client', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/runtime/client')>();
+	return {
+		...actual,
+		getRuntimeOverview: vi.fn()
 	};
 });
 vi.mock('$lib/api/client', async (importOriginal) => {
@@ -166,6 +175,28 @@ beforeEach(() => {
 	vi.mocked(fetchServerTelemetryHistory)
 		.mockReset()
 		.mockImplementation(async (id) => emptyTelemetryHistory(id));
+	vi.mocked(getRuntimeOverview).mockReset().mockResolvedValue({
+		serverId: 42,
+		collectedAt: '2026-12-10T12:00:00Z',
+		systemd: {
+			available: true,
+			truncated: false,
+			services: [
+				{
+					unit: 'nginx.service',
+					loadState: 'loaded',
+					activeState: 'active',
+					subState: 'running',
+					description: 'Nginx HTTP server'
+				}
+			]
+		},
+		containers: {
+			runtimes: ['docker'],
+			truncated: false,
+			items: []
+		}
+	} satisfies RuntimeOverview);
 });
 
 afterEach(() => vi.useRealTimers());
@@ -1069,5 +1100,34 @@ describe('telemetry history integration', () => {
 			}
 			vi.useRealTimers();
 		}
+	});
+});
+
+describe('Services & Containers runtime tab', () => {
+	it('lazy-loads runtime overview only when Services & Containers tab is clicked', async () => {
+		setPermissions(['servers.read', 'monitoring.refresh', 'logs.read', 'runtime.manage']);
+		await renderDetail();
+
+		expect(getRuntimeOverview).not.toHaveBeenCalled();
+
+		const runtimeTab = screen.getByRole('tab', { name: 'Services & Containers' });
+		expect(runtimeTab).toHaveAttribute('aria-selected', 'false');
+
+		await fireEvent.click(runtimeTab);
+		expect(runtimeTab).toHaveAttribute('aria-selected', 'true');
+
+		await waitFor(() =>
+			expect(getRuntimeOverview).toHaveBeenCalledWith(
+				42,
+				expect.any(Function),
+				expect.objectContaining({ signal: expect.any(AbortSignal) })
+			)
+		);
+		expect(await screen.findByText('nginx.service')).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Restart' })).toBeTruthy();
+
+		// Clicking Reload while on Services & Containers tab refreshes runtime overview too
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Reload' })[0]);
+		await waitFor(() => expect(getRuntimeOverview).toHaveBeenCalledTimes(2));
 	});
 });

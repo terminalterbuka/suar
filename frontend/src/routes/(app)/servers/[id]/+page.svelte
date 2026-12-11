@@ -64,6 +64,7 @@ import type {
 	const canReadLogs = $derived(hasPermission(page.data?.user, 'logs.read'));
 	const canReadFiles = $derived(hasPermission(page.data?.user, 'files.read'));
 	const canOrganize = $derived(hasPermission(page.data?.user, 'servers.organize'));
+	const canManageRuntime = $derived(hasPermission(page.data?.user, 'runtime.manage'));
 
 	let server = $state<ServerResponse | null>(null);
 	let capabilities = $state<Capability[]>([]);
@@ -496,6 +497,8 @@ import type {
 				data={monitoringData}
 				attempt={monitoringAttempt}
 				{canRefresh}
+				{canManageRuntime}
+				{canReadLogs}
 				{telemetryRefreshKey}
 				{onRefresh}
 				{onReloadMonitoring}

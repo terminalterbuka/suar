@@ -23,6 +23,7 @@
 
 	const serverId = $derived(Number(page.params.id));
 	const canReadLogs = $derived(hasPermission(page.data?.user, 'logs.read'));
+	const initialUnit = $derived(page.url?.searchParams?.get('unit')?.trim() ?? '');
 
 	let server = $state<ServerResponse | null>(null);
 	let capabilities = $state<Capability[]>([]);
@@ -212,7 +213,7 @@
 			</div>
 		{:else}
 			<div class="flex min-h-0 flex-1 flex-col">
-				<LogViewer {serverId} {capabilities} />
+				<LogViewer {serverId} {capabilities} {initialUnit} />
 			</div>
 		{/if}
 	{/if}

@@ -27,6 +27,7 @@
 		{ value: 'logs', label: formatAuditCategory('logs') },
 		{ value: 'terminal', label: formatAuditCategory('terminal') },
 		{ value: 'monitoring', label: formatAuditCategory('monitoring') },
+		{ value: 'runtime', label: formatAuditCategory('runtime') },
 		{ value: 'alerts', label: formatAuditCategory('alerts') },
 		{ value: 'server_group', label: formatAuditCategory('server_group') },
 		{ value: 'server_tag', label: formatAuditCategory('server_tag') }

@@ -53,7 +53,8 @@ const mocks = vi.hoisted(() => ({
 		username: 'admin',
 		role: 'admin',
 		permissions: ['servers.read', 'logs.read']
-	}
+	},
+	url: new URL('http://suar.test/servers/42/logs')
 }));
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
@@ -62,6 +63,9 @@ vi.mock('$app/state', () => ({
 	page: {
 		get params() {
 			return { id: '42' };
+		},
+		get url() {
+			return mocks.url;
 		},
 		get data() {
 			return { user: mocks.user };
@@ -148,6 +152,7 @@ function makeSnapshot(overrides: Partial<LogSnapshotResponse> = {}): LogSnapshot
 beforeEach(() => {
 	FakeWebSocket.instances = [];
 	vi.stubGlobal('WebSocket', FakeWebSocket);
+	mocks.url = new URL('http://suar.test/servers/42/logs');
 	mocks.user = {
 		id: 1,
 		username: 'admin',
@@ -356,5 +361,37 @@ describe('server logs page', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Wrap lines' }));
 		expect(lineText.className).toContain('whitespace-pre');
 		expect(lineText.className).not.toContain('break-words');
+	});
+
+	it('pre-populates journald unit target and loads logs from ?unit= deep-link', async () => {
+		mocks.url = new URL('http://suar.test/servers/42/logs?unit=nginx.service');
+		vi.mocked(listLogTargets).mockResolvedValueOnce(
+			makeTargets({
+				source: 'journald',
+				targets: [
+					{ id: 'sshd.service', name: 'sshd.service', state: 'running', status: 'active', detail: '' }
+				]
+			})
+		);
+		vi.mocked(getLogSnapshot).mockResolvedValueOnce(
+			makeSnapshot({
+				source: 'journald',
+				target: 'nginx.service',
+				lines: [{ stream: 'stdout', text: 'nginx unit log line' }]
+			})
+		);
+
+		render(LogsPage);
+
+		await waitFor(() =>
+			expect(getLogSnapshot).toHaveBeenCalledWith(
+				42,
+				expect.objectContaining({ source: 'journald', target: 'nginx.service' }),
+				undefined,
+				expect.anything()
+			)
+		);
+		expect(await screen.findByText('nginx unit log line')).toBeTruthy();
+		expect(screen.getByLabelText('Target').textContent).toContain('nginx.service');
 	});
 });

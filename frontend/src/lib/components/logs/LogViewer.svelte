@@ -37,10 +37,12 @@
 
 	let {
 		serverId,
-		capabilities = []
+		capabilities = [],
+		initialUnit = ''
 	}: {
 		serverId: number;
 		capabilities?: Capability[];
+		initialUnit?: string;
 	} = $props();
 
 	const SOURCE_LABELS: Record<LogSource, string> = {
@@ -108,7 +110,8 @@
 	let targetsSeq = 0;
 	let snapshotSeq = 0;
 	let copyTimer: ReturnType<typeof setTimeout> | null = null;
-	let lastLoadedServerId: number | null = null;
+	let lastLoadedKey: string | null = null;
+	const normalizedInitialUnit = $derived(initialUnit.trim());
 
 	function findCapabilityForSource(src: LogSource): Capability | undefined {
 		const names =
@@ -251,7 +254,11 @@
 			}
 
 			if (requestedSource === 'journald') {
-				const stillValid = selectedTarget !== '' && targets.some((t) => t.id === selectedTarget);
+				const preservedInitial =
+					normalizedInitialUnit !== '' && selectedTarget === normalizedInitialUnit;
+				const stillValid =
+					preservedInitial ||
+					(selectedTarget !== '' && targets.some((t) => t.id === selectedTarget));
 				if (!stillValid) selectedTarget = '';
 				await loadSnapshot();
 			} else {
@@ -464,14 +471,35 @@
 		fetchedAt = null;
 	}
 
+	const journaldTargetOptions = $derived.by(() => {
+		const opts = [
+			{ value: '', label: 'All system logs' },
+			...targets.map((target) => ({ value: target.id, label: formatTargetOption(target) }))
+		];
+		if (
+			selectedTarget !== '' &&
+			!targets.some((target) => target.id === selectedTarget)
+		) {
+			opts.push({ value: selectedTarget, label: selectedTarget });
+		}
+		return opts;
+	});
+
 	$effect(() => {
 		const id = serverId;
-		if (lastLoadedServerId === id) return;
-		lastLoadedServerId = id;
+		const unit = normalizedInitialUnit;
+		const loadKey = `${id}::${unit}`;
+		if (lastLoadedKey === loadKey) return;
+		lastLoadedKey = loadKey;
 		stopFollow();
 		abortTargets();
 		abortSnapshot();
-		selectedTarget = '';
+		if (unit) {
+			source = 'journald';
+			selectedTarget = unit;
+		} else {
+			selectedTarget = '';
+		}
 		targets = [];
 		lines = [];
 		droppedCount = 0;
@@ -536,10 +564,7 @@
 					id="log-target"
 					class="min-w-[9rem] max-w-[16rem]"
 					options={source === 'journald'
-						? [
-								{ value: '', label: 'All system logs' },
-								...targets.map((target) => ({ value: target.id, label: formatTargetOption(target) }))
-							]
+						? journaldTargetOptions
 						: targets.length === 0
 							? [{ value: '', label: 'No containers found' }]
 							: targets.map((target) => ({ value: target.id, label: formatTargetOption(target) }))}

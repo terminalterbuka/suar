@@ -64,6 +64,9 @@ const (
 	ActionAlertRuleDeleted       = "alerts.rule.deleted"
 	ActionAlertStateAcknowledged = "alerts.state.acknowledged"
 
+	ActionRuntimeServiceAction   = "runtime.service.action"
+	ActionRuntimeContainerAction = "runtime.container.action"
+
 	// OutcomeInterrupted marks a synthetic close for a session whose
 	// backend died before it could close it normally.
 	OutcomeInterrupted = "interrupted"

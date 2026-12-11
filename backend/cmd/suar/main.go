@@ -29,6 +29,7 @@ import (
 	"suar/internal/health"
 	"suar/internal/httpapi"
 	"suar/internal/logs"
+	"suar/internal/runtime"
 	"suar/internal/server"
 	"suar/internal/ssh"
 	"suar/internal/terminal"
@@ -184,6 +185,11 @@ func serve() error {
 		Opener:   filesSFTPOpener{mgr: sshMgr},
 		Audit:    auditStore,
 	})
+	runtimeSvc := runtime.NewService(runtime.ServiceOptions{
+		Resolver: runtimeServerResolver{servers: serverSvc},
+		Opener:   runtimeSessionOpener{mgr: sshMgr},
+		Audit:    auditStore,
+	})
 	organizationSvc := server.NewOrganizationService(serverStore, auditStore)
 	fleetSvc := server.NewFleetService(serverStore, serverSvc, cfg.MonitoringStaleAfter)
 	userSvc := auth.NewUserService(authStore, auditStore)
@@ -220,6 +226,7 @@ func serve() error {
 		Users:        userSvc,
 		AuditQuery:   auditStore,
 		Alerts:       alertsSvc,
+		Runtime:      runtimeSvc,
 		SessionTTL:   cfg.SessionTTL,
 		CookieSecure: cfg.CookieSecure,
 		WebDir:       cfg.WebDir,

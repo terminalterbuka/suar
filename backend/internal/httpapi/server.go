@@ -59,6 +59,9 @@ type Deps struct {
 	AuditQuery AuditQueryService
 	// Alerts, if non-nil (and Auth is set), enables alerting endpoints.
 	Alerts AlertsService
+	// Runtime, if non-nil (and Auth is set), enables runtime inspection and
+	// service/container control endpoints.
+	Runtime RuntimeService
 }
 
 // NewHandler builds the root HTTP handler.
@@ -98,6 +101,9 @@ func NewHandler(d Deps) http.Handler {
 	}
 	if d.Alerts != nil && d.Auth != nil {
 		registerAlertRoutes(mux, d)
+	}
+	if d.Runtime != nil && d.Auth != nil {
+		registerRuntimeRoutes(mux, d)
 	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")

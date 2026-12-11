@@ -41,7 +41,9 @@ const ACTION_LABELS: Record<string, string> = {
 	'alerts.rule.created': 'Alert rule created',
 	'alerts.rule.updated': 'Alert rule updated',
 	'alerts.rule.deleted': 'Alert rule deleted',
-	'alerts.state.acknowledged': 'Alert acknowledged'
+	'alerts.state.acknowledged': 'Alert acknowledged',
+	'runtime.service.action': 'Service action executed',
+	'runtime.container.action': 'Container action executed'
 };
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -54,7 +56,8 @@ const CATEGORY_LABELS: Record<string, string> = {
 	server_group: 'Server groups',
 	server_tag: 'Server tags',
 	server: 'Servers',
-	alerts: 'Alerts'
+	alerts: 'Alerts',
+	runtime: 'Runtime'
 };
 
 export function formatAuditAction(action: string): string {

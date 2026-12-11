@@ -14,7 +14,7 @@ func TestCatalogContainsExactlyTheDocumentedPermissions(t *testing.T) {
 		"servers.delete", "servers.connect",
 		"monitoring.refresh", "servers.organize",
 		"logs.read",
-		"files.read", "files.write", "alerts.read", "alerts.manage", "audit.read",
+		"files.read", "files.write", "runtime.manage", "alerts.read", "alerts.manage", "audit.read",
 	}
 	got := slices.Clone(Permissions)
 	slices.Sort(got)
@@ -52,7 +52,7 @@ func TestPermissionsForRoleMatrix(t *testing.T) {
 	all := []Permission{
 		ServersRead, ServersCreate, ServersUpdate, ServersDelete,
 		ServersConnect, MonitoringRefresh, ServersOrganize,
-		LogsRead, FilesRead, FilesWrite, AlertsRead, AlertsManage,
+		LogsRead, FilesRead, FilesWrite, RuntimeManage, AlertsRead, AlertsManage,
 		AuditRead, UsersManage, SettingsManage,
 	}
 	cases := []struct {
@@ -63,7 +63,7 @@ func TestPermissionsForRoleMatrix(t *testing.T) {
 		{auth.RoleOperator, []Permission{
 			ServersRead, ServersCreate, ServersUpdate, ServersConnect,
 			MonitoringRefresh, ServersOrganize, LogsRead,
-			FilesRead, FilesWrite, AlertsRead,
+			FilesRead, FilesWrite, RuntimeManage, AlertsRead,
 		}},
 		{auth.RoleViewer, []Permission{ServersRead, AlertsRead}},
 	}
@@ -109,10 +109,12 @@ func TestHasPermission(t *testing.T) {
 		{auth.RoleAdmin, AlertsRead, true},
 		{auth.RoleAdmin, AlertsManage, true},
 		{auth.RoleAdmin, LogsRead, true},
+		{auth.RoleAdmin, RuntimeManage, true},
 		{auth.RoleOperator, AuditRead, false},
 		{auth.RoleOperator, UsersManage, false},
 		{auth.RoleOperator, AlertsRead, true},
 		{auth.RoleOperator, AlertsManage, false},
+		{auth.RoleOperator, RuntimeManage, true},
 		{auth.RoleOperator, ServersDelete, false},
 		{auth.RoleOperator, ServersConnect, true},
 		{auth.RoleOperator, ServersOrganize, true},
@@ -122,6 +124,7 @@ func TestHasPermission(t *testing.T) {
 		{auth.RoleOperator, FilesWrite, true},
 		{auth.RoleViewer, ServersRead, true},
 		{auth.RoleViewer, AlertsRead, true},
+		{auth.RoleViewer, RuntimeManage, false},
 		{auth.RoleViewer, AlertsManage, false},
 		{auth.RoleViewer, LogsRead, false},
 		{auth.RoleViewer, FilesRead, false},
