@@ -4,12 +4,17 @@ import { formatAuditAction, formatAuditCategory } from './format';
 describe('audit action formatter', () => {
 	it('maps known IAM, auth, terminal, logs, files, and monitoring codes to human labels', () => {
 		expect(formatAuditAction('auth.password_changed')).toBe('Password changed');
+		expect(formatAuditAction('auth.2fa.enabled')).toBe('Two-factor enabled');
+		expect(formatAuditAction('auth.2fa.disabled')).toBe('Two-factor disabled');
+		expect(formatAuditAction('auth.2fa.recovery_regenerated')).toBe('Recovery codes regenerated');
+		expect(formatAuditAction('auth.2fa.recovery_used')).toBe('Recovery code used');
 		expect(formatAuditAction('users.created')).toBe('User created');
 		expect(formatAuditAction('users.role_updated')).toBe('Role updated');
 		expect(formatAuditAction('users.disabled')).toBe('User disabled');
 		expect(formatAuditAction('users.enabled')).toBe('User enabled');
 		expect(formatAuditAction('users.password_reset')).toBe('Password reset');
 		expect(formatAuditAction('users.sessions_revoked')).toBe('Sessions revoked');
+		expect(formatAuditAction('users.2fa_reset')).toBe('User two-factor reset');
 		expect(formatAuditAction('terminal.session.open')).toBe('Terminal opened');
 		expect(formatAuditAction('terminal.session.close')).toBe('Terminal closed');
 		expect(formatAuditAction('logs.snapshot.read')).toBe('Logs viewed');

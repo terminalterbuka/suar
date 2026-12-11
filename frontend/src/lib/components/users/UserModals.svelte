@@ -5,6 +5,7 @@
 		| { kind: 'create' }
 		| { kind: 'change-role'; user: UserRecord }
 		| { kind: 'reset-password'; user: UserRecord }
+		| { kind: 'reset_2fa'; user: UserRecord }
 		| { kind: 'disable'; user: UserRecord }
 		| { kind: 'enable'; user: UserRecord }
 		| { kind: 'revoke-sessions'; user: UserRecord };
@@ -21,6 +22,7 @@
 		enableUser,
 		formatUserApiError,
 		resetUserPassword,
+		resetUserTwoFactor,
 		revokeUserSessions,
 		updateUserRole
 	} from '$lib/users/client';
@@ -69,6 +71,8 @@
 				return 'Change role';
 			case 'reset-password':
 				return 'Reset password';
+			case 'reset_2fa':
+				return 'Reset 2FA';
 			case 'disable':
 				return 'Disable user';
 			case 'enable':
@@ -129,6 +133,13 @@
 					const res = await resetUserPassword(modal.user.id, password);
 					await onSuccess(
 						`Reset password for "${res.user.username}" (${res.revokedSessions} session${res.revokedSessions === 1 ? '' : 's'} revoked).`
+					);
+					break;
+				}
+				case 'reset_2fa': {
+					const res = await resetUserTwoFactor(modal.user.id);
+					await onSuccess(
+						`Reset 2FA for "${res.user.username}" (${res.revokedSessions} session${res.revokedSessions === 1 ? '' : 's'} revoked).`
 					);
 					break;
 				}
@@ -329,6 +340,13 @@
 								class={inputClass}
 							/>
 						</div>
+					{:else if modal.kind === 'reset_2fa'}
+						<p class="text-xs text-muted-foreground">
+							Resetting 2FA for
+							<span class="font-mono font-medium text-foreground">{modal.user.username}</span>
+							removes their authenticator secret and recovery codes and immediately revokes all
+							active sessions (including Terminal and Log streams).
+						</p>
 					{:else if modal.kind === 'disable'}
 						<p class="text-xs text-muted-foreground">
 							Disabling <span class="font-mono font-medium text-foreground">{modal.user.username}</span>
@@ -368,6 +386,11 @@
 						<Button type="submit" size="sm" disabled={busy}>
 							{#if busy}<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />{/if}
 							<span>Reset password</span>
+						</Button>
+					{:else if modal.kind === 'reset_2fa'}
+						<Button type="submit" variant="destructive" size="sm" disabled={busy}>
+							{#if busy}<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />{/if}
+							<span>Reset 2FA</span>
 						</Button>
 					{:else if modal.kind === 'disable'}
 						<Button type="submit" variant="destructive" size="sm" disabled={busy}>

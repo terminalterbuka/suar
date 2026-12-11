@@ -12,6 +12,7 @@ export interface UserRecord {
 	lastLoginAt: string | null;
 	createdAt: string;
 	updatedAt: string;
+	totpEnabled?: boolean;
 }
 
 export interface UsersSummary {

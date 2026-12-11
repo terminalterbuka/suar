@@ -131,6 +131,11 @@ id, user_id, action, resource_type, resource_id, outcome, correlation_id, metada
 - `runbook_run_targets`: per-host execution rows (`run_id` `ON DELETE CASCADE`, `server_id` `ON DELETE SET NULL`, `server_name`, `status` `pending|running|succeeded|failed|timed_out|canceled|skipped`, `exit_code`, `output`, `output_truncated`, `error_message`, `started_at`, `finished_at`, `UNIQUE (run_id, server_id)`).
 - Indexes: `runbook_runs_started_at_desc (started_at DESC, id DESC)`, `runbook_runs_runbook_id_started_at (runbook_id, started_at DESC)`, and `runbook_run_targets_run_id_id (run_id, id ASC)`.
 
+### user_totp, user_recovery_codes, auth_challenges (v0.10.0-dev, migration `0010_totp_2fa`)
+- `user_totp`: `user_id` (`BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE`), `encrypted_secret` (`BYTEA`, AES-256-GCM ciphertext via `vault.Vault` with AAD `suar:totp:v1:<user_id>`), `enabled` (`BOOLEAN`), `last_used_step` (`BIGINT NULL`, anti-replay step tracker), `enrolled_at`, `updated_at`.
+- `user_recovery_codes`: `id`, `user_id` (`ON DELETE CASCADE`), `code_hash` (`SHA-256` hex of normalized 80-bit recovery code), `used_at` (`TIMESTAMPTZ NULL`), `created_at`, `UNIQUE (user_id, code_hash)`, plus partial index `user_recovery_codes_user_unused (user_id) WHERE used_at IS NULL`.
+- `auth_challenges`: `token_hash` (`TEXT PRIMARY KEY`), `user_id` (`ON DELETE CASCADE`), `expires_at` (`TIMESTAMPTZ`, 5-minute TTL), `attempts` (`INT`, max 5), `created_at`, plus index `auth_challenges_expires_at (expires_at)`.
+
 The `correlation_id` (random, per event pair) is the key invariant: one
 `terminal.session.open` event pairs with exactly one
 `terminal.session.close` event. Metadata JSON carries only
@@ -182,6 +187,8 @@ migration in its own transaction, and releases the lock before returning.
 - `0006_user_management` (v0.7.0): lifecycle columns (`disabled_at`, `last_login_at`, `updated_at`) and partial active-role index `users_role_active` on `users`.
 - `0007_alerting` (v0.7.0): `alert_channels`, `alert_rules`, `alert_rule_channels`, `alert_states`, and `alert_deliveries`.
 - `0008_telemetry_history` (v0.8.0-dev): `server_metric_samples` with `(server_id, sampled_at DESC)` and `(sampled_at)` indexes for time-range downsampling and batched retention pruning.
+- `0009_fleet_runbooks` (v0.9.0): `runbooks`, `runbook_runs`, and `runbook_run_targets` with indexes for history pagination and per-target results.
+- `0010_totp_2fa` (v0.10.0-dev): `user_totp`, `user_recovery_codes`, and `auth_challenges` for RFC 6238 TOTP enrollment, one-time recovery codes, and two-step login challenges.
 
   Migrations are forward-only: no reverse migration is provided. A binary
   refuses to start against a database that recorded a higher version in

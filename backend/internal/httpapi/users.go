@@ -20,6 +20,7 @@ type UsersService interface {
 	EnableUser(ctx context.Context, actorID, targetID int64) (auth.UserRecord, error)
 	ResetPassword(ctx context.Context, actorID, targetID int64, currentTokenHash, newPassword string) (auth.UserRecord, int64, error)
 	RevokeSessions(ctx context.Context, actorID, targetID int64) (auth.UserRecord, int64, error)
+	ResetTwoFactor(ctx context.Context, actorID, targetID int64) (auth.UserRecord, int64, error)
 	ChangePassword(ctx context.Context, userID int64, currentTokenHash, currentPassword, newPassword string) (int64, error)
 }
 
@@ -49,6 +50,7 @@ type userDTO struct {
 	Username       string  `json:"username"`
 	Role           string  `json:"role"`
 	Status         string  `json:"status"`
+	TOTPEnabled    bool    `json:"totpEnabled"`
 	DisabledAt     *string `json:"disabledAt"`
 	ActiveSessions int64   `json:"activeSessions"`
 	LastLoginAt    *string `json:"lastLoginAt"`
@@ -88,6 +90,7 @@ func toUserDTO(r auth.UserRecord) userDTO {
 		Username:       r.Username,
 		Role:           string(r.Role),
 		Status:         status,
+		TOTPEnabled:    r.TOTPEnabled,
 		DisabledAt:     timeOrNilTime(r.DisabledAt),
 		ActiveSessions: r.ActiveSessions,
 		LastLoginAt:    timeOrNilTime(r.LastLoginAt),
@@ -151,6 +154,7 @@ func registerUserRoutes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("POST /api/v1/users/{id}/enable", manage(handleEnableUser(d)))
 	mux.HandleFunc("POST /api/v1/users/{id}/reset-password", manage(handleResetUserPassword(d)))
 	mux.HandleFunc("POST /api/v1/users/{id}/revoke-sessions", manage(handleRevokeUserSessions(d)))
+	mux.HandleFunc("POST /api/v1/users/{id}/reset-2fa", manage(handleResetUserTwoFactor(d)))
 	mux.HandleFunc("POST /api/v1/auth/password", requireAuth(d.Auth, handleChangeOwnPassword(d)))
 }
 
@@ -309,6 +313,28 @@ func handleRevokeUserSessions(d Deps) http.HandlerFunc {
 			return
 		}
 		rec, revoked, err := d.Users.RevokeSessions(r.Context(), actorID, targetID)
+		if writeUsersError(w, d.Log, err) {
+			return
+		}
+		killUserStreams(d, targetID)
+		writeJSON(w, http.StatusOK, userSessionActionResponse{
+			User:            toUserDTO(rec),
+			RevokedSessions: revoked,
+		})
+	}
+}
+
+func handleResetUserTwoFactor(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		targetID, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		actorID, ok := organizationActor(w, r)
+		if !ok {
+			return
+		}
+		rec, revoked, err := d.Users.ResetTwoFactor(r.Context(), actorID, targetID)
 		if writeUsersError(w, d.Log, err) {
 			return
 		}

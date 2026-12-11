@@ -24,6 +24,9 @@ type Deps struct {
 	Health HealthChecker
 	// Auth, if non-nil, enables the authentication endpoints and middleware.
 	Auth AuthService
+	// TwoFactor, if non-nil, handles 2FA login and self-service enrollment;
+	// defaults to type-asserting Auth when nil.
+	TwoFactor TwoFactorService
 	// SessionTTL is the lifetime of issued session cookies; it must match
 	// the session expiry the auth service applies.
 	SessionTTL time.Duration
@@ -75,8 +78,14 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/v1/version", handleVersion)
 	if d.Auth != nil {
 		mux.HandleFunc("POST /api/v1/auth/login", handleLogin(d))
+		mux.HandleFunc("POST /api/v1/auth/login/2fa", handleLoginTwoFactor(d))
 		mux.HandleFunc("POST /api/v1/auth/logout", requireAuth(d.Auth, handleLogout(d)))
 		mux.HandleFunc("GET /api/v1/auth/me", requireAuth(d.Auth, handleMe()))
+		mux.HandleFunc("GET /api/v1/auth/2fa/status", requireAuth(d.Auth, handleTwoFactorStatus(d)))
+		mux.HandleFunc("POST /api/v1/auth/2fa/setup", requireAuth(d.Auth, handleTwoFactorSetup(d)))
+		mux.HandleFunc("POST /api/v1/auth/2fa/confirm", requireAuth(d.Auth, handleTwoFactorConfirm(d)))
+		mux.HandleFunc("POST /api/v1/auth/2fa/disable", requireAuth(d.Auth, handleTwoFactorDisable(d)))
+		mux.HandleFunc("POST /api/v1/auth/2fa/recovery-codes/regenerate", requireAuth(d.Auth, handleTwoFactorRegenerate(d)))
 	}
 	if d.Servers != nil && d.Auth != nil {
 		registerServerRoutes(mux, d)

@@ -59,6 +59,7 @@ func (r UserRecord) MarshalJSON() ([]byte, error) {
 		Username       string     `json:"username"`
 		Role           Role       `json:"role"`
 		Status         string     `json:"status"`
+		TOTPEnabled    bool       `json:"totpEnabled"`
 		DisabledAt     *time.Time `json:"disabledAt"`
 		ActiveSessions int64      `json:"activeSessions"`
 		LastLoginAt    *time.Time `json:"lastLoginAt"`
@@ -69,6 +70,7 @@ func (r UserRecord) MarshalJSON() ([]byte, error) {
 		Username:       r.Username,
 		Role:           r.Role,
 		Status:         status,
+		TOTPEnabled:    r.TOTPEnabled,
 		DisabledAt:     r.DisabledAt,
 		ActiveSessions: r.ActiveSessions,
 		LastLoginAt:    r.LastLoginAt,
@@ -191,11 +193,15 @@ func waitTxBackoff(ctx context.Context, attempt int) error {
 }
 
 func (s *UserService) runTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	return runDBTx(ctx, s.store.db, fn)
+}
+
+func runDBTx(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) error {
 	for attempt := 0; attempt < userTxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err := s.runTxAttempt(ctx, fn)
+		err := runDBTxAttempt(ctx, db, fn)
 		if err == nil {
 			return nil
 		}
@@ -210,8 +216,8 @@ func (s *UserService) runTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	return fmt.Errorf("transaction retry limit reached")
 }
 
-func (s *UserService) runTxAttempt(ctx context.Context, fn func(*sql.Tx) error) error {
-	tx, err := s.store.db.BeginTx(ctx, nil)
+func runDBTxAttempt(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) error {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -240,7 +246,20 @@ func (s *UserService) writeAuditTx(
 	metadata map[string]any,
 	at time.Time,
 ) error {
-	if s.audit == nil {
+	return writeUserAuditTx(ctx, s.audit, tx, actorID, action, targetID, metadata, at)
+}
+
+func writeUserAuditTx(
+	ctx context.Context,
+	auditStore auditWriter,
+	tx *sql.Tx,
+	actorID int64,
+	action string,
+	targetID int64,
+	metadata map[string]any,
+	at time.Time,
+) error {
+	if auditStore == nil {
 		return ErrAuditUnavailable
 	}
 	corr, err := newCorrelationID()
@@ -249,7 +268,7 @@ func (s *UserService) writeAuditTx(
 	}
 	uid := actorID
 	rid := targetID
-	err = s.audit.InsertTx(ctx, tx, audit.Event{
+	err = auditStore.InsertTx(ctx, tx, audit.Event{
 		UserID:        &uid,
 		Action:        action,
 		ResourceType:  audit.ResourceTypeUser,
@@ -265,13 +284,43 @@ func (s *UserService) writeAuditTx(
 	return nil
 }
 
-func countActiveSessionsTx(ctx context.Context, tx *sql.Tx, userID int64, now time.Time) (int64, error) {
-	var n int64
+func userRecordByIDTx(ctx context.Context, tx *sql.Tx, userID int64, now time.Time) (UserRecord, error) {
+	var u User
+	var role string
+	var disabledAt, lastLoginAt sql.NullTime
+	var activeSessions int64
 	err := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM sessions WHERE user_id = $1 AND expires_at > $2`,
+		`SELECT u.id, u.username, u.role, u.disabled_at, u.last_login_at, u.created_at, u.updated_at,
+			COALESCE(ut.enabled, FALSE) AS totp_enabled,
+			COUNT(s.token_hash) FILTER (WHERE s.expires_at > $2) AS active_sessions
+		FROM users u
+		LEFT JOIN user_totp ut ON ut.user_id = u.id
+		LEFT JOIN sessions s ON s.user_id = u.id
+		WHERE u.id = $1
+		GROUP BY u.id, ut.enabled`,
 		userID, now.UTC(),
-	).Scan(&n)
-	return n, err
+	).Scan(
+		&u.ID, &u.Username, &role, &disabledAt, &lastLoginAt,
+		&u.CreatedAt, &u.UpdatedAt, &u.TOTPEnabled, &activeSessions,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return UserRecord{}, ErrNoUser
+	}
+	if err != nil {
+		return UserRecord{}, err
+	}
+	u.Role = Role(role)
+	if disabledAt.Valid {
+		t := disabledAt.Time.UTC()
+		u.DisabledAt = &t
+	}
+	if lastLoginAt.Valid {
+		t := lastLoginAt.Time.UTC()
+		u.LastLoginAt = &t
+	}
+	u.CreatedAt = u.CreatedAt.UTC()
+	u.UpdatedAt = u.UpdatedAt.UTC()
+	return UserRecord{User: u, ActiveSessions: activeSessions}, nil
 }
 
 // lockTargetAndActiveAdmins locks the target user row and all active admin rows
@@ -393,13 +442,15 @@ func (s *UserService) ListUsers(ctx context.Context, q UserListQuery) (UserListR
 	}
 
 	query := `SELECT u.id, u.username, u.role, u.disabled_at, u.last_login_at, u.created_at, u.updated_at,
+		COALESCE(ut.enabled, FALSE) AS totp_enabled,
 		COUNT(s.token_hash) FILTER (WHERE s.expires_at > $1) AS active_sessions
 		FROM users u
+		LEFT JOIN user_totp ut ON ut.user_id = u.id
 		LEFT JOIN sessions s ON s.user_id = u.id`
 	if len(clauses) > 0 {
 		query += ` WHERE ` + strings.Join(clauses, " AND ")
 	}
-	query += ` GROUP BY u.id ORDER BY LOWER(u.username) ASC, u.id ASC`
+	query += ` GROUP BY u.id, ut.enabled ORDER BY LOWER(u.username) ASC, u.id ASC`
 
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -415,7 +466,7 @@ func (s *UserService) ListUsers(ctx context.Context, q UserListQuery) (UserListR
 		var activeSessions int64
 		if err := rows.Scan(
 			&u.ID, &u.Username, &role, &disabledAt, &lastLoginAt,
-			&u.CreatedAt, &u.UpdatedAt, &activeSessions,
+			&u.CreatedAt, &u.UpdatedAt, &u.TOTPEnabled, &activeSessions,
 		); err != nil {
 			return UserListResult{}, err
 		}
@@ -520,12 +571,11 @@ func (s *UserService) UpdateRole(ctx context.Context, actorID, targetID int64, r
 
 		now := s.now().UTC()
 		if target.Role == parsedRole {
-			sessions, err := countActiveSessionsTx(ctx, tx, targetID, now)
+			rec, err = userRecordByIDTx(ctx, tx, targetID, now)
 			if err != nil {
 				return err
 			}
 			downgraded = false
-			rec = UserRecord{User: target, ActiveSessions: sessions}
 			return nil
 		}
 
@@ -540,10 +590,6 @@ func (s *UserService) UpdateRole(ctx context.Context, actorID, targetID int64, r
 		if err != nil {
 			return err
 		}
-		sessions, err := countActiveSessionsTx(ctx, tx, targetID, now)
-		if err != nil {
-			return err
-		}
 		if err := s.writeAuditTx(ctx, tx, actorID, audit.ActionUserRoleUpdated, updated.ID, map[string]any{
 			"target_user_id":  updated.ID,
 			"target_username": updated.Username,
@@ -554,8 +600,8 @@ func (s *UserService) UpdateRole(ctx context.Context, actorID, targetID int64, r
 		}
 
 		downgraded = isRoleDowngrade(target.Role, parsedRole)
-		rec = UserRecord{User: updated, ActiveSessions: sessions}
-		return nil
+		rec, err = userRecordByIDTx(ctx, tx, targetID, now)
+		return err
 	})
 	return downgraded, rec, err
 }
@@ -581,8 +627,12 @@ func (s *UserService) DisableUser(ctx context.Context, actorID, targetID int64) 
 			return ErrNoUser
 		}
 
+		now := s.now().UTC()
 		if target.Disabled() {
-			rec = UserRecord{User: target, ActiveSessions: 0}
+			rec, err = userRecordByIDTx(ctx, tx, targetID, now)
+			if err != nil {
+				return err
+			}
 			revoked = 0
 			return nil
 		}
@@ -591,7 +641,6 @@ func (s *UserService) DisableUser(ctx context.Context, actorID, targetID int64) 
 			return ErrLastAdminProtected
 		}
 
-		now := s.now().UTC()
 		updated, err := scanSafeUser(tx.QueryRowContext(ctx,
 			`UPDATE users SET disabled_at = COALESCE(disabled_at, $1), updated_at = $1 WHERE id = $2 RETURNING `+safeUserColumns,
 			now, targetID,
@@ -614,7 +663,10 @@ func (s *UserService) DisableUser(ctx context.Context, actorID, targetID int64) 
 		}, now); err != nil {
 			return err
 		}
-		rec = UserRecord{User: updated, ActiveSessions: 0}
+		rec, err = userRecordByIDTx(ctx, tx, targetID, now)
+		if err != nil {
+			return err
+		}
 		revoked = n
 		return nil
 	})
@@ -635,12 +687,8 @@ func (s *UserService) EnableUser(ctx context.Context, actorID, targetID int64) (
 		}
 		now := s.now().UTC()
 		if !target.Disabled() {
-			sessions, err := countActiveSessionsTx(ctx, tx, targetID, now)
-			if err != nil {
-				return err
-			}
-			rec = UserRecord{User: target, ActiveSessions: sessions}
-			return nil
+			rec, err = userRecordByIDTx(ctx, tx, targetID, now)
+			return err
 		}
 
 		updated, err := scanSafeUser(tx.QueryRowContext(ctx,
@@ -650,18 +698,14 @@ func (s *UserService) EnableUser(ctx context.Context, actorID, targetID int64) (
 		if err != nil {
 			return err
 		}
-		sessions, err := countActiveSessionsTx(ctx, tx, targetID, now)
-		if err != nil {
-			return err
-		}
 		if err := s.writeAuditTx(ctx, tx, actorID, audit.ActionUserEnabled, updated.ID, map[string]any{
 			"target_user_id":  updated.ID,
 			"target_username": updated.Username,
 		}, now); err != nil {
 			return err
 		}
-		rec = UserRecord{User: updated, ActiveSessions: sessions}
-		return nil
+		rec, err = userRecordByIDTx(ctx, tx, targetID, now)
+		return err
 	})
 	return rec, err
 }
@@ -710,10 +754,6 @@ func (s *UserService) ResetPassword(ctx context.Context, actorID, targetID int64
 		if err != nil {
 			return err
 		}
-		sessions, err := countActiveSessionsTx(ctx, tx, targetID, now)
-		if err != nil {
-			return err
-		}
 		if err := s.writeAuditTx(ctx, tx, actorID, audit.ActionUserPasswordReset, updated.ID, map[string]any{
 			"target_user_id":   updated.ID,
 			"target_username":  updated.Username,
@@ -722,7 +762,10 @@ func (s *UserService) ResetPassword(ctx context.Context, actorID, targetID int64
 			return err
 		}
 
-		rec = UserRecord{User: updated, ActiveSessions: sessions}
+		rec, err = userRecordByIDTx(ctx, tx, targetID, now)
+		if err != nil {
+			return err
+		}
 		revoked = n
 		return nil
 	})
@@ -759,7 +802,10 @@ func (s *UserService) RevokeSessions(ctx context.Context, actorID, targetID int6
 		}, now); err != nil {
 			return err
 		}
-		rec = UserRecord{User: target, ActiveSessions: 0}
+		rec, err = userRecordByIDTx(ctx, tx, targetID, now)
+		if err != nil {
+			return err
+		}
 		revoked = n
 		return nil
 	})
@@ -835,4 +881,65 @@ func (s *UserService) ChangePassword(ctx context.Context, userID int64, currentT
 		return nil
 	})
 	return revoked, err
+}
+
+// ResetTwoFactor removes targetID's TOTP secret, recovery codes, pending
+// login challenges, and all active sessions, writing a fail-closed audit event.
+func (s *UserService) ResetTwoFactor(ctx context.Context, actorID, targetID int64) (UserRecord, int64, error) {
+	if actorID <= 0 || targetID <= 0 {
+		return UserRecord{}, 0, fmt.Errorf("%w: invalid user id", ErrInvalidUserInput)
+	}
+	if actorID == targetID {
+		return UserRecord{}, 0, ErrSelfActionForbidden
+	}
+
+	var rec UserRecord
+	var revoked int64
+	err := s.runTx(ctx, func(tx *sql.Tx) error {
+		target, err := lockUserForUpdate(ctx, tx, targetID)
+		if err != nil {
+			return err
+		}
+
+		var hadTOTP bool
+		err = tx.QueryRowContext(ctx,
+			`SELECT enabled FROM user_totp WHERE user_id = $1 FOR UPDATE`,
+			targetID,
+		).Scan(&hadTOTP)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+
+		if _, err := tx.ExecContext(ctx, `DELETE FROM user_totp WHERE user_id = $1`, targetID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM user_recovery_codes WHERE user_id = $1`, targetID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM auth_challenges WHERE user_id = $1`, targetID); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = $1`, targetID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+
+		now := s.now().UTC()
+		if err := s.writeAuditTx(ctx, tx, actorID, audit.ActionUser2FAReset, target.ID, map[string]any{
+			"target_user_id":   target.ID,
+			"target_username":  target.Username,
+			"had_totp":         hadTOTP,
+			"revoked_sessions": n,
+		}, now); err != nil {
+			return err
+		}
+		rec = UserRecord{User: target, ActiveSessions: 0}
+		revoked = n
+		return nil
+	})
+	return rec, revoked, err
 }

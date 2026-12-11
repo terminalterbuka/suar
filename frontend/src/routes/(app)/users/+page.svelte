@@ -348,6 +348,7 @@
 								<th scope="col" class="px-4 py-2.5 align-middle font-medium">User</th>
 								<th scope="col" class="px-3 py-2.5 align-middle font-medium">Role</th>
 								<th scope="col" class="px-3 py-2.5 align-middle font-medium">Status</th>
+								<th scope="col" class="px-3 py-2.5 align-middle font-medium">2FA</th>
 								<th scope="col" class="px-3 py-2.5 align-middle font-medium">Sessions</th>
 								<th scope="col" class="hidden px-3 py-2.5 align-middle font-medium md:table-cell">Last Login</th>
 								<th scope="col" class="hidden px-3 py-2.5 align-middle font-medium lg:table-cell">Created</th>
@@ -381,6 +382,18 @@
 											</Badge>
 										{:else}
 											<Badge variant="destructive" class="text-[11px]">disabled</Badge>
+										{/if}
+									</td>
+									<td class="px-3 py-2.5 align-middle whitespace-nowrap" data-testid={`user-2fa-${row.id}`}>
+										{#if row.totpEnabled}
+											<Badge
+												variant="secondary"
+												class="bg-emerald-500/15 text-[11px] text-emerald-700 dark:text-emerald-300"
+											>
+												Enabled
+											</Badge>
+										{:else}
+											<Badge variant="outline" class="text-[11px] text-muted-foreground">Off</Badge>
 										{/if}
 									</td>
 									<td class="px-3 py-2.5 align-middle text-xs tabular-nums text-muted-foreground whitespace-nowrap">
@@ -431,6 +444,19 @@
 											>
 												Reset password
 											</Button>
+											{#if !isSelf && row.totpEnabled === true}
+												<Button
+													type="button"
+													variant="outline"
+													size="xs"
+													class="h-7 px-2.5 text-xs"
+													aria-label="Reset 2FA"
+													title={`Reset 2FA for ${row.username}`}
+													onclick={() => (activeModal = { kind: 'reset_2fa', user: row })}
+												>
+													Reset 2FA
+												</Button>
+											{/if}
 											<Button
 												type="button"
 												variant="outline"

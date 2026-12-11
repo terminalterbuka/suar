@@ -42,10 +42,32 @@ func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
 
 const userColumns = `id, username, password_hash, role, disabled_at, last_login_at, created_at, updated_at`
 
+const userWithTOTPColumns = `u.id, u.username, u.password_hash, u.role, u.disabled_at, u.last_login_at, u.created_at, u.updated_at, COALESCE(ut.enabled, FALSE)`
+
 func scanUser(row interface{ Scan(...any) error }) (User, error) {
 	var u User
 	var disabledAt, lastLoginAt sql.NullTime
 	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &disabledAt, &lastLoginAt, &u.CreatedAt, &u.UpdatedAt); err != nil {
+		return User{}, err
+	}
+	if disabledAt.Valid {
+		t := disabledAt.Time.UTC()
+		u.DisabledAt = &t
+	}
+	if lastLoginAt.Valid {
+		t := lastLoginAt.Time.UTC()
+		u.LastLoginAt = &t
+	}
+	u.CreatedAt = u.CreatedAt.UTC()
+	u.UpdatedAt = u.UpdatedAt.UTC()
+	u.Role = Role(u.Role)
+	return u, nil
+}
+
+func scanUserWithTOTP(row interface{ Scan(...any) error }) (User, error) {
+	var u User
+	var disabledAt, lastLoginAt sql.NullTime
+	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &disabledAt, &lastLoginAt, &u.CreatedAt, &u.UpdatedAt, &u.TOTPEnabled); err != nil {
 		return User{}, err
 	}
 	if disabledAt.Valid {
@@ -72,8 +94,8 @@ func (s *Store) TouchLastLogin(ctx context.Context, userID int64, at time.Time) 
 // index on LOWER(username).
 func (s *Store) UserByUsername(ctx context.Context, username string) (User, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT `+userColumns+` FROM users WHERE LOWER(username) = LOWER($1)`, username)
-	u, err := scanUser(row)
+		`SELECT `+userWithTOTPColumns+` FROM users u LEFT JOIN user_totp ut ON ut.user_id = u.id WHERE LOWER(u.username) = LOWER($1)`, username)
+	u, err := scanUserWithTOTP(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNoUser
 	}
@@ -82,8 +104,9 @@ func (s *Store) UserByUsername(ctx context.Context, username string) (User, erro
 
 // UserByID fetches a single user by primary key.
 func (s *Store) UserByID(ctx context.Context, id int64) (User, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE id = $1`, id)
-	u, err := scanUser(row)
+	row := s.db.QueryRowContext(ctx,
+		`SELECT `+userWithTOTPColumns+` FROM users u LEFT JOIN user_totp ut ON ut.user_id = u.id WHERE u.id = $1`, id)
+	u, err := scanUserWithTOTP(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNoUser
 	}
@@ -145,6 +168,16 @@ func (s *Store) DeleteSession(ctx context.Context, tokenHash string) error {
 // rows went away. It is called by the periodic cleanup loop.
 func (s *Store) DeleteExpiredSessions(ctx context.Context, now time.Time) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= $1`, now.UTC())
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return n, err
+}
+
+// DeleteExpiredChallenges removes every expired login 2FA challenge.
+func (s *Store) DeleteExpiredChallenges(ctx context.Context, now time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM auth_challenges WHERE expires_at <= $1`, now.UTC())
 	if err != nil {
 		return 0, err
 	}

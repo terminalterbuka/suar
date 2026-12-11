@@ -1,10 +1,12 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { Loader2, RadioTower } from '@lucide/svelte';
 	import * as Card from '$lib/components/ui/card';
 	import { Button } from '$lib/components/ui/button';
 	import { ApiError, login } from '$lib/api/client';
+	import { loginTwoFactor } from '$lib/auth/twofa';
 	import { markAuthenticatedSession } from '$lib/auth/session-marker';
 	import ThemeSwitcher from '$lib/components/ThemeSwitcher.svelte';
 	import type { LoginPageData } from './+page';
@@ -17,6 +19,11 @@
 	let usernameError = $state<string | null>(null);
 	let passwordError = $state<string | null>(null);
 	let formError = $state<string | null>(null);
+	let challengeToken = $state<string | null>(null);
+	let twoFactorCode = $state('');
+	let twoFactorCodeError = $state<string | null>(null);
+	let useRecoveryCode = $state(false);
+	let twoFactorInput = $state<HTMLInputElement | null>(null);
 	// Override is null once the user retries; undefined means use load data.
 	let bootstrapOverride = $state<import('./+page').LoginBootstrapIssue | null | undefined>(undefined);
 	const bootstrapIssue = $derived(
@@ -42,6 +49,11 @@
 		return !usernameError && !passwordError;
 	}
 
+	async function focusTwoFactorInput() {
+		await tick();
+		twoFactorInput?.focus();
+	}
+
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
 		formError = null;
@@ -51,7 +63,16 @@
 		}
 		submitting = true;
 		try {
-			await login(username.trim(), password);
+			const res = await login(username.trim(), password);
+			if ('mfaRequired' in res && res.mfaRequired) {
+				challengeToken = res.challengeToken;
+				twoFactorCode = '';
+				twoFactorCodeError = null;
+				useRecoveryCode = false;
+				submitting = false;
+				await focusTwoFactorInput();
+				return;
+			}
 			markAuthenticatedSession();
 			await goto('/', { replaceState: true });
 		} catch (e) {
@@ -64,6 +85,60 @@
 		} finally {
 			submitting = false;
 		}
+	}
+
+	async function submitTwoFactor(event: SubmitEvent) {
+		event.preventDefault();
+		if (!challengeToken || submitting) return;
+		formError = null;
+		const cleanCode = twoFactorCode.trim();
+		if (!cleanCode) {
+			twoFactorCodeError = useRecoveryCode
+				? 'Enter a recovery code.'
+				: 'Enter your 6-digit verification code.';
+			return;
+		}
+		twoFactorCodeError = null;
+		submitting = true;
+		try {
+			await loginTwoFactor(challengeToken, cleanCode);
+			markAuthenticatedSession();
+			await goto('/', { replaceState: true });
+		} catch (e) {
+			if (e instanceof ApiError) {
+				if (e.status === 429 || e.code === 'rate_limited') {
+					formError = 'Too many attempts. Try again in a moment.';
+				} else if (e.code === 'challenge_expired') {
+					formError = e.message || 'Verification challenge expired. Return to sign in and try again.';
+				} else if (e.code === 'invalid_code') {
+					formError = e.message || 'Invalid verification code.';
+				} else {
+					formError = e.message;
+				}
+			} else {
+				formError = 'Verification failed. Try again.';
+			}
+		} finally {
+			submitting = false;
+		}
+	}
+
+	async function toggleRecoveryMode() {
+		useRecoveryCode = !useRecoveryCode;
+		twoFactorCode = '';
+		twoFactorCodeError = null;
+		formError = null;
+		await focusTwoFactorInput();
+	}
+
+	function backToSignIn() {
+		challengeToken = null;
+		twoFactorCode = '';
+		twoFactorCodeError = null;
+		useRecoveryCode = false;
+		formError = null;
+		password = '';
+		passwordError = null;
 	}
 </script>
 
@@ -89,8 +164,18 @@
 
 		<Card.Root class="gap-0 border-border/90 py-0 shadow-sm">
 			<Card.Header class="px-6 pt-6 pb-4">
-				<Card.Title class="text-base">Sign in</Card.Title>
-				<Card.Description>Use your Suar account.</Card.Description>
+				<Card.Title class="text-base">
+					{challengeToken ? 'Two-factor verification' : 'Sign in'}
+				</Card.Title>
+				<Card.Description>
+					{#if challengeToken}
+						{useRecoveryCode
+							? 'Enter one of your one-time recovery codes.'
+							: 'Enter the 6-digit code from your authenticator app.'}
+					{:else}
+						Use your Suar account.
+					{/if}
+				</Card.Description>
 			</Card.Header>
 			<Card.Content class="px-6 pb-6">
 				{#if bootstrapMessage}
@@ -104,64 +189,148 @@
 					</p>
 				{/if}
 
-				<form onsubmit={submit} novalidate aria-busy={submitting}>
-					<div class="space-y-4">
-						<div class="space-y-2">
-							<label for="username" class="text-sm font-medium leading-none">Username</label>
-							<input
-								id="username"
-								name="username"
-								type="text"
-								autocomplete="username"
-								spellcheck="false"
-								required
-								aria-invalid={usernameError ? 'true' : undefined}
-								aria-describedby={usernameError ? 'username-error' : undefined}
-								bind:value={username}
-								oninput={() => (usernameError = null)}
-								disabled={submitting}
-								class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
-							/>
-							{#if usernameError}
-								<p id="username-error" class="text-xs text-destructive">{usernameError}</p>
-							{/if}
-						</div>
-
-						<div class="space-y-2">
-							<label for="password" class="text-sm font-medium leading-none">Password</label>
-							<input
-								id="password"
-								name="password"
-								type="password"
-								autocomplete="current-password"
-								required
-								aria-invalid={passwordError ? 'true' : undefined}
-								aria-describedby={passwordError ? 'password-error' : undefined}
-								bind:value={password}
-								oninput={() => (passwordError = null)}
-								disabled={submitting}
-								class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
-							/>
-							{#if passwordError}
-								<p id="password-error" class="text-xs text-destructive">{passwordError}</p>
-							{/if}
-						</div>
-
-						{#if formError}
-							<div role="alert" data-testid="login-error"
-								class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-								{formError}
+				{#if challengeToken}
+					<form onsubmit={submitTwoFactor} novalidate aria-busy={submitting}>
+						<div class="space-y-4">
+							<div class="space-y-2">
+								<label for="twofa-code" class="text-sm font-medium leading-none">
+									{useRecoveryCode ? 'Recovery code' : 'Verification code'}
+								</label>
+								{#if useRecoveryCode}
+									<input
+										id="twofa-code"
+										name="code"
+										type="text"
+										autocomplete="one-time-code"
+										spellcheck="false"
+										placeholder="XXXX-XXXX-XXXX-XXXX"
+										required
+										bind:this={twoFactorInput}
+										aria-invalid={twoFactorCodeError ? 'true' : undefined}
+										aria-describedby={twoFactorCodeError ? 'twofa-code-error' : undefined}
+										bind:value={twoFactorCode}
+										oninput={() => (twoFactorCodeError = null)}
+										disabled={submitting}
+										class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 font-mono text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
+									/>
+								{:else}
+									<input
+										id="twofa-code"
+										name="code"
+										type="text"
+										inputmode="numeric"
+										maxlength={6}
+										autocomplete="one-time-code"
+										placeholder="000000"
+										required
+										bind:this={twoFactorInput}
+										aria-invalid={twoFactorCodeError ? 'true' : undefined}
+										aria-describedby={twoFactorCodeError ? 'twofa-code-error' : undefined}
+										bind:value={twoFactorCode}
+										oninput={() => (twoFactorCodeError = null)}
+										disabled={submitting}
+										class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 font-mono text-sm tabular-nums shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
+									/>
+								{/if}
+								{#if twoFactorCodeError}
+									<p id="twofa-code-error" class="text-xs text-destructive">{twoFactorCodeError}</p>
+								{/if}
 							</div>
-						{/if}
 
-						<Button type="submit" class="h-10 w-full" disabled={submitting}>
-							{#if submitting}
-								<Loader2 class="animate-spin" aria-hidden="true" />
+							{#if formError}
+								<div role="alert" data-testid="login-2fa-error"
+									class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+									{formError}
+								</div>
 							{/if}
-							{submitting ? 'Signing in' : 'Sign in'}
-						</Button>
-					</div>
-				</form>
+
+							<Button type="submit" class="h-10 w-full" disabled={submitting}>
+								{#if submitting}
+									<Loader2 class="animate-spin" aria-hidden="true" />
+								{/if}
+								{submitting ? 'Verifying' : 'Verify'}
+							</Button>
+
+							<div class="flex items-center justify-between gap-2 pt-1">
+								<button
+									type="button"
+									onclick={toggleRecoveryMode}
+									disabled={submitting}
+									class="text-xs font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline disabled:opacity-50"
+								>
+									{useRecoveryCode ? 'Use authenticator code' : 'Use a recovery code'}
+								</button>
+								<button
+									type="button"
+									onclick={backToSignIn}
+									disabled={submitting}
+									class="text-xs font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline disabled:opacity-50"
+								>
+									Back to sign in
+								</button>
+							</div>
+						</div>
+					</form>
+				{:else}
+					<form onsubmit={submit} novalidate aria-busy={submitting}>
+						<div class="space-y-4">
+							<div class="space-y-2">
+								<label for="username" class="text-sm font-medium leading-none">Username</label>
+								<input
+									id="username"
+									name="username"
+									type="text"
+									autocomplete="username"
+									spellcheck="false"
+									required
+									aria-invalid={usernameError ? 'true' : undefined}
+									aria-describedby={usernameError ? 'username-error' : undefined}
+									bind:value={username}
+									oninput={() => (usernameError = null)}
+									disabled={submitting}
+									class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
+								/>
+								{#if usernameError}
+									<p id="username-error" class="text-xs text-destructive">{usernameError}</p>
+								{/if}
+							</div>
+
+							<div class="space-y-2">
+								<label for="password" class="text-sm font-medium leading-none">Password</label>
+								<input
+									id="password"
+									name="password"
+									type="password"
+									autocomplete="current-password"
+									required
+									aria-invalid={passwordError ? 'true' : undefined}
+									aria-describedby={passwordError ? 'password-error' : undefined}
+									bind:value={password}
+									oninput={() => (passwordError = null)}
+									disabled={submitting}
+									class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
+								/>
+								{#if passwordError}
+									<p id="password-error" class="text-xs text-destructive">{passwordError}</p>
+								{/if}
+							</div>
+
+							{#if formError}
+								<div role="alert" data-testid="login-error"
+									class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+									{formError}
+								</div>
+							{/if}
+
+							<Button type="submit" class="h-10 w-full" disabled={submitting}>
+								{#if submitting}
+									<Loader2 class="animate-spin" aria-hidden="true" />
+								{/if}
+								{submitting ? 'Signing in' : 'Sign in'}
+							</Button>
+						</div>
+					</form>
+				{/if}
 			</Card.Content>
 		</Card.Root>
 	</div>

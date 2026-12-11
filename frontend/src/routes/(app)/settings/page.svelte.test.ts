@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { ApiError, getHealth, getVersion, type HealthReport, type VersionInfo } from '$lib/api/client';
+import {
+	confirmTwoFactor,
+	disableTwoFactor,
+	getTwoFactorStatus,
+	regenerateRecoveryCodes,
+	setupTwoFactor
+} from '$lib/auth/twofa';
 import { changeOwnPassword } from '$lib/users/client';
 import Settings from './+page.svelte';
 import { goto } from '$app/navigation';
@@ -9,6 +16,17 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$lib/api/client', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/api/client')>();
 	return { ...actual, getHealth: vi.fn(), getVersion: vi.fn() };
+});
+vi.mock('$lib/auth/twofa', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/auth/twofa')>();
+	return {
+		...actual,
+		getTwoFactorStatus: vi.fn(),
+		setupTwoFactor: vi.fn(),
+		confirmTwoFactor: vi.fn(),
+		disableTwoFactor: vi.fn(),
+		regenerateRecoveryCodes: vi.fn()
+	};
 });
 vi.mock('$lib/users/client', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/users/client')>();
@@ -29,8 +47,18 @@ beforeEach(() => {
 	vi.mocked(getHealth).mockReset();
 	vi.mocked(getVersion).mockReset();
 	vi.mocked(changeOwnPassword).mockReset();
+	vi.mocked(getTwoFactorStatus).mockReset();
+	vi.mocked(setupTwoFactor).mockReset();
+	vi.mocked(confirmTwoFactor).mockReset();
+	vi.mocked(disableTwoFactor).mockReset();
+	vi.mocked(regenerateRecoveryCodes).mockReset();
 	vi.mocked(getHealth).mockResolvedValue(report);
 	vi.mocked(getVersion).mockResolvedValue(version);
+	vi.mocked(getTwoFactorStatus).mockResolvedValue({
+		enabled: false,
+		enrolledAt: null,
+		recoveryCodesRemaining: 0
+	});
 });
 
 describe('settings page', () => {
@@ -64,16 +92,17 @@ describe('settings page', () => {
 
 	it('validates new password confirmation mismatch before calling API', async () => {
 		render(Settings);
-		await fireEvent.input(screen.getByLabelText('Current password'), {
+		const accountSection = screen.getByRole('region', { name: 'Account & Security' });
+		await fireEvent.input(within(accountSection).getByLabelText('Current password'), {
 			target: { value: 'old-secret-123' }
 		});
-		await fireEvent.input(screen.getByLabelText('New password'), {
+		await fireEvent.input(within(accountSection).getByLabelText('New password'), {
 			target: { value: 'new-secret-123' }
 		});
-		await fireEvent.input(screen.getByLabelText('Confirm new password'), {
+		await fireEvent.input(within(accountSection).getByLabelText('Confirm new password'), {
 			target: { value: 'different-secret' }
 		});
-		await fireEvent.click(screen.getByRole('button', { name: 'Update password' }));
+		await fireEvent.click(within(accountSection).getByRole('button', { name: 'Update password' }));
 
 		expect(screen.getByTestId('settings-password-error')).toHaveTextContent(
 			'New password and confirmation do not match.'
@@ -84,15 +113,18 @@ describe('settings page', () => {
 	it('updates password and shows confirmation notice on success', async () => {
 		vi.mocked(changeOwnPassword).mockResolvedValue({ ok: true, revokedSessions: 2 });
 		render(Settings);
+		const accountSection = screen.getByRole('region', { name: 'Account & Security' });
 
-		const currentInput = screen.getByLabelText('Current password') as HTMLInputElement;
-		const newInput = screen.getByLabelText('New password') as HTMLInputElement;
-		const confirmInput = screen.getByLabelText('Confirm new password') as HTMLInputElement;
+		const currentInput = within(accountSection).getByLabelText('Current password') as HTMLInputElement;
+		const newInput = within(accountSection).getByLabelText('New password') as HTMLInputElement;
+		const confirmInput = within(accountSection).getByLabelText(
+			'Confirm new password'
+		) as HTMLInputElement;
 
 		await fireEvent.input(currentInput, { target: { value: 'old-secret-123' } });
 		await fireEvent.input(newInput, { target: { value: 'new-secret-123' } });
 		await fireEvent.input(confirmInput, { target: { value: 'new-secret-123' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Update password' }));
+		await fireEvent.click(within(accountSection).getByRole('button', { name: 'Update password' }));
 
 		await waitFor(() => {
 			expect(vi.mocked(changeOwnPassword)).toHaveBeenCalledWith('old-secret-123', 'new-secret-123');
@@ -111,17 +143,18 @@ describe('settings page', () => {
 		);
 		render(Settings);
 		await waitFor(() => expect(screen.getByText('database')).toBeTruthy());
+		const accountSection = screen.getByRole('region', { name: 'Account & Security' });
 
-		await fireEvent.input(screen.getByLabelText('Current password'), {
+		await fireEvent.input(within(accountSection).getByLabelText('Current password'), {
 			target: { value: 'wrong-password' }
 		});
-		await fireEvent.input(screen.getByLabelText('New password'), {
+		await fireEvent.input(within(accountSection).getByLabelText('New password'), {
 			target: { value: 'new-secret-123' }
 		});
-		await fireEvent.input(screen.getByLabelText('Confirm new password'), {
+		await fireEvent.input(within(accountSection).getByLabelText('Confirm new password'), {
 			target: { value: 'new-secret-123' }
 		});
-		await fireEvent.click(screen.getByRole('button', { name: 'Update password' }));
+		await fireEvent.click(within(accountSection).getByRole('button', { name: 'Update password' }));
 
 		await waitFor(() => {
 			expect(screen.getByTestId('settings-password-error')).toHaveTextContent(
@@ -131,5 +164,118 @@ describe('settings page', () => {
 		expect(vi.mocked(goto)).not.toHaveBeenCalled();
 		expect(screen.getByText('database')).toBeTruthy();
 		expect(screen.getByText('v9.9.9')).toBeTruthy();
+	});
+
+	it('enrolls two-factor authentication and displays QR code, secret, and one-time recovery codes', async () => {
+		const recoveryCodes = [
+			'AAAA-BBBB-CCCC-DDDD',
+			'EEEE-FFFF-GGGG-HHHH',
+			'IIII-JJJJ-KKKK-LLLL',
+			'MMMM-NNNN-OOOO-PPPP',
+			'QQQQ-RRRR-SSSS-TTTT',
+			'UUUU-VVVV-WWWW-XXXX',
+			'YYYY-ZZZZ-1111-2222',
+			'3333-4444-5555-6666'
+		];
+		vi.mocked(setupTwoFactor).mockResolvedValue({
+			secret: 'JBSWY3DPEHPK3PXP',
+			otpauthUrl: 'otpauth://totp/Suar:admin?secret=JBSWY3DPEHPK3PXP&issuer=Suar',
+			qrSvg: '<svg data-testid="mock-qr-svg" viewBox="0 0 10 10"></svg>'
+		});
+		vi.mocked(confirmTwoFactor).mockResolvedValue({
+			enabled: true,
+			enrolledAt: '2026-12-11T02:00:00Z',
+			recoveryCodes
+		});
+
+		render(Settings);
+		const card = screen.getByTestId('two-factor-card');
+		await waitFor(() => {
+			expect(within(card).getByTestId('twofa-status-badge')).toHaveTextContent('Not enabled');
+		});
+
+		await fireEvent.input(within(card).getByLabelText('Current password'), {
+			target: { value: 'admin-password' }
+		});
+		await fireEvent.click(
+			within(card).getByRole('button', { name: 'Enable two-factor authentication' })
+		);
+
+		await waitFor(() => expect(vi.mocked(setupTwoFactor)).toHaveBeenCalledWith('admin-password'));
+		expect(within(card).getByTestId('twofa-secret')).toHaveTextContent('JBSWY3DPEHPK3PXP');
+		expect(within(card).getByTestId('twofa-qr').querySelector('svg')).toBeTruthy();
+
+		await fireEvent.input(within(card).getByLabelText('Verification code'), {
+			target: { value: '654321' }
+		});
+		await fireEvent.click(within(card).getByRole('button', { name: 'Verify & Enable' }));
+
+		await waitFor(() => expect(vi.mocked(confirmTwoFactor)).toHaveBeenCalledWith('654321'));
+		expect(within(card).getByTestId('twofa-status-badge')).toHaveTextContent('Enabled');
+		expect(within(card).getByTestId('twofa-recovery-remaining')).toHaveTextContent('8');
+		const codesGrid = within(card).getByTestId('twofa-recovery-codes');
+		for (const code of recoveryCodes) {
+			expect(codesGrid).toHaveTextContent(code);
+		}
+		expect(within(card).getByRole('button', { name: 'Copy all codes' })).toBeTruthy();
+	});
+
+	it('regenerates recovery codes and disables 2FA when already enabled', async () => {
+		vi.mocked(getTwoFactorStatus).mockResolvedValue({
+			enabled: true,
+			enrolledAt: '2026-12-10T12:00:00Z',
+			recoveryCodesRemaining: 5
+		});
+		const newCodes = [
+			'1111-2222-3333-4444',
+			'5555-6666-7777-8888',
+			'9999-0000-AAAA-BBBB',
+			'CCCC-DDDD-EEEE-FFFF',
+			'GGGG-HHHH-IIII-JJJJ',
+			'KKKK-LLLL-MMMM-NNNN',
+			'OOOO-PPPP-QQQQ-RRRR',
+			'SSSS-TTTT-UUUU-VVVV'
+		];
+		vi.mocked(regenerateRecoveryCodes).mockResolvedValue({ recoveryCodes: newCodes });
+		vi.mocked(disableTwoFactor).mockResolvedValue({ enabled: false });
+
+		render(Settings);
+		const card = screen.getByTestId('two-factor-card');
+		await waitFor(() => {
+			expect(within(card).getByTestId('twofa-status-badge')).toHaveTextContent('Enabled');
+		});
+		expect(within(card).getByTestId('twofa-recovery-remaining')).toHaveTextContent('5');
+
+		await fireEvent.click(within(card).getByRole('button', { name: 'Regenerate recovery codes' }));
+		const regenForm = within(card).getByTestId('twofa-regenerate-form');
+		await fireEvent.input(within(regenForm).getByLabelText('Current password'), {
+			target: { value: 'admin-password' }
+		});
+		await fireEvent.input(within(regenForm).getByLabelText('Authenticator code'), {
+			target: { value: '123456' }
+		});
+		await fireEvent.click(within(regenForm).getByRole('button', { name: 'Confirm regeneration' }));
+
+		await waitFor(() => {
+			expect(vi.mocked(regenerateRecoveryCodes)).toHaveBeenCalledWith('admin-password', '123456');
+		});
+		expect(within(card).getByTestId('twofa-recovery-remaining')).toHaveTextContent('8');
+		expect(within(card).getByTestId('twofa-recovery-codes')).toHaveTextContent('1111-2222-3333-4444');
+
+		await fireEvent.click(within(card).getByRole('button', { name: 'Disable 2FA' }));
+		const disableForm = within(card).getByTestId('twofa-disable-form');
+		await fireEvent.input(within(disableForm).getByLabelText('Current password'), {
+			target: { value: 'admin-password' }
+		});
+		await fireEvent.input(within(disableForm).getByLabelText('Authenticator or recovery code'), {
+			target: { value: '654321' }
+		});
+		await fireEvent.click(within(disableForm).getByRole('button', { name: 'Confirm disable' }));
+
+		await waitFor(() => {
+			expect(vi.mocked(disableTwoFactor)).toHaveBeenCalledWith('admin-password', '654321');
+		});
+		expect(within(card).getByTestId('twofa-status-badge')).toHaveTextContent('Not enabled');
+		expect(within(card).getByTestId('twofa-recovery-remaining')).toHaveTextContent('0');
 	});
 });

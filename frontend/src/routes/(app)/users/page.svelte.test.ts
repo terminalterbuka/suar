@@ -8,6 +8,7 @@ import {
 	enableUser,
 	listUsers,
 	resetUserPassword,
+	resetUserTwoFactor,
 	revokeUserSessions,
 	updateUserRole
 } from '$lib/users/client';
@@ -42,6 +43,7 @@ vi.mock('$lib/users/client', async (importOriginal) => {
 		disableUser: vi.fn(),
 		enableUser: vi.fn(),
 		resetUserPassword: vi.fn(),
+		resetUserTwoFactor: vi.fn(),
 		revokeUserSessions: vi.fn()
 	};
 });
@@ -56,7 +58,8 @@ const sampleUsers: UserRecord[] = [
 		activeSessions: 2,
 		lastLoginAt: '2026-12-09T12:00:00Z',
 		createdAt: '2026-01-01T00:00:00Z',
-		updatedAt: '2026-12-09T12:00:00Z'
+		updatedAt: '2026-12-09T12:00:00Z',
+		totpEnabled: true
 	},
 	{
 		id: 2,
@@ -67,7 +70,8 @@ const sampleUsers: UserRecord[] = [
 		activeSessions: 3,
 		lastLoginAt: '2026-12-09T10:00:00Z',
 		createdAt: '2026-06-01T00:00:00Z',
-		updatedAt: '2026-12-09T10:00:00Z'
+		updatedAt: '2026-12-09T10:00:00Z',
+		totpEnabled: true
 	},
 	{
 		id: 3,
@@ -78,7 +82,8 @@ const sampleUsers: UserRecord[] = [
 		activeSessions: 0,
 		lastLoginAt: null,
 		createdAt: '2026-07-01T00:00:00Z',
-		updatedAt: '2026-12-08T09:00:00Z'
+		updatedAt: '2026-12-08T09:00:00Z',
+		totpEnabled: false
 	}
 ];
 
@@ -109,6 +114,7 @@ beforeEach(() => {
 	vi.mocked(disableUser).mockReset();
 	vi.mocked(enableUser).mockReset();
 	vi.mocked(resetUserPassword).mockReset();
+	vi.mocked(resetUserTwoFactor).mockReset();
 	vi.mocked(revokeUserSessions).mockReset();
 });
 
@@ -333,5 +339,39 @@ describe('users page', () => {
 			within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke sessions' })
 		);
 		await waitFor(() => expect(vi.mocked(revokeUserSessions)).toHaveBeenCalledWith(2));
+	});
+
+	it('displays 2FA badges, scopes Reset 2FA button visibility, and confirms 2FA reset', async () => {
+		vi.mocked(resetUserTwoFactor).mockResolvedValue({
+			user: { ...sampleUsers[1], totpEnabled: false, activeSessions: 0 },
+			revokedSessions: 3
+		});
+
+		render(UsersPage);
+		await waitFor(() => expect(screen.getByTestId('user-row-1')).toBeTruthy());
+
+		const selfRow = screen.getByTestId('user-row-1');
+		expect(screen.getByTestId('user-2fa-1')).toHaveTextContent('Enabled');
+		expect(within(selfRow).queryByRole('button', { name: 'Reset 2FA' })).toBeNull();
+
+		const aliceRow = screen.getByTestId('user-row-2');
+		expect(screen.getByTestId('user-2fa-2')).toHaveTextContent('Enabled');
+		const resetBtn = within(aliceRow).getByRole('button', { name: 'Reset 2FA' });
+		expect(resetBtn).toBeTruthy();
+
+		const bobRow = screen.getByTestId('user-row-3');
+		expect(screen.getByTestId('user-2fa-3')).toHaveTextContent('Off');
+		expect(within(bobRow).queryByRole('button', { name: 'Reset 2FA' })).toBeNull();
+
+		await fireEvent.click(resetBtn);
+		const dialog = screen.getByRole('dialog');
+		expect(dialog).toHaveTextContent('authenticator secret and recovery codes');
+		expect(dialog).toHaveTextContent('Terminal and Log streams');
+
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Reset 2FA' }));
+		await waitFor(() => expect(vi.mocked(resetUserTwoFactor)).toHaveBeenCalledWith(2));
+		expect(screen.getByTestId('users-status-notice')).toHaveTextContent(
+			'Reset 2FA for "alice" (3 sessions revoked).'
+		);
 	});
 });

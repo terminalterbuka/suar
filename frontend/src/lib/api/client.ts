@@ -46,7 +46,12 @@ export interface CurrentUser {
 	username: string;
 	role: 'admin' | 'operator' | 'viewer';
 	createdAt: string;
+	totpEnabled?: boolean;
 }
+
+export type LoginResponse =
+	| (CurrentUser & { mfaRequired?: false; user?: CurrentUser })
+	| { mfaRequired: true; challengeToken: string; expiresAt: string };
 
 /**
  * Identity plus the effective permissions the backend computes from the
@@ -136,13 +141,13 @@ export function getVersion(fetchFn: Fetch = fetch): Promise<VersionInfo> {
 	return request<VersionInfo>('/version', fetchFn);
 }
 
-/** Authenticates and establishes the HttpOnly session cookie. */
+/** Authenticates and establishes the HttpOnly session cookie, or returns a 2FA challenge. */
 export function login(
 	username: string,
 	password: string,
 	fetchFn: Fetch = fetch
-): Promise<CurrentUser> {
-	return request<CurrentUser>('/auth/login', fetchFn, {
+): Promise<LoginResponse> {
+	return request<LoginResponse>('/auth/login', fetchFn, {
 		init: {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },

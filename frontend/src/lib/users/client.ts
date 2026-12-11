@@ -104,6 +104,20 @@ export function revokeUserSessions(
 	);
 }
 
+/** Resets a user's 2FA enrollment and revokes all active sessions. */
+export function resetUserTwoFactor(
+	id: number,
+	fetchFn: Fetch = fetch
+): Promise<UserSessionActionResponse> {
+	return fetchApi<UserSessionActionResponse>(
+		`/users/${encodeURIComponent(id)}/reset-2fa`,
+		fetchFn,
+		{
+			init: { method: 'POST' }
+		}
+	);
+}
+
 export function changeOwnPassword(
 	currentPassword: string,
 	newPassword: string,

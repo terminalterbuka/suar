@@ -41,6 +41,7 @@ type User struct {
 	Username     string
 	PasswordHash string
 	Role         Role
+	TOTPEnabled  bool
 	DisabledAt   *time.Time
 	LastLoginAt  *time.Time
 	CreatedAt    time.Time
@@ -54,13 +55,20 @@ func (u User) Disabled() bool {
 
 // Identity is the API-safe projection of a user.
 type Identity struct {
-	ID        int64     `json:"id"`
-	Username  string    `json:"username"`
-	Role      Role      `json:"role"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID          int64     `json:"id"`
+	Username    string    `json:"username"`
+	Role        Role      `json:"role"`
+	TOTPEnabled bool      `json:"totpEnabled"`
+	CreatedAt   time.Time `json:"createdAt"`
 }
 
 // identity projects a user without exposing the password hash.
 func (u User) identity() Identity {
-	return Identity{ID: u.ID, Username: u.Username, Role: u.Role, CreatedAt: u.CreatedAt}
+	return Identity{
+		ID:          u.ID,
+		Username:    u.Username,
+		Role:        u.Role,
+		TOTPEnabled: u.TOTPEnabled,
+		CreatedAt:   u.CreatedAt,
+	}
 }

@@ -46,8 +46,8 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 9 || applied[0] != 1 || applied[8] != 9 {
-		t.Fatalf("applied = %v, want [1 2 3 4 5 6 7 8 9]", applied)
+	if len(applied) != 10 || applied[0] != 1 || applied[9] != 10 {
+		t.Fatalf("applied = %v, want [1 2 3 4 5 6 7 8 9 10]", applied)
 	}
 
 	var roleIdx int
@@ -144,6 +144,22 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 		  AND indexname IN ('runbook_runs_started_at_desc', 'runbook_runs_runbook_id_started_at', 'runbook_run_targets_run_id_id')`).Scan(&runbookIdxCount); err != nil || runbookIdxCount != 3 {
 		t.Fatalf("runbook index count = %d, err = %v, want 3", runbookIdxCount, err)
 	}
+
+	// Verify 2FA TOTP tables and indexes exist.
+	var twofaTableCount int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.tables
+		WHERE table_schema = current_schema()
+		  AND table_name IN ('user_totp', 'user_recovery_codes', 'auth_challenges')`).Scan(&twofaTableCount); err != nil || twofaTableCount != 3 {
+		t.Fatalf("2FA table count = %d, err = %v, want 3", twofaTableCount, err)
+	}
+	var twofaIdxCount int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM pg_indexes
+		WHERE schemaname = current_schema()
+		  AND indexname IN ('user_recovery_codes_user_unused', 'auth_challenges_expires_at')`).Scan(&twofaIdxCount); err != nil || twofaIdxCount != 2 {
+		t.Fatalf("2FA index count = %d, err = %v, want 2", twofaIdxCount, err)
+	}
 }
 
 func TestMigrateAppliesInOrderAndRollsBackFailures(t *testing.T) {
@@ -227,8 +243,8 @@ func TestMigrateConcurrentAdvisoryLock(t *testing.T) {
 	for n := range appliedCounts {
 		totalApplied += n
 	}
-	if totalApplied != 9 {
-		t.Fatalf("total applied across concurrent runners = %d, want 9", totalApplied)
+	if totalApplied != 10 {
+		t.Fatalf("total applied across concurrent runners = %d, want 10", totalApplied)
 	}
 }
 
@@ -248,8 +264,8 @@ func TestUpgradeFromV012Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 8 || applied[0] != 2 || applied[1] != 3 || applied[2] != 4 || applied[3] != 5 || applied[4] != 6 || applied[5] != 7 || applied[6] != 8 || applied[7] != 9 {
-		t.Fatalf("applied = %v, want [2 3 4 5 6 7 8 9]", applied)
+	if len(applied) != 9 || applied[0] != 2 || applied[1] != 3 || applied[2] != 4 || applied[3] != 5 || applied[4] != 6 || applied[5] != 7 || applied[6] != 8 || applied[7] != 9 || applied[8] != 10 {
+		t.Fatalf("applied = %v, want [2 3 4 5 6 7 8 9 10]", applied)
 	}
 
 	if _, err := db.Exec(`INSERT INTO users (username, password_hash, role, created_at, updated_at)
@@ -294,11 +310,11 @@ func TestUpgradeFromV021Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 7 || applied[0] != 3 || applied[1] != 4 || applied[2] != 5 || applied[3] != 6 || applied[4] != 7 || applied[5] != 8 || applied[6] != 9 {
-		t.Fatalf("applied = %v, want [3 4 5 6 7 8 9]", applied)
+	if len(applied) != 8 || applied[0] != 3 || applied[1] != 4 || applied[2] != 5 || applied[3] != 6 || applied[4] != 7 || applied[5] != 8 || applied[6] != 9 || applied[7] != 10 {
+		t.Fatalf("applied = %v, want [3 4 5 6 7 8 9 10]", applied)
 	}
-	if v, _ := CurrentVersion(ctx, db); v != 9 {
-		t.Fatalf("current version = %d, want 9", v)
+	if v, _ := CurrentVersion(ctx, db); v != 10 {
+		t.Fatalf("current version = %d, want 10", v)
 	}
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil || n != 1 {

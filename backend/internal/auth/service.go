@@ -10,14 +10,23 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	"suar/internal/vault"
 )
 
 // Errors returned by the service. Messages shown to clients are generic and
 // are defined in the HTTP layer; these carry intent for tests and callers.
 var (
-	ErrInvalidCredentials = errors.New("invalid username or password")
-	ErrRateLimited        = errors.New("too many login attempts")
-	ErrUnauthenticated    = errors.New("authentication required")
+	ErrInvalidCredentials      = errors.New("invalid username or password")
+	ErrRateLimited             = errors.New("too many login attempts")
+	ErrUnauthenticated         = errors.New("authentication required")
+	ErrVaultUnavailable        = errors.New("credential encryption key not configured")
+	ErrMFARequired             = errors.New("two-factor authentication required")
+	ErrChallengeExpired        = errors.New("two-factor login challenge expired or exhausted")
+	ErrInvalidTwoFactorCode    = errors.New("invalid two-factor verification code")
+	ErrTwoFactorAlreadyEnabled = errors.New("two-factor authentication is already enabled")
+	ErrTwoFactorNotEnabled     = errors.New("two-factor authentication is not enabled")
+	ErrTwoFactorSetupMissing   = errors.New("two-factor setup has not been initiated")
 )
 
 // SessionCookieName is the HTTP cookie carrying the session token.
@@ -53,6 +62,15 @@ type Service struct {
 	now func() time.Time
 	// limiter throttles repeated failed logins per client.
 	limiter *Limiter
+	vault   *vault.Vault
+	audit   auditWriter
+}
+
+// ConfigureTwoFactor attaches the encryption vault and audit writer required
+// for two-factor enrollment, login verification, and lifecycle management.
+func (s *Service) ConfigureTwoFactor(v *vault.Vault, auditStore auditWriter) {
+	s.vault = v
+	s.audit = auditStore
 }
 
 // NewService builds the auth service. ttl is the absolute session lifetime.
@@ -77,49 +95,14 @@ func (s *Service) SetClock(now func() time.Time) {
 // caller for rate limiting (the client IP). Failures and throttling return
 // the same generic error surface to keep username existence unrevealed.
 func (s *Service) Login(ctx context.Context, clientKey, username, password string) (Identity, string, error) {
-	if s.limiter.Throttled(clientKey) {
-		return Identity{}, "", ErrRateLimited
-	}
-
-	user, err := s.store.UserByUsername(ctx, username)
-	if errors.Is(err, ErrNoUser) {
-		// Burn hashing time anyway so response latency does not reveal
-		// whether the username exists.
-		_, _ = HashPassword(password)
-		return Identity{}, "", ErrInvalidCredentials
-	}
+	res, err := s.loginStep1(ctx, clientKey, username, password, false)
 	if err != nil {
 		return Identity{}, "", err
 	}
-
-	if err := VerifyPassword(password, user.PasswordHash); err != nil {
-		s.limiter.Add(clientKey)
-		return Identity{}, "", ErrInvalidCredentials
+	if res.MFARequired {
+		return Identity{}, "", ErrMFARequired
 	}
-	if user.Disabled() {
-		s.limiter.Add(clientKey)
-		return Identity{}, "", ErrInvalidCredentials
-	}
-
-	token, hash, err := generateToken()
-	if err != nil {
-		return Identity{}, "", err
-	}
-	now := s.now()
-	if err := s.store.CreateSession(ctx, Session{
-		TokenHash: hash,
-		UserID:    user.ID,
-		CreatedAt: now,
-		ExpiresAt: now.Add(s.ttl),
-	}); err != nil {
-		return Identity{}, "", err
-	}
-	if err := s.store.TouchLastLogin(ctx, user.ID, now); err != nil {
-		return Identity{}, "", err
-	}
-
-	s.limiter.Reset(clientKey)
-	return user.identity(), token, nil
+	return res.Identity, res.SessionToken, nil
 }
 
 // Logout deletes the session behind token. Deleting an already-unknown token
@@ -176,7 +159,15 @@ func (s *Service) identityBySessionHash(ctx context.Context, tokenHash string) (
 	return user.identity(), nil
 }
 
-// CleanupExpired deletes expired sessions. It runs on a timer in serve().
+// CleanupExpired deletes expired sessions and login challenges. It runs on a timer in serve().
 func (s *Service) CleanupExpired(ctx context.Context) (int64, error) {
-	return s.store.DeleteExpiredSessions(ctx, s.now())
+	sessDeleted, err := s.store.DeleteExpiredSessions(ctx, s.now())
+	if err != nil {
+		return 0, err
+	}
+	chalDeleted, err := s.store.DeleteExpiredChallenges(ctx, s.now())
+	if err != nil {
+		return sessDeleted, err
+	}
+	return sessDeleted + chalDeleted, nil
 }

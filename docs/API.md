@@ -706,6 +706,17 @@ Mutating endpoints require `alerts.manage` (`admin` only) and CSRF `Origin` vali
 - `GET /api/v1/runbooks/runs/{runId}` (`runbooks.read`): returns `{ "run", "targets" }` with live per-host `status`, `exitCode`, `output`, `outputTruncated`, `errorMessage`, `startedAt`, and `finishedAt`.
 - `POST /api/v1/runbooks/runs/{runId}/cancel` (`runbooks.execute` + CSRF `Origin`): cancels an active `running` execution (`409 conflict` if already terminal), records fail-closed `runbooks.run.canceled` audit metadata, terminates running remote SSH sessions (`SIGKILL`), marks remaining `pending` targets `canceled`, and returns `200 OK` `{ "run", "targets" }`.
 
+### Two-Factor Authentication (TOTP RFC 6238, v0.10.0-dev)
+When a user has 2FA enabled, `POST /api/v1/auth/login` does **not** issue a `suar_session` cookie; instead it returns `{ "mfaRequired": true, "challengeToken", "expiresAt" }` (5-minute TTL, max 5 attempts). Users without 2FA receive `{ id, username, role, createdAt, totpEnabled: false, mfaRequired: false, user }` with the session cookie as before. `Identity` (`/auth/me`) and `userDTO` (`/users`) include `totpEnabled: boolean`.
+
+- `POST /api/v1/auth/login/2fa` (unauthenticated + CSRF `Origin` + login rate limiter): body `{ "challengeToken", "code" }` (accepts a 6-digit TOTP code with ±1 step skew and anti-replay protection, or a single-use recovery code `XXXX-XXXX-XXXX-XXXX`). On success, deletes the challenge, sets the `suar_session` cookie, updates `last_login_at`, and returns `200 OK` with `{ id, username, role, createdAt, totpEnabled: true, mfaRequired: false, user }` (`401 invalid_2fa_code` or `401 challenge_expired` on failure/exhaustion).
+- `GET /api/v1/auth/2fa/status` (`requireAuth`): returns `{ "enabled", "enrolledAt", "recoveryCodesRemaining" }`.
+- `POST /api/v1/auth/2fa/setup` (`requireAuth` + CSRF `Origin`): body `{ "currentPassword" }`. Verifies current password (`401 invalid_credentials`), rejects `409 two_factor_already_enabled` if already active, persists a vault-encrypted pending secret (`enabled=false`), and returns `{ "secret", "otpauthUrl", "qrSvg" }`.
+- `POST /api/v1/auth/2fa/confirm` (`requireAuth` + CSRF `Origin`): body `{ "code" }`. Verifies 6-digit TOTP against the pending secret, enables 2FA (`enrolled_at`, `last_used_step`), generates 8 one-time recovery codes (returned plaintext once), revokes all **other** sessions of the user, audits `auth.2fa.enabled` (fail-closed), and returns `{ "enabled": true, "enrolledAt", "recoveryCodes" }`.
+- `POST /api/v1/auth/2fa/disable` (`requireAuth` + CSRF `Origin`): body `{ "currentPassword", "code" }` (valid TOTP or recovery code). Deletes `user_totp`, `user_recovery_codes`, and `auth_challenges`, audits `auth.2fa.disabled` (fail-closed), and returns `{ "ok": true, "enabled": false }`.
+- `POST /api/v1/auth/2fa/recovery-codes/regenerate` (`requireAuth` + CSRF `Origin`): body `{ "currentPassword", "code" }` (valid TOTP). Replaces all 8 recovery codes atomically, audits `auth.2fa.recovery_regenerated` (fail-closed), and returns `{ "recoveryCodes" }`.
+- `POST /api/v1/users/{id}/reset-2fa` (`users.manage` + CSRF `Origin`): rejects self-target with `400 self_action_forbidden`. Removes target's `user_totp`, `user_recovery_codes`, and `auth_challenges`, revokes all target sessions + calls `KillUser` on Terminal and Log Stream hubs, audits `users.2fa_reset` (fail-closed), and returns `{ "user", "revokedSessions" }`.
+
 ## Planned
 
 ## Servers

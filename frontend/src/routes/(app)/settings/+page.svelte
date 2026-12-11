@@ -4,6 +4,7 @@
 	import { onMount } from 'svelte';
 	import { AlertCircle, Check, Key, Loader2, Lock, Monitor, RefreshCw, Shield } from '@lucide/svelte';
 	import ThemeSwitcher from '$lib/components/ThemeSwitcher.svelte';
+	import TwoFactorCard from '$lib/components/settings/TwoFactorCard.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import {
@@ -25,6 +26,7 @@
 	let version = $state<VersionInfo | null>(null);
 	let error = $state<string | null>(null);
 	let loading = $state(false);
+	let twoFactorReloadSignal = $state(0);
 
 	let currentPassword = $state('');
 	let newPassword = $state('');
@@ -84,6 +86,11 @@
 		}
 	}
 
+	async function handleReload() {
+		twoFactorReloadSignal += 1;
+		await load();
+	}
+
 	onMount(load);
 </script>
 
@@ -99,7 +106,7 @@
 				Appearance, session security, and service diagnostics.
 			</p>
 		</div>
-		<Button variant="outline" size="sm" onclick={load} disabled={loading}>
+		<Button variant="outline" size="sm" onclick={handleReload} disabled={loading}>
 			{#if loading}
 				<Loader2 class="size-4 animate-spin" aria-hidden="true" />
 			{:else}
@@ -303,6 +310,12 @@
 				</div>
 			</div>
 		</section>
+
+		<!-- Two-Factor Authentication -->
+		<TwoFactorCard
+			reloadSignal={twoFactorReloadSignal}
+			onUnauthorized={() => goto('/login?reason=expired')}
+		/>
 
 		<!-- Service Health -->
 		<section aria-labelledby="service-health-heading" class="rounded-lg border border-border bg-card">

@@ -56,6 +56,14 @@ and burn one Argon2id evaluation even for unknown usernames, so responses
 and timing do not reveal whether a username exists. Rate-limit behaviour is
 keyed to the client, not the username.
 
+### Two-Factor Authentication (TOTP RFC 6238, v0.10.0-dev)
+- **Standards-compliant TOTP:** Uses Go stdlib (`crypto/hmac`, `crypto/sha1`, `encoding/base32`, `crypto/subtle`) for RFC 6238 TOTP (30-second step, 6 digits, 20-byte random secret, ±1 step clock-skew window) and `rsc.io/qr` (zero transitive dependencies) for SVG QR generation.
+- **Anti-replay enforcement:** `user_totp.last_used_step` records the last accepted 30-second step inside a database `FOR UPDATE` transaction so a TOTP code cannot be replayed within the same validity window.
+- **Vault encryption & single-reveal secrets:** TOTP secrets are encrypted via `vault.Vault` AES-256-GCM bound to `AAD: suar:totp:v1:<user_id>`, never returned by any API after enrollment confirmation, and never logged or written to audit metadata.
+- **One-time recovery codes:** Enrollment and regeneration issue 8 random 80-bit codes (`XXXX-XXXX-XXXX-XXXX`), stored exclusively as SHA-256 hashes, verified via `subtle.ConstantTimeCompare`, and consumed atomically (`WHERE used_at IS NULL`) with fail-closed `auth.2fa.recovery_used` auditing.
+- **Fail-closed two-step login challenge:** When 2FA is enabled, `POST /api/v1/auth/login` never emits a session cookie or updates `last_login_at`; instead it stores a SHA-256 hashed 256-bit `challengeToken` (`TTL = 5m`, max `5` attempts) that is consumed or burned on exhaustion in `POST /api/v1/auth/login/2fa`.
+- **Lifecycle & admin reset:** Confirming 2FA revokes all other sessions of the user. Admin `POST /api/v1/users/{id}/reset-2fa` forbids self-reset (`400 self_action_forbidden`), deletes all 2FA state/challenges, revokes all target sessions + calls `KillUser` on Terminal and Log Stream hubs, and emits fail-closed `users.2fa_reset` audit metadata.
+
 ## Authorization (v0.2.1, in production use since v0.3.0)
 
 Role-based access control is centralized in `backend/internal/authz` and enforced by

@@ -36,6 +36,9 @@ type fakeUsersService struct {
 	revokeRec    auth.UserRecord
 	revokeRev    int64
 	revokeErr    error
+	reset2FARec  auth.UserRecord
+	reset2FARev  int64
+	reset2FAErr  error
 	changeRev    int64
 	changeErr    error
 
@@ -85,6 +88,12 @@ func (f *fakeUsersService) RevokeSessions(_ context.Context, actorID, targetID i
 	f.lastActorID = actorID
 	f.lastTargetID = targetID
 	return f.revokeRec, f.revokeRev, f.revokeErr
+}
+
+func (f *fakeUsersService) ResetTwoFactor(_ context.Context, actorID, targetID int64) (auth.UserRecord, int64, error) {
+	f.lastActorID = actorID
+	f.lastTargetID = targetID
+	return f.reset2FARec, f.reset2FARev, f.reset2FAErr
 }
 
 func (f *fakeUsersService) ChangePassword(_ context.Context, userID int64, tokenHash, _, _ string) (int64, error) {
@@ -209,6 +218,7 @@ func TestUsersAndAuditRBACAndCSRF(t *testing.T) {
 		enableResult: sampleUserRecord(2, "bob", auth.RoleViewer, false),
 		resetRec:     sampleUserRecord(2, "bob", auth.RoleViewer, false),
 		revokeRec:    sampleUserRecord(2, "bob", auth.RoleViewer, false),
+		reset2FARec:  sampleUserRecord(2, "bob", auth.RoleViewer, false),
 	}
 	auditSvc := &fakeAuditQueryService{
 		result: audit.QueryResult{
@@ -229,6 +239,7 @@ func TestUsersAndAuditRBACAndCSRF(t *testing.T) {
 		{http.MethodPost, "/api/v1/users/2/enable", "", http.StatusOK},
 		{http.MethodPost, "/api/v1/users/2/reset-password", `{"password":"newpassword123"}`, http.StatusOK},
 		{http.MethodPost, "/api/v1/users/2/revoke-sessions", "", http.StatusOK},
+		{http.MethodPost, "/api/v1/users/2/reset-2fa", "", http.StatusOK},
 		{http.MethodGet, "/api/v1/audit-events", "", http.StatusOK},
 	}
 
@@ -392,6 +403,7 @@ func TestUsersKillUserHooksOnRegistries(t *testing.T) {
 		disableRec:   sampleUserRecord(9, "target", auth.RoleViewer, true),
 		resetRec:     sampleUserRecord(9, "target", auth.RoleViewer, false),
 		revokeRec:    sampleUserRecord(9, "target", auth.RoleViewer, false),
+		reset2FARec:  sampleUserRecord(9, "target", auth.RoleViewer, false),
 	}
 	h := newUsersAuditHandler(auth.RoleAdmin, svc, nil,
 		&TerminalDeps{Registry: termReg},
@@ -430,6 +442,13 @@ func TestUsersKillUserHooksOnRegistries(t *testing.T) {
 	rec = doAuthReq(h, http.MethodPost, "/api/v1/users/9/reset-password", `{"password":"newpassword123"}`, "", true)
 	if rec.Code != http.StatusOK || termReg.Count() != 1 || logsReg.Count() != 1 {
 		t.Fatalf("reset-password code=%d counts=%d/%d, want 200 and 1/1", rec.Code, termReg.Count(), logsReg.Count())
+	}
+
+	// Reset 2FA on another user kills user 9 streams.
+	reserveFor("h9")
+	rec = doAuthReq(h, http.MethodPost, "/api/v1/users/9/reset-2fa", "", "", true)
+	if rec.Code != http.StatusOK || termReg.Count() != 1 || logsReg.Count() != 1 {
+		t.Fatalf("reset-2fa code=%d counts=%d/%d, want 200 and 1/1", rec.Code, termReg.Count(), logsReg.Count())
 	}
 }
 
