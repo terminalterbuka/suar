@@ -77,4 +77,21 @@ describe('HeartbeatStrip', () => {
 		expect(uptime).toHaveTextContent('100%');
 		expect(uptime.className).toContain('text-emerald-700');
 	});
+
+	it('applies emerald (>=99), amber (80-98.9), destructive (<80), and muted (null) color thresholds', () => {
+		const r1 = render(HeartbeatStrip, { props: { heartbeats: [], uptimePercent: 99 } });
+		expect(screen.getByTestId('heartbeat-uptime').className).toContain('text-emerald-700');
+		r1.unmount();
+
+		const r2 = render(HeartbeatStrip, { props: { heartbeats: [], uptimePercent: 80 } });
+		expect(screen.getByTestId('heartbeat-uptime').className).toContain('text-amber-800');
+		r2.unmount();
+
+		const r3 = render(HeartbeatStrip, { props: { heartbeats: [], uptimePercent: 79.9 } });
+		expect(screen.getByTestId('heartbeat-uptime').className).toContain('text-destructive');
+		r3.unmount();
+
+		render(HeartbeatStrip, { props: { heartbeats: [], uptimePercent: null } });
+		expect(screen.getByTestId('heartbeat-uptime').className).toContain('text-muted-foreground');
+	});
 });

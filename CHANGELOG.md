@@ -1,5 +1,18 @@
 # Changelog
 
+## [v1.1.1] — 2026-12-13 — Human-Readable Permissions, Fleet Uptime Polish & Legacy Disk Collector Fix
+
+Patch release resolving disk collection compatibility on older Linux hosts, improving `/settings` permission readability, and tightening the `/fleet` Uptime column layout.
+
+### Fixed
+- **Legacy Disk Collector Compatibility (`V111`):**
+  - Updated `parseDisk` in `backend/internal/monitoring/parsers.go` to join wrapped device lines from older `coreutils` `df` output, support both 7-column `df -PTk` and POSIX 6-column `df -Pk` formats, tolerate spaced percentages and negative ext4 reserved-block `Available` counts, filter `udev` on `/dev` and `tmpfs` on `/run`, and deduplicate `rootfs` aliases on `/` cleanly.
+  - Added POSIX `df -Pk /` fallback and partial-mount warning recovery (`exit 1` with valid `/`) in `collectDisk` so legacy hosts such as Debian 8 (`jessie`) report Disk metrics instead of `— Disk`.
+- **`/settings` Human-Readable Permissions (`V111`):**
+  - Mapped all 21 RBAC permissions in `settings/+page.svelte` to clear human-readable labels (with Title Case fallback) rendered in normal sans font while preserving the raw permission code in `title`.
+- **`/fleet` Uptime Column Polish (`V111`):**
+  - Constrained `Uptime` column width (`w-[156px]`) in `FleetTable.svelte` to eliminate excess whitespace before `Metrics` and aligned `HeartbeatStrip.svelte` color thresholds (`>= 99%` emerald, `>= 80%` amber, `< 80%` destructive).
+
 ## [v1.1.0] — 2026-12-13 — Hybrid Fleet Heartbeat, SSL/TLS Monitoring, Inline SFTP Editor & OS Updates
 
 Minor feature release introducing **agentless SSL/TLS certificate monitoring & expiry alerting**, an **inline SFTP text/config editor**, **read-only OS package updates & reboot-required detection**, and a **hybrid `/fleet` heartbeat strip** alongside a polished two-column `/settings` layout.

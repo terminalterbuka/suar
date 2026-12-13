@@ -169,6 +169,8 @@ func (r *Runner) runCollector(root, ctx context.Context, name CollectorName,
 	switch name {
 	case CollectorCPU:
 		return r.collectCPU(root, ctx, session, res, budget, start)
+	case CollectorDisk:
+		return r.collectDisk(root, ctx, session, res, budget, start)
 	case CollectorCapabilities:
 		return r.collectCapabilities(root, ctx, session, res, budget, start)
 	case CollectorUpdates:
@@ -202,6 +204,50 @@ func commandExitFailure(res server.CommandResult) (string, bool) {
 		return "command_failed", true
 	}
 	return "", false
+}
+
+func (r *Runner) collectDisk(root, ctx context.Context, session server.MonitorSession,
+	res *EvaluationResult, budget *server.OutputBudget, start time.Time) (int64, classifiedFailure) {
+	result, err := r.exec(ctx, session, fixedCommands[CollectorDisk], budget)
+	if err != nil {
+		return durationOf(r.now, start), classifyExecutionError(root, ctx, err)
+	}
+
+	primaryCode, failed := commandExitFailure(result)
+	if len(bytes.TrimSpace(result.Stdout)) > 0 {
+		if disk, perr := parseDisk(result.Stdout); perr == nil {
+			// Accept partial df warnings (exit 1 on inaccessible pseudo/FUSE mount)
+			// as long as we parsed at least one usable filesystem (or root).
+			if !failed || disk.Root != nil {
+				res.DiskData = disk
+				return durationOf(r.now, start), classifiedFailure{kind: failureNone}
+			}
+		} else if !failed {
+			primaryCode = failureCode(perr)
+			failed = true
+		}
+	} else if !failed {
+		primaryCode = "parse_failed"
+	}
+
+	if ctx.Err() == nil {
+		fbResult, fbErr := r.exec(ctx, session, FixedCommand{
+			Executable: "df", Args: []string{"-Pk", "/"},
+		}, server.NewOutputBudget(r.limits.Output))
+		if fbErr != nil {
+			if root.Err() != nil || errors.Is(fbErr, server.ErrExecConcurrent) || errors.Is(fbErr, context.DeadlineExceeded) {
+				return durationOf(r.now, start), classifyExecutionError(root, ctx, fbErr)
+			}
+		} else if !fbResult.ExitStatusMissing && fbResult.ExitCode == 0 {
+			if disk, perr := parseDisk(fbResult.Stdout); perr == nil {
+				res.DiskData = disk
+				return durationOf(r.now, start), classifiedFailure{kind: failureNone}
+			}
+		}
+	}
+
+	setResult(res, CollectorDisk, StateFailed, durationOf(r.now, start), primaryCode)
+	return durationOf(r.now, start), classifiedFailure{kind: failureNone}
 }
 
 func (r *Runner) collectCPU(root, ctx context.Context, session server.MonitorSession,

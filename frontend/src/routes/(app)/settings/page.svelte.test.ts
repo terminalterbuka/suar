@@ -388,10 +388,13 @@ describe('settings page', () => {
 		expect(toggleBtn).toHaveTextContent('Hide permissions');
 		expect(screen.queryByTestId('settings-permissions-summary')).toBeNull();
 		const list = screen.getByTestId('settings-permissions-list');
-		expect(within(list).getByText('servers.read')).toBeTruthy();
-		expect(within(list).getByText('runtime.manage')).toBeTruthy();
-		expect(within(list).getByText('ssh_keys.manage')).toBeTruthy();
-		expect(within(list).getByText('custom.unknown')).toBeTruthy();
+		const viewServers = within(list).getByText('View servers');
+		expect(viewServers).toBeTruthy();
+		expect(viewServers.getAttribute('title')).toBe('servers.read');
+		expect(viewServers.className).not.toContain('font-mono');
+		expect(within(list).getByText('Manage runtime').getAttribute('title')).toBe('runtime.manage');
+		expect(within(list).getByText('Manage SSH keys').getAttribute('title')).toBe('ssh_keys.manage');
+		expect(within(list).getByText('Custom Unknown').getAttribute('title')).toBe('custom.unknown');
 
 		await fireEvent.click(toggleBtn);
 		expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');

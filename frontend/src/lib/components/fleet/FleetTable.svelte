@@ -69,7 +69,7 @@
 				<th scope="col" class="hidden px-2.5 py-2.5 align-middle font-medium 2xl:table-cell">Connectivity</th>
 				<th scope="col" class="px-2.5 py-2.5 align-middle font-medium whitespace-nowrap">Health</th>
 				<th scope="col" class="px-2.5 py-2.5 align-middle font-medium whitespace-nowrap">Freshness</th>
-				<th scope="col" class="px-2.5 py-2.5 align-middle font-medium whitespace-nowrap">Uptime</th>
+				<th scope="col" class="w-[156px] px-2.5 py-2.5 align-middle font-medium whitespace-nowrap">Uptime</th>
 				<th scope="col" class="px-2.5 py-2.5 align-middle font-medium">Metrics</th>
 				<th scope="col" class="hidden px-2.5 py-2.5 align-middle font-medium xl:table-cell">Context</th>
 				<th scope="col" class="hidden px-2.5 py-2.5 align-middle font-medium whitespace-nowrap lg:table-cell">Last check</th>
@@ -163,7 +163,7 @@
 					<td class="px-2.5 py-2.5 align-middle whitespace-nowrap">
 						<StatusIndicators kind="freshness" value={row.freshness} checkedAt={row.checkedAt} />
 					</td>
-					<td class="px-2.5 py-2.5 align-middle whitespace-nowrap">
+					<td class="w-[156px] px-2.5 py-2.5 align-middle whitespace-nowrap">
 						<HeartbeatStrip heartbeats={row.heartbeats} uptimePercent={row.uptimePercent} />
 					</td>
 					<td class="px-2.5 py-2.5 align-middle">

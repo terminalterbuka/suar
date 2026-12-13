@@ -208,34 +208,33 @@ func clampPercent(v float64) float64 {
 	return v
 }
 
-// parseDisk reads a full `df -PTk` listing. It keeps every relevant mounted
-// filesystem (including "/" and persistent storage such as /var) and excludes
-// pseudo-filesystems explicitly. Root is the filesystem mounted at "/";
-// Primary is the largest physical filesystem (one representative per device)
-// and may differ from Root.
+// parseDisk reads a `df -PTk` or POSIX `df -Pk` listing. It handles wrapped
+// filesystem lines, old coreutils spacing, negative ext4 reserved-block
+// available counts, and legacy rootfs/simfs entries on Debian 8 and similar
+// hosts.
 func parseDisk(out []byte) (*server.DiskData, error) {
-	lines := parseLines(out)
-	if len(lines) < 2 {
+	rawLines := parseLines(out)
+	if len(rawLines) < 2 {
 		return nil, fmt.Errorf("%w: df output", ErrParse)
 	}
-	header := fields(lines[0])
-	hasType := len(header) >= 2 && header[1] == "Type"
+	lines := joinWrappedDFRows(rawLines[1:])
 
-	entries := make([]server.DiskEntry, 0, len(lines)-1)
-	for _, line := range lines[1:] {
+	entries := make([]server.DiskEntry, 0, len(lines))
+	for _, line := range lines {
 		f := fields(line)
-		want := 6
-		if hasType {
-			want = 7
-		}
-		if len(f) < want {
+		var fs, typ string
+		var i int
+		switch {
+		case len(f) >= 6 && isNonNegativeInt(f[1]):
+			// POSIX 6-column format: Filesystem 1024-blocks Used Available Capacity Mounted-on
+			fs, typ, i = f[0], "", 1
+		case len(f) >= 7 && isNonNegativeInt(f[2]):
+			// 7-column format: Filesystem Type 1024-blocks Used Available Capacity Mounted-on
+			fs, typ, i = f[0], f[1], 2
+		default:
 			continue
 		}
-		fs, typ := f[0], ""
-		i := 1
-		if hasType {
-			typ, i = f[1], 2
-		}
+
 		totalKiB, err := parseInt(f[i])
 		if err != nil {
 			continue
@@ -244,11 +243,20 @@ func parseDisk(out []byte) (*server.DiskData, error) {
 		if err != nil {
 			continue
 		}
-		availableKiB, err := parseInt(f[i+2])
+		availableKiB, err := parseSignedInt(f[i+2])
 		if err != nil {
 			continue
 		}
-		mount := extractFieldTail(line, i+4)
+		if availableKiB < 0 {
+			// Ext4 reserves blocks for root; df can report negative Available when near 100%.
+			availableKiB = 0
+		}
+
+		mountFieldIdx := i + 4
+		if mountFieldIdx < len(f) && f[mountFieldIdx] == "%" {
+			mountFieldIdx++
+		}
+		mount := extractFieldTail(line, mountFieldIdx)
 		if mount == "" {
 			continue
 		}
@@ -269,6 +277,7 @@ func parseDisk(out []byte) (*server.DiskData, error) {
 			UsedPercent:    clampPercent(float64(used) / float64(total) * 100),
 		})
 	}
+	entries = dedupRootFSEntries(entries)
 	if len(entries) == 0 {
 		return nil, fmt.Errorf("%w: no usable df rows", ErrParse)
 	}
@@ -354,10 +363,82 @@ func extractFieldTail(line []byte, skipFields int) string {
 	return strings.TrimLeftFunc(s, unicode.IsSpace)
 }
 
+// joinWrappedDFRows merges df output rows where a long device/mount path caused
+// coreutils df to wrap numeric columns onto the following line.
+func joinWrappedDFRows(lines [][]byte) [][]byte {
+	out := make([][]byte, 0, len(lines))
+	for i := 0; i < len(lines); i++ {
+		trimmed := bytes.TrimSpace(lines[i])
+		if len(trimmed) == 0 {
+			continue
+		}
+		if len(fields(trimmed)) == 1 && i+1 < len(lines) {
+			nextTrimmed := bytes.TrimSpace(lines[i+1])
+			nextFields := fields(nextTrimmed)
+			if len(nextFields) >= 5 {
+				joined := make([]byte, 0, len(trimmed)+1+len(nextTrimmed))
+				joined = append(joined, trimmed...)
+				joined = append(joined, ' ')
+				joined = append(joined, nextTrimmed...)
+				out = append(out, joined)
+				i++
+				continue
+			}
+		}
+		out = append(out, lines[i])
+	}
+	return out
+}
+
+func isNonNegativeInt(s string) bool {
+	_, err := parseInt(s)
+	return err == nil
+}
+
+func parseSignedInt(s string) (int64, error) {
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || v < -(1<<62) || v > 1<<62 {
+		return 0, fmt.Errorf("%w: signed integer", ErrParse)
+	}
+	return v, nil
+}
+
+// dedupRootFSEntries prefers a real block/container device on "/" over the
+// redundant Debian/Ubuntu "rootfs" mount row when both are present, while keeping
+// "rootfs" when it is the only entry reporting "/".
+func dedupRootFSEntries(entries []server.DiskEntry) []server.DiskEntry {
+	hasRealRoot := false
+	hasRootfsAlias := false
+	for _, e := range entries {
+		if e.MountPoint != "/" {
+			continue
+		}
+		if strings.EqualFold(e.Filesystem, "rootfs") || strings.EqualFold(e.Type, "rootfs") {
+			hasRootfsAlias = true
+		} else {
+			hasRealRoot = true
+		}
+	}
+	if !hasRealRoot || !hasRootfsAlias {
+		return entries
+	}
+	filtered := make([]server.DiskEntry, 0, len(entries))
+	for _, e := range entries {
+		if e.MountPoint == "/" && (strings.EqualFold(e.Filesystem, "rootfs") || strings.EqualFold(e.Type, "rootfs")) {
+			continue
+		}
+		filtered = append(filtered, e)
+	}
+	return filtered
+}
+
 // isPseudoFilesystem filters mounts that do not represent persistent host
 // storage. The root filesystem is never filtered by mount point, even when
-// it is an immutable overlay/composefs mount.
+// it is an immutable overlay/composefs mount or legacy rootfs alias.
 func isPseudoFilesystem(typ, fs, mount string) bool {
+	if typ == "rootfs" && mount == "/" {
+		return false
+	}
 	switch typ {
 	case "tmpfs", "devtmpfs", "proc", "sysfs", "cgroup", "cgroup2",
 		"securityfs", "debugfs", "tracefs", "bpf", "pstore", "efivarfs",
@@ -367,6 +448,9 @@ func isPseudoFilesystem(typ, fs, mount string) bool {
 		return true
 	}
 	if fs == "none" {
+		return true
+	}
+	if mount != "/" && (fs == "udev" || fs == "tmpfs" || fs == "devtmpfs" || mount == "/dev" || mount == "/run") {
 		return true
 	}
 	for _, prefix := range []string{"/dev/", "/proc", "/sys", "/run/"} {

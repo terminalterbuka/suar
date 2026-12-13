@@ -686,3 +686,42 @@ func TestRunnerUpdatesCollector(t *testing.T) {
 		}
 	})
 }
+
+func TestRunnerDiskLegacyFallback(t *testing.T) {
+	t.Run("falls back to df -Pk / when df -PTk exits non-zero", func(t *testing.T) {
+		script := happyScript()
+		script["df -PTk"] = []scriptStep{{code: 1}}
+		script["df -Pk /"] = []scriptStep{{
+			stdout: []byte("Filesystem     1024-blocks      Used Available Capacity Mounted on\n/dev/vda1         20511312   5127828  14334908      27% /\n"),
+		}}
+
+		r := testRunner(newFakeSession(script))
+		res, err := r.Collect(context.Background(), 7, allRequired())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.OperationalStatus != "online" || res.DiskData == nil || res.DiskData.Root == nil {
+			t.Fatalf("fallback disk result = %+v", res)
+		}
+		if res.DiskData.Root.Filesystem != "/dev/vda1" || res.DiskData.Root.UsedPercent != 25 {
+			t.Fatalf("fallback root = %+v", res.DiskData.Root)
+		}
+	})
+
+	t.Run("accepts df -PTk warning exit 1 when usable / is returned", func(t *testing.T) {
+		script := happyScript()
+		script["df -PTk"] = []scriptStep{{
+			code:   1,
+			stdout: []byte("Filesystem Type 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 ext4 1000 500 500 50% /\n"),
+		}}
+
+		r := testRunner(newFakeSession(script))
+		res, err := r.Collect(context.Background(), 7, allRequired())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.OperationalStatus != "online" || res.DiskData == nil || res.DiskData.Root == nil || res.DiskData.Root.UsedPercent != 50 {
+			t.Fatalf("partial df -PTk result = %+v", res)
+		}
+	})
+}

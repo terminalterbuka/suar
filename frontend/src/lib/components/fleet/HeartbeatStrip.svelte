@@ -27,7 +27,7 @@
 			? 'text-muted-foreground'
 			: uptimePercent >= 99
 				? 'text-emerald-700 dark:text-emerald-300'
-				: uptimePercent >= 90
+				: uptimePercent >= 80
 					? 'text-amber-800 dark:text-amber-300'
 					: 'text-destructive'
 	);
@@ -59,7 +59,7 @@
 	}
 </script>
 
-<div class="inline-flex items-center gap-2" data-testid="heartbeat-strip" role="img" aria-label={summaryAriaLabel}>
+<div class="inline-flex items-center gap-1.5" data-testid="heartbeat-strip" role="img" aria-label={summaryAriaLabel}>
 	<span class="inline-flex items-center gap-[2px]" data-testid="heartbeat-bars">
 		{#each bars as bar, idx (idx)}
 			<span
@@ -71,7 +71,7 @@
 		{/each}
 	</span>
 	<span
-		class="min-w-[2.5rem] text-right text-[11px] font-medium tabular-nums {uptimeTextClass}"
+		class="min-w-[2.4rem] text-right text-[11px] font-medium tabular-nums {uptimeTextClass}"
 		data-testid="heartbeat-uptime"
 	>
 		{formattedUptime}

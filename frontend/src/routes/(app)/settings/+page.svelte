@@ -31,6 +31,41 @@
 		permissions: string[];
 	}
 
+	const PERMISSION_LABELS: Readonly<Record<string, string>> = {
+		'servers.read': 'View servers',
+		'servers.create': 'Create servers',
+		'servers.update': 'Edit servers',
+		'servers.delete': 'Delete servers',
+		'servers.connect': 'SSH terminal',
+		'servers.organize': 'Manage groups & tags',
+		'monitoring.refresh': 'Refresh monitoring',
+		'logs.read': 'View logs',
+		'files.read': 'Browse files',
+		'files.write': 'Edit & upload files',
+		'runtime.manage': 'Manage runtime',
+		'runbooks.read': 'View runbooks',
+		'runbooks.execute': 'Run runbooks',
+		'runbooks.manage': 'Manage runbooks',
+		'alerts.read': 'View alerts',
+		'alerts.manage': 'Manage alerts',
+		'ssh_keys.read': 'View SSH keys',
+		'ssh_keys.manage': 'Manage SSH keys',
+		'audit.read': 'View audit log',
+		'users.manage': 'Manage users',
+		'settings.manage': 'Manage settings'
+	};
+
+	function formatPermissionLabel(perm: string): string {
+		if (Object.prototype.hasOwnProperty.call(PERMISSION_LABELS, perm)) {
+			return PERMISSION_LABELS[perm];
+		}
+		return perm
+			.split(/[._]+/)
+			.filter(Boolean)
+			.map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+			.join(' ');
+	}
+
 	const PERMISSION_BUCKETS: ReadonlyArray<{ label: string; prefixes: readonly string[] }> = [
 		{
 			label: 'Servers & Fleet',
@@ -241,7 +276,9 @@
 												</div>
 												<div class="flex flex-wrap gap-1.5">
 													{#each group.permissions as perm (perm)}
-														<Badge variant="outline" class="font-mono text-[11px]">{perm}</Badge>
+														<Badge variant="outline" class="text-[11px] font-normal" title={perm}>
+															{formatPermissionLabel(perm)}
+														</Badge>
 													{/each}
 												</div>
 											</div>

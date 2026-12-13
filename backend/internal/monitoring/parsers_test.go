@@ -250,3 +250,49 @@ func TestParseOSUpdates(t *testing.T) {
 		t.Fatal("parseApkUpdates exit 1 ok = true, want false")
 	}
 }
+
+func TestParseDiskDebian8AndLegacyFormats(t *testing.T) {
+	// Real Debian 8 (jessie) df -PTk with rootfs alias, udev, tmpfs, and wrapped LVM line.
+	debian8Out := []byte(strings.Join([]string{
+		"Filesystem                  Type     1024-blocks     Used Available Capacity Mounted on",
+		"rootfs                      rootfs      20511312  4123456  15339280      22% /",
+		"udev                        devtmpfs       10240        0     10240       0% /dev",
+		"tmpfs                       tmpfs         409600    12040    397560       3% /run",
+		"/dev/mapper/debian--vg-root",
+		"                            ext4        20511312  4123456  15339280      22% /",
+		"/dev/vda2                   ext2          241965    45120    184349      20% /boot",
+	}, "\n"))
+	d, err := parseDisk(debian8Out)
+	if err != nil {
+		t.Fatalf("parseDisk debian8: %v", err)
+	}
+	if d.Root == nil || d.Root.Filesystem != "/dev/mapper/debian--vg-root" || d.Root.MountPoint != "/" {
+		t.Fatalf("root = %+v, want wrapped /dev/mapper/debian--vg-root preferred over rootfs", d.Root)
+	}
+	if len(d.Filesystems) != 2 {
+		t.Fatalf("filesystems = %+v, want 2 (/ and /boot)", d.Filesystems)
+	}
+	if d.Primary == nil || d.Primary.Filesystem != "/dev/mapper/debian--vg-root" {
+		t.Fatalf("primary = %+v", d.Primary)
+	}
+
+	// Standard POSIX df -Pk / on Debian 8 OpenVZ (simfs) and spaced percentage + negative Available.
+	openvzOut := []byte(strings.Join([]string{
+		"Filesystem         1024-blocks      Used Available Capacity Mounted on",
+		"/dev/simfs            52428800   5242880  -102400    100 % /",
+	}, "\n"))
+	d2, err := parseDisk(openvzOut)
+	if err != nil {
+		t.Fatalf("parseDisk openvz df -Pk: %v", err)
+	}
+	if d2.Root == nil || d2.Root.Filesystem != "/dev/simfs" || d2.Root.AvailableBytes != 0 || d2.Root.MountPoint != "/" {
+		t.Fatalf("openvz root = %+v", d2.Root)
+	}
+
+	// Host where only rootfs reports "/" still keeps it.
+	rootfsOnly := []byte("Filesystem 1024-blocks Used Available Capacity Mounted on\nrootfs 10000 3000 7000 30% /\n")
+	d3, err := parseDisk(rootfsOnly)
+	if err != nil || d3.Root == nil || d3.Root.Filesystem != "rootfs" || d3.Root.UsedPercent != 30 {
+		t.Fatalf("rootfsOnly = %+v (%v)", d3, err)
+	}
+}
