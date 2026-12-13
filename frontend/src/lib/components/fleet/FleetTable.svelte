@@ -65,16 +65,16 @@
 		<caption class="sr-only">Managed servers</caption>
 		<thead class="border-b border-border bg-muted/40 text-[11px] uppercase tracking-wider text-muted-foreground">
 			<tr>
-				<th scope="col" class="px-3 py-2.5 align-middle font-medium">Server</th>
-				<th scope="col" class="hidden px-2.5 py-2.5 align-middle font-medium 2xl:table-cell">Connectivity</th>
-				<th scope="col" class="px-2.5 py-2.5 align-middle font-medium whitespace-nowrap">Health</th>
-				<th scope="col" class="px-2.5 py-2.5 align-middle font-medium whitespace-nowrap">Freshness</th>
-				<th scope="col" class="w-[156px] px-2.5 py-2.5 align-middle font-medium whitespace-nowrap">Uptime</th>
-				<th scope="col" class="px-2.5 py-2.5 align-middle font-medium">Metrics</th>
-				<th scope="col" class="hidden px-2.5 py-2.5 align-middle font-medium xl:table-cell">Context</th>
-				<th scope="col" class="hidden px-2.5 py-2.5 align-middle font-medium whitespace-nowrap lg:table-cell">Last check</th>
+				<th scope="col" class="px-4 py-2.5 align-middle font-medium">Server</th>
+				<th scope="col" class="hidden px-4 py-2.5 align-middle font-medium 2xl:table-cell">Connectivity</th>
+				<th scope="col" class="px-4 py-2.5 align-middle font-medium whitespace-nowrap">Health</th>
+				<th scope="col" class="px-4 py-2.5 align-middle font-medium whitespace-nowrap">Freshness</th>
+				<th scope="col" class="px-4 py-2.5 pr-6 align-middle font-medium whitespace-nowrap">Uptime</th>
+				<th scope="col" class="px-4 py-2.5 align-middle font-medium">Metrics</th>
+				<th scope="col" class="hidden px-4 py-2.5 align-middle font-medium xl:table-cell">Context</th>
+				<th scope="col" class="hidden w-px px-4 py-2.5 align-middle font-medium whitespace-nowrap lg:table-cell">Last check</th>
 				{#if hasRowActions}
-					<th scope="col" class="px-3 py-2.5 text-right align-middle font-medium whitespace-nowrap">Actions</th>
+					<th scope="col" class="w-px px-4 py-2.5 text-right align-middle font-medium whitespace-nowrap">Actions</th>
 				{/if}
 			</tr>
 		</thead>
@@ -88,7 +88,7 @@
 				]}
 				{@const latency = formatDurationMs(row.latencyMs)}
 				<tr class="transition-colors hover:bg-muted/20">
-					<td class="min-w-[10rem] max-w-[12.5rem] px-3 py-2.5 align-middle xl:max-w-[14rem]">
+					<td class="min-w-[10rem] max-w-[14rem] px-4 py-2.5 align-middle xl:max-w-[18rem]">
 						<div class="max-w-[11rem] space-y-0.5 leading-tight xl:max-w-[12.5rem] 2xl:max-w-[16rem]">
 							<a
 								href={`/servers/${row.id}`}
@@ -152,21 +152,21 @@
 							{/if}
 						</div>
 					</td>
-					<td class="hidden px-2.5 py-2.5 align-middle 2xl:table-cell">
+					<td class="hidden px-4 py-2.5 align-middle 2xl:table-cell">
 						<span class="text-xs text-muted-foreground" aria-label="Connectivity: {formatConnectivity(row.status)}">
 							{formatConnectivity(row.status)}
 						</span>
 					</td>
-					<td class="px-2.5 py-2.5 align-middle whitespace-nowrap">
+					<td class="px-4 py-2.5 align-middle whitespace-nowrap">
 						<StatusIndicators kind="health" value={row.health} />
 					</td>
-					<td class="px-2.5 py-2.5 align-middle whitespace-nowrap">
+					<td class="px-4 py-2.5 align-middle whitespace-nowrap">
 						<StatusIndicators kind="freshness" value={row.freshness} checkedAt={row.checkedAt} />
 					</td>
-					<td class="w-[156px] px-2.5 py-2.5 align-middle whitespace-nowrap">
+					<td class="px-4 py-2.5 pr-6 align-middle whitespace-nowrap">
 						<HeartbeatStrip heartbeats={row.heartbeats} uptimePercent={row.uptimePercent} />
 					</td>
-					<td class="px-2.5 py-2.5 align-middle">
+					<td class="px-4 py-2.5 align-middle">
 						<div class="grid max-w-[13.5rem] grid-cols-2 gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums text-muted-foreground">
 							{#each metrics as m}
 								<span class="truncate whitespace-nowrap" data-metric-status={m.status} aria-label={m.aria}>
@@ -178,7 +178,7 @@
 							</span>
 						</div>
 					</td>
-					<td class="hidden max-w-[9.5rem] px-2.5 py-2.5 align-middle text-xs text-muted-foreground xl:table-cell 2xl:max-w-[13rem]">
+					<td class="hidden max-w-[10rem] px-4 py-2.5 align-middle text-xs text-muted-foreground xl:table-cell 2xl:max-w-[13rem]">
 						{#if row.groups.length === 0 && row.tags.length === 0}
 							<span class="text-muted-foreground/60">—</span>
 						{:else}
@@ -212,13 +212,13 @@
 							</div>
 						{/if}
 					</td>
-					<td class="hidden px-2.5 py-2.5 align-middle text-xs text-muted-foreground whitespace-nowrap lg:table-cell">
+					<td class="hidden w-px px-4 py-2.5 align-middle text-xs text-muted-foreground whitespace-nowrap lg:table-cell">
 						<time datetime={row.checkedAt ?? undefined} title={formatAbsoluteTime(row.checkedAt) ?? ''}>
 							{formatRelativeTime(row.checkedAt, now) ?? '—'}
 						</time>
 					</td>
 					{#if hasRowActions}
-						<td class="px-3 py-2.5 text-right align-middle whitespace-nowrap">
+						<td class="w-px px-4 py-2.5 text-right align-middle whitespace-nowrap">
 							<div class="inline-flex items-center justify-end gap-1">
 								{#if canConnect}
 									<a

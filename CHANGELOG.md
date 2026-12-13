@@ -1,5 +1,15 @@
 # Changelog
 
+## [v1.1.2] — 2026-12-13 — Balanced Fleet Table Spacing & Custom Suar Favicon
+
+Patch release refining `/fleet` table column proportions and adding a custom Suar SVG favicon.
+
+### Changed
+- **Balanced `/fleet` Table Spacing (`V112`):**
+  - Removed the narrow fixed `w-[156px]` constraint on `Uptime`, added comfortable `px-4` cell padding (`pr-6` on `Uptime`) before `Metrics`, and anchored `Last check` and `Actions` cleanly on the right (`w-px whitespace-nowrap`) without excess whitespace on wide screens or horizontal overflow at `1280×800`.
+- **Custom Suar Favicon (`V112`):**
+  - Added `frontend/static/favicon.svg` (`32x32` rounded dark badge with emerald beacon/signal arcs) and linked it in `frontend/src/app.html`.
+
 ## [v1.1.1] — 2026-12-13 — Human-Readable Permissions, Fleet Uptime Polish & Legacy Disk Collector Fix
 
 Patch release resolving disk collection compatibility on older Linux hosts, improving `/settings` permission readability, and tightening the `/fleet` Uptime column layout.
