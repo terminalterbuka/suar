@@ -127,6 +127,7 @@ type shutdownDeps struct {
 	WaitReservations func(context.Context) error
 	CloseQueue       func()
 	StopMonitoring   func(context.Context) (bool, error)
+	StopCertificates func(context.Context) error
 	StopAlerts       func(context.Context) error
 	StopRunbooks     func(context.Context) error
 	KillTerminal     func()
@@ -193,6 +194,15 @@ func runShutdown(d shutdownDeps) error {
 		if !ok {
 			unsafe = true
 		}
+	}
+
+	if d.StopCertificates != nil {
+		certCtx, cancelCert := context.WithTimeout(context.Background(), d.Timeout)
+		if e := d.StopCertificates(certCtx); e != nil {
+			err = errors.Join(err, fmt.Errorf("stop certificate poller: %w", e))
+			unsafe = true
+		}
+		cancelCert()
 	}
 
 	if d.StopAlerts != nil {

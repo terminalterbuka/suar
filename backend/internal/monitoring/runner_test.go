@@ -565,6 +565,9 @@ func TestRunnerAllCollectorsIncludesHostnameAndCapabilities(t *testing.T) {
 	for _, capName := range capabilityNames {
 		script["command -v "+capName] = []scriptStep{{code: 1}}
 	}
+	script["command -v apt-get"] = []scriptStep{{stdout: []byte("/usr/bin/apt-get\n")}}
+	script["apt-get -s -o Debug::NoLocking=true upgrade"] = []scriptStep{{stdout: []byte("0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n")}}
+	script["test -f /var/run/reboot-required"] = []scriptStep{{code: 1}}
 	r := testRunner(newFakeSession(script))
 	res, err := r.Collect(context.Background(), 7, AllCollectors)
 	if err != nil {
@@ -578,4 +581,108 @@ func TestRunnerAllCollectorsIncludesHostnameAndCapabilities(t *testing.T) {
 			t.Fatalf("collector %s = %+v, want ok", name, res.CollectorStatus[string(name)])
 		}
 	}
+}
+
+func TestRunnerUpdatesCollector(t *testing.T) {
+	t.Run("apt with security updates and reboot required", func(t *testing.T) {
+		script := happyScript()
+		script["command -v apt-get"] = []scriptStep{{stdout: []byte("/usr/bin/apt-get\n")}}
+		script["apt-get -s -o Debug::NoLocking=true upgrade"] = []scriptStep{{
+			stdout: []byte("Inst libssl3 (1.1 Ubuntu/noble-security)\nInst bash (5.2 Ubuntu/noble)\n2 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n"),
+		}}
+		script["test -f /var/run/reboot-required"] = []scriptStep{{code: 0}}
+
+		r := testRunner(newFakeSession(script))
+		res, err := r.Collect(context.Background(), 7, append(allRequired(), CollectorUpdates))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.OperationalStatus != "online" || res.PackageManager == nil || *res.PackageManager != "apt" {
+			t.Fatalf("unexpected status/pkgMgr: %+v", res)
+		}
+		if res.PendingUpdates == nil || *res.PendingUpdates != 2 || res.SecurityUpdates == nil || *res.SecurityUpdates != 1 {
+			t.Fatalf("unexpected counts: pending=%v sec=%v", res.PendingUpdates, res.SecurityUpdates)
+		}
+		if res.RebootRequired == nil || !*res.RebootRequired {
+			t.Fatalf("RebootRequired = %v, want true", res.RebootRequired)
+		}
+	})
+
+	t.Run("dnf with updates and needs-restarting", func(t *testing.T) {
+		script := happyScript()
+		script["cat /etc/os-release"] = []scriptStep{{stdout: []byte("ID=rocky\nPRETTY_NAME=\"Rocky Linux 9.4\"\n")}}
+		script["command -v dnf"] = []scriptStep{{stdout: []byte("/usr/bin/dnf\n")}}
+		script["dnf -q check-update --cacheonly"] = []scriptStep{
+			{code: 100, stdout: []byte("kernel.x86_64 5.14.0-427 el9\nopenssl.x86_64 3.0.7-28 el9\n")},
+		}
+		script["command -v needs-restarting"] = []scriptStep{{stdout: []byte("/usr/bin/needs-restarting\n")}}
+		script["needs-restarting -r"] = []scriptStep{{code: 1}}
+
+		r := testRunner(newFakeSession(script))
+		res, err := r.Collect(context.Background(), 7, append(allRequired(), CollectorUpdates))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.OperationalStatus != "online" || res.PackageManager == nil || *res.PackageManager != "dnf" {
+			t.Fatalf("unexpected status/pkgMgr: %+v", res)
+		}
+		if res.PendingUpdates == nil || *res.PendingUpdates != 2 || res.SecurityUpdates != nil {
+			t.Fatalf("unexpected counts: pending=%v sec=%v", res.PendingUpdates, res.SecurityUpdates)
+		}
+		if res.RebootRequired == nil || !*res.RebootRequired {
+			t.Fatalf("RebootRequired = %v, want true", res.RebootRequired)
+		}
+	})
+
+	t.Run("apk updates without reboot flag", func(t *testing.T) {
+		script := happyScript()
+		script["cat /etc/os-release"] = []scriptStep{{stdout: []byte("ID=alpine\nPRETTY_NAME=\"Alpine Linux v3.20\"\n")}}
+		script["command -v apk"] = []scriptStep{{stdout: []byte("/sbin/apk\n")}}
+		script["apk version -l '<'"] = []scriptStep{{stdout: []byte("Installed: Available:\nbusybox-1.36.1-r29 < 1.36.1-r31\n")}}
+
+		r := testRunner(newFakeSession(script))
+		res, err := r.Collect(context.Background(), 7, append(allRequired(), CollectorUpdates))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.OperationalStatus != "online" || res.PackageManager == nil || *res.PackageManager != "apk" {
+			t.Fatalf("unexpected status/pkgMgr: %+v", res)
+		}
+		if res.PendingUpdates == nil || *res.PendingUpdates != 1 || res.RebootRequired != nil {
+			t.Fatalf("unexpected alpine result: pending=%v reboot=%v", res.PendingUpdates, res.RebootRequired)
+		}
+	})
+
+	t.Run("unsupported or timeout does not degrade server health", func(t *testing.T) {
+		script := happyScript()
+		script["cat /etc/os-release"] = []scriptStep{{stdout: []byte("ID=nixos\nPRETTY_NAME=\"NixOS\"\n")}}
+		script["command -v apt-get"] = []scriptStep{{code: 1}}
+		script["command -v dnf"] = []scriptStep{{code: 1}}
+		script["command -v yum"] = []scriptStep{{code: 1}}
+		script["command -v apk"] = []scriptStep{{code: 1}}
+
+		r := testRunner(newFakeSession(script))
+		res, err := r.Collect(context.Background(), 7, append(allRequired(), CollectorUpdates))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.OperationalStatus != "online" || res.PendingUpdates != nil || res.RebootRequired != nil {
+			t.Fatalf("unsupported updates degraded or populated: %+v", res)
+		}
+		if res.CollectorStatus[string(CollectorUpdates)].State != StateUnsupported {
+			t.Fatalf("updates state = %+v, want unsupported", res.CollectorStatus[string(CollectorUpdates)])
+		}
+
+		timeoutScript := happyScript()
+		timeoutScript["command -v apt-get"] = []scriptStep{{stdout: []byte("/usr/bin/apt-get\n")}}
+		timeoutScript["apt-get -s -o Debug::NoLocking=true upgrade"] = []scriptStep{{err: context.DeadlineExceeded}}
+		r2 := testRunner(newFakeSession(timeoutScript))
+		res2, err := r2.Collect(context.Background(), 7, append(allRequired(), CollectorUpdates))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res2.OperationalStatus != "online" || res2.CollectorStatus[string(CollectorUpdates)].State != StateTimeout {
+			t.Fatalf("timeout updates result = %+v, want online + timeout", res2)
+		}
+	})
 }

@@ -68,6 +68,15 @@ func BuildSnapshotPatch(serverID int64, res monitoring.EvaluationResult) (server
 		lastSuccess = server.SetValue(res.CheckedAt)
 	}
 
+	updatesPatch := patchPointer[int]
+	updatesBoolPatch := patchPointer[bool]
+	updatesStringPatch := patchPointer[string]
+	if st, ok := res.CollectorStatus[string(monitoring.CollectorUpdates)]; ok && st.State == monitoring.StateOK {
+		updatesPatch = patchOrClearPointer[int]
+		updatesBoolPatch = patchOrClearPointer[bool]
+		updatesStringPatch = patchOrClearPointer[string]
+	}
+
 	patch := server.MonitoringSnapshotPatch{
 		ServerID:             serverID,
 		OperationalStatus:    res.OperationalStatus,
@@ -91,6 +100,10 @@ func BuildSnapshotPatch(serverID int64, res monitoring.EvaluationResult) (server
 		DiskData:             patchPointer(res.DiskData),
 		CapabilityData:       patchPointer(res.CapabilityData),
 		CollectorStatus:      server.SetValue(res.CollectorStatus),
+		PendingUpdates:       updatesPatch(res.PendingUpdates),
+		SecurityUpdates:      updatesPatch(res.SecurityUpdates),
+		RebootRequired:       updatesBoolPatch(res.RebootRequired),
+		PackageManager:       updatesStringPatch(res.PackageManager),
 		ErrorCode:            errorPatch,
 		ErrorCodeStage:       res.ErrorStage,
 	}
@@ -103,6 +116,13 @@ func BuildSnapshotPatch(serverID int64, res monitoring.EvaluationResult) (server
 func patchPointer[T any](value *T) server.Patch[T] {
 	if value == nil {
 		return server.Keep[T]()
+	}
+	return server.SetValue(*value)
+}
+
+func patchOrClearPointer[T any](value *T) server.Patch[T] {
+	if value == nil {
+		return server.Clear[T]()
 	}
 	return server.SetValue(*value)
 }

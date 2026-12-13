@@ -422,8 +422,8 @@ func TestUploadEditMkdirRename(t *testing.T) {
 	if err != nil || st.Mode().Perm() != 0o750 {
 		t.Fatalf("mode changed: %v (%v)", st.Mode().Perm(), err)
 	}
-	if _, err := h.svc.EditContent(ctx, 1, 10, secretFile, "bad\x00text"); !errors.Is(err, ErrInvalidRequest) {
-		t.Fatalf("EditContent NUL = %v", err)
+	if _, err := h.svc.EditContent(ctx, 1, 10, secretFile, "bad\x00text"); !errors.Is(err, ErrBinaryFile) {
+		t.Fatalf("EditContent NUL = %v, want ErrBinaryFile", err)
 	}
 	if _, err := h.svc.EditContent(ctx, 1, 10, filepath.Join(h.workDir, "no-such-dir", "f.txt"), "x"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("EditContent missing parent = %v", err)
@@ -566,5 +566,109 @@ func TestWriteOperationsFailClosedOnAuditError(t *testing.T) {
 	}
 	if _, err := h.svc.Upload(ctx, 1, 10, h.workDir, "up.txt", false, strings.NewReader("hi")); !errors.Is(err, ErrAuditUnavailable) {
 		t.Fatalf("Upload audit fail = %v", err)
+	}
+}
+
+func TestReadAndWriteTextFileSafetyAndConcurrency(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+
+	confPath := filepath.Join(h.workDir, "app.conf")
+	initial := "port = 8080\nenv = production\n"
+	if err := os.WriteFile(confPath, []byte(initial), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	// Valid read returns content and 64-char sha256.
+	loaded, err := h.svc.ReadTextFile(ctx, 1, 10, confPath)
+	if err != nil {
+		t.Fatalf("ReadTextFile: %v", err)
+	}
+	if loaded.Content != initial || loaded.Size != int64(len(initial)) || len(loaded.SHA256) != 64 {
+		t.Fatalf("unexpected ReadTextFile result: %+v", loaded)
+	}
+
+	// > 1 MiB rejected on read and write.
+	tooBigPath := filepath.Join(h.workDir, "oversize.log")
+	if err := os.WriteFile(tooBigPath, bytes.Repeat([]byte("a"), MaxEditBytes+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.ReadTextFile(ctx, 1, 10, tooBigPath); !errors.Is(err, ErrFileTooLarge) {
+		t.Fatalf("ReadTextFile oversize = %v, want ErrFileTooLarge", err)
+	}
+	if _, err := h.svc.WriteTextFile(ctx, 1, 10, confPath, strings.Repeat("a", MaxEditBytes+1), loaded.SHA256, false); !errors.Is(err, ErrFileTooLarge) {
+		t.Fatalf("WriteTextFile oversize = %v, want ErrFileTooLarge", err)
+	}
+
+	// Binary (NUL) and invalid UTF-8 rejected on read and write.
+	nulPath := filepath.Join(h.workDir, "nul.bin")
+	if err := os.WriteFile(nulPath, []byte("abc\x00def"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.ReadTextFile(ctx, 1, 10, nulPath); !errors.Is(err, ErrBinaryFile) {
+		t.Fatalf("ReadTextFile NUL = %v, want ErrBinaryFile", err)
+	}
+	badUTF8Path := filepath.Join(h.workDir, "badutf8.bin")
+	if err := os.WriteFile(badUTF8Path, []byte{0xff, 0xfe, 0x20}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.ReadTextFile(ctx, 1, 10, badUTF8Path); !errors.Is(err, ErrBinaryFile) {
+		t.Fatalf("ReadTextFile invalid UTF-8 = %v, want ErrBinaryFile", err)
+	}
+	if _, err := h.svc.WriteTextFile(ctx, 1, 10, confPath, string([]byte{0xff, 0xfe}), loaded.SHA256, false); !errors.Is(err, ErrBinaryFile) {
+		t.Fatalf("WriteTextFile invalid UTF-8 = %v, want ErrBinaryFile", err)
+	}
+
+	// Directory rejected.
+	if _, err := h.svc.ReadTextFile(ctx, 1, 10, h.workDir); !errors.Is(err, ErrIsDirectory) {
+		t.Fatalf("ReadTextFile dir = %v, want ErrIsDirectory", err)
+	}
+
+	// Optimistic concurrency: matching sha256 succeeds and preserves mode.
+	saved, err := h.svc.WriteTextFile(ctx, 1, 10, confPath, "port = 9090\n", loaded.SHA256, false)
+	if err != nil {
+		t.Fatalf("WriteTextFile matching sha256: %v", err)
+	}
+	if saved.SHA256 == "" || saved.SHA256 == loaded.SHA256 {
+		t.Fatalf("unexpected saved SHA256: %+v", saved)
+	}
+	st, err := os.Stat(confPath)
+	if err != nil || st.Mode().Perm() != 0o640 {
+		t.Fatalf("mode changed: %v (%v)", st.Mode().Perm(), err)
+	}
+
+	// Simulate external modification on disk -> stale sha256 returns ErrFileConflict without overwriting.
+	if err := os.WriteFile(confPath, []byte("port = 7070\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.WriteTextFile(ctx, 1, 10, confPath, "MY_STALE_EDIT", saved.SHA256, false); !errors.Is(err, ErrFileConflict) {
+		t.Fatalf("WriteTextFile stale sha256 = %v, want ErrFileConflict", err)
+	}
+	onDisk, err := os.ReadFile(confPath)
+	if err != nil || string(onDisk) != "port = 7070\n" {
+		t.Fatalf("conflict check overwrote disk file: %q (%v)", onDisk, err)
+	}
+
+	// Retry with force=true succeeds and records metadata-only files.edit audit without leaking content.
+	forced, err := h.svc.WriteTextFile(ctx, 1, 10, confPath, "FORCED_SECRET_CONFIG=1\n", saved.SHA256, true)
+	if err != nil {
+		t.Fatalf("WriteTextFile force=true: %v", err)
+	}
+	if forced.Size != int64(len("FORCED_SECRET_CONFIG=1\n")) {
+		t.Fatalf("unexpected forced size: %+v", forced)
+	}
+	events := h.audit.all()
+	var sawEdit bool
+	for _, ev := range events {
+		if ev.Action == audit.ActionFilesEdit {
+			sawEdit = true
+		}
+	}
+	if !sawEdit {
+		t.Fatalf("expected files.edit audit event, got %+v", events)
+	}
+	rawAudit, _ := json.Marshal(events)
+	if strings.Contains(string(rawAudit), "FORCED_SECRET_CONFIG") {
+		t.Fatalf("audit leaked edited content: %s", rawAudit)
 	}
 }

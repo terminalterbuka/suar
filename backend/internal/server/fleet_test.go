@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"suar/internal/auth"
 	"suar/internal/database"
 )
 
@@ -237,8 +238,11 @@ func TestFleetStoreQueryCountIsConstant(t *testing.T) {
 	if err := s.LoadFleetMemberships(ctx, c, rows); err != nil {
 		t.Fatal(err)
 	}
-	if c.count != 5 {
-		t.Fatalf("queries = %d, want 5 (constant, not N+1)", c.count)
+	if err := s.LoadFleetHeartbeats(ctx, c, rows); err != nil {
+		t.Fatal(err)
+	}
+	if c.count != 6 {
+		t.Fatalf("queries = %d, want 6 (constant, not N+1)", c.count)
 	}
 }
 
@@ -479,5 +483,190 @@ func TestFleetOverviewAndServerOverviewSurfaceSnapshotSystemMetadata(t *testing.
 	}
 	if searchPage.Summary.Total != 1 || len(searchPage.Servers) != 1 || searchPage.Servers[0].ID != srv.ID {
 		t.Fatalf("search detected_hostname = %+v, want server %d", searchPage, srv.ID)
+	}
+}
+
+func TestComputeUptimePercent(t *testing.T) {
+	if got := ComputeUptimePercent(nil); got != nil {
+		t.Fatalf("nil samples = %v, want nil", *got)
+	}
+	if got := ComputeUptimePercent([]FleetHeartbeat{}); got != nil {
+		t.Fatalf("empty samples = %v, want nil", *got)
+	}
+
+	makeSamples := func(statuses ...string) []FleetHeartbeat {
+		out := make([]FleetHeartbeat, 0, len(statuses))
+		for i, st := range statuses {
+			out = append(out, FleetHeartbeat{
+				RecordedAt: fleetBase.Add(time.Duration(i) * time.Minute),
+				Status:     st,
+			})
+		}
+		return out
+	}
+
+	cases := []struct {
+		name    string
+		samples []FleetHeartbeat
+		want    float64
+	}{
+		{"all online", makeSamples("online", "online", "online"), 100},
+		{"all offline", makeSamples("offline", "offline"), 0},
+		{"mixed online degraded offline", makeSamples("online", "online", "degraded", "offline"), 75},
+		{"rounding 2 of 3", makeSamples("online", "online", "offline"), 66.7},
+		{"online and unknown", makeSamples("online", "unknown"), 50},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ComputeUptimePercent(tc.samples)
+			if got == nil || *got != tc.want {
+				t.Fatalf("ComputeUptimePercent() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	samples24 := make([]FleetHeartbeat, 0, 24)
+	for i := 0; i < 23; i++ {
+		samples24 = append(samples24, FleetHeartbeat{RecordedAt: fleetBase.Add(time.Duration(i) * time.Minute), Status: "online"})
+	}
+	samples24 = append(samples24, FleetHeartbeat{RecordedAt: fleetBase.Add(23 * time.Minute), Status: "offline"})
+	if got := ComputeUptimePercent(samples24); got == nil || *got != 95.8 {
+		t.Fatalf("23/24 uptime = %v, want 95.8", got)
+	}
+}
+
+func TestFleetOverviewHeartbeatsLimitOrderAndUptime(t *testing.T) {
+	s := newFleetStore(t)
+	svc := NewFleetService(s, nil, 2*time.Minute)
+	svc.SetClock(func() time.Time { return fleetBase })
+
+	alpha := addFleetServer(t, s, "alpha", StatusUnknown)
+	beta := addFleetServer(t, s, "beta", StatusUnknown)
+
+	ctx := context.Background()
+	for i := 0; i < 30; i++ {
+		status := "online"
+		switch {
+		case i < 6:
+			// Oldest 6 samples must fall outside the 24-sample window.
+			status = "offline"
+		case i == 26 || i == 27:
+			status = "degraded"
+		case i == 28:
+			status = "offline"
+		}
+		at := fleetBase.Add(-time.Duration(30-i) * time.Minute)
+		if _, err := s.db.ExecContext(ctx, `
+			INSERT INTO server_metric_samples (server_id, sampled_at, status)
+			VALUES ($1, $2, $3)`, alpha, at, status); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	page, err := svc.Overview(ctx, NormalizeFleetQuery(FleetQuery{PageSize: 25}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Servers) != 2 {
+		t.Fatalf("servers = %d, want 2", len(page.Servers))
+	}
+
+	byID := map[int64]FleetRow{}
+	for _, row := range page.Servers {
+		byID[row.ID] = row
+	}
+
+	alphaRow := byID[alpha]
+	if len(alphaRow.Heartbeats) != FleetHeartbeatLimit {
+		t.Fatalf("alpha heartbeats = %d, want %d", len(alphaRow.Heartbeats), FleetHeartbeatLimit)
+	}
+	if alphaRow.Heartbeats[0].Status != "online" {
+		t.Fatalf("oldest retained heartbeat = %q, want online (older offline samples should be trimmed)", alphaRow.Heartbeats[0].Status)
+	}
+	if alphaRow.Heartbeats[22].Status != "offline" || alphaRow.Heartbeats[23].Status != "online" {
+		t.Fatalf("tail statuses = %q, %q; want offline, online", alphaRow.Heartbeats[22].Status, alphaRow.Heartbeats[23].Status)
+	}
+	wantStart := fleetBase.Add(-24 * time.Minute)
+	if !alphaRow.Heartbeats[0].RecordedAt.Equal(wantStart) {
+		t.Fatalf("first heartbeat at %v, want %v", alphaRow.Heartbeats[0].RecordedAt, wantStart)
+	}
+	for i := 1; i < len(alphaRow.Heartbeats); i++ {
+		if !alphaRow.Heartbeats[i].RecordedAt.After(alphaRow.Heartbeats[i-1].RecordedAt) {
+			t.Fatalf("heartbeats not chronological at index %d: %v <= %v",
+				i, alphaRow.Heartbeats[i].RecordedAt, alphaRow.Heartbeats[i-1].RecordedAt)
+		}
+	}
+	if alphaRow.UptimePercent == nil || *alphaRow.UptimePercent != 95.8 {
+		t.Fatalf("alpha uptime = %v, want 95.8", alphaRow.UptimePercent)
+	}
+
+	betaRow := byID[beta]
+	if betaRow.Heartbeats == nil || len(betaRow.Heartbeats) != 0 {
+		t.Fatalf("beta heartbeats = %#v, want empty non-nil slice", betaRow.Heartbeats)
+	}
+	if betaRow.UptimePercent != nil {
+		t.Fatalf("beta uptime = %v, want nil", *betaRow.UptimePercent)
+	}
+}
+
+func TestFleetOverviewHeartbeatsScopedRBAC(t *testing.T) {
+	s := newFleetStore(t)
+	svc := NewFleetService(s, nil, 2*time.Minute)
+	svc.SetClock(func() time.Time { return fleetBase })
+
+	prodID := addFleetServer(t, s, "prod-node", StatusUnknown)
+	stagingID := addFleetServer(t, s, "staging-node", StatusUnknown)
+
+	ctx := context.Background()
+	var prodGroupID, stagingGroupID int64
+	if err := s.db.QueryRowContext(ctx,
+		`INSERT INTO server_groups (name, name_key, created_at, updated_at) VALUES ('prod', 'prod', $1, $1) RETURNING id`,
+		fleetBase).Scan(&prodGroupID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRowContext(ctx,
+		`INSERT INTO server_groups (name, name_key, created_at, updated_at) VALUES ('staging', 'staging', $1, $1) RETURNING id`,
+		fleetBase).Scan(&stagingGroupID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT INTO server_group_members (server_id, group_id, created_at) VALUES ($1, $2, $3), ($4, $5, $3)`,
+		prodID, prodGroupID, fleetBase, stagingID, stagingGroupID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT INTO server_metric_samples (server_id, sampled_at, status) VALUES ($1, $2, 'online'), ($3, $2, 'offline')`,
+		prodID, fleetBase.Add(-time.Minute), stagingID); err != nil {
+		t.Fatal(err)
+	}
+
+	prodCtx := auth.WithScopeFilter(ctx, auth.AccessScopeFilter{GroupIDs: []int64{prodGroupID}})
+	prodPage, err := svc.Overview(prodCtx, NormalizeFleetQuery(FleetQuery{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prodPage.Servers) != 1 || prodPage.Servers[0].ID != prodID {
+		t.Fatalf("restricted prod overview = %+v, want only server %d", prodPage.Servers, prodID)
+	}
+	if len(prodPage.Servers[0].Heartbeats) != 1 || prodPage.Servers[0].UptimePercent == nil || *prodPage.Servers[0].UptimePercent != 100 {
+		t.Fatalf("prod heartbeats/uptime = %+v / %v", prodPage.Servers[0].Heartbeats, prodPage.Servers[0].UptimePercent)
+	}
+
+	emptyCtx := auth.WithScopeFilter(ctx, auth.AccessScopeFilter{})
+	emptyPage, err := svc.Overview(emptyCtx, NormalizeFleetQuery(FleetQuery{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(emptyPage.Servers) != 0 || emptyPage.Summary.Total != 0 {
+		t.Fatalf("empty scope overview = %+v, want 0 servers", emptyPage)
+	}
+
+	// Defense-in-depth: LoadFleetHeartbeats itself refuses out-of-scope rows.
+	directRows := []FleetRow{{ID: prodID}, {ID: stagingID}}
+	if err := s.LoadFleetHeartbeats(prodCtx, s.db, directRows); err != nil {
+		t.Fatal(err)
+	}
+	if len(directRows[0].Heartbeats) != 1 || directRows[1].Heartbeats == nil || len(directRows[1].Heartbeats) != 0 || directRows[1].UptimePercent != nil {
+		t.Fatalf("direct LoadFleetHeartbeats leaked out-of-scope data: %+v", directRows)
 	}
 }

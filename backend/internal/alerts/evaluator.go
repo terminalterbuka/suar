@@ -1027,3 +1027,88 @@ func evaluateCondition(rule Rule, serverName string, snap *evalSnapshot) (breach
 		return false, nil, "unknown condition"
 	}
 }
+
+// BroadcastNotification dispatches a standalone alert notification across all
+// currently enabled alert channels (Telegram & Webhook) and records deliveries.
+func (s *Service) BroadcastNotification(ctx context.Context, payload NotificationPayload) error {
+	rows, err := s.store.db.QueryContext(ctx, `
+		SELECT id, name, kind, encrypted_config
+		FROM alert_channels
+		WHERE enabled = TRUE
+		ORDER BY id ASC`)
+	if err != nil {
+		return classifyDBError(err)
+	}
+	defer rows.Close()
+
+	var channels []evalChannel
+	for rows.Next() {
+		var chID int64
+		var chName, chKind string
+		var encCfg []byte
+		if err := rows.Scan(&chID, &chName, &chKind, &encCfg); err != nil {
+			return classifyDBError(err)
+		}
+		cfg, decErr := s.store.decryptChannelConfig(chKind, encCfg)
+		channels = append(channels, evalChannel{
+			ID:         chID,
+			Name:       chName,
+			Kind:       chKind,
+			Config:     cfg,
+			DecryptErr: decErr,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return classifyDBError(err)
+	}
+	if len(channels) == 0 {
+		return nil
+	}
+
+	now := s.store.clock()
+	if payload.Timestamp.IsZero() {
+		payload.Timestamp = now
+	}
+	var serverID *int64
+	if payload.ServerID > 0 {
+		v := payload.ServerID
+		serverID = &v
+	}
+
+	for _, ch := range channels {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		cid := ch.ID
+		var res SendResult
+		if ch.DecryptErr != nil {
+			res = SendResult{
+				OK:           false,
+				Status:       DeliveryFailed,
+				ErrorMessage: "channel secret decryption unavailable",
+			}
+		} else {
+			res = s.notifier.Send(ctx, ch.Kind, ch.Config, payload)
+		}
+
+		if err := s.store.insertDelivery(ctx, deliveryInsert{
+			RuleID:         nil,
+			RuleName:       payload.RuleName,
+			ServerID:       serverID,
+			ServerName:     payload.Server,
+			ChannelID:      &cid,
+			ChannelName:    ch.Name,
+			ChannelKind:    ch.Kind,
+			EventType:      payload.Event,
+			Severity:       payload.Severity,
+			Summary:        payload.Summary,
+			DeliveryStatus: res.Status,
+			HTTPStatus:     res.HTTPStatus,
+			ErrorMessage:   res.ErrorMessage,
+			CreatedAt:      now,
+		}); err != nil {
+			s.log.Warn("insert certificate alert delivery failed", "channel_id", cid, "error", err)
+		}
+	}
+	return nil
+}

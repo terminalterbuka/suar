@@ -1,0 +1,79 @@
+<script lang="ts">
+	import { formatAbsoluteTime, formatHealth, formatPercent } from '$lib/fleet/format';
+	import type { FleetHeartbeat } from '$lib/fleet/types';
+
+	let {
+		heartbeats = [],
+		uptimePercent = null,
+		slots = 24
+	}: {
+		heartbeats?: FleetHeartbeat[];
+		uptimePercent?: number | null;
+		slots?: number;
+	} = $props();
+
+	const slotCount = $derived(Math.max(1, Math.floor(slots)));
+	const recent = $derived((heartbeats ?? []).slice(-slotCount));
+	const bars = $derived.by(() => {
+		const padCount = Math.max(0, slotCount - recent.length);
+		const empty: Array<FleetHeartbeat | null> = Array.from({ length: padCount }, () => null);
+		return [...empty, ...recent];
+	});
+
+	const formattedUptime = $derived(formatPercent(uptimePercent) ?? '—');
+
+	const uptimeTextClass = $derived(
+		uptimePercent == null
+			? 'text-muted-foreground'
+			: uptimePercent >= 99
+				? 'text-emerald-700 dark:text-emerald-300'
+				: uptimePercent >= 90
+					? 'text-amber-800 dark:text-amber-300'
+					: 'text-destructive'
+	);
+
+	const summaryAriaLabel = $derived(
+		formattedUptime !== '—'
+			? `Uptime ${formattedUptime} across last ${recent.length} ${recent.length === 1 ? 'check' : 'checks'}`
+			: 'Uptime unavailable, no monitoring samples'
+	);
+
+	function slotColorClass(bar: FleetHeartbeat | null): string {
+		if (!bar) return 'bg-muted-foreground/20 dark:bg-muted-foreground/25';
+		switch (bar.status) {
+			case 'online':
+				return 'bg-emerald-500 dark:bg-emerald-400';
+			case 'degraded':
+				return 'bg-amber-500 dark:bg-amber-400';
+			case 'offline':
+				return 'bg-destructive';
+			default:
+				return 'bg-muted-foreground/55 dark:bg-muted-foreground/50';
+		}
+	}
+
+	function slotTitle(bar: FleetHeartbeat | null): string {
+		if (!bar) return 'No sample data';
+		const timeLabel = formatAbsoluteTime(bar.recordedAt) ?? bar.recordedAt;
+		return `${timeLabel} — ${formatHealth(bar.status)}`;
+	}
+</script>
+
+<div class="inline-flex items-center gap-2" data-testid="heartbeat-strip" role="img" aria-label={summaryAriaLabel}>
+	<span class="inline-flex items-center gap-[2px]" data-testid="heartbeat-bars">
+		{#each bars as bar, idx (idx)}
+			<span
+				class="inline-block h-4 w-[3px] shrink-0 rounded-[1px] {slotColorClass(bar)}"
+				data-testid="heartbeat-slot"
+				data-status={bar ? bar.status : 'empty'}
+				title={slotTitle(bar)}
+			></span>
+		{/each}
+	</span>
+	<span
+		class="min-w-[2.5rem] text-right text-[11px] font-medium tabular-nums {uptimeTextClass}"
+		data-testid="heartbeat-uptime"
+	>
+		{formattedUptime}
+	</span>
+</div>

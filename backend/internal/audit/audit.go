@@ -85,6 +85,11 @@ const (
 	ActionSSHKeyRotated   = "ssh_keys.rotated"
 	ActionSSHKeyDeleted   = "ssh_keys.deleted"
 
+	ActionCertCreated = "certificates.created"
+	ActionCertUpdated = "certificates.updated"
+	ActionCertDeleted = "certificates.deleted"
+	ActionCertChecked = "certificates.checked"
+
 	// OutcomeInterrupted marks a synthetic close for a session whose
 	// backend died before it could close it normally.
 	OutcomeInterrupted = "interrupted"
@@ -100,6 +105,7 @@ const (
 	ResourceTypeRunbook      = "runbook"
 	ResourceTypeRunbookRun   = "runbook_run"
 	ResourceTypeSSHKey       = "ssh_key"
+	ResourceTypeCertificate  = "ssl_certificate"
 
 	// CloseReasonServerRestart is the close reason written by startup
 	// recovery.

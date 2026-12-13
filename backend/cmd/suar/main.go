@@ -23,6 +23,7 @@ import (
 	"suar/internal/alerts"
 	"suar/internal/audit"
 	"suar/internal/auth"
+	"suar/internal/cert"
 	"suar/internal/config"
 	"suar/internal/database"
 	"suar/internal/files"
@@ -213,6 +214,14 @@ func serve() error {
 		HTTPTimeout:        cfg.AlertHTTPTimeout,
 	})
 	alertsSvc.Start()
+	certSvc := cert.NewService(cert.ServiceOptions{
+		DB:            db,
+		Audit:         auditStore,
+		Alerts:        alertsSvc,
+		Log:           log,
+		CheckInterval: cfg.CertCheckInterval,
+	})
+	certSvc.Start()
 	// Build the monitoring runtime and activate it before the HTTP server
 	// accepts requests. StartMonitoring starts workers first, then the
 	// scheduler, so scheduled jobs can never be enqueued before a worker is
@@ -239,6 +248,7 @@ func serve() error {
 		Runtime:      runtimeSvc,
 		Runbooks:     runbooksSvc,
 		SSHKeys:      sshKeySvc,
+		Certificates: certSvc,
 		ScopeChecker: serverStore,
 		SessionTTL:   cfg.SessionTTL,
 		CookieSecure: cfg.CookieSecure,
@@ -274,6 +284,7 @@ func serve() error {
 		WaitReservations: monRuntime.WaitReservations,
 		CloseQueue:       monRuntime.CloseQueue,
 		StopMonitoring:   monRuntime.Stop,
+		StopCertificates: certSvc.Stop,
 		StopAlerts:       alertsSvc.Stop,
 		StopRunbooks:     runbooksSvc.Shutdown,
 		KillTerminal:     registry.KillAll,

@@ -1,5 +1,7 @@
 // Shared wire types for the Suar SFTP file manager REST endpoints.
 
+export const MAX_EDIT_FILE_BYTES = 1048576;
+
 export type FileEntryType = 'file' | 'dir' | 'symlink' | 'other';
 
 export interface FileEntry {
@@ -37,10 +39,26 @@ export interface FileUploadResponse {
 	overwritten: boolean;
 }
 
+export interface FileContentResponse {
+	path: string;
+	content: string;
+	size: number;
+	mode?: string;
+	modTime: string;
+	sha256: string;
+}
+
 export interface FileContentSaveResponse {
 	path: string;
 	size: number;
 	modTime: string;
+	sha256?: string;
+}
+
+export interface SaveFileContentOptions {
+	signal?: AbortSignal;
+	expectedSha256?: string;
+	force?: boolean;
 }
 
 export interface CreateDirectoryResponse {

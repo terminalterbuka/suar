@@ -499,6 +499,7 @@ func TestScopedRBACFullStackPostgreSQL(t *testing.T) {
 			{http.MethodGet, fmt.Sprintf("/api/v1/servers/%d/logs/stream?source=journald&target=sshd", f.stgSrvID), ""},
 			{http.MethodGet, fmt.Sprintf("/api/v1/servers/%d/files?path=/", f.stgSrvID), ""},
 			{http.MethodGet, fmt.Sprintf("/api/v1/servers/%d/files/preview?path=/etc/hosts", f.stgSrvID), ""},
+			{http.MethodGet, fmt.Sprintf("/api/v1/servers/%d/files/content?path=/etc/hosts", f.stgSrvID), ""},
 			{http.MethodGet, fmt.Sprintf("/api/v1/servers/%d/files/download?path=/etc/hosts", f.stgSrvID), ""},
 			{http.MethodPost, fmt.Sprintf("/api/v1/servers/%d/files/upload", f.stgSrvID), ""},
 			{http.MethodPut, fmt.Sprintf("/api/v1/servers/%d/files/content", f.stgSrvID), `{"path":"/tmp/x","content":"a"}`},

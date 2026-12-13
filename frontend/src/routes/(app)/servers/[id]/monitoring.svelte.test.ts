@@ -1131,3 +1131,35 @@ describe('Services & Containers runtime tab', () => {
 		await waitFor(() => expect(getRuntimeOverview).toHaveBeenCalledTimes(2));
 	});
 });
+
+describe('System Updates summary on server detail', () => {
+	it('renders pending, security, reboot required, and package manager or up-to-date state', async () => {
+		const monWithUpdates = monitoring();
+		monWithUpdates.snapshot!.pendingUpdates = 7;
+		monWithUpdates.snapshot!.securityUpdates = 2;
+		monWithUpdates.snapshot!.rebootRequired = true;
+		monWithUpdates.snapshot!.packageManager = 'apt';
+		vi.mocked(getMonitoring).mockResolvedValueOnce(monWithUpdates);
+
+		const first = await renderDetail();
+		const summary = screen.getByTestId('server-system-updates');
+		expect(summary).toHaveTextContent('7 pending');
+		expect(summary).toHaveTextContent('(2 security)');
+		expect(screen.getByTestId('server-reboot-required-badge')).toHaveTextContent('Reboot required');
+		expect(summary).toHaveTextContent('apt');
+		first.unmount();
+
+		const monClean = monitoring();
+		monClean.snapshot!.pendingUpdates = 0;
+		monClean.snapshot!.securityUpdates = 0;
+		monClean.snapshot!.rebootRequired = false;
+		monClean.snapshot!.packageManager = 'dnf';
+		vi.mocked(getMonitoring).mockResolvedValueOnce(monClean);
+
+		await renderDetail();
+		const cleanSummary = screen.getByTestId('server-system-updates');
+		expect(cleanSummary).toHaveTextContent('Up to date');
+		expect(cleanSummary).toHaveTextContent('dnf');
+		expect(screen.queryByTestId('server-reboot-required-badge')).toBeNull();
+	});
+});

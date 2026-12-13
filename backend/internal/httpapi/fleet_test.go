@@ -86,10 +86,16 @@ func TestFleetRBACAndResponse(t *testing.T) {
 		if response.Servers[0].Freshness != "unknown" || response.Servers[0].Health != "unknown" {
 			t.Fatalf("row = %+v", response.Servers[0])
 		}
+		if response.Servers[0].Heartbeats == nil || len(response.Servers[0].Heartbeats) != 0 || response.Servers[0].UptimePercent != nil {
+			t.Fatalf("empty heartbeat contract = %+v", response.Servers[0])
+		}
 		if response.Filters.Freshness != "all" || response.Filters.Sort != "name" || response.Filters.Dir != "asc" {
 			t.Fatalf("filters = %+v", response.Filters)
 		}
 		body := rec.Body.String()
+		if !strings.Contains(body, `"heartbeats":[]`) || !strings.Contains(body, `"uptimePercent":null`) {
+			t.Fatalf("missing empty heartbeat JSON fields: %s", body)
+		}
 		for _, secret := range []string{"credentialCiphertext", "privateKey", "ciphertext"} {
 			if strings.Contains(body, secret) {
 				t.Fatalf("response leaked %q: %s", secret, body)
@@ -439,5 +445,184 @@ func TestFleetResponseDoesNotExposeInternalSnapshot(t *testing.T) {
 		if strings.Contains(body, key) {
 			t.Fatalf("fleet response exposed internal field %s: %s", key, rec.Body.String())
 		}
+	}
+}
+
+func TestFleetOverviewHeartbeatsPayload(t *testing.T) {
+	f := newFleetFixture(t, auth.RoleAdmin)
+	base := time.Date(2026, 11, 20, 11, 59, 0, 0, time.UTC)
+
+	for i := 0; i < 26; i++ {
+		status := "online"
+		switch {
+		case i < 2:
+			status = "offline"
+		case i == 24:
+			status = "degraded"
+		case i == 25:
+			status = "offline"
+		}
+		patch := server.MonitoringSnapshotPatch{
+			ServerID:          f.serverID,
+			OperationalStatus: status,
+			CheckedAt:         base.Add(-time.Duration(25-i) * time.Minute),
+			ErrorCodeStage:    server.ErrorStageFullSuccess,
+			ErrorCode:         server.Clear[string](),
+		}
+		if err := f.store.UpsertMonitoringSnapshot(context.Background(), nil, patch); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rec := f.do("/api/v1/fleet/overview")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var response fleetResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Servers) != 1 {
+		t.Fatalf("servers = %d, want 1", len(response.Servers))
+	}
+	row := response.Servers[0]
+	if len(row.Heartbeats) != server.FleetHeartbeatLimit {
+		t.Fatalf("heartbeats len = %d, want %d", len(row.Heartbeats), server.FleetHeartbeatLimit)
+	}
+	if row.UptimePercent == nil || *row.UptimePercent != 95.8 {
+		t.Fatalf("uptimePercent = %v, want 95.8", row.UptimePercent)
+	}
+	if row.Heartbeats[0].Status != "online" || row.Heartbeats[22].Status != "degraded" || row.Heartbeats[23].Status != "offline" {
+		t.Fatalf("unexpected boundary statuses: first=%q [22]=%q last=%q",
+			row.Heartbeats[0].Status, row.Heartbeats[22].Status, row.Heartbeats[23].Status)
+	}
+	var prev time.Time
+	for i, hb := range row.Heartbeats {
+		ts, err := time.Parse(time.RFC3339, hb.RecordedAt)
+		if err != nil {
+			t.Fatalf("heartbeat[%d].recordedAt %q invalid: %v", i, hb.RecordedAt, err)
+		}
+		if i > 0 && !ts.After(prev) {
+			t.Fatalf("heartbeats not strictly ascending at %d: %v <= %v", i, ts, prev)
+		}
+		prev = ts
+	}
+}
+
+func TestFleetOverviewHeartbeatsScopedRBAC(t *testing.T) {
+	ctx := context.Background()
+	db := database.OpenTestDB(t)
+	store := server.NewStore(db)
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+	prodSrv, err := store.Create(ctx, nil, server.Server{
+		Name: "prod-node", Hostname: "prod.internal", Port: 22,
+		Username: "root", AuthMethod: server.AuthMethodPassword, Status: server.StatusUnknown,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stagingSrv, err := store.Create(ctx, nil, server.Server{
+		Name: "staging-node", Hostname: "staging.internal", Port: 22,
+		Username: "root", AuthMethod: server.AuthMethodPassword, Status: server.StatusUnknown,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var prodGroupID, stagingGroupID int64
+	if err := db.QueryRowContext(ctx,
+		`INSERT INTO server_groups (name, name_key, created_at, updated_at) VALUES ('prod', 'prod', $1, $1) RETURNING id`,
+		now).Scan(&prodGroupID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx,
+		`INSERT INTO server_groups (name, name_key, created_at, updated_at) VALUES ('staging', 'staging', $1, $1) RETURNING id`,
+		now).Scan(&stagingGroupID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO server_group_members (server_id, group_id, created_at) VALUES ($1, $2, $3), ($4, $5, $3)`,
+		prodSrv.ID, prodGroupID, now, stagingSrv.ID, stagingGroupID); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		id     int64
+		status string
+	}{
+		{prodSrv.ID, "online"},
+		{stagingSrv.ID, "offline"},
+	} {
+		if err := store.UpsertMonitoringSnapshot(ctx, nil, server.MonitoringSnapshotPatch{
+			ServerID:          tc.id,
+			OperationalStatus: tc.status,
+			CheckedAt:         now.Add(-time.Minute),
+			ErrorCodeStage:    server.ErrorStageFullSuccess,
+			ErrorCode:         server.Clear[string](),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fleet := server.NewFleetService(store, nil, 2*time.Minute)
+	fleet.SetClock(func() time.Time { return now })
+
+	authSvc := &fakeAuth{
+		loginUser: auth.Identity{
+			ID:            6,
+			Username:      "op-prod",
+			Role:          auth.RoleOperator,
+			AccessScope:   auth.AccessScopeRestricted,
+			AllowedGroups: []auth.ScopeRef{{ID: prodGroupID, Name: "prod"}},
+		},
+	}
+	handler := NewHandler(Deps{
+		Log:   slog.New(slog.NewTextHandler(bytes.NewBuffer(nil), nil)),
+		Auth:  authSvc,
+		Fleet: fleet,
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/fleet/overview", nil)
+	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "valid-token"})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restricted status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp fleetResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Summary.Total != 1 || len(resp.Servers) != 1 || resp.Servers[0].ID != prodSrv.ID {
+		t.Fatalf("restricted response = %+v, want only prod server %d", resp, prodSrv.ID)
+	}
+	if len(resp.Servers[0].Heartbeats) != 1 || resp.Servers[0].UptimePercent == nil || *resp.Servers[0].UptimePercent != 100 {
+		t.Fatalf("prod heartbeats/uptime = %+v / %v", resp.Servers[0].Heartbeats, resp.Servers[0].UptimePercent)
+	}
+	if strings.Contains(rec.Body.String(), "staging-node") {
+		t.Fatalf("restricted response leaked staging-node: %s", rec.Body.String())
+	}
+
+	// Restricted viewer with zero assigned groups/tags receives an empty fleet.
+	authSvc.loginUser = auth.Identity{
+		ID:          7,
+		Username:    "view-empty",
+		Role:        auth.RoleViewer,
+		AccessScope: auth.AccessScopeRestricted,
+	}
+	emptyReq := httptest.NewRequest(http.MethodGet, "/api/v1/fleet/overview", nil)
+	emptyReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "valid-token"})
+	emptyRec := httptest.NewRecorder()
+	handler.ServeHTTP(emptyRec, emptyReq)
+	if emptyRec.Code != http.StatusOK {
+		t.Fatalf("empty scope status = %d: %s", emptyRec.Code, emptyRec.Body.String())
+	}
+	var emptyResp fleetResponse
+	if err := json.Unmarshal(emptyRec.Body.Bytes(), &emptyResp); err != nil {
+		t.Fatal(err)
+	}
+	if emptyResp.Summary.Total != 0 || len(emptyResp.Servers) != 0 {
+		t.Fatalf("empty scope response = %+v, want 0 servers", emptyResp)
 	}
 }

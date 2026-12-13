@@ -386,6 +386,7 @@ describe('settings page', () => {
 		await fireEvent.click(toggleBtn);
 		expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
 		expect(toggleBtn).toHaveTextContent('Hide permissions');
+		expect(screen.queryByTestId('settings-permissions-summary')).toBeNull();
 		const list = screen.getByTestId('settings-permissions-list');
 		expect(within(list).getByText('servers.read')).toBeTruthy();
 		expect(within(list).getByText('runtime.manage')).toBeTruthy();
@@ -395,6 +396,7 @@ describe('settings page', () => {
 		await fireEvent.click(toggleBtn);
 		expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
 		expect(screen.queryByTestId('settings-permissions-list')).toBeNull();
+		expect(screen.getByTestId('settings-permissions-summary')).toBeTruthy();
 		adminRender.unmount();
 
 		// Viewer with only fleet permissions omits empty domain buckets
@@ -414,5 +416,24 @@ describe('settings page', () => {
 		expect(viewerSummary).not.toHaveTextContent('Runtime & Runbooks');
 		expect(viewerSummary).not.toHaveTextContent('Alerts & SSH Keys');
 		expect(viewerSummary).not.toHaveTextContent('System & Administration');
+	});
+
+	it('uses independent 7/5 desktop columns stacking 2FA, Service health, and Application in the right column', async () => {
+		render(Settings);
+		await waitFor(() => expect(screen.getByText('database')).toBeTruthy());
+
+		const grid = screen.getByTestId('settings-layout-grid');
+		expect(grid.className).toContain('lg:grid-cols-12');
+
+		const primaryCol = screen.getByTestId('settings-primary-column');
+		expect(primaryCol.className).toContain('lg:col-span-7');
+		expect(within(primaryCol).getByRole('region', { name: 'Account & Security' })).toBeTruthy();
+
+		const secondaryCol = screen.getByTestId('settings-secondary-column');
+		expect(secondaryCol.className).toContain('lg:col-span-5');
+		const rightHeadings = within(secondaryCol)
+			.getAllByRole('heading', { level: 2 })
+			.map((h) => h.textContent?.trim());
+		expect(rightHeadings).toEqual(['Two-factor authentication', 'Service health', 'Application']);
 	});
 });

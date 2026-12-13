@@ -17,18 +17,23 @@ var ErrParse = errors.New("parse failure")
 
 const (
 	maxParsedLines = 1024
+	maxUpdateLines = 4096
 	kiB            = int64(1024)
 )
 
-func parseLines(out []byte) [][]byte {
+func parseLinesCap(out []byte, limit int) [][]byte {
 	if len(out) == 0 {
 		return nil
 	}
 	parts := bytes.Split(out, []byte("\n"))
-	if len(parts) > maxParsedLines {
-		parts = parts[:maxParsedLines]
+	if len(parts) > limit {
+		parts = parts[:limit]
 	}
 	return parts
+}
+
+func parseLines(out []byte) [][]byte {
+	return parseLinesCap(out, maxParsedLines)
 }
 
 func fields(line []byte) []string {
@@ -445,4 +450,118 @@ func sanitizeCode(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// parseAptUpdates parses simulated/cached output from `apt-get -s ... upgrade` or
+// `apt list --upgradable`. Unrecognized/empty output returns ok=false.
+func parseAptUpdates(out []byte) (pending int, security int, ok bool) {
+	lines := parseLinesCap(out, maxUpdateLines)
+	if len(lines) == 0 {
+		return 0, 0, false
+	}
+	recognized := false
+	listMode := false
+	for _, raw := range lines {
+		line := strings.TrimSpace(string(raw))
+		if line == "" {
+			continue
+		}
+		lower := strings.ToLower(line)
+		switch {
+		case strings.HasPrefix(line, "Inst "):
+			recognized = true
+			pending++
+			if strings.Contains(lower, "-security") {
+				security++
+			}
+		case strings.Contains(lower, "[upgradable from:"):
+			recognized = true
+			pending++
+			if strings.Contains(lower, "-security") {
+				security++
+			}
+		case strings.HasPrefix(line, "Listing..."):
+			recognized = true
+			listMode = true
+		case strings.Contains(lower, "upgraded,") && strings.Contains(lower, "not upgraded"):
+			recognized = true
+		case strings.HasPrefix(line, "Reading package lists") || strings.HasPrefix(line, "Building dependency tree"):
+			recognized = true
+		case listMode && strings.HasPrefix(line, "WARNING:"):
+			recognized = true
+		}
+	}
+	if !recognized {
+		return 0, 0, false
+	}
+	return pending, security, true
+}
+
+// parseDnfUpdates parses `dnf/yum -q check-update --cacheonly` exit status and output.
+// Exit code 0 means up to date; exit code 100 means updates are listed on stdout.
+func parseDnfUpdates(out []byte, exitCode int) (pending int, ok bool) {
+	if exitCode == 0 {
+		return 0, true
+	}
+	if exitCode != 100 {
+		return 0, false
+	}
+	lines := parseLinesCap(out, maxUpdateLines)
+	for _, raw := range lines {
+		line := strings.TrimSpace(string(raw))
+		if line == "" {
+			continue
+		}
+		lower := strings.ToLower(line)
+		if strings.HasPrefix(lower, "obsoleting packages") {
+			break
+		}
+		if strings.HasPrefix(lower, "last metadata expiration") ||
+			strings.HasPrefix(lower, "loaded plugins:") ||
+			strings.HasPrefix(lower, "security:") ||
+			strings.HasPrefix(lower, "updating subscription") ||
+			strings.HasPrefix(lower, "this system is not") ||
+			strings.HasPrefix(lower, "not root,") ||
+			strings.HasPrefix(lower, "warning:") {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) >= 3 && strings.Contains(f[0], ".") && !strings.HasSuffix(f[0], ":") {
+			pending++
+		}
+	}
+	return pending, true
+}
+
+// parseApkUpdates parses `apk version -l '<'` (or `apk list --upgradable`) cache output.
+func parseApkUpdates(out []byte, exitCode int) (pending int, ok bool) {
+	if exitCode != 0 {
+		return 0, false
+	}
+	if len(bytes.TrimSpace(out)) == 0 {
+		return 0, true
+	}
+	lines := parseLinesCap(out, maxUpdateLines)
+	recognized := false
+	for _, raw := range lines {
+		line := strings.TrimSpace(string(raw))
+		if line == "" {
+			continue
+		}
+		lower := strings.ToLower(line)
+		switch {
+		case strings.HasPrefix(line, "Installed:") && strings.Contains(line, "Available:"):
+			recognized = true
+		case strings.Contains(line, " < "):
+			recognized = true
+			pending++
+		case strings.Contains(lower, "[upgradable from:"):
+			recognized = true
+			pending++
+		}
+	}
+	if !recognized {
+		return 0, false
+	}
+	return pending, true
 }

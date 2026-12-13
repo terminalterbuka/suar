@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -467,19 +468,94 @@ func (s *Service) Upload(ctx context.Context, userID, serverID int64, dirPath, f
 	}, nil
 }
 
-// EditContent writes UTF-8 text (<= MaxPreviewBytes, no NUL bytes) to a remote
-// file, rejecting directories and missing parent directories, and preserving
-// existing file permissions.
+// ReadTextFile reads a remote UTF-8 text/config file up to MaxEditBytes (1 MiB),
+// rejecting directories, oversized files, NUL bytes, and invalid UTF-8 sequences.
+func (s *Service) ReadTextFile(ctx context.Context, userID, serverID int64, rawPath string) (TextFileContent, error) {
+	cleanPath, err := CleanAbsolutePath(rawPath)
+	if err != nil {
+		return TextFileContent{}, err
+	}
+
+	opCtx, cancel, cli, closer, err := s.openSession(ctx, serverID, s.opTimeout)
+	if err != nil {
+		return TextFileContent{}, err
+	}
+	defer func() {
+		_ = closer()
+		cancel()
+	}()
+
+	info, err := cli.Stat(cleanPath)
+	if err != nil {
+		return TextFileContent{}, mapSFTPError(opCtx, err)
+	}
+	if info.IsDir() {
+		return TextFileContent{}, ErrIsDirectory
+	}
+	if !info.Mode().IsRegular() {
+		return TextFileContent{}, ErrInvalidRequest
+	}
+	if info.Size() > MaxEditBytes {
+		return TextFileContent{}, ErrFileTooLarge
+	}
+
+	f, err := cli.Open(cleanPath)
+	if err != nil {
+		return TextFileContent{}, mapSFTPError(opCtx, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(f, MaxEditBytes+1))
+	if err != nil {
+		return TextFileContent{}, mapSFTPError(opCtx, err)
+	}
+	if int64(len(data)) > MaxEditBytes {
+		return TextFileContent{}, ErrFileTooLarge
+	}
+	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+		return TextFileContent{}, ErrBinaryFile
+	}
+
+	sum := sha256.Sum256(data)
+	shaHex := hex.EncodeToString(sum[:])
+
+	if err := s.writeAudit(userID, serverID, audit.ActionFilesPreview, map[string]any{
+		"path":       cleanPath,
+		"size_bytes": int64(len(data)),
+		"mode":       "editor",
+	}, false); err != nil {
+		return TextFileContent{}, err
+	}
+
+	return TextFileContent{
+		Path:    cleanPath,
+		Content: string(data),
+		Size:    int64(len(data)),
+		Mode:    formatMode(uint32(info.Mode().Perm())),
+		ModTime: info.ModTime().UTC().Format(time.RFC3339),
+		SHA256:  shaHex,
+	}, nil
+}
+
+// EditContent writes UTF-8 text (<= MaxEditBytes, no NUL bytes) to a remote
+// file without optimistic concurrency checks.
 func (s *Service) EditContent(ctx context.Context, userID, serverID int64, rawPath, content string) (EditContentResult, error) {
+	return s.WriteTextFile(ctx, userID, serverID, rawPath, content, "", false)
+}
+
+// WriteTextFile writes UTF-8 text (<= MaxEditBytes, no NUL bytes) to a remote
+// file, enforcing optimistic concurrency when expectedSHA256 is non-empty and
+// !force, preserving existing permissions, and recording a fail-closed audit event.
+func (s *Service) WriteTextFile(ctx context.Context, userID, serverID int64, rawPath, content, expectedSHA256 string, force bool) (EditContentResult, error) {
 	cleanPath, err := CleanAbsolutePath(rawPath)
 	if err != nil {
 		return EditContentResult{}, err
 	}
-	if len(content) > MaxPreviewBytes {
+	if int64(len(content)) > MaxEditBytes {
 		return EditContentResult{}, ErrFileTooLarge
 	}
-	if !utf8.ValidString(content) || strings.IndexByte(content, 0) >= 0 {
-		return EditContentResult{}, ErrInvalidRequest
+	if strings.IndexByte(content, 0) >= 0 || !utf8.ValidString(content) {
+		return EditContentResult{}, ErrBinaryFile
 	}
 	if s.audit == nil {
 		return EditContentResult{}, ErrAuditUnavailable
@@ -507,7 +583,9 @@ func (s *Service) EditContent(ctx context.Context, userID, serverID int64, rawPa
 	}
 
 	existed := false
+	isSymlink := false
 	var existingMode os.FileMode
+	var existingSize int64
 	lInfo, err := cli.Lstat(cleanPath)
 	switch {
 	case err == nil:
@@ -515,27 +593,54 @@ func (s *Service) EditContent(ctx context.Context, userID, serverID int64, rawPa
 			return EditContentResult{}, ErrIsDirectory
 		}
 		if lInfo.Mode()&os.ModeSymlink != 0 {
-			if sInfo, serr := cli.Stat(cleanPath); serr == nil && sInfo.IsDir() {
+			isSymlink = true
+			sInfo, serr := cli.Stat(cleanPath)
+			if serr != nil {
+				return EditContentResult{}, mapSFTPError(opCtx, serr)
+			}
+			if sInfo.IsDir() {
 				return EditContentResult{}, ErrIsDirectory
 			}
+			existingMode = sInfo.Mode().Perm()
+			existingSize = sInfo.Size()
+		} else {
+			existingMode = lInfo.Mode().Perm()
+			existingSize = lInfo.Size()
 		}
 		existed = true
-		existingMode = lInfo.Mode().Perm()
 	case isSFTPNotExist(err):
 		existed = false
 	default:
 		return EditContentResult{}, mapSFTPError(opCtx, err)
 	}
 
-	rf, err := cli.OpenFile(cleanPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
-	if err != nil {
-		return EditContentResult{}, mapSFTPError(opCtx, err)
+	if trimmedExpected := strings.TrimSpace(expectedSHA256); trimmedExpected != "" && !force {
+		if !existed || existingSize > MaxEditBytes {
+			return EditContentResult{}, ErrFileConflict
+		}
+		curFile, oerr := cli.Open(cleanPath)
+		if oerr != nil {
+			if isSFTPNotExist(oerr) {
+				return EditContentResult{}, ErrFileConflict
+			}
+			return EditContentResult{}, mapSFTPError(opCtx, oerr)
+		}
+		curData, rerr := io.ReadAll(io.LimitReader(curFile, MaxEditBytes+1))
+		_ = curFile.Close()
+		if rerr != nil {
+			return EditContentResult{}, mapSFTPError(opCtx, rerr)
+		}
+		if int64(len(curData)) > MaxEditBytes {
+			return EditContentResult{}, ErrFileConflict
+		}
+		curSum := sha256.Sum256(curData)
+		if !strings.EqualFold(hex.EncodeToString(curSum[:]), trimmedExpected) {
+			return EditContentResult{}, ErrFileConflict
+		}
 	}
-	if err := writeAll(rf, []byte(content)); err != nil {
-		_ = rf.Close()
-		return EditContentResult{}, mapSFTPError(opCtx, err)
-	}
-	if err := rf.Close(); err != nil {
+
+	payload := []byte(content)
+	if err := writeTextPayload(cli, parent, cleanPath, payload, existed, isSymlink, existingMode); err != nil {
 		return EditContentResult{}, mapSFTPError(opCtx, err)
 	}
 
@@ -552,10 +657,15 @@ func (s *Service) EditContent(ctx context.Context, userID, serverID int64, rawPa
 		}
 	}
 
-	size := int64(len(content))
+	size := int64(len(payload))
+	newSum := sha256.Sum256(payload)
+	newSHAHex := hex.EncodeToString(newSum[:])
+
 	if err := s.writeAudit(userID, serverID, audit.ActionFilesEdit, map[string]any{
-		"path":       cleanPath,
-		"size_bytes": size,
+		"path":          cleanPath,
+		"size_bytes":    size,
+		"bytes_written": size,
+		"forced":        force,
 	}, true); err != nil {
 		return EditContentResult{}, err
 	}
@@ -564,7 +674,57 @@ func (s *Service) EditContent(ctx context.Context, userID, serverID int64, rawPa
 		Path:    cleanPath,
 		Size:    size,
 		ModTime: afterInfo.ModTime().UTC().Format(time.RFC3339),
+		SHA256:  newSHAHex,
 	}, nil
+}
+
+func writeTextPayload(
+	cli *sftp.Client,
+	parentDir, cleanPath string,
+	payload []byte,
+	existed, isSymlink bool,
+	existingMode os.FileMode,
+) error {
+	// Write via a sibling temporary file when safe to avoid partial truncation on crash/disconnect;
+	// symlinks fall back to direct open so the symlink itself is not replaced.
+	if !isSymlink {
+		tmpPath := path.Join(parentDir, ".suar-edit-"+newCorrelationID()[:12]+".tmp")
+		if tf, err := cli.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL); err == nil {
+			werr := writeAll(tf, payload)
+			cerr := tf.Close()
+			if werr == nil && cerr == nil {
+				if existed {
+					_ = cli.Chmod(tmpPath, existingMode)
+				}
+				var rerr error
+				if existed {
+					rerr = cli.PosixRename(tmpPath, cleanPath)
+				} else {
+					rerr = cli.Rename(tmpPath, cleanPath)
+				}
+				if rerr == nil {
+					return nil
+				}
+			}
+			_ = cli.Remove(tmpPath)
+		}
+	}
+
+	rf, err := cli.OpenFile(cleanPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	if err != nil {
+		return err
+	}
+	if err := writeAll(rf, payload); err != nil {
+		_ = rf.Close()
+		return err
+	}
+	if err := rf.Close(); err != nil {
+		return err
+	}
+	if existed {
+		_ = cli.Chmod(cleanPath, existingMode)
+	}
+	return nil
 }
 
 // Mkdir creates a single directory on the remote host.

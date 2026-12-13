@@ -271,6 +271,7 @@ func TestFilesRBACAndCSRF(t *testing.T) {
 		{http.MethodGet, fmt.Sprintf("/api/v1/servers/%d/files", sid), ""},
 		{http.MethodGet, fmt.Sprintf("/api/v1/servers/%d/files/preview?path=/a", sid), ""},
 		{http.MethodGet, fmt.Sprintf("/api/v1/servers/%d/files/download?path=/a", sid), ""},
+		{http.MethodGet, fmt.Sprintf("/api/v1/servers/%d/files/content?path=/a", sid), ""},
 		{http.MethodPost, fmt.Sprintf("/api/v1/servers/%d/files/upload", sid), ""},
 		{http.MethodPut, fmt.Sprintf("/api/v1/servers/%d/files/content", sid), `{"path":"/a","content":"x"}`},
 		{http.MethodPost, fmt.Sprintf("/api/v1/servers/%d/files/mkdir", sid), `{"path":"/a"}`},
@@ -532,8 +533,8 @@ func TestFilesErrorsAndFailClosedAudit(t *testing.T) {
 		t.Fatalf("delete /etc recursive = %d/%q", rec.Code, code)
 	}
 
-	// 413 file_too_large on EditContent (> 512 KiB).
-	oversizeContent := strings.Repeat("x", files.MaxPreviewBytes+1)
+	// 413 file_too_large on EditContent (> 1 MiB).
+	oversizeContent := strings.Repeat("x", files.MaxEditBytes+1)
 	rec = doJSONWithCookie(fix.handler, http.MethodPut, fmt.Sprintf("/api/v1/servers/%d/files/content", sid),
 		fmt.Sprintf(`{"path":%q,"content":%q}`, filepath.Join(fix.workDir, "big.txt"), oversizeContent), "valid-token")
 	if code, _ := errorBody(t, rec); rec.Code != http.StatusRequestEntityTooLarge || code != "file_too_large" {
@@ -572,5 +573,101 @@ func TestFilesErrorsAndFailClosedAudit(t *testing.T) {
 		fmt.Sprintf(`{"path":%q}`, filepath.Join(fix.workDir, "fail-audit")), "valid-token")
 	if code, _ := errorBody(t, rec); rec.Code != http.StatusServiceUnavailable || code != "service_unavailable" {
 		t.Fatalf("write audit fail = %d/%q", rec.Code, code)
+	}
+}
+
+func TestFilesInlineEditorHTTP(t *testing.T) {
+	fix := newFilesHTTPFixture(t, auth.RoleOperator)
+	sid := fix.createServer(t, "editor-node", true, true)
+
+	cfgPath := filepath.Join(fix.workDir, "nginx.conf")
+	if err := os.WriteFile(cfgPath, []byte("worker_processes auto;\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	binPath := filepath.Join(fix.workDir, "image.bin")
+	if err := os.WriteFile(binPath, []byte("PNG\x00DATA"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bigPath := filepath.Join(fix.workDir, "huge.log")
+	if err := os.WriteFile(bigPath, bytes.Repeat([]byte("a"), files.MaxEditBytes+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// GET content returns UTF-8 content + sha256.
+	rec := doWithCookie(fix.handler, http.MethodGet,
+		fmt.Sprintf("/api/v1/servers/%d/files/content?path=%s", sid, url.QueryEscape(cfgPath)), "valid-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET files/content = %d: %s", rec.Code, rec.Body.String())
+	}
+	var loaded files.TextFileContent
+	if err := json.Unmarshal(rec.Body.Bytes(), &loaded); err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Content != "worker_processes auto;\n" || len(loaded.SHA256) != 64 {
+		t.Fatalf("unexpected loaded content: %+v", loaded)
+	}
+
+	// GET > 1 MiB -> 413 file_too_large.
+	rec = doWithCookie(fix.handler, http.MethodGet,
+		fmt.Sprintf("/api/v1/servers/%d/files/content?path=%s", sid, url.QueryEscape(bigPath)), "valid-token")
+	if code, _ := errorBody(t, rec); rec.Code != http.StatusRequestEntityTooLarge || code != "file_too_large" {
+		t.Fatalf("GET big file = %d/%q", rec.Code, code)
+	}
+
+	// GET binary -> 415 unsupported_media_type.
+	rec = doWithCookie(fix.handler, http.MethodGet,
+		fmt.Sprintf("/api/v1/servers/%d/files/content?path=%s", sid, url.QueryEscape(binPath)), "valid-token")
+	if code, _ := errorBody(t, rec); rec.Code != http.StatusUnsupportedMediaType || code != "unsupported_media_type" {
+		t.Fatalf("GET binary file = %d/%q", rec.Code, code)
+	}
+
+	// PUT binary (NUL byte) -> 415 unsupported_media_type.
+	rec = doJSONWithCookie(fix.handler, http.MethodPut, fmt.Sprintf("/api/v1/servers/%d/files/content", sid),
+		fmt.Sprintf(`{"path":%q,"content":"bad\u0000payload"}`, cfgPath), "valid-token")
+	if code, _ := errorBody(t, rec); rec.Code != http.StatusUnsupportedMediaType || code != "unsupported_media_type" {
+		t.Fatalf("PUT NUL content = %d/%q", rec.Code, code)
+	}
+
+	// PUT with matching expectedSha256 succeeds and returns updated sha256.
+	rec = doJSONWithCookie(fix.handler, http.MethodPut, fmt.Sprintf("/api/v1/servers/%d/files/content", sid),
+		fmt.Sprintf(`{"path":%q,"content":"worker_processes 2;\n","expectedSha256":%q}`, cfgPath, loaded.SHA256), "valid-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT files/content matching sha = %d: %s", rec.Code, rec.Body.String())
+	}
+	var saved files.EditContentResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.SHA256) != 64 || saved.SHA256 == loaded.SHA256 {
+		t.Fatalf("unexpected saved result: %+v", saved)
+	}
+
+	// Concurrent external write -> stale expectedSha256 with force=false returns 409 file_conflict.
+	if err := os.WriteFile(cfgPath, []byte("worker_processes 8;\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	rec = doJSONWithCookie(fix.handler, http.MethodPut, fmt.Sprintf("/api/v1/servers/%d/files/content", sid),
+		fmt.Sprintf(`{"path":%q,"content":"STALE_OVERWRITE","expectedSha256":%q}`, cfgPath, saved.SHA256), "valid-token")
+	if code, _ := errorBody(t, rec); rec.Code != http.StatusConflict || code != "file_conflict" {
+		t.Fatalf("PUT conflict = %d/%q", rec.Code, code)
+	}
+	onDisk, _ := os.ReadFile(cfgPath)
+	if string(onDisk) != "worker_processes 8;\n" {
+		t.Fatalf("conflict overwrote remote file: %q", onDisk)
+	}
+
+	// Force overwrite succeeds and writes audit without file content leak.
+	rec = doJSONWithCookie(fix.handler, http.MethodPut, fmt.Sprintf("/api/v1/servers/%d/files/content", sid),
+		fmt.Sprintf(`{"path":%q,"content":"FORCED_EDITOR_TOKEN\n","expectedSha256":%q,"force":true}`, cfgPath, saved.SHA256), "valid-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT force=true = %d: %s", rec.Code, rec.Body.String())
+	}
+	events := fix.audit.all()
+	rawAudit, _ := json.Marshal(events)
+	if !strings.Contains(string(rawAudit), audit.ActionFilesEdit) {
+		t.Fatalf("expected files.edit audit event in %s", rawAudit)
+	}
+	if strings.Contains(string(rawAudit), "FORCED_EDITOR_TOKEN") {
+		t.Fatalf("audit leaked edited content: %s", rawAudit)
 	}
 }

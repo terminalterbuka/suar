@@ -4,11 +4,13 @@ import { API_BASE, fetchApi, type RequestOptions } from '$lib/api/client';
 import type {
 	CreateDirectoryResponse,
 	DeleteFileResponse,
+	FileContentResponse,
 	FileContentSaveResponse,
 	FileListResponse,
 	FilePreviewResponse,
 	FileUploadResponse,
-	RenameFileResponse
+	RenameFileResponse,
+	SaveFileContentOptions
 } from './types';
 
 type Fetch = typeof fetch;
@@ -77,19 +79,45 @@ export function uploadFile(
 	});
 }
 
+/** Reads full UTF-8 text/config content (<= 1 MiB) and its SHA-256 hash for inline editing. */
+export function readFileContent(
+	serverId: number,
+	path: string,
+	fetchFn: Fetch = fetch,
+	options?: RequestOptions
+): Promise<FileContentResponse> {
+	const query = new URLSearchParams({ path }).toString();
+	return fetchApi<FileContentResponse>(`${serverFilesBase(serverId)}/content?${query}`, fetchFn, {
+		init: signalInit(options)
+	});
+}
+
 /** Writes edited UTF-8 text content back to a remote file. */
 export function saveFileContent(
 	serverId: number,
 	path: string,
 	content: string,
 	fetchFn: Fetch = fetch,
-	options?: RequestOptions
+	options?: SaveFileContentOptions
 ): Promise<FileContentSaveResponse> {
+	const payload: {
+		path: string;
+		content: string;
+		expectedSha256?: string;
+		force?: boolean;
+	} = { path, content };
+	if (options?.expectedSha256) {
+		payload.expectedSha256 = options.expectedSha256;
+	}
+	if (options?.force) {
+		payload.force = true;
+	}
+
 	return fetchApi<FileContentSaveResponse>(`${serverFilesBase(serverId)}/content`, fetchFn, {
 		init: {
 			method: 'PUT',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ path, content }),
+			body: JSON.stringify(payload),
 			...signalInit(options)
 		}
 	});

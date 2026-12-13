@@ -18,13 +18,14 @@ const (
 	CollectorUname        CollectorName = "uname"
 	CollectorHostname     CollectorName = "hostname"
 	CollectorCapabilities CollectorName = "capabilities"
+	CollectorUpdates      CollectorName = "updates"
 )
 
 // AllCollectors is the canonical execution order.
 var AllCollectors = []CollectorName{
 	CollectorUptime, CollectorCPU, CollectorMemory, CollectorLoad,
 	CollectorDisk, CollectorOSRelease, CollectorUname, CollectorHostname,
-	CollectorCapabilities,
+	CollectorCapabilities, CollectorUpdates,
 }
 
 // RoutineCollectors are all collectors except capabilities.

@@ -48,6 +48,9 @@ const ERROR_MESSAGES: Record<string, string> = {
 	directory_not_empty: 'The directory is not empty.',
 	permission_denied: 'Permission denied by the remote host.',
 	file_too_large: 'The file exceeds the maximum allowed size for this operation.',
+	unsupported_media_type: 'Binary or non-UTF-8 files cannot be opened in the text editor.',
+	file_conflict:
+		'This file changed on the server since you opened it. Reload the latest version or overwrite it.',
 	protected_path: 'This system path is protected and cannot be modified or deleted.',
 	is_directory: 'The target path is a directory.',
 	delete_limit_exceeded: 'Recursive delete exceeded the maximum entry safety limit.',

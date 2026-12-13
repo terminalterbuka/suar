@@ -70,6 +70,8 @@ type Deps struct {
 	Runbooks RunbooksService
 	// SSHKeys, if non-nil (and Auth is set), enables central SSH key vault endpoints.
 	SSHKeys SSHKeyService
+	// Certificates, if non-nil (and Auth is set), enables SSL/TLS certificate monitoring endpoints.
+	Certificates CertificatesService
 	// ScopeChecker, if non-nil, enforces per-server access scope for restricted users.
 	ScopeChecker ServerScopeChecker
 }
@@ -126,6 +128,9 @@ func NewHandler(d Deps) http.Handler {
 	}
 	if d.SSHKeys != nil && d.Auth != nil {
 		registerSSHKeyRoutes(mux, d)
+	}
+	if d.Certificates != nil && d.Auth != nil {
+		registerCertificateRoutes(mux, d)
 	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")

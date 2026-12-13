@@ -11,6 +11,7 @@
 	} from '$lib/fleet/format';
 	import { evaluateMetricStatus, type EvaluatedMetricStatus } from '$lib/fleet/metric-validity';
 	import type { FleetRow } from '$lib/fleet/types';
+	import HeartbeatStrip from './HeartbeatStrip.svelte';
 	import StatusIndicators from './StatusIndicators.svelte';
 
 	let {
@@ -64,15 +65,16 @@
 		<caption class="sr-only">Managed servers</caption>
 		<thead class="border-b border-border bg-muted/40 text-[11px] uppercase tracking-wider text-muted-foreground">
 			<tr>
-				<th scope="col" class="px-3.5 py-2.5 align-middle font-medium">Server</th>
-				<th scope="col" class="hidden px-3 py-2.5 align-middle font-medium lg:table-cell">Connectivity</th>
-				<th scope="col" class="px-3 py-2.5 align-middle font-medium">Health</th>
-				<th scope="col" class="px-3 py-2.5 align-middle font-medium">Freshness</th>
-				<th scope="col" class="px-3 py-2.5 align-middle font-medium">Metrics</th>
-				<th scope="col" class="hidden px-3 py-2.5 align-middle font-medium lg:table-cell">Context</th>
-				<th scope="col" class="hidden px-3 py-2.5 align-middle font-medium lg:table-cell">Last check</th>
+				<th scope="col" class="px-3 py-2.5 align-middle font-medium">Server</th>
+				<th scope="col" class="hidden px-2.5 py-2.5 align-middle font-medium 2xl:table-cell">Connectivity</th>
+				<th scope="col" class="px-2.5 py-2.5 align-middle font-medium whitespace-nowrap">Health</th>
+				<th scope="col" class="px-2.5 py-2.5 align-middle font-medium whitespace-nowrap">Freshness</th>
+				<th scope="col" class="px-2.5 py-2.5 align-middle font-medium whitespace-nowrap">Uptime</th>
+				<th scope="col" class="px-2.5 py-2.5 align-middle font-medium">Metrics</th>
+				<th scope="col" class="hidden px-2.5 py-2.5 align-middle font-medium xl:table-cell">Context</th>
+				<th scope="col" class="hidden px-2.5 py-2.5 align-middle font-medium whitespace-nowrap lg:table-cell">Last check</th>
 				{#if hasRowActions}
-					<th scope="col" class="px-3.5 py-2.5 text-right align-middle font-medium">Actions</th>
+					<th scope="col" class="px-3 py-2.5 text-right align-middle font-medium whitespace-nowrap">Actions</th>
 				{/if}
 			</tr>
 		</thead>
@@ -86,8 +88,8 @@
 				]}
 				{@const latency = formatDurationMs(row.latencyMs)}
 				<tr class="transition-colors hover:bg-muted/20">
-					<td class="min-w-[14rem] max-w-[24rem] px-3.5 py-2.5 align-middle">
-						<div class="space-y-0.5 leading-tight">
+					<td class="min-w-[10rem] max-w-[12.5rem] px-3 py-2.5 align-middle xl:max-w-[14rem]">
+						<div class="max-w-[11rem] space-y-0.5 leading-tight xl:max-w-[12.5rem] 2xl:max-w-[16rem]">
 							<a
 								href={`/servers/${row.id}`}
 								title={row.name}
@@ -120,21 +122,52 @@
 							{#if row.os}
 								<div title={row.os} class="truncate text-[11px] text-muted-foreground/90">{row.os}</div>
 							{/if}
+							{#if row.rebootRequired === true || (typeof row.pendingUpdates === 'number' && row.pendingUpdates > 0)}
+								{@const pending = typeof row.pendingUpdates === 'number' ? row.pendingUpdates : 0}
+								{@const security = typeof row.securityUpdates === 'number' ? row.securityUpdates : 0}
+								<div class="flex flex-wrap items-center gap-1 pt-0.5">
+									{#if row.rebootRequired === true}
+										<span
+											data-testid="fleet-reboot-badge"
+											title="Reboot required"
+											class="inline-flex items-center rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-800 dark:border-amber-400/40 dark:bg-amber-500/20 dark:text-amber-200"
+										>
+											Reboot
+										</span>
+									{/if}
+									{#if pending > 0}
+										{@const label = pending === 1 ? '1 update' : `${pending} updates`}
+										{@const updateTitle = security > 0 ? `${label} (${security} security)` : `${pending} pending updates`}
+										<span
+											data-testid="fleet-updates-badge"
+											title={updateTitle}
+											class={security > 0
+												? 'inline-flex items-center rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium leading-none tabular-nums text-amber-800 dark:border-amber-400/35 dark:bg-amber-500/15 dark:text-amber-200'
+												: 'inline-flex items-center rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none tabular-nums text-muted-foreground'}
+										>
+											{label}
+										</span>
+									{/if}
+								</div>
+							{/if}
 						</div>
 					</td>
-					<td class="hidden px-3 py-2.5 align-middle lg:table-cell">
+					<td class="hidden px-2.5 py-2.5 align-middle 2xl:table-cell">
 						<span class="text-xs text-muted-foreground" aria-label="Connectivity: {formatConnectivity(row.status)}">
 							{formatConnectivity(row.status)}
 						</span>
 					</td>
-					<td class="px-3 py-2.5 align-middle">
+					<td class="px-2.5 py-2.5 align-middle whitespace-nowrap">
 						<StatusIndicators kind="health" value={row.health} />
 					</td>
-					<td class="px-3 py-2.5 align-middle">
+					<td class="px-2.5 py-2.5 align-middle whitespace-nowrap">
 						<StatusIndicators kind="freshness" value={row.freshness} checkedAt={row.checkedAt} />
 					</td>
-					<td class="px-3 py-2.5 align-middle">
-						<div class="grid max-w-[20rem] grid-cols-2 gap-x-3.5 gap-y-0.5 text-[11px] tabular-nums text-muted-foreground xl:grid-cols-3">
+					<td class="px-2.5 py-2.5 align-middle whitespace-nowrap">
+						<HeartbeatStrip heartbeats={row.heartbeats} uptimePercent={row.uptimePercent} />
+					</td>
+					<td class="px-2.5 py-2.5 align-middle">
+						<div class="grid max-w-[13.5rem] grid-cols-2 gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums text-muted-foreground">
 							{#each metrics as m}
 								<span class="truncate whitespace-nowrap" data-metric-status={m.status} aria-label={m.aria}>
 									{m.text}
@@ -145,14 +178,14 @@
 							</span>
 						</div>
 					</td>
-					<td class="hidden max-w-[15rem] px-3 py-2.5 align-middle text-xs text-muted-foreground lg:table-cell">
+					<td class="hidden max-w-[9.5rem] px-2.5 py-2.5 align-middle text-xs text-muted-foreground xl:table-cell 2xl:max-w-[13rem]">
 						{#if row.groups.length === 0 && row.tags.length === 0}
 							<span class="text-muted-foreground/60">—</span>
 						{:else}
 							<div class="flex flex-wrap items-center gap-1">
 								{#each row.groups.slice(0, 2) as group (group.id)}
 									<span
-										class="inline-flex max-w-[8.5rem] items-center truncate whitespace-nowrap rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground/85"
+										class="inline-flex max-w-[6.5rem] items-center truncate whitespace-nowrap rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground/85"
 										title={`Group: ${group.name}`}
 									>
 										{group.name}
@@ -165,7 +198,7 @@
 								{/if}
 								{#each row.tags.slice(0, 2) as tag (tag.id)}
 									<span
-										class="inline-flex max-w-[8.5rem] items-center truncate whitespace-nowrap rounded border border-border bg-background/60 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+										class="inline-flex max-w-[6.5rem] items-center truncate whitespace-nowrap rounded border border-border bg-background/60 px-1.5 py-0.5 text-[11px] text-muted-foreground"
 										title={`Tag: ${tag.name}`}
 									>
 										#{tag.name}
@@ -179,20 +212,20 @@
 							</div>
 						{/if}
 					</td>
-					<td class="hidden px-3 py-2.5 align-middle text-xs text-muted-foreground whitespace-nowrap lg:table-cell">
+					<td class="hidden px-2.5 py-2.5 align-middle text-xs text-muted-foreground whitespace-nowrap lg:table-cell">
 						<time datetime={row.checkedAt ?? undefined} title={formatAbsoluteTime(row.checkedAt) ?? ''}>
 							{formatRelativeTime(row.checkedAt, now) ?? '—'}
 						</time>
 					</td>
 					{#if hasRowActions}
-						<td class="px-3.5 py-2.5 text-right align-middle whitespace-nowrap">
-							<div class="inline-flex items-center justify-end gap-1.5">
+						<td class="px-3 py-2.5 text-right align-middle whitespace-nowrap">
+							<div class="inline-flex items-center justify-end gap-1">
 								{#if canConnect}
 									<a
 										href={`/servers/${row.id}/terminal`}
 										title="Terminal"
 										aria-label="Terminal"
-										class="inline-flex size-8 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+										class="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 									>
 										<Terminal class="size-3.5" aria-hidden="true" />
 										<span class="sr-only">Terminal</span>
@@ -203,7 +236,7 @@
 										href={`/servers/${row.id}/logs`}
 										title="Logs"
 										aria-label="Logs"
-										class="inline-flex size-8 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+										class="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 									>
 										<ScrollText class="size-3.5" aria-hidden="true" />
 										<span class="sr-only">Logs</span>
@@ -214,7 +247,7 @@
 										href={`/servers/${row.id}/files`}
 										title="Files"
 										aria-label="Files"
-										class="inline-flex size-8 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+										class="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 									>
 										<FolderOpen class="size-3.5" aria-hidden="true" />
 										<span class="sr-only">Files</span>

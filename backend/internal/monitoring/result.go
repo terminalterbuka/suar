@@ -52,6 +52,11 @@ type EvaluationResult struct {
 	CapabilityData  *server.CapabilityData
 	CollectorStatus server.CollectorStatus
 
+	PendingUpdates  *int
+	SecurityUpdates *int
+	RebootRequired  *bool
+	PackageManager  *string
+
 	ErrorCode  *string
 	ErrorStage server.ErrorCodeStage
 }

@@ -181,9 +181,13 @@
 		</div>
 	{/if}
 
-	<div class="grid grid-cols-1 items-start gap-5 lg:grid-cols-2">
-		<!-- Account & Security -->
-		<section aria-labelledby="account-security-heading" class="rounded-lg border border-border bg-card">
+	<div
+		class="grid grid-cols-1 items-start gap-5 lg:grid-cols-12"
+		data-testid="settings-layout-grid"
+	>
+		<div class="min-w-0 space-y-5 lg:col-span-7" data-testid="settings-primary-column">
+			<!-- Account & Security -->
+			<section aria-labelledby="account-security-heading" class="rounded-lg border border-border bg-card">
 			<div class="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
 				<div class="flex items-center gap-2">
 					<Shield class="size-4 text-muted-foreground" aria-hidden="true" />
@@ -224,14 +228,6 @@
 								</div>
 							</div>
 							{#if currentUser.permissions.length > 0}
-								<div class="flex flex-wrap gap-1.5" data-testid="settings-permissions-summary">
-									{#each permissionGroups as group (group.label)}
-										<Badge variant="secondary" class="gap-1.5 text-[11px] font-normal">
-											<span>{group.label}</span>
-											<span class="font-mono font-medium tabular-nums">{group.permissions.length}</span>
-										</Badge>
-									{/each}
-								</div>
 								{#if permissionsExpanded}
 									<div
 										class="space-y-2.5 rounded-md border border-border bg-muted/20 p-3"
@@ -249,6 +245,15 @@
 													{/each}
 												</div>
 											</div>
+										{/each}
+									</div>
+								{:else}
+									<div class="flex flex-wrap gap-1.5" data-testid="settings-permissions-summary">
+										{#each permissionGroups as group (group.label)}
+											<Badge variant="secondary" class="gap-1.5 text-[11px] font-normal">
+												<span>{group.label}</span>
+												<span class="font-mono font-medium tabular-nums">{group.permissions.length}</span>
+											</Badge>
 										{/each}
 									</div>
 								{/if}
@@ -404,14 +409,16 @@
 				</div>
 			</div>
 		</section>
+		</div>
 
-		<!-- Two-Factor Authentication -->
-		<TwoFactorCard
-			reloadSignal={twoFactorReloadSignal}
-			onUnauthorized={() => goto('/login?reason=expired')}
-		/>
+		<div class="min-w-0 space-y-5 lg:col-span-5" data-testid="settings-secondary-column">
+			<!-- Two-Factor Authentication -->
+			<TwoFactorCard
+				reloadSignal={twoFactorReloadSignal}
+				onUnauthorized={() => goto('/login?reason=expired')}
+			/>
 
-		<!-- Service Health -->
+			<!-- Service Health -->
 		<section aria-labelledby="service-health-heading" class="rounded-lg border border-border bg-card">
 			<div class="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
 				<div class="flex items-center gap-2">
@@ -479,5 +486,6 @@
 				{/if}
 			</div>
 		</section>
+		</div>
 	</div>
 </div>

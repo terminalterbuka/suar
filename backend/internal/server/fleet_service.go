@@ -102,6 +102,9 @@ func (s *FleetService) Overview(ctx context.Context, q FleetQuery) (FleetPage, e
 		if err := s.store.LoadFleetMemberships(ctx, exec, rows); err != nil {
 			return err
 		}
+		if err := s.store.LoadFleetHeartbeats(ctx, exec, rows); err != nil {
+			return err
+		}
 		totalPages := 0
 		if total > 0 {
 			totalPages = int((total + int64(q.PageSize) - 1) / int64(q.PageSize))
@@ -165,6 +168,10 @@ func (s *FleetService) ServerOverview(ctx context.Context, id int64) (ServerOver
 			out.LatencyMS = snapshot.LatencyMS
 			out.CPUPercent = snapshot.CPUPercent
 			out.MemoryUsedPercent = snapshot.MemoryUsedPercent
+			out.PendingUpdates = snapshot.PendingUpdates
+			out.SecurityUpdates = snapshot.SecurityUpdates
+			out.RebootRequired = snapshot.RebootRequired
+			out.PackageManager = snapshot.PackageManager
 			out.ErrorCode = snapshot.ErrorCode
 		}
 		return nil

@@ -102,6 +102,8 @@ type Config struct {
 	TelemetryRetention time.Duration
 	// TelemetryPruneInterval controls how often expired metric samples are pruned.
 	TelemetryPruneInterval time.Duration
+	// CertCheckInterval controls how often SSL/TLS certificates are polled.
+	CertCheckInterval time.Duration
 }
 
 // Load reads configuration from the process environment.
@@ -476,6 +478,15 @@ func FromLookupWithReadFile(lookup func(string) (string, bool), readFile func(st
 	}
 	cfg.TelemetryPruneInterval = telemetryPruneInterval
 
+	certCheckInterval, err := parseBoundedDuration(get("SUAR_CERT_CHECK_INTERVAL", "6h"), 168*time.Hour)
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("SUAR_CERT_CHECK_INTERVAL: %w", err))
+	case certCheckInterval < time.Minute:
+		errs = append(errs, errors.New("SUAR_CERT_CHECK_INTERVAL: must be at least 1m"))
+	}
+	cfg.CertCheckInterval = certCheckInterval
+
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
 	}
@@ -707,5 +718,6 @@ func (c Config) LogValue() slog.Value {
 		slog.Duration("alert_http_timeout", c.AlertHTTPTimeout),
 		slog.Duration("telemetry_retention", c.TelemetryRetention),
 		slog.Duration("telemetry_prune_interval", c.TelemetryPruneInterval),
+		slog.Duration("cert_check_interval", c.CertCheckInterval),
 	)
 }

@@ -121,6 +121,7 @@ var collectorNames = map[string]struct{}{
 	"uname":        {},
 	"hostname":     {},
 	"capabilities": {},
+	"updates":      {},
 }
 
 var collectorStates = map[string]struct{}{
@@ -245,6 +246,10 @@ type MonitoringSnapshot struct {
 	DiskData             *DiskData
 	CapabilityData       *CapabilityData
 	CollectorStatus      *CollectorStatus
+	PendingUpdates       *int
+	SecurityUpdates      *int
+	RebootRequired       *bool
+	PackageManager       *string
 	ErrorCode            *string
 	UpdatedAt            time.Time
 }
@@ -274,6 +279,10 @@ type MonitoringSnapshotPatch struct {
 	DiskData             Patch[DiskData]
 	CapabilityData       Patch[CapabilityData]
 	CollectorStatus      Patch[CollectorStatus]
+	PendingUpdates       Patch[int]
+	SecurityUpdates      Patch[int]
+	RebootRequired       Patch[bool]
+	PackageManager       Patch[string]
 	ErrorCode            Patch[string]
 	ErrorCodeStage       ErrorCodeStage
 }
@@ -303,6 +312,10 @@ func (p MonitoringSnapshotPatch) Validate() error {
 		{"diskData", p.DiskData.Op},
 		{"capabilityData", p.CapabilityData.Op},
 		{"collectorStatus", p.CollectorStatus.Op},
+		{"pendingUpdates", p.PendingUpdates.Op},
+		{"securityUpdates", p.SecurityUpdates.Op},
+		{"rebootRequired", p.RebootRequired.Op},
+		{"packageManager", p.PackageManager.Op},
 		{"errorCode", p.ErrorCode.Op},
 	}
 	for _, item := range patches {
@@ -551,7 +564,8 @@ const monitoringSnapshotColumns = `server_id, operational_status, checked_at, la
 	latency_ms, detected_hostname, os_id, os_name, os_version, kernel_version,
 	architecture, uptime_seconds, load_1, load_5, load_15, cpu_percent,
 	memory_total_bytes, memory_available_bytes, memory_used_percent,
-	disk_data, capability_data, collector_status, error_code, updated_at`
+	disk_data, capability_data, collector_status, error_code, updated_at,
+	pending_updates, security_updates, reboot_required, package_manager`
 
 func scanMonitoringSnapshot(row interface{ Scan(...any) error }) (MonitoringSnapshot, error) {
 	var s MonitoringSnapshot
@@ -561,12 +575,16 @@ func scanMonitoringSnapshot(row interface{ Scan(...any) error }) (MonitoringSnap
 	var load1, load5, load15, cpu, memoryUsed sql.NullFloat64
 	var detected, osID, osName, osVersion, kernel, architecture, errorCode sql.NullString
 	var diskData, capabilityData, collectorStatus sql.NullString
+	var pendingUpdates, securityUpdates sql.NullInt64
+	var rebootRequired sql.NullBool
+	var packageManager sql.NullString
 
 	err := row.Scan(&s.ServerID, &s.OperationalStatus, &checked, &lastSuccess,
 		&latency, &detected, &osID, &osName, &osVersion, &kernel,
 		&architecture, &uptime, &load1, &load5, &load15, &cpu,
 		&memoryTotal, &memoryAvailable, &memoryUsed,
-		&diskData, &capabilityData, &collectorStatus, &errorCode, &updated)
+		&diskData, &capabilityData, &collectorStatus, &errorCode, &updated,
+		&pendingUpdates, &securityUpdates, &rebootRequired, &packageManager)
 	if err != nil {
 		return MonitoringSnapshot{}, err
 	}
@@ -622,6 +640,10 @@ func scanMonitoringSnapshot(row interface{ Scan(...any) error }) (MonitoringSnap
 	s.KernelVersion = decodeNullableString(kernel)
 	s.Architecture = decodeNullableString(architecture)
 	s.ErrorCode = decodeNullableString(errorCode)
+	s.PendingUpdates = intPtrFromNullInt64(pendingUpdates)
+	s.SecurityUpdates = intPtrFromNullInt64(securityUpdates)
+	s.RebootRequired = boolPtrFromNullBool(rebootRequired)
+	s.PackageManager = decodeNullableString(packageManager)
 
 	if diskData.Valid {
 		value := DiskData{}
@@ -721,6 +743,10 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 		current.DiskData = applyPatch(current.DiskData, patch.DiskData)
 		current.CapabilityData = applyPatch(current.CapabilityData, patch.CapabilityData)
 		current.CollectorStatus = applyPatch(current.CollectorStatus, patch.CollectorStatus)
+		current.PendingUpdates = applyPatch(current.PendingUpdates, patch.PendingUpdates)
+		current.SecurityUpdates = applyPatch(current.SecurityUpdates, patch.SecurityUpdates)
+		current.RebootRequired = applyPatch(current.RebootRequired, patch.RebootRequired)
+		current.PackageManager = applyPatch(current.PackageManager, patch.PackageManager)
 		current.ErrorCode = applyPatch(current.ErrorCode, patch.ErrorCode)
 		current.UpdatedAt = s.clock()
 
@@ -742,8 +768,9 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			detected_hostname, os_id, os_name, os_version, kernel_version,
 			architecture, uptime_seconds, load_1, load_5, load_15, cpu_percent,
 			memory_total_bytes, memory_available_bytes, memory_used_percent,
-			disk_data, capability_data, collector_status, error_code, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
+			disk_data, capability_data, collector_status, error_code, updated_at,
+			pending_updates, security_updates, reboot_required, package_manager)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
 			ON CONFLICT(server_id) DO UPDATE SET
 			operational_status = excluded.operational_status,
 			checked_at = excluded.checked_at,
@@ -767,7 +794,11 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			capability_data = excluded.capability_data,
 			collector_status = excluded.collector_status,
 			error_code = excluded.error_code,
-			updated_at = excluded.updated_at`,
+			updated_at = excluded.updated_at,
+			pending_updates = excluded.pending_updates,
+			security_updates = excluded.security_updates,
+			reboot_required = excluded.reboot_required,
+			package_manager = excluded.package_manager`,
 			current.ServerID, current.OperationalStatus, nullTime(*current.CheckedAt),
 			nullTimePtr(current.LastSuccessAt), nullIntPtr(current.LatencyMS),
 			nullStringPtr(current.DetectedHostname), nullStringPtr(current.OSID),
@@ -778,7 +809,9 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			nullFloatPtr(current.CPUPercent), nullIntPtr(current.MemoryTotalBytes),
 			nullIntPtr(current.MemoryAvailableBytes), nullFloatPtr(current.MemoryUsedPercent),
 			diskJSON, capabilityJSON, statusJSON, nullStringPtr(current.ErrorCode),
-			current.UpdatedAt.UTC())
+			current.UpdatedAt.UTC(),
+			nullIntValPtr(current.PendingUpdates), nullIntValPtr(current.SecurityUpdates),
+			nullBoolPtr(current.RebootRequired), nullStringPtr(current.PackageManager))
 		if err != nil {
 			return err
 		}
@@ -818,6 +851,36 @@ func nullIntPtr(v *int64) any {
 		return nil
 	}
 	return *v
+}
+
+func nullIntValPtr(v *int) any {
+	if v == nil {
+		return nil
+	}
+	return *v
+}
+
+func nullBoolPtr(v *bool) any {
+	if v == nil {
+		return nil
+	}
+	return *v
+}
+
+func intPtrFromNullInt64(v sql.NullInt64) *int {
+	if !v.Valid {
+		return nil
+	}
+	n := int(v.Int64)
+	return &n
+}
+
+func boolPtrFromNullBool(v sql.NullBool) *bool {
+	if !v.Valid {
+		return nil
+	}
+	b := v.Bool
+	return &b
 }
 
 func nullFloatPtr(v *float64) any {

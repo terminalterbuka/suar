@@ -6,6 +6,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -36,11 +37,12 @@ const (
 	DirAsc        = "asc"
 	DirDesc       = "desc"
 
-	DefaultPage     = 1
-	DefaultPageSize = 25
-	MaxPageSize     = 100
-	MaxPage         = 100000
-	MaxQueryRunes   = 128
+	DefaultPage         = 1
+	DefaultPageSize     = 25
+	MaxPageSize         = 100
+	MaxPage             = 100000
+	MaxQueryRunes       = 128
+	FleetHeartbeatLimit = 24
 )
 
 var (
@@ -145,6 +147,28 @@ type OrgRef struct {
 	Name string
 }
 
+// FleetHeartbeat is one recent polling sample for a fleet row's uptime strip.
+type FleetHeartbeat struct {
+	RecordedAt time.Time
+	Status     string
+}
+
+// ComputeUptimePercent returns the percentage of online or degraded samples
+// rounded to 1 decimal place, or nil when no samples exist.
+func ComputeUptimePercent(samples []FleetHeartbeat) *float64 {
+	if len(samples) == 0 {
+		return nil
+	}
+	var up int
+	for _, sample := range samples {
+		if sample.Status == HealthOnline || sample.Status == HealthDegraded {
+			up++
+		}
+	}
+	pct := math.Round((float64(up)/float64(len(samples)))*1000) / 10
+	return &pct
+}
+
 // FleetRow is the light fleet row. Collector summaries and credential status
 // are deliberately absent.
 type FleetRow struct {
@@ -170,7 +194,13 @@ type FleetRow struct {
 	MemoryUsedPercent *float64
 	Load1             *float64
 	DiskUsedPercent   *float64
+	PendingUpdates    *int
+	SecurityUpdates   *int
+	RebootRequired    *bool
+	PackageManager    *string
 	ErrorCode         *string
+	UptimePercent     *float64
+	Heartbeats        []FleetHeartbeat
 	// Snapshot carries the same-row monitoring values needed to compute
 	// metric validity with the shared evaluator; it is not serialized.
 	Snapshot *MonitoringSnapshot
@@ -226,6 +256,10 @@ type ServerOverview struct {
 	LatencyMS         *int64
 	CPUPercent        *float64
 	MemoryUsedPercent *float64
+	PendingUpdates    *int
+	SecurityUpdates   *int
+	RebootRequired    *bool
+	PackageManager    *string
 	ErrorCode         *string
 	StaleAfter        time.Duration
 }

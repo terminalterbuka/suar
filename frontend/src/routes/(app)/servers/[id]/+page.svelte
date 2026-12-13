@@ -48,6 +48,12 @@
 	} from '$lib/api/client';
 	import { hasPermission } from '$lib/auth/permissions';
 	import {
+		formatCertificateStatus,
+		formatDaysRemaining,
+		listCertificates
+	} from '$lib/certificates/client';
+	import type { Certificate } from '$lib/certificates/types';
+	import {
 		formatSSHKeyApiError,
 		formatSSHKeyType,
 		listSSHKeys,
@@ -75,6 +81,7 @@ import type {
 	const canOrganize = $derived(hasPermission(page.data?.user, 'servers.organize'));
 	const canManageRuntime = $derived(hasPermission(page.data?.user, 'runtime.manage'));
 	const canReadSSHKeys = $derived(hasPermission(page.data?.user, 'ssh_keys.read'));
+	const canReadCertificates = $derived(hasPermission(page.data?.user, 'alerts.read'));
 
 	let server = $state<ServerResponse | null>(null);
 	let capabilities = $state<Capability[]>([]);
@@ -107,6 +114,10 @@ import type {
 	let vaultKeysError = $state<string | null>(null);
 	let vaultController: AbortController | null = null;
 	let vaultSeq = 0;
+
+	let linkedCertificates = $state<Certificate[]>([]);
+	let certController: AbortController | null = null;
+	let certSeq = 0;
 
 	const vaultKeyOptions = $derived(
 		vaultKeys.map((k) => ({
@@ -161,6 +172,19 @@ import type {
 		nonEmpty(server?.remoteHostname) ??
 			nonEmpty(snapshotSystem?.detectedHostname) ??
 			nonEmpty(monitoringData?.overview?.remoteHostname)
+	);
+	const displayPendingUpdates = $derived(
+		monitoringData?.monitoring.snapshot?.pendingUpdates ?? monitoringData?.overview?.pendingUpdates ?? null
+	);
+	const displaySecurityUpdates = $derived(
+		monitoringData?.monitoring.snapshot?.securityUpdates ?? monitoringData?.overview?.securityUpdates ?? null
+	);
+	const displayRebootRequired = $derived(
+		monitoringData?.monitoring.snapshot?.rebootRequired ?? monitoringData?.overview?.rebootRequired ?? null
+	);
+	const displayPackageManager = $derived(
+		nonEmpty(monitoringData?.monitoring.snapshot?.packageManager) ??
+			nonEmpty(monitoringData?.overview?.packageManager)
 	);
 
 	function abortError(): ApiError {
@@ -225,6 +249,24 @@ import type {
 		monitoringController?.abort();
 		vaultSeq++;
 		vaultController?.abort();
+		certSeq++;
+		certController?.abort();
+	}
+
+	async function loadLinkedCertificates(requestedId: number) {
+		if (!canReadCertificates || !Number.isFinite(requestedId) || requestedId <= 0) {
+			linkedCertificates = [];
+			return;
+		}
+		const seq = ++certSeq;
+		certController?.abort();
+		const controller = new AbortController();
+		certController = controller;
+		const res = await listCertificates({ serverId: requestedId }, undefined, {
+			signal: controller.signal
+		}).catch(() => null);
+		if (seq !== certSeq || controller.signal.aborted || requestedId !== serverId) return;
+		linkedCertificates = res?.certificates ?? [];
 	}
 
 	async function loadVaultKeys() {
@@ -412,10 +454,11 @@ import type {
 	}
 
 	$effect(() => {
-		serverId;
+		const id = serverId;
 		onDeactivateReset();
 		loadServer();
 		loadMonitoring('initial');
+		void loadLinkedCertificates(id);
 	});
 
 	function onDeactivateReset() {
@@ -637,6 +680,40 @@ import type {
 
 							<dt class="text-muted-foreground">Remote Hostname</dt>
 							<dd class="font-mono text-xs">{displayHostname ?? 'Not detected'}</dd>
+
+							<dt class="text-muted-foreground">System Updates</dt>
+							<dd data-testid="server-system-updates" class="flex flex-wrap items-center gap-2 text-xs">
+								{#if displayPendingUpdates === null && displayRebootRequired === null && !displayPackageManager}
+									<span class="text-muted-foreground">Not checked yet</span>
+								{:else}
+									{#if displayPendingUpdates === 0}
+										<span class="font-medium text-emerald-700 dark:text-emerald-300">Up to date</span>
+									{:else if typeof displayPendingUpdates === 'number' && displayPendingUpdates > 0}
+										<span class="font-medium tabular-nums text-foreground">
+											{displayPendingUpdates} pending
+											{#if typeof displaySecurityUpdates === 'number' && displaySecurityUpdates > 0}
+												<span class="text-amber-700 dark:text-amber-300">
+													({displaySecurityUpdates} security)
+												</span>
+											{/if}
+										</span>
+									{/if}
+									{#if displayRebootRequired === true}
+										<Badge
+											variant="outline"
+											data-testid="server-reboot-required-badge"
+											class="border-amber-500/40 bg-amber-500/15 text-[11px] text-amber-800 dark:border-amber-400/40 dark:bg-amber-500/20 dark:text-amber-200"
+										>
+											Reboot required
+										</Badge>
+									{/if}
+									{#if displayPackageManager}
+										<span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+											{displayPackageManager}
+										</span>
+									{/if}
+								{/if}
+							</dd>
 
 							<dt class="text-muted-foreground">Last Tested</dt>
 							<dd class="text-xs text-muted-foreground">
@@ -978,6 +1055,49 @@ import type {
 					{canOrganize}
 					onSaved={onReloadMonitoring}
 				/>
+
+				{#if linkedCertificates.length > 0}
+					<Card.Root data-testid="server-certificates-card">
+						<Card.Header class="pb-2">
+							<div class="flex items-center justify-between gap-2">
+								<div class="flex items-center gap-2">
+									<ShieldCheck class="size-4 text-muted-foreground" aria-hidden="true" />
+									<Card.Title class="text-sm">SSL Certificates</Card.Title>
+								</div>
+								<a href="/certificates" class="text-xs font-medium text-primary hover:underline">
+									Manage
+								</a>
+							</div>
+						</Card.Header>
+						<Card.Content class="space-y-2 text-xs">
+							{#each linkedCertificates as cert (cert.id)}
+								<div class="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/20 px-2.5 py-2">
+									<div class="min-w-0">
+										<p class="truncate font-medium text-foreground">{cert.name}</p>
+										<p class="truncate font-mono text-[11px] text-muted-foreground">
+											{cert.host}:{cert.port}
+										</p>
+									</div>
+									<div class="flex shrink-0 items-center gap-2">
+										<span class="font-mono tabular-nums text-muted-foreground">
+											{formatDaysRemaining(cert.daysRemaining)}
+										</span>
+										<Badge
+											variant={cert.status === 'expired' || cert.status === 'error' ? 'destructive' : 'outline'}
+											class={cert.status === 'valid'
+												? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+												: cert.status === 'expiring'
+													? 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+													: ''}
+										>
+											{formatCertificateStatus(cert.status)}
+										</Badge>
+									</div>
+								</div>
+							{/each}
+						</Card.Content>
+					</Card.Root>
+				{/if}
 			</div>
 		{/if}
 	</div>

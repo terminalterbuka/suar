@@ -1011,3 +1011,105 @@ describe('fleet category dropdown synchronization', () => {
 		});
 	});
 });
+
+describe('fleet uptime heartbeat strip', () => {
+	it('renders the Uptime column adjacent to Metrics with 24 heartbeat bars and tooltips', async () => {
+		const response = makeResponse();
+		response.servers[0].uptimePercent = 99.8;
+		response.servers[0].heartbeats = [
+			{ recordedAt: '2026-11-20T11:57:00Z', status: 'online' },
+			{ recordedAt: '2026-11-20T11:58:00Z', status: 'degraded' },
+			{ recordedAt: '2026-11-20T11:59:00Z', status: 'offline' }
+		];
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(response);
+
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('web-01')).toBeTruthy());
+
+		const headers = screen.getAllByRole('columnheader').map((h) => h.textContent?.trim());
+		const uptimeIdx = headers.indexOf('Uptime');
+		const metricsIdx = headers.indexOf('Metrics');
+		expect(uptimeIdx).toBeGreaterThan(-1);
+		expect(metricsIdx).toBe(uptimeIdx + 1);
+
+		const strip = screen.getByTestId('heartbeat-strip');
+		const slots = within(strip).getAllByTestId('heartbeat-slot');
+		expect(slots).toHaveLength(24);
+		expect(slots[21].getAttribute('title')).toBe('20 Nov 2026, 11:57:00 UTC — Online');
+		expect(slots[22].getAttribute('title')).toBe('20 Nov 2026, 11:58:00 UTC — Degraded');
+		expect(slots[23].getAttribute('title')).toBe('20 Nov 2026, 11:59:00 UTC — Offline');
+
+		const uptime = screen.getByTestId('heartbeat-uptime');
+		expect(uptime).toHaveTextContent('99.8%');
+		expect(uptime.className).toContain('tabular-nums');
+	});
+
+	it('renders muted slots and dash when server has no heartbeat history', async () => {
+		const response = makeResponse();
+		response.servers[0].uptimePercent = null;
+		response.servers[0].heartbeats = [];
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(response);
+
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('web-01')).toBeTruthy());
+
+		expect(screen.getByTestId('heartbeat-uptime')).toHaveTextContent('—');
+		const slots = screen.getAllByTestId('heartbeat-slot');
+		expect(slots).toHaveLength(24);
+		expect(slots.every((slot) => slot.getAttribute('data-status') === 'empty')).toBe(true);
+	});
+
+	it('keeps the calm empty state without rendering heartbeat strips for view_empty', async () => {
+		mocks.user = {
+			permissions: ['servers.read'],
+			accessScope: 'restricted',
+			allowedGroups: [],
+			allowedTags: []
+		};
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(
+			makeResponse({
+				summary: { total: 0, online: 0, degraded: 0, offline: 0, unknown: 0, stale: 0 },
+				servers: []
+			})
+		);
+
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('No servers assigned to your scope')).toBeTruthy());
+		expect(screen.queryByRole('table')).toBeNull();
+		expect(screen.queryByTestId('heartbeat-strip')).toBeNull();
+	});
+
+	it('renders Reboot and pending updates badges only when flagged', async () => {
+		const flagged = makeResponse();
+		flagged.servers[0].pendingUpdates = 12;
+		flagged.servers[0].securityUpdates = 3;
+		flagged.servers[0].rebootRequired = true;
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(flagged);
+
+		const first = render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('web-01')).toBeTruthy());
+
+		const rebootBadge = screen.getByTestId('fleet-reboot-badge');
+		expect(rebootBadge).toHaveTextContent('Reboot');
+		const updatesBadge = screen.getByTestId('fleet-updates-badge');
+		expect(updatesBadge).toHaveTextContent('12 updates');
+		expect(updatesBadge.getAttribute('title')).toBe('12 updates (3 security)');
+		first.unmount();
+
+		const clean = makeResponse();
+		clean.servers[0].pendingUpdates = 0;
+		clean.servers[0].securityUpdates = 0;
+		clean.servers[0].rebootRequired = false;
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(clean);
+
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('web-01')).toBeTruthy());
+		expect(screen.queryByTestId('fleet-reboot-badge')).toBeNull();
+		expect(screen.queryByTestId('fleet-updates-badge')).toBeNull();
+	});
+});

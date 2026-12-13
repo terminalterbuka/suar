@@ -1,5 +1,26 @@
 # Changelog
 
+## [v1.1.0] — 2026-12-13 — Hybrid Fleet Heartbeat, SSL/TLS Monitoring, Inline SFTP Editor & OS Updates
+
+Minor feature release introducing **agentless SSL/TLS certificate monitoring & expiry alerting**, an **inline SFTP text/config editor**, **read-only OS package updates & reboot-required detection**, and a **hybrid `/fleet` heartbeat strip** alongside a polished two-column `/settings` layout.
+
+### Added
+- **SSL/TLS Certificate Monitoring & Alerting (`V110-02`):**
+  - Added migration `0013_ssl_certificates.sql` (`ssl_certificates`), agentless stdlib `crypto/tls` inspector with chain verification + leaf metadata fallback (`10s` timeout), configurable background poller (`SUAR_CERT_CHECK_INTERVAL`, default `6h`), deduplicated firing/recovery alerts to Telegram & Webhook channels (`alerts.ChannelBroadcaster`), and Scoped RBAC enforcement across `/api/v1/certificates*` with fail-closed `certificates.*` audit events.
+  - Added `/certificates` workspace under `OPERATIONS` (KPI strip, status/issuer/SANs/SHA-256 fingerprint detail modal, on-demand check, add/edit/delete) and linked certificate summary cards on `/servers/[id]`.
+- **Inline SFTP Text/Config File Editor (`V110-03`):**
+  - Added `GET /api/v1/servers/{id}/files/content` and extended `PUT /api/v1/servers/{id}/files/content` with `1 MiB` (`1048576` bytes) cap (`413 file_too_large`), binary/invalid-UTF-8 rejection (`415 unsupported_media_type`), SHA-256 optimistic concurrency conflict detection (`409 file_conflict` + `force: true` overwrite), permission preservation, and metadata-only `files.edit` audit events.
+  - Added `FileEditorModal.svelte` (monospace editor, `Tab` two-space indent, `Ctrl+S`/`Cmd+S` save, read-only mode, `409` Reload/Overwrite banner, dirty-close guard) and row `Edit`/`View` actions in `FileManager.svelte`.
+- **OS Package Updates & Reboot-Required Badge (`V110-04`):**
+  - Added migration `0014_monitoring_updates.sql` (`pending_updates`, `security_updates`, `reboot_required`, `package_manager` on `server_monitoring_snapshots`), read-only cache-only `updates` collector for `apt`, `dnf`/`yum`, and `apk` (`needs-restarting -r` & `/var/run/reboot-required`) without degrading server health on unsupported hosts/timeouts, and camelCase fields on `/api/v1/fleet/overview`, `/api/v1/servers/{id}/overview`, and `/api/v1/servers/{id}/monitoring`.
+  - Added compact `Reboot` and `<N> updates` badges (with security update breakdown tooltips) in `FleetTable.svelte` and `System Updates` summary in `/servers/[id]`.
+- **Hybrid `/fleet` Uptime Heartbeat (`V110-01`):**
+  - Added non-N+1 window-function query (`ROW_NUMBER()` <= 24 samples per server) obeying `AccessScopeFilter` to expose `uptimePercent` and `heartbeats` on `/api/v1/fleet/overview`, rendered as a 24-bar `HeartbeatStrip.svelte` column alongside `Metrics` on `/fleet`.
+
+### Changed
+- **Settings Page Layout (`V110-01`):**
+  - Rebalanced `/settings` into two compact columns (`lg:col-span-7` for `Account & Security`, `lg:col-span-5` for `Two-factor authentication`, `Service health`, and `Application`), collapsed `Effective permissions` by default, and hid redundant summary pills while expanded.
+
 ## [v1.0.0] — 2026-12-13 — Cross-Menu & Cross-Role UI/UX Precision Pass
 
 Stable **v1.0.0** release finalizing the NetBird-inspired full-width workspace, responsive action menus, cross-role consistency, and login experience across all Suar modules.

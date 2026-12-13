@@ -172,3 +172,81 @@ func TestParseHostname(t *testing.T) {
 		})
 	}
 }
+
+func TestParseOSUpdates(t *testing.T) {
+	// apt-get -s upgrade with mixed normal & security updates
+	aptSimOut := []byte(strings.Join([]string{
+		"Reading package lists...",
+		"Building dependency tree...",
+		"Inst libssl3t64 [3.0.13-0ubuntu3.4] (3.0.13-0ubuntu3.5 Ubuntu:24.04/noble-security [amd64])",
+		"Inst curl [8.5.0-2ubuntu10.4] (8.5.0-2ubuntu10.5 Ubuntu:24.04/noble-updates [amd64])",
+		"Inst ca-certificates [20240203] (20240203ubuntu0.24.04.1 Ubuntu:24.04/noble-security [all])",
+		"3 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.",
+	}, "\n"))
+	if pending, sec, ok := parseAptUpdates(aptSimOut); !ok || pending != 3 || sec != 2 {
+		t.Fatalf("parseAptUpdates sim = (%d, %d, %v), want (3, 2, true)", pending, sec, ok)
+	}
+
+	// apt-get -s upgrade with 0 updates
+	aptClean := []byte("Reading package lists...\nBuilding dependency tree...\n0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n")
+	if pending, sec, ok := parseAptUpdates(aptClean); !ok || pending != 0 || sec != 0 {
+		t.Fatalf("parseAptUpdates clean = (%d, %d, %v), want (0, 0, true)", pending, sec, ok)
+	}
+
+	// apt list --upgradable
+	aptListOut := []byte(strings.Join([]string{
+		"Listing... Done",
+		"libssl3t64/noble-security 3.0.13-0ubuntu3.5 amd64 [upgradable from: 3.0.13-0ubuntu3.4]",
+		"vim/noble-updates 2:9.1.0016-1ubuntu7.5 amd64 [upgradable from: 2:9.1.0016-1ubuntu7.4]",
+	}, "\n"))
+	if pending, sec, ok := parseAptUpdates(aptListOut); !ok || pending != 2 || sec != 1 {
+		t.Fatalf("parseAptUpdates list = (%d, %d, %v), want (2, 1, true)", pending, sec, ok)
+	}
+
+	// Empty or garbage apt output fails safely
+	if _, _, ok := parseAptUpdates(nil); ok {
+		t.Fatal("parseAptUpdates(nil) ok = true, want false")
+	}
+	if _, _, ok := parseAptUpdates([]byte("permission denied\n")); ok {
+		t.Fatal("parseAptUpdates(garbage) ok = true, want false")
+	}
+
+	// dnf check-update --cacheonly exit 100
+	dnfOut := []byte(strings.Join([]string{
+		"Last metadata expiration check: 1:12:00 ago on Sun Dec 13 10:00:00 2026.",
+		"",
+		"openssl.x86_64                    1:3.0.7-28.el9_4            baseos",
+		"tzdata.noarch                     2024b-1.el9                 baseos",
+		"",
+		"Obsoleting Packages",
+		"legacy-pkg.x86_64                 1.0-1.el9                   appstream",
+	}, "\n"))
+	if pending, ok := parseDnfUpdates(dnfOut, 100); !ok || pending != 2 {
+		t.Fatalf("parseDnfUpdates(100) = (%d, %v), want (2, true)", pending, ok)
+	}
+	if pending, ok := parseDnfUpdates(nil, 0); !ok || pending != 0 {
+		t.Fatalf("parseDnfUpdates(0) = (%d, %v), want (0, true)", pending, ok)
+	}
+	if _, ok := parseDnfUpdates([]byte("Error: Cache-only enabled"), 1); ok {
+		t.Fatal("parseDnfUpdates(1) ok = true, want false")
+	}
+
+	// apk version -l '<'
+	apkOut := []byte(strings.Join([]string{
+		"Installed:                                Available:",
+		"busybox-1.36.1-r29                        < 1.36.1-r31",
+		"openssl-3.1.4-r1                          < 3.1.4-r2",
+	}, "\n"))
+	if pending, ok := parseApkUpdates(apkOut, 0); !ok || pending != 2 {
+		t.Fatalf("parseApkUpdates = (%d, %v), want (2, true)", pending, ok)
+	}
+	if pending, ok := parseApkUpdates([]byte("Installed:                                Available:\n"), 0); !ok || pending != 0 {
+		t.Fatalf("parseApkUpdates clean = (%d, %v), want (0, true)", pending, ok)
+	}
+	if pending, ok := parseApkUpdates(nil, 0); !ok || pending != 0 {
+		t.Fatalf("parseApkUpdates empty exit 0 = (%d, %v), want (0, true)", pending, ok)
+	}
+	if _, ok := parseApkUpdates([]byte("ERROR: permission denied"), 1); ok {
+		t.Fatal("parseApkUpdates exit 1 ok = true, want false")
+	}
+}

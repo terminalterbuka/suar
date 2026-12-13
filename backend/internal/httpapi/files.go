@@ -21,14 +21,15 @@ type FilesService interface {
 	Preview(ctx context.Context, userID, serverID int64, rawPath string) (files.PreviewResult, error)
 	OpenDownload(ctx context.Context, userID, serverID int64, rawPath string) (files.DownloadHandle, error)
 	Upload(ctx context.Context, userID, serverID int64, dirPath, filename string, overwrite bool, src io.Reader) (files.UploadResult, error)
-	EditContent(ctx context.Context, userID, serverID int64, rawPath, content string) (files.EditContentResult, error)
+	ReadTextFile(ctx context.Context, userID, serverID int64, rawPath string) (files.TextFileContent, error)
+	WriteTextFile(ctx context.Context, userID, serverID int64, rawPath, content, expectedSHA256 string, force bool) (files.EditContentResult, error)
 	Mkdir(ctx context.Context, userID, serverID int64, rawPath string) (files.MkdirResult, error)
 	Rename(ctx context.Context, userID, serverID int64, from, to string, overwrite bool) (files.RenameResult, error)
 	Delete(ctx context.Context, userID, serverID int64, rawPath string, recursive bool) (files.DeleteResult, error)
 }
 
 const (
-	maxFilesJSONBody      = 2 << 20
+	maxFilesJSONBody      = 4 << 20
 	maxFilesSmallJSONBody = 32 << 10
 	maxUploadHeaderOverhd = 1 << 20
 	maxBufferedOutOfOrder = 4 << 20
@@ -44,6 +45,8 @@ func registerFilesRoutes(mux *http.ServeMux, d Deps) {
 		requirePermission(authz.FilesRead, d.Auth, handleFilesDownload(d)))
 	mux.HandleFunc("POST /api/v1/servers/{id}/files/upload",
 		requirePermission(authz.FilesWrite, d.Auth, handleFilesUpload(d)))
+	mux.HandleFunc("GET /api/v1/servers/{id}/files/content",
+		requirePermission(authz.FilesRead, d.Auth, handleFilesReadContent(d)))
 	mux.HandleFunc("PUT /api/v1/servers/{id}/files/content",
 		requirePermission(authz.FilesWrite, d.Auth, handleFilesEditContent(d)))
 	mux.HandleFunc("POST /api/v1/servers/{id}/files/mkdir",
@@ -112,6 +115,10 @@ func writeFilesError(w http.ResponseWriter, d Deps, serverID int64, err error) {
 		writeError(w, http.StatusConflict, "directory_not_empty", "directory is not empty")
 	case errors.Is(err, files.ErrFileTooLarge), errors.As(err, &maxErr):
 		writeError(w, http.StatusRequestEntityTooLarge, "file_too_large", "file exceeds maximum allowed size")
+	case errors.Is(err, files.ErrBinaryFile):
+		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "binary or non-UTF-8 file cannot be edited as text")
+	case errors.Is(err, files.ErrFileConflict):
+		writeError(w, http.StatusConflict, "file_conflict", "file was modified on the server since it was loaded")
 	case errors.Is(err, server.ErrHostKeyUntrusted):
 		writeError(w, http.StatusConflict, "host_key_untrusted",
 			"server host key is not trusted; run a scan and approve it first")
@@ -383,8 +390,32 @@ func readFormField(r io.Reader) (string, error) {
 }
 
 type editContentRequest struct {
-	Path    string `json:"path"`
-	Content string `json:"content"`
+	Path           string `json:"path"`
+	Content        string `json:"content"`
+	ExpectedSHA256 string `json:"expectedSha256,omitempty"`
+	Force          bool   `json:"force,omitempty"`
+}
+
+func handleFilesReadContent(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parseFilesServerID(w, r)
+		if !ok {
+			return
+		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
+		uid, ok := requireFilesIdentity(w, r)
+		if !ok {
+			return
+		}
+		res, err := d.Files.ReadTextFile(r.Context(), uid, id, r.URL.Query().Get("path"))
+		if err != nil {
+			writeFilesError(w, d, id, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}
 }
 
 func handleFilesEditContent(d Deps) http.HandlerFunc {
@@ -404,7 +435,7 @@ func handleFilesEditContent(d Deps) http.HandlerFunc {
 		if !decodeFilesJSON(w, r, maxFilesJSONBody, &req) {
 			return
 		}
-		res, err := d.Files.EditContent(r.Context(), uid, id, req.Path, req.Content)
+		res, err := d.Files.WriteTextFile(r.Context(), uid, id, req.Path, req.Content, req.ExpectedSHA256, req.Force)
 		if err != nil {
 			writeFilesError(w, d, id, err)
 			return

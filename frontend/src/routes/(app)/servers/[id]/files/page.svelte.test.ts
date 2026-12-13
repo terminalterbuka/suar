@@ -7,11 +7,17 @@ import {
 	deleteFile,
 	listFiles,
 	previewFile,
+	readFileContent,
 	renameFile,
 	saveFileContent,
 	uploadFile
 } from '$lib/files/client';
-import type { FileListResponse, FilePreviewResponse } from '$lib/files/types';
+import {
+	MAX_EDIT_FILE_BYTES,
+	type FileContentResponse,
+	type FileListResponse,
+	type FilePreviewResponse
+} from '$lib/files/types';
 import { goto } from '$app/navigation';
 
 const mocks = vi.hoisted(() => ({
@@ -50,6 +56,7 @@ vi.mock('$lib/files/client', async (importOriginal) => {
 		...actual,
 		listFiles: vi.fn(),
 		previewFile: vi.fn(),
+		readFileContent: vi.fn(),
 		uploadFile: vi.fn(),
 		saveFileContent: vi.fn(),
 		createDirectory: vi.fn(),
@@ -139,6 +146,18 @@ function makePreview(overrides: Partial<FilePreviewResponse> = {}): FilePreviewR
 	};
 }
 
+function makeContent(overrides: Partial<FileContentResponse> = {}): FileContentResponse {
+	return {
+		path: '/etc/nginx/nginx.conf',
+		content: 'worker_processes auto;\nevents {}\n',
+		size: 32,
+		mode: '0644',
+		modTime: '2026-12-02T12:30:00Z',
+		sha256: '1111111111111111111111111111111111111111111111111111111111111111',
+		...overrides
+	};
+}
+
 beforeEach(() => {
 	mocks.user = {
 		id: 1,
@@ -150,6 +169,7 @@ beforeEach(() => {
 	vi.mocked(getServer).mockReset().mockResolvedValue(sampleServer);
 	vi.mocked(listFiles).mockReset().mockResolvedValue(makeList());
 	vi.mocked(previewFile).mockReset().mockResolvedValue(makePreview());
+	vi.mocked(readFileContent).mockReset().mockResolvedValue(makeContent());
 	vi.mocked(uploadFile).mockReset().mockResolvedValue({
 		path: '/etc/nginx/upload.txt',
 		name: 'upload.txt',
@@ -455,5 +475,72 @@ describe('server files page', () => {
 			)
 		);
 		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+	});
+
+	it('provides row Edit/View action for regular files <= 1 MiB and disables > 1 MiB files', async () => {
+		vi.mocked(listFiles).mockResolvedValueOnce(
+			makeList({
+				entries: [
+					{
+						name: 'conf.d',
+						path: '/etc/nginx/conf.d',
+						type: 'dir',
+						size: 4096,
+						mode: '0755',
+						modTime: '2026-12-01T10:00:00Z',
+						linkTarget: null
+					},
+					{
+						name: 'nginx.conf',
+						path: '/etc/nginx/nginx.conf',
+						type: 'file',
+						size: 1024,
+						mode: '0644',
+						modTime: '2026-12-02T12:30:00Z',
+						linkTarget: null
+					},
+					{
+						name: 'huge.log',
+						path: '/etc/nginx/huge.log',
+						type: 'file',
+						size: MAX_EDIT_FILE_BYTES + 1,
+						mode: '0644',
+						modTime: '2026-12-02T12:30:00Z',
+						linkTarget: null
+					}
+				]
+			})
+		);
+
+		const first = render(FilesPage);
+		await waitFor(() => expect(screen.getByText('nginx.conf')).toBeTruthy());
+
+		expect(screen.queryByRole('button', { name: 'Edit conf.d' })).toBeNull();
+		const bigBtn = screen.getByRole('button', { name: 'Edit huge.log' });
+		expect(bigBtn).toBeDisabled();
+
+		const editBtn = screen.getByRole('button', { name: 'Edit nginx.conf' });
+		expect(editBtn).not.toBeDisabled();
+		await fireEvent.click(editBtn);
+
+		const modal = await screen.findByTestId('file-editor-modal');
+		expect(within(modal).getByTestId('editor-file-path').textContent).toContain('/etc/nginx/nginx.conf');
+		expect(readFileContent).toHaveBeenCalledWith(42, '/etc/nginx/nginx.conf', undefined, expect.anything());
+		first.unmount();
+
+		// Viewer (files.read only) sees View action instead of Edit and opens read-only modal.
+		mocks.user = {
+			id: 3,
+			username: 'reader',
+			role: 'viewer',
+			permissions: ['servers.read', 'files.read']
+		};
+		render(FilesPage);
+		await waitFor(() => expect(screen.getByText('nginx.conf')).toBeTruthy());
+		expect(screen.queryByRole('button', { name: 'Edit nginx.conf' })).toBeNull();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'View nginx.conf' }));
+		const roModal = await screen.findByTestId('file-editor-modal');
+		expect(within(roModal).getByTestId('editor-readonly-badge')).toHaveTextContent('Read-only');
 	});
 });

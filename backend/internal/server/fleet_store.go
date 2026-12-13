@@ -23,7 +23,8 @@ const fleetColumns = `s.id, s.name, s.hostname, s.port, s.username, s.auth_metho
 	m.server_id, m.operational_status, m.checked_at, m.last_success_at,
 	m.latency_ms, m.cpu_percent, m.memory_used_percent, m.load_1,
 	m.memory_total_bytes, m.memory_available_bytes, m.uptime_seconds,
-	m.load_5, m.load_15, m.disk_data, m.error_code`
+	m.load_5, m.load_15, m.disk_data, m.error_code,
+	m.pending_updates, m.security_updates, m.reboot_required, m.package_manager`
 
 const fleetFrom = ` FROM servers s LEFT JOIN server_monitoring_snapshots m ON m.server_id = s.id`
 
@@ -145,13 +146,17 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 	var latency sql.NullInt64
 	var memoryTotal, memoryAvailable, uptime sql.NullInt64
 	var cpu, memoryUsed, load1, load5, load15 sql.NullFloat64
+	var pendingUpdates, securityUpdates sql.NullInt64
+	var rebootRequired sql.NullBool
+	var packageManager sql.NullString
 
 	err := row.Scan(&r.ID, &r.Name, &r.Hostname, &r.Port, &r.Username, &r.AuthMethod,
 		&hostKeyStatus, &r.Status, &osName, &arch, &remote,
 		&snapshotID, &health, &checked, &lastSuccess,
 		&latency, &cpu, &memoryUsed, &load1,
 		&memoryTotal, &memoryAvailable, &uptime, &load5, &load15,
-		&disk, &errorCode)
+		&disk, &errorCode,
+		&pendingUpdates, &securityUpdates, &rebootRequired, &packageManager)
 	if err != nil {
 		return FleetRow{}, err
 	}
@@ -170,6 +175,10 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 	r.CPUPercent = float64Ptr(cpu)
 	r.MemoryUsedPercent = float64Ptr(memoryUsed)
 	r.Load1 = float64Ptr(load1)
+	r.PendingUpdates = intPtrFromNullInt64(pendingUpdates)
+	r.SecurityUpdates = intPtrFromNullInt64(securityUpdates)
+	r.RebootRequired = boolPtrFromNullBool(rebootRequired)
+	r.PackageManager = stringPtr(packageManager)
 	r.ErrorCode = stringPtr(errorCode)
 
 	if snapshotID.Valid {
@@ -179,6 +188,8 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 			MemoryTotalBytes: int64Ptr(memoryTotal), MemoryAvailableBytes: int64Ptr(memoryAvailable),
 			MemoryUsedPercent: float64Ptr(memoryUsed), UptimeSeconds: int64Ptr(uptime),
 			Load1: float64Ptr(load1), Load5: float64Ptr(load5), Load15: float64Ptr(load15),
+			PendingUpdates: r.PendingUpdates, SecurityUpdates: r.SecurityUpdates,
+			RebootRequired: r.RebootRequired, PackageManager: r.PackageManager,
 		}
 	}
 	r.Freshness = FreshnessOf(r.Snapshot, now, staleAfter)
@@ -290,6 +301,82 @@ func (s *Store) LoadFleetMemberships(ctx context.Context, exec dbExecer, rows []
 	return s.scanOrgRefs(ctx, exec, query, ids, func(serverID int64, ref OrgRef) {
 		byID[serverID].Tags = append(byID[serverID].Tags, ref)
 	})
+}
+
+// LoadFleetHeartbeats loads up to FleetHeartbeatLimit most recent samples per
+// server in chronological order using one window-function query while honoring
+// the caller's AccessScopeFilter.
+func (s *Store) LoadFleetHeartbeats(ctx context.Context, exec dbExecer, rows []FleetRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	args := make([]any, len(rows), len(rows)+3)
+	placeholders := make([]string, len(rows))
+	byID := make(map[int64]*FleetRow, len(rows))
+	for i := range rows {
+		args[i] = rows[i].ID
+		placeholders[i] = fmt.Sprintf("$%d", i+1)
+		rows[i].Heartbeats = []FleetHeartbeat{}
+		rows[i].UptimePercent = nil
+		byID[rows[i].ID] = &rows[i]
+	}
+
+	limitParam := fmt.Sprintf("$%d", len(args)+1)
+	args = append(args, FleetHeartbeatLimit)
+
+	var scopeJoin, scopeWhere string
+	if filter := auth.ScopeFilterFrom(ctx); !filter.Unrestricted {
+		if filter.IsEmpty() {
+			return nil
+		}
+		clause, scopeArgs, _ := auth.SQLServerScopeClause("s", filter, len(args)+1)
+		if clause != "" {
+			scopeJoin = ` JOIN servers s ON s.id = m.server_id`
+			scopeWhere = ` AND ` + clause
+			args = append(args, scopeArgs...)
+		}
+	}
+
+	inClause := strings.Join(placeholders, ",")
+	query := `WITH ranked AS (
+			SELECT m.server_id, m.id, m.sampled_at, m.status,
+				ROW_NUMBER() OVER (PARTITION BY m.server_id ORDER BY m.sampled_at DESC, m.id DESC) AS rn
+			FROM server_metric_samples m` + scopeJoin + `
+			WHERE m.server_id IN (` + inClause + `)` + scopeWhere + `
+		)
+		SELECT server_id, sampled_at, status
+		FROM ranked
+		WHERE rn <= ` + limitParam + `
+		ORDER BY server_id ASC, sampled_at ASC, id ASC`
+
+	qRows, err := exec.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer qRows.Close()
+
+	for qRows.Next() {
+		var serverID int64
+		var sampledAt time.Time
+		var status string
+		if err := qRows.Scan(&serverID, &sampledAt, &status); err != nil {
+			return err
+		}
+		if row, ok := byID[serverID]; ok {
+			row.Heartbeats = append(row.Heartbeats, FleetHeartbeat{
+				RecordedAt: sampledAt.UTC(),
+				Status:     status,
+			})
+		}
+	}
+	if err := qRows.Err(); err != nil {
+		return err
+	}
+
+	for i := range rows {
+		rows[i].UptimePercent = ComputeUptimePercent(rows[i].Heartbeats)
+	}
+	return nil
 }
 
 // ServerOrgRefs returns group and tag names for one server.

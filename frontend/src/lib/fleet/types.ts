@@ -34,6 +34,11 @@ export interface FleetSummary {
 	stale: number;
 }
 
+export interface FleetHeartbeat {
+	recordedAt: string;
+	status: Health;
+}
+
 export interface FleetRow {
 	id: number;
 	name: string;
@@ -57,7 +62,13 @@ export interface FleetRow {
 	memoryUsedPercent: number | null;
 	load1: number | null;
 	diskUsedPercent: number | null;
+	pendingUpdates?: number | null;
+	securityUpdates?: number | null;
+	rebootRequired?: boolean | null;
+	packageManager?: string | null;
 	errorCode: string | null;
+	uptimePercent?: number | null;
+	heartbeats?: FleetHeartbeat[];
 	metricValidity?: MetricValidity;
 }
 
@@ -113,6 +124,10 @@ export interface ServerOverviewResponse {
 	latencyMs: number | null;
 	cpuPercent: number | null;
 	memoryUsedPercent: number | null;
+	pendingUpdates?: number | null;
+	securityUpdates?: number | null;
+	rebootRequired?: boolean | null;
+	packageManager?: string | null;
 	errorCode: string | null;
 	staleAfterSeconds: number;
 	staleAfterMs: number;
@@ -213,6 +228,10 @@ export interface MonitoringSnapshot {
 	disk: MonitoringDisk | null;
 	capabilityData: MonitoringCapabilityData | null;
 	collectors: CollectorStatus | null;
+	pendingUpdates?: number | null;
+	securityUpdates?: number | null;
+	rebootRequired?: boolean | null;
+	packageManager?: string | null;
 	errorCode: string | null;
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"suar/internal/server"
@@ -170,6 +171,8 @@ func (r *Runner) runCollector(root, ctx context.Context, name CollectorName,
 		return r.collectCPU(root, ctx, session, res, budget, start)
 	case CollectorCapabilities:
 		return r.collectCapabilities(root, ctx, session, res, budget, start)
+	case CollectorUpdates:
+		return r.collectUpdates(root, ctx, session, res, start)
 	}
 
 	cmd, ok := fixedCommands[name]
@@ -312,6 +315,154 @@ func (r *Runner) collectVersion(root, ctx context.Context, session server.Monito
 
 func capabilityError(name, code string) server.CapabilityError {
 	return server.CapabilityError{Capability: name, Code: code}
+}
+
+func (r *Runner) collectUpdates(root, ctx context.Context, session server.MonitorSession,
+	res *EvaluationResult, start time.Time) (int64, classifiedFailure) {
+	pkgMgrTool, failure := r.detectPackageManager(root, ctx, session, res.OSID)
+	if failure.kind != failureNone {
+		return durationOf(r.now, start), failure
+	}
+	if pkgMgrTool == "" {
+		setResult(res, CollectorUpdates, StateUnsupported, durationOf(r.now, start), "unsupported_package_manager")
+		return durationOf(r.now, start), classifiedFailure{kind: failureNone}
+	}
+
+	switch pkgMgrTool {
+	case "apt-get":
+		pkgMgr := "apt"
+		res.PackageManager = &pkgMgr
+		result, err := r.exec(ctx, session, FixedCommand{
+			Executable: "apt-get", Args: []string{"-s", "-o", "Debug::NoLocking=true", "upgrade"},
+		}, server.NewOutputBudget(r.limits.Output))
+		if err != nil {
+			if !errors.Is(err, ErrOutputLimit) {
+				return durationOf(r.now, start), classifyExecutionError(root, ctx, err)
+			}
+		} else if !result.ExitStatusMissing && result.ExitCode == 0 {
+			if pending, security, ok := parseAptUpdates(result.Stdout); ok {
+				res.PendingUpdates = &pending
+				res.SecurityUpdates = &security
+			}
+		}
+
+		rebootRes, err := r.exec(ctx, session, FixedCommand{
+			Executable: "test", Args: []string{"-f", "/var/run/reboot-required"},
+		}, server.NewOutputBudget(r.limits.Output))
+		if err != nil {
+			if !errors.Is(err, ErrOutputLimit) {
+				return durationOf(r.now, start), classifyExecutionError(root, ctx, err)
+			}
+		} else if !rebootRes.ExitStatusMissing {
+			if rebootRes.ExitCode == 0 {
+				v := true
+				res.RebootRequired = &v
+			} else if rebootRes.ExitCode == 1 {
+				v := false
+				res.RebootRequired = &v
+			}
+		}
+
+	case "dnf", "yum":
+		pkgMgr := pkgMgrTool
+		res.PackageManager = &pkgMgr
+		result, err := r.exec(ctx, session, FixedCommand{
+			Executable: pkgMgrTool, Args: []string{"-q", "check-update", "--cacheonly"},
+		}, server.NewOutputBudget(r.limits.Output))
+		if err != nil {
+			if !errors.Is(err, ErrOutputLimit) {
+				return durationOf(r.now, start), classifyExecutionError(root, ctx, err)
+			}
+		} else if !result.ExitStatusMissing {
+			if pending, ok := parseDnfUpdates(result.Stdout, result.ExitCode); ok {
+				res.PendingUpdates = &pending
+			}
+		}
+
+		hasNeedsRestarting, err := r.hasRemoteCommand(root, ctx, session, "needs-restarting")
+		if err != nil {
+			return durationOf(r.now, start), classifyExecutionError(root, ctx, err)
+		}
+		if hasNeedsRestarting {
+			nrRes, err := r.exec(ctx, session, FixedCommand{
+				Executable: "needs-restarting", Args: []string{"-r"},
+			}, server.NewOutputBudget(r.limits.Output))
+			if err != nil {
+				if !errors.Is(err, ErrOutputLimit) {
+					return durationOf(r.now, start), classifyExecutionError(root, ctx, err)
+				}
+			} else if !nrRes.ExitStatusMissing {
+				if nrRes.ExitCode == 0 {
+					v := false
+					res.RebootRequired = &v
+				} else if nrRes.ExitCode == 1 {
+					v := true
+					res.RebootRequired = &v
+				}
+			}
+		}
+
+	case "apk":
+		pkgMgr := "apk"
+		res.PackageManager = &pkgMgr
+		result, err := r.exec(ctx, session, FixedCommand{
+			Executable: "apk", Args: []string{"version", "-l", "'<'"},
+		}, server.NewOutputBudget(r.limits.Output))
+		if err != nil {
+			if !errors.Is(err, ErrOutputLimit) {
+				return durationOf(r.now, start), classifyExecutionError(root, ctx, err)
+			}
+		} else if !result.ExitStatusMissing {
+			if pending, ok := parseApkUpdates(result.Stdout, result.ExitCode); ok {
+				res.PendingUpdates = &pending
+			}
+		}
+	}
+
+	if res.PendingUpdates == nil && res.RebootRequired == nil {
+		setResult(res, CollectorUpdates, StateUnavailable, durationOf(r.now, start), "updates_unavailable")
+	}
+	return durationOf(r.now, start), classifiedFailure{kind: failureNone}
+}
+
+func (r *Runner) hasRemoteCommand(root, ctx context.Context, session server.MonitorSession, name string) (bool, error) {
+	res, err := r.exec(ctx, session, FixedCommand{
+		Executable: "command", Args: []string{"-v", name},
+	}, server.NewOutputBudget(r.limits.Output))
+	if err != nil {
+		return false, err
+	}
+	return !res.ExitStatusMissing && res.ExitCode == 0 && len(bytes.TrimSpace(res.Stdout)) > 0, nil
+}
+
+func (r *Runner) detectPackageManager(root, ctx context.Context, session server.MonitorSession, osID *string) (string, classifiedFailure) {
+	for _, tool := range probeOrderForOS(osID) {
+		if err := ctx.Err(); err != nil {
+			return "", classifyExecutionError(root, ctx, err)
+		}
+		found, err := r.hasRemoteCommand(root, ctx, session, tool)
+		if err != nil {
+			return "", classifyExecutionError(root, ctx, err)
+		}
+		if found {
+			return tool, classifiedFailure{kind: failureNone}
+		}
+	}
+	return "", classifiedFailure{kind: failureNone}
+}
+
+func probeOrderForOS(osID *string) []string {
+	if osID != nil {
+		switch strings.ToLower(strings.TrimSpace(*osID)) {
+		case "debian", "ubuntu", "raspbian", "linuxmint", "pop":
+			return []string{"apt-get", "dnf", "yum", "apk"}
+		case "rhel", "centos", "rocky", "almalinux", "fedora", "ol", "amzn":
+			return []string{"dnf", "yum", "apt-get", "apk"}
+		case "alpine":
+			return []string{"apk", "apt-get", "dnf", "yum"}
+		}
+	}
+	return []string{"apt-get", "dnf", "yum", "apk"}
 }
 
 func (r *Runner) applyParsed(name CollectorName, out []byte, res *EvaluationResult) error {

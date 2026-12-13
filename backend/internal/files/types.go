@@ -9,8 +9,10 @@ import (
 const (
 	// MaxListEntries caps directory listing responses at 2000 entries.
 	MaxListEntries = 2000
-	// MaxPreviewBytes caps text previews and inline edits at 512 KiB.
+	// MaxPreviewBytes caps text previews at 512 KiB.
 	MaxPreviewBytes = 512 << 10
+	// MaxEditBytes caps inline text editor read/write operations at 1 MiB.
+	MaxEditBytes = 1 << 20
 	// MaxTransferBytes caps file downloads and uploads at 100 MiB.
 	MaxTransferBytes = 100 << 20
 	// MaxDeleteEntries caps recursive deletion pre-planning at 1000 entries.
@@ -36,6 +38,8 @@ var (
 	ErrAlreadyExists       = errors.New("path already exists")
 	ErrDirectoryNotEmpty   = errors.New("directory not empty")
 	ErrFileTooLarge        = errors.New("file too large")
+	ErrBinaryFile          = errors.New("binary or non-UTF-8 file is not supported")
+	ErrFileConflict        = errors.New("file modified on server since it was loaded")
 	ErrAuditUnavailable    = errors.New("audit service unavailable")
 )
 
@@ -87,11 +91,23 @@ type UploadResult struct {
 	Overwritten bool   `json:"overwritten"`
 }
 
+// TextFileContent is the response payload for loading a UTF-8 text/config file
+// into the inline SFTP editor.
+type TextFileContent struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+	Size    int64  `json:"size"`
+	Mode    string `json:"mode,omitempty"`
+	ModTime string `json:"modTime"`
+	SHA256  string `json:"sha256"`
+}
+
 // EditContentResult is the response payload for inline text file editing.
 type EditContentResult struct {
 	Path    string `json:"path"`
 	Size    int64  `json:"size"`
 	ModTime string `json:"modTime"`
+	SHA256  string `json:"sha256"`
 }
 
 // MkdirResult is the response payload for directory creation.

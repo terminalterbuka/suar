@@ -43,31 +43,53 @@ type fleetSummaryDTO struct {
 	Stale    int64 `json:"stale"`
 }
 
+type fleetHeartbeatDTO struct {
+	RecordedAt string `json:"recordedAt"`
+	Status     string `json:"status"`
+}
+
+func toFleetHeartbeats(samples []server.FleetHeartbeat) []fleetHeartbeatDTO {
+	out := make([]fleetHeartbeatDTO, 0, len(samples))
+	for _, sample := range samples {
+		out = append(out, fleetHeartbeatDTO{
+			RecordedAt: timeString(sample.RecordedAt),
+			Status:     sample.Status,
+		})
+	}
+	return out
+}
+
 type fleetRowDTO struct {
-	ID                int64             `json:"id"`
-	Name              string            `json:"name"`
-	Hostname          string            `json:"hostname"`
-	Port              int               `json:"port"`
-	Username          string            `json:"username"`
-	AuthMethod        string            `json:"authMethod"`
-	Status            string            `json:"status"`
-	HostKeyStatus     string            `json:"hostKeyStatus"`
-	OS                *string           `json:"os"`
-	Architecture      *string           `json:"architecture"`
-	RemoteHostname    *string           `json:"remoteHostname"`
-	Groups            []orgRefDTO       `json:"groups"`
-	Tags              []orgRefDTO       `json:"tags"`
-	Health            string            `json:"health"`
-	Freshness         string            `json:"freshness"`
-	CheckedAt         *string           `json:"checkedAt"`
-	LastSuccessAt     *string           `json:"lastSuccessAt"`
-	LatencyMS         *int64            `json:"latencyMs"`
-	CPUPercent        *float64          `json:"cpuPercent"`
-	MemoryUsedPercent *float64          `json:"memoryUsedPercent"`
-	Load1             *float64          `json:"load1"`
-	DiskUsedPercent   *float64          `json:"diskUsedPercent"`
-	ErrorCode         *string           `json:"errorCode"`
-	MetricValidity    metricValidityDTO `json:"metricValidity"`
+	ID                int64               `json:"id"`
+	Name              string              `json:"name"`
+	Hostname          string              `json:"hostname"`
+	Port              int                 `json:"port"`
+	Username          string              `json:"username"`
+	AuthMethod        string              `json:"authMethod"`
+	Status            string              `json:"status"`
+	HostKeyStatus     string              `json:"hostKeyStatus"`
+	OS                *string             `json:"os"`
+	Architecture      *string             `json:"architecture"`
+	RemoteHostname    *string             `json:"remoteHostname"`
+	Groups            []orgRefDTO         `json:"groups"`
+	Tags              []orgRefDTO         `json:"tags"`
+	Health            string              `json:"health"`
+	Freshness         string              `json:"freshness"`
+	CheckedAt         *string             `json:"checkedAt"`
+	LastSuccessAt     *string             `json:"lastSuccessAt"`
+	LatencyMS         *int64              `json:"latencyMs"`
+	CPUPercent        *float64            `json:"cpuPercent"`
+	MemoryUsedPercent *float64            `json:"memoryUsedPercent"`
+	Load1             *float64            `json:"load1"`
+	DiskUsedPercent   *float64            `json:"diskUsedPercent"`
+	PendingUpdates    *int                `json:"pendingUpdates"`
+	SecurityUpdates   *int                `json:"securityUpdates"`
+	RebootRequired    *bool               `json:"rebootRequired"`
+	PackageManager    *string             `json:"packageManager"`
+	ErrorCode         *string             `json:"errorCode"`
+	UptimePercent     *float64            `json:"uptimePercent"`
+	Heartbeats        []fleetHeartbeatDTO `json:"heartbeats"`
+	MetricValidity    metricValidityDTO   `json:"metricValidity"`
 }
 
 type fleetPaginationDTO struct {
@@ -107,8 +129,15 @@ func toFleetRowDTO(row server.FleetRow) fleetRowDTO {
 		CheckedAt: timeOrNilTime(row.CheckedAt), LastSuccessAt: timeOrNilTime(row.LastSuccessAt),
 		LatencyMS: row.LatencyMS, CPUPercent: row.CPUPercent,
 		MemoryUsedPercent: row.MemoryUsedPercent, Load1: row.Load1,
-		DiskUsedPercent: row.DiskUsedPercent, ErrorCode: row.ErrorCode,
-		MetricValidity: evaluateMetricValidity(row.Snapshot),
+		DiskUsedPercent: row.DiskUsedPercent,
+		PendingUpdates:  row.PendingUpdates,
+		SecurityUpdates: row.SecurityUpdates,
+		RebootRequired:  row.RebootRequired,
+		PackageManager:  row.PackageManager,
+		ErrorCode:       row.ErrorCode,
+		UptimePercent:   row.UptimePercent,
+		Heartbeats:      toFleetHeartbeats(row.Heartbeats),
+		MetricValidity:  evaluateMetricValidity(row.Snapshot),
 	}
 }
 
@@ -323,6 +352,10 @@ type serverOverviewDTO struct {
 	LatencyMS         *int64      `json:"latencyMs"`
 	CPUPercent        *float64    `json:"cpuPercent"`
 	MemoryUsedPercent *float64    `json:"memoryUsedPercent"`
+	PendingUpdates    *int        `json:"pendingUpdates"`
+	SecurityUpdates   *int        `json:"securityUpdates"`
+	RebootRequired    *bool       `json:"rebootRequired"`
+	PackageManager    *string     `json:"packageManager"`
 	ErrorCode         *string     `json:"errorCode"`
 	// StaleAfterSeconds is the truncated whole-second value kept for
 	// compatibility. Use StaleAfterMs for precise client calculations.
@@ -342,7 +375,12 @@ func toServerOverviewDTO(v server.ServerOverview) serverOverviewDTO {
 		Health: v.Health, Freshness: string(v.Freshness),
 		CheckedAt: timeOrNilTime(v.CheckedAt), LastSuccessAt: timeOrNilTime(v.LastSuccessAt),
 		LatencyMS: v.LatencyMS, CPUPercent: v.CPUPercent,
-		MemoryUsedPercent: v.MemoryUsedPercent, ErrorCode: v.ErrorCode,
+		MemoryUsedPercent: v.MemoryUsedPercent,
+		PendingUpdates:    v.PendingUpdates,
+		SecurityUpdates:   v.SecurityUpdates,
+		RebootRequired:    v.RebootRequired,
+		PackageManager:    v.PackageManager,
+		ErrorCode:         v.ErrorCode,
 		StaleAfterSeconds: int64(v.StaleAfter / time.Second),
 		StaleAfterMs:      int64(v.StaleAfter / time.Millisecond),
 	}
@@ -371,6 +409,10 @@ type monitoringSnapshotDTO struct {
 	Disk              *server.DiskData        `json:"disk"`
 	CapabilityData    *server.CapabilityData  `json:"capabilityData"`
 	Collectors        *server.CollectorStatus `json:"collectors"`
+	PendingUpdates    *int                    `json:"pendingUpdates"`
+	SecurityUpdates   *int                    `json:"securityUpdates"`
+	RebootRequired    *bool                   `json:"rebootRequired"`
+	PackageManager    *string                 `json:"packageManager"`
 	ErrorCode         *string                 `json:"errorCode"`
 }
 
@@ -429,7 +471,12 @@ func toMonitoringDTO(v server.MonitoringView) monitoringDTO {
 			UsedPercent: s.MemoryUsedPercent,
 		},
 		Disk: s.DiskData, CapabilityData: s.CapabilityData,
-		Collectors: s.CollectorStatus, ErrorCode: s.ErrorCode,
+		Collectors:      s.CollectorStatus,
+		PendingUpdates:  s.PendingUpdates,
+		SecurityUpdates: s.SecurityUpdates,
+		RebootRequired:  s.RebootRequired,
+		PackageManager:  s.PackageManager,
+		ErrorCode:       s.ErrorCode,
 	}
 	return out
 }

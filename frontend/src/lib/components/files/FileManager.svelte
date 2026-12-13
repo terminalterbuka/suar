@@ -8,6 +8,7 @@
 		Download,
 		Eye,
 		File as FileIcon,
+		FileCode2,
 		FileText,
 		Folder,
 		FolderPlus,
@@ -34,7 +35,12 @@
 		saveFileContent,
 		uploadFile
 	} from '$lib/files/client';
-	import type { FileEntry, FilePreviewResponse } from '$lib/files/types';
+	import {
+		MAX_EDIT_FILE_BYTES,
+		type FileContentSaveResponse,
+		type FileEntry,
+		type FilePreviewResponse
+	} from '$lib/files/types';
 	import {
 		buildBreadcrumbs,
 		formatFileError,
@@ -42,6 +48,7 @@
 		validateEntryName
 	} from '$lib/files/utils';
 	import { formatAbsoluteTime, formatBytes } from '$lib/fleet/format';
+	import FileEditorModal from './FileEditorModal.svelte';
 
 	let {
 		serverId,
@@ -92,6 +99,7 @@
 	let saveSuccess = $state(false);
 
 	let activeModal = $state<ActiveModal | null>(null);
+	let editorPath = $state<string | null>(null);
 	let modalBusy = $state(false);
 	let uploading = $state(false);
 
@@ -280,6 +288,28 @@
 				actionController = null;
 			}
 			saving = false;
+		}
+	}
+
+	function openFileEditor(entry: FileEntry): void {
+		if (entry.type !== 'file' || entry.size > MAX_EDIT_FILE_BYTES) return;
+		editorPath = entry.path;
+	}
+
+	function handleEditorSaved(res: FileContentSaveResponse): void {
+		const savedName = res.path.split('/').pop() || res.path;
+		statusNotice = `Saved ${savedName}.`;
+		void loadDirectory(currentPath || undefined);
+		if (previewTargetPath === res.path && preview && !editing) {
+			void openPreview({
+				name: preview.name,
+				path: preview.path,
+				type: 'file',
+				size: res.size,
+				mode: preview.mode,
+				modTime: res.modTime,
+				linkTarget: null
+			});
 		}
 	}
 
@@ -926,6 +956,25 @@
 												</Button>
 											{/if}
 											{#if entry.type === 'file'}
+												{@const tooLargeForEditor = entry.size > MAX_EDIT_FILE_BYTES}
+												<Button
+													variant="ghost"
+													size="xs"
+													disabled={tooLargeForEditor}
+													onclick={() => openFileEditor(entry)}
+													aria-label="{canWrite ? 'Edit' : 'View'} {entry.name}"
+													data-testid={canWrite ? 'file-row-edit' : 'file-row-view'}
+													title={tooLargeForEditor
+														? 'Files larger than 1 MiB cannot be opened in the inline editor'
+														: canWrite
+															? 'Edit text file'
+															: 'View text file'}
+												>
+													<FileCode2 class="size-3" aria-hidden="true" />
+													<span class="sr-only {previewTargetPath !== null ? '2xl:not-sr-only' : 'lg:not-sr-only'}">
+														{canWrite ? 'Edit' : 'View'}
+													</span>
+												</Button>
 												<Button
 													variant="ghost"
 													size="xs"
@@ -1337,3 +1386,12 @@
 		</Card.Root>
 	</div>
 {/if}
+
+<FileEditorModal
+	open={editorPath !== null}
+	{serverId}
+	filePath={editorPath}
+	{canWrite}
+	onclose={() => (editorPath = null)}
+	onsaved={handleEditorSaved}
+/>
