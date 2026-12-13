@@ -207,7 +207,7 @@ func TestUserServiceConcurrentLastAdminProtection(t *testing.T) {
 		switch {
 		case err == nil:
 			okCount++
-		case errors.Is(err, ErrLastAdminProtected):
+		case errors.Is(err, ErrLastAdminProtected), errors.Is(err, ErrPrimaryAdminRoleProtected):
 			protectedCount++
 		default:
 			t.Fatalf("unexpected concurrent UpdateRole error: %v", err)
@@ -231,6 +231,56 @@ func TestUserServiceConcurrentLastAdminProtection(t *testing.T) {
 	}
 	if _, _, err := svc.DisableUser(ctx, admin1.ID, admin1.ID); !errors.Is(err, ErrSelfActionForbidden) {
 		t.Fatalf("self DisableUser err = %v", err)
+	}
+}
+
+func TestUserServicePrimaryAdminProtection(t *testing.T) {
+	ctx := context.Background()
+	_, _, _, userSvc, _ := newUserTestEnv(t)
+
+	primary, err := userSvc.CreateUser(ctx, 1, "primary-admin", "adminpass123", RoleAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondary, err := userSvc.CreateUser(ctx, primary.ID, "secondary-admin", "adminpass123", RoleAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	listed, err := userSvc.ListUsers(ctx, UserListQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawPrimary, sawSecondary bool
+	for _, u := range listed.Users {
+		if u.ID == primary.ID {
+			sawPrimary = true
+			if !u.IsPrimary {
+				t.Fatalf("expected primary admin %d to have IsPrimary=true", primary.ID)
+			}
+		}
+		if u.ID == secondary.ID {
+			sawSecondary = true
+			if u.IsPrimary {
+				t.Fatalf("expected secondary admin %d to have IsPrimary=false", secondary.ID)
+			}
+		}
+	}
+	if !sawPrimary || !sawSecondary {
+		t.Fatalf("missing expected admins in list: %+v", listed.Users)
+	}
+
+	// Primary admin cannot be deleted or demoted even when secondary admin exists.
+	if err := userSvc.DeleteUser(ctx, secondary.ID, primary.ID); !errors.Is(err, ErrPrimaryAdminProtected) {
+		t.Fatalf("DeleteUser primary err = %v, want ErrPrimaryAdminProtected", err)
+	}
+	if _, _, err := userSvc.UpdateRole(ctx, secondary.ID, primary.ID, RoleOperator); !errors.Is(err, ErrPrimaryAdminRoleProtected) {
+		t.Fatalf("UpdateRole primary err = %v, want ErrPrimaryAdminRoleProtected", err)
+	}
+
+	// Secondary admin CAN be deleted by primary admin.
+	if err := userSvc.DeleteUser(ctx, primary.ID, secondary.ID); err != nil {
+		t.Fatalf("DeleteUser secondary err = %v", err)
 	}
 }
 

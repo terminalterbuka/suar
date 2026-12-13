@@ -135,6 +135,13 @@ export function resetUserTwoFactor(
 	);
 }
 
+/** Permanently deletes a non-primary user account. */
+export function deleteUser(id: number, fetchFn: Fetch = fetch): Promise<void> {
+	return fetchApi<void>(`/users/${encodeURIComponent(id)}`, fetchFn, {
+		init: { method: 'DELETE' }
+	});
+}
+
 export function changeOwnPassword(
 	currentPassword: string,
 	newPassword: string,
@@ -156,6 +163,8 @@ export function formatUserApiError(err: unknown, fallback: string): string {
 				return 'A user with this username already exists.';
 			case 'last_admin_protected':
 				return 'Cannot demote or disable the last active admin account.';
+			case 'primary_admin_protected':
+				return err.message || 'Primary administrator account is protected.';
 			case 'self_action_forbidden':
 				return 'You cannot perform this action on your own account.';
 			default:

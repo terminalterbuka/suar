@@ -194,12 +194,17 @@
 	}
 
 	function userActionItems(row: UserRecord, isSelf: boolean): ActionMenuItem[] {
+		const isPrimary = row.isPrimary === true;
 		const items: ActionMenuItem[] = [
 			{
 				id: 'change-role',
 				label: 'Change role',
-				disabled: isSelf,
-				title: isSelf ? 'You cannot change your own role.' : `Change role for ${row.username}`,
+				disabled: isSelf || isPrimary,
+				title: isPrimary
+					? 'Primary administrator role cannot be changed.'
+					: isSelf
+						? 'You cannot change your own role.'
+						: `Change role for ${row.username}`,
 				onclick: () => (activeModal = { kind: 'change-role', user: row })
 			},
 			{
@@ -245,6 +250,19 @@
 				onclick: () => (activeModal = { kind: 'enable', user: row })
 			});
 		}
+
+		items.push({
+			id: 'delete',
+			label: 'Delete',
+			variant: 'destructive',
+			disabled: isSelf || isPrimary,
+			title: isPrimary
+				? 'Primary administrator account cannot be deleted.'
+				: isSelf
+					? 'You cannot delete your own account.'
+					: `Delete ${row.username}`,
+			onclick: () => (activeModal = { kind: 'delete', user: row })
+		});
 
 		return items;
 	}
@@ -469,6 +487,16 @@
 									<td class="px-3 py-2.5 align-middle font-medium text-foreground whitespace-nowrap">
 										<div class="flex items-center gap-2">
 											<span class="font-mono text-xs sm:text-sm">{row.username}</span>
+											{#if row.isPrimary}
+												<Badge
+													variant="secondary"
+													class="bg-primary/10 text-[11px] text-primary"
+													data-testid={`user-primary-badge-${row.id}`}
+													title="Primary bootstrap administrator account"
+												>
+													Primary
+												</Badge>
+											{/if}
 											{#if isSelf}
 												<Badge variant="outline" class="text-[11px]">You</Badge>
 											{/if}

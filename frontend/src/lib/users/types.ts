@@ -16,6 +16,7 @@ export interface UserRecord {
 	lastLoginAt: string | null;
 	createdAt: string;
 	updatedAt: string;
+	isPrimary?: boolean;
 	totpEnabled?: boolean;
 	accessScope?: AccessScope;
 	allowedGroups?: ScopeRef[];

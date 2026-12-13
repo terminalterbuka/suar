@@ -1,5 +1,19 @@
 # Changelog
 
+## [v1.1.3] — 2026-12-13 — Primary Admin Delete Protection & Longer Fleet Heartbeat Bars
+
+Patch release adding deterministic protection for the primary bootstrap administrator account and refining `/fleet` heartbeat bar proportions.
+
+### Added
+- **Primary Admin Protection (`V113`):**
+  - Identified the bootstrap/primary administrator deterministically (`MIN(id)` with role `admin`), exposed `isPrimary` on `/api/v1/users` payloads, and added `DELETE /api/v1/users/{id}` (`users.deleted` fail-closed audit event).
+  - Enforced `409 Conflict` (`primary_admin_protected`) when attempting to delete or demote the primary administrator even when other admins exist.
+  - Added `Primary` badge and `Delete` confirmation modal in `/users` while disabling `Change role` and `Delete` for the primary administrator.
+
+### Changed
+- **Fleet Heartbeat Bar Polish (`V113`):**
+  - Increased `HeartbeatStrip.svelte` slot size to `w-1 h-5` (`4px × 20px`) with `gap-[3px]` spacing for clearer hover inspection without introducing horizontal overflow at `1280×800`.
+
 ## [v1.1.2] — 2026-12-13 — Balanced Fleet Table Spacing & Custom Suar Favicon
 
 Patch release refining `/fleet` table column proportions and adding a custom Suar SVG favicon.

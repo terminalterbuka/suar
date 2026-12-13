@@ -32,6 +32,7 @@ type fakeUsersService struct {
 	disableErr   error
 	enableResult auth.UserRecord
 	enableErr    error
+	deleteErr    error
 	resetRec     auth.UserRecord
 	resetRev     int64
 	resetErr     error
@@ -83,6 +84,12 @@ func (f *fakeUsersService) EnableUser(_ context.Context, actorID, targetID int64
 	f.lastActorID = actorID
 	f.lastTargetID = targetID
 	return f.enableResult, f.enableErr
+}
+
+func (f *fakeUsersService) DeleteUser(_ context.Context, actorID, targetID int64) error {
+	f.lastActorID = actorID
+	f.lastTargetID = targetID
+	return f.deleteErr
 }
 
 func (f *fakeUsersService) ResetPassword(_ context.Context, actorID, targetID int64, tokenHash, _ string) (auth.UserRecord, int64, error) {
@@ -316,6 +323,8 @@ func TestUsersErrorMappingAndBodyValidation(t *testing.T) {
 		wantSlug string
 	}{
 		{"self", auth.ErrSelfActionForbidden, http.StatusBadRequest, "self_action_forbidden"},
+		{"primary_admin_delete", auth.ErrPrimaryAdminProtected, http.StatusConflict, "primary_admin_protected"},
+		{"primary_admin_role", auth.ErrPrimaryAdminRoleProtected, http.StatusConflict, "primary_admin_protected"},
 		{"last_admin", auth.ErrLastAdminProtected, http.StatusConflict, "last_admin_protected"},
 		{"dup", auth.ErrDuplicateUsername, http.StatusConflict, "already_exists"},
 		{"not_found", auth.ErrNoUser, http.StatusNotFound, "not_found"},
@@ -340,6 +349,19 @@ func TestUsersErrorMappingAndBodyValidation(t *testing.T) {
 				t.Fatalf("error code = %q, want %q", body.Error.Code, tc.wantSlug)
 			}
 		})
+	}
+
+	// DELETE /api/v1/users/{id} returns 204 on success and 409 primary_admin_protected when protected.
+	delSvc := &fakeUsersService{}
+	delH := newUsersAuditHandler(auth.RoleAdmin, delSvc, nil, nil, nil)
+	delRec := doAuthReq(delH, http.MethodDelete, "/api/v1/users/2", "", "", true)
+	if delRec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE /users/2 = %d, want 204: %s", delRec.Code, delRec.Body.String())
+	}
+	delSvc.deleteErr = auth.ErrPrimaryAdminProtected
+	protRec := doAuthReq(delH, http.MethodDelete, "/api/v1/users/1", "", "", true)
+	if protRec.Code != http.StatusConflict {
+		t.Fatalf("DELETE /users/1 = %d, want 409: %s", protRec.Code, protRec.Body.String())
 	}
 
 	// Unknown JSON field rejected.

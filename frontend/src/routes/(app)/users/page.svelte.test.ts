@@ -4,6 +4,7 @@ import UsersPage from './+page.svelte';
 import { ApiError, listGroups, listTags } from '$lib/api/client';
 import {
 	createUser,
+	deleteUser,
 	disableUser,
 	enableUser,
 	listUsers,
@@ -48,6 +49,7 @@ vi.mock('$lib/users/client', async (importOriginal) => {
 		...actual,
 		listUsers: vi.fn(),
 		createUser: vi.fn(),
+		deleteUser: vi.fn(),
 		updateUserRole: vi.fn(),
 		updateUserScope: vi.fn(),
 		disableUser: vi.fn(),
@@ -64,6 +66,7 @@ const sampleUsers: UserRecord[] = [
 		username: 'admin',
 		role: 'admin',
 		status: 'active',
+		isPrimary: true,
 		disabledAt: null,
 		activeSessions: 2,
 		lastLoginAt: '2026-12-09T12:00:00Z',
@@ -120,6 +123,7 @@ beforeEach(() => {
 	vi.mocked(goto).mockReset();
 	vi.mocked(listUsers).mockReset().mockResolvedValue(makeResponse());
 	vi.mocked(createUser).mockReset();
+	vi.mocked(deleteUser).mockReset();
 	vi.mocked(updateUserRole).mockReset();
 	vi.mocked(updateUserScope).mockReset();
 	vi.mocked(disableUser).mockReset();
@@ -575,5 +579,35 @@ describe('users page', () => {
 				'Updated access scope for "bob" to all servers.'
 			);
 		});
+	});
+
+	it('protects primary admin from role change and delete even when signed in as another admin', async () => {
+		mocks.user = {
+			id: 99,
+			username: 'second-admin',
+			role: 'admin',
+			createdAt: '2026-02-01T00:00:00Z',
+			permissions: ['servers.read', 'users.manage', 'audit.read']
+		};
+		vi.mocked(deleteUser).mockResolvedValue(undefined);
+		render(UsersPage);
+		await waitFor(() => expect(screen.getByTestId('user-row-1')).toBeTruthy());
+
+		expect(screen.getByTestId('user-primary-badge-1')).toHaveTextContent('Primary');
+
+		await fireEvent.click(screen.getByTestId('user-actions-btn-1'));
+		const changeRoleItem = screen.getByRole('menuitem', { name: 'Change role' });
+		const deleteItem = screen.getByRole('menuitem', { name: 'Delete' });
+		expect(changeRoleItem).toBeDisabled();
+		expect(deleteItem).toBeDisabled();
+		expect(deleteItem.getAttribute('title')).toContain('Primary administrator');
+
+		// Non-primary user can be deleted via confirmation modal
+		await fireEvent.click(screen.getByTestId('user-actions-btn-1'));
+		await fireEvent.click(screen.getByTestId('user-actions-btn-2'));
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+		const modal = screen.getByRole('dialog');
+		await fireEvent.click(within(modal).getByRole('button', { name: 'Delete user' }));
+		await waitFor(() => expect(vi.mocked(deleteUser)).toHaveBeenCalledWith(2));
 	});
 });

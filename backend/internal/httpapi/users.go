@@ -19,6 +19,7 @@ type UsersService interface {
 	UpdateScope(ctx context.Context, actorID, targetID int64, accessScope string, groupIDs, tagIDs []int64) (auth.UserRecord, error)
 	DisableUser(ctx context.Context, actorID, targetID int64) (auth.UserRecord, int64, error)
 	EnableUser(ctx context.Context, actorID, targetID int64) (auth.UserRecord, error)
+	DeleteUser(ctx context.Context, actorID, targetID int64) error
 	ResetPassword(ctx context.Context, actorID, targetID int64, currentTokenHash, newPassword string) (auth.UserRecord, int64, error)
 	RevokeSessions(ctx context.Context, actorID, targetID int64) (auth.UserRecord, int64, error)
 	ResetTwoFactor(ctx context.Context, actorID, targetID int64) (auth.UserRecord, int64, error)
@@ -57,6 +58,7 @@ type userDTO struct {
 	Username       string      `json:"username"`
 	Role           string      `json:"role"`
 	Status         string      `json:"status"`
+	IsPrimary      bool        `json:"isPrimary"`
 	TOTPEnabled    bool        `json:"totpEnabled"`
 	AccessScope    string      `json:"accessScope"`
 	AllowedGroups  []orgRefDTO `json:"allowedGroups"`
@@ -112,6 +114,7 @@ func toUserDTO(r auth.UserRecord) userDTO {
 		Username:       r.Username,
 		Role:           string(r.Role),
 		Status:         status,
+		IsPrimary:      r.IsPrimary,
 		TOTPEnabled:    r.TOTPEnabled,
 		AccessScope:    accessScope,
 		AllowedGroups:  toScopeRefDTOs(r.AllowedGroups),
@@ -148,6 +151,10 @@ func writeUsersError(w http.ResponseWriter, log *slog.Logger, err error) bool {
 	switch {
 	case errors.Is(err, auth.ErrSelfActionForbidden):
 		writeError(w, http.StatusBadRequest, "self_action_forbidden", "you cannot perform this action on your own account")
+	case errors.Is(err, auth.ErrPrimaryAdminProtected):
+		writeError(w, http.StatusConflict, "primary_admin_protected", "Primary administrator account cannot be deleted")
+	case errors.Is(err, auth.ErrPrimaryAdminRoleProtected):
+		writeError(w, http.StatusConflict, "primary_admin_protected", "Primary administrator role cannot be changed")
 	case errors.Is(err, auth.ErrLastAdminProtected):
 		writeError(w, http.StatusConflict, "last_admin_protected", "cannot demote or disable the last active admin account")
 	case errors.Is(err, auth.ErrDuplicateUsername):
@@ -178,6 +185,7 @@ func registerUserRoutes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("PUT /api/v1/users/{id}/scope", manage(handleUpdateUserScope(d)))
 	mux.HandleFunc("POST /api/v1/users/{id}/disable", manage(handleDisableUser(d)))
 	mux.HandleFunc("POST /api/v1/users/{id}/enable", manage(handleEnableUser(d)))
+	mux.HandleFunc("DELETE /api/v1/users/{id}", manage(handleDeleteUser(d)))
 	mux.HandleFunc("POST /api/v1/users/{id}/reset-password", manage(handleResetUserPassword(d)))
 	mux.HandleFunc("POST /api/v1/users/{id}/revoke-sessions", manage(handleRevokeUserSessions(d)))
 	mux.HandleFunc("POST /api/v1/users/{id}/reset-2fa", manage(handleResetUserTwoFactor(d)))
@@ -413,5 +421,23 @@ func handleChangeOwnPassword(d Deps) http.HandlerFunc {
 			OK:              true,
 			RevokedSessions: revoked,
 		})
+	}
+}
+
+func handleDeleteUser(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		targetID, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		actorID, ok := organizationActor(w, r)
+		if !ok {
+			return
+		}
+		if err := d.Users.DeleteUser(r.Context(), actorID, targetID); writeUsersError(w, d.Log, err) {
+			return
+		}
+		killUserStreams(d, targetID)
+		w.WriteHeader(http.StatusNoContent)
 	}
 }

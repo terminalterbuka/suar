@@ -48,6 +48,7 @@ const (
 	ActionFilesDelete   = "files.delete"
 
 	ActionUserCreated                = "users.created"
+	ActionUserDeleted                = "users.deleted"
 	ActionUserRoleUpdated            = "users.role_updated"
 	ActionUserDisabled               = "users.disabled"
 	ActionUserEnabled                = "users.enabled"

@@ -40,6 +40,8 @@ describe('HeartbeatStrip', () => {
 
 		expect(slots[21].getAttribute('data-status')).toBe('online');
 		expect(slots[21].className).toContain('bg-emerald-500');
+		expect(slots[21].className).toContain('w-1');
+		expect(slots[21].className).toContain('h-5');
 		expect(slots[21].getAttribute('title')).toBe('20 Nov 2026, 11:57:00 UTC — Online');
 
 		expect(slots[22].getAttribute('data-status')).toBe('degraded');

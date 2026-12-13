@@ -34,6 +34,10 @@ var (
 	ErrSelfActionForbidden = errors.New("cannot perform this action on your own account")
 	// ErrLastAdminProtected protects the last active administrator account.
 	ErrLastAdminProtected = errors.New("cannot demote or disable the last active administrator")
+	// ErrPrimaryAdminProtected protects the bootstrap/primary administrator from deletion.
+	ErrPrimaryAdminProtected = errors.New("primary administrator account cannot be deleted")
+	// ErrPrimaryAdminRoleProtected protects the bootstrap/primary administrator from role demotion.
+	ErrPrimaryAdminRoleProtected = errors.New("primary administrator role cannot be changed")
 	// ErrAuditUnavailable indicates the required audit write failed; mutations fail closed.
 	ErrAuditUnavailable = errors.New("audit logging unavailable")
 )
@@ -47,6 +51,7 @@ type auditWriter interface {
 type UserRecord struct {
 	User
 	ActiveSessions int64
+	IsPrimary      bool
 }
 
 // MarshalJSON serializes UserRecord without ever exposing PasswordHash.
@@ -60,6 +65,7 @@ func (r UserRecord) MarshalJSON() ([]byte, error) {
 		Username       string     `json:"username"`
 		Role           Role       `json:"role"`
 		Status         string     `json:"status"`
+		IsPrimary      bool       `json:"isPrimary"`
 		TOTPEnabled    bool       `json:"totpEnabled"`
 		AccessScope    string     `json:"accessScope"`
 		AllowedGroups  []ScopeRef `json:"allowedGroups"`
@@ -74,6 +80,7 @@ func (r UserRecord) MarshalJSON() ([]byte, error) {
 		Username:       r.Username,
 		Role:           r.Role,
 		Status:         status,
+		IsPrimary:      r.IsPrimary,
 		TOTPEnabled:    r.TOTPEnabled,
 		AccessScope:    normalizeAccessScope(r.AccessScope),
 		AllowedGroups:  nonNilScopeRefs(r.AllowedGroups),
@@ -333,7 +340,23 @@ func userRecordByIDTx(ctx context.Context, tx *sql.Tx, userID int64, now time.Ti
 	if err := loadUserScopeExec(ctx, tx, &u); err != nil {
 		return UserRecord{}, err
 	}
-	return UserRecord{User: u, ActiveSessions: activeSessions}, nil
+	primaryID, err := primaryAdminIDTx(ctx, tx)
+	if err != nil {
+		return UserRecord{}, err
+	}
+	return UserRecord{
+		User:           u,
+		ActiveSessions: activeSessions,
+		IsPrimary:      primaryID > 0 && u.ID == primaryID,
+	}, nil
+}
+
+func primaryAdminIDTx(ctx context.Context, tx *sql.Tx) (int64, error) {
+	var primaryID int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MIN(id), 0) FROM users WHERE role = 'admin'`).Scan(&primaryID); err != nil {
+		return 0, err
+	}
+	return primaryID, nil
 }
 
 // lockTargetAndActiveAdmins locks the target user row and all active admin rows
@@ -504,7 +527,13 @@ func (s *UserService) ListUsers(ctx context.Context, q UserListQuery) (UserListR
 	if err := rows.Err(); err != nil {
 		return UserListResult{}, err
 	}
+	primaryID, err := primaryAdminIDTx(ctx, tx)
+	if err != nil {
+		return UserListResult{}, err
+	}
+
 	for i := range users {
+		users[i].IsPrimary = primaryID > 0 && users[i].ID == primaryID
 		byID[users[i].ID] = &users[i]
 		if users[i].Role != RoleAdmin && users[i].AccessScope == AccessScopeRestricted {
 			restrictedIDs = append(restrictedIDs, users[i].ID)
@@ -656,8 +685,17 @@ func (s *UserService) UpdateRole(ctx context.Context, actorID, targetID int64, r
 			return nil
 		}
 
-		if target.Role == RoleAdmin && !target.Disabled() && parsedRole != RoleAdmin && len(activeAdminIDs) <= 1 {
-			return ErrLastAdminProtected
+		if target.Role == RoleAdmin && parsedRole != RoleAdmin {
+			primaryID, err := primaryAdminIDTx(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if primaryID > 0 && target.ID == primaryID {
+				return ErrPrimaryAdminRoleProtected
+			}
+			if !target.Disabled() && len(activeAdminIDs) <= 1 {
+				return ErrLastAdminProtected
+			}
 		}
 
 		var updated User
@@ -905,6 +943,52 @@ func (s *UserService) DisableUser(ctx context.Context, actorID, targetID int64) 
 		return nil
 	})
 	return rec, revoked, err
+}
+
+// DeleteUser permanently removes a non-primary user account, revoking sessions
+// and recording a fail-closed audit event.
+func (s *UserService) DeleteUser(ctx context.Context, actorID, targetID int64) error {
+	if actorID <= 0 || targetID <= 0 {
+		return fmt.Errorf("%w: invalid user id", ErrInvalidUserInput)
+	}
+	if actorID == targetID {
+		return ErrSelfActionForbidden
+	}
+
+	return s.runTx(ctx, func(tx *sql.Tx) error {
+		target, activeAdminIDs, found, err := lockTargetAndActiveAdmins(ctx, tx, targetID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return ErrNoUser
+		}
+
+		primaryID, err := primaryAdminIDTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if primaryID > 0 && target.ID == primaryID {
+			return ErrPrimaryAdminProtected
+		}
+		if target.Role == RoleAdmin && !target.Disabled() && len(activeAdminIDs) <= 1 {
+			return ErrLastAdminProtected
+		}
+
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = $1`, targetID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = $1`, targetID); err != nil {
+			return err
+		}
+
+		now := s.now().UTC()
+		return s.writeAuditTx(ctx, tx, actorID, audit.ActionUserDeleted, target.ID, map[string]any{
+			"target_user_id":  target.ID,
+			"target_username": target.Username,
+			"target_role":     string(target.Role),
+		}, now)
+	})
 }
 
 // EnableUser clears disabled_at for targetID and writes an audit event.

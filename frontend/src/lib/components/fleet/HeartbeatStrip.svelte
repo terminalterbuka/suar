@@ -60,10 +60,10 @@
 </script>
 
 <div class="inline-flex items-center gap-1.5" data-testid="heartbeat-strip" role="img" aria-label={summaryAriaLabel}>
-	<span class="inline-flex items-center gap-[2px]" data-testid="heartbeat-bars">
+	<span class="inline-flex items-center gap-[3px]" data-testid="heartbeat-bars">
 		{#each bars as bar, idx (idx)}
 			<span
-				class="inline-block h-4 w-[3px] shrink-0 rounded-[1px] {slotColorClass(bar)}"
+				class="inline-block h-5 w-1 shrink-0 rounded-[1px] {slotColorClass(bar)}"
 				data-testid="heartbeat-slot"
 				data-status={bar ? bar.status : 'empty'}
 				title={slotTitle(bar)}

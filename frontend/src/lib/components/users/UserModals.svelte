@@ -8,6 +8,7 @@
 		| { kind: 'reset_2fa'; user: UserRecord }
 		| { kind: 'disable'; user: UserRecord }
 		| { kind: 'enable'; user: UserRecord }
+		| { kind: 'delete'; user: UserRecord }
 		| { kind: 'revoke-sessions'; user: UserRecord };
 </script>
 
@@ -18,6 +19,7 @@
 	import { Select } from '$lib/components/ui/select';
 	import {
 		createUser,
+		deleteUser,
 		disableUser,
 		enableUser,
 		formatUserApiError,
@@ -77,6 +79,8 @@
 				return 'Disable user';
 			case 'enable':
 				return 'Enable user';
+			case 'delete':
+				return 'Delete user';
 			case 'revoke-sessions':
 				return 'Revoke sessions';
 		}
@@ -153,6 +157,11 @@
 				case 'enable': {
 					const updated = await enableUser(modal.user.id);
 					await onSuccess(`Enabled "${updated.username}".`);
+					break;
+				}
+				case 'delete': {
+					await deleteUser(modal.user.id);
+					await onSuccess(`Deleted "${modal.user.username}".`);
 					break;
 				}
 				case 'revoke-sessions': {
@@ -359,6 +368,11 @@
 							so they can sign in again with role
 							<span class="font-medium text-foreground">{modal.user.role}</span>?
 						</p>
+					{:else if modal.kind === 'delete'}
+						<p class="text-xs text-muted-foreground">
+							Permanently delete <span class="font-mono font-medium text-foreground">{modal.user.username}</span>?
+							All active sessions will be terminated and this action cannot be undone.
+						</p>
 					{:else if modal.kind === 'revoke-sessions'}
 						<p class="text-xs text-muted-foreground">
 							Revoke all active sessions ({modal.user.activeSessions}) for
@@ -401,6 +415,11 @@
 						<Button type="submit" size="sm" disabled={busy}>
 							{#if busy}<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />{/if}
 							<span>Enable user</span>
+						</Button>
+					{:else if modal.kind === 'delete'}
+						<Button type="submit" variant="destructive" size="sm" disabled={busy}>
+							{#if busy}<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />{/if}
+							<span>Delete user</span>
 						</Button>
 					{:else if modal.kind === 'revoke-sessions'}
 						<Button type="submit" variant="destructive" size="sm" disabled={busy}>
