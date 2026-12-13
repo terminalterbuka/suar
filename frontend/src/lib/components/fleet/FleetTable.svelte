@@ -29,6 +29,7 @@
 
 	const showLogs = $derived(canReadLogs ?? hasPermission(page.data?.user, 'logs.read'));
 	const showFiles = $derived(canReadFiles ?? hasPermission(page.data?.user, 'files.read'));
+	const hasRowActions = $derived(canConnect || showLogs || showFiles);
 
 	function formatLoad(value: number | null): string | null {
 		if (typeof value !== 'number' || !Number.isFinite(value)) return null;
@@ -70,7 +71,9 @@
 				<th scope="col" class="px-3 py-2.5 align-middle font-medium">Metrics</th>
 				<th scope="col" class="hidden px-3 py-2.5 align-middle font-medium lg:table-cell">Context</th>
 				<th scope="col" class="hidden px-3 py-2.5 align-middle font-medium lg:table-cell">Last check</th>
-				<th scope="col" class="px-3.5 py-2.5 text-right align-middle font-medium">Actions</th>
+				{#if hasRowActions}
+					<th scope="col" class="px-3.5 py-2.5 text-right align-middle font-medium">Actions</th>
+				{/if}
 			</tr>
 		</thead>
 		<tbody class="divide-y divide-border">
@@ -181,46 +184,45 @@
 							{formatRelativeTime(row.checkedAt, now) ?? '—'}
 						</time>
 					</td>
-					<td class="px-3.5 py-2.5 text-right align-middle whitespace-nowrap">
-						<div class="inline-flex items-center justify-end gap-1.5">
-							{#if canConnect}
-								<a
-									href={`/servers/${row.id}/terminal`}
-									title="Terminal"
-									aria-label="Terminal"
-									class="inline-flex size-8 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-								>
-									<Terminal class="size-3.5" aria-hidden="true" />
-									<span class="sr-only">Terminal</span>
-								</a>
-							{/if}
-							{#if showLogs}
-								<a
-									href={`/servers/${row.id}/logs`}
-									title="Logs"
-									aria-label="Logs"
-									class="inline-flex size-8 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-								>
-									<ScrollText class="size-3.5" aria-hidden="true" />
-									<span class="sr-only">Logs</span>
-								</a>
-							{/if}
-							{#if showFiles}
-								<a
-									href={`/servers/${row.id}/files`}
-									title="Files"
-									aria-label="Files"
-									class="inline-flex size-8 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-								>
-									<FolderOpen class="size-3.5" aria-hidden="true" />
-									<span class="sr-only">Files</span>
-								</a>
-							{/if}
-							{#if !canConnect && !showLogs && !showFiles}
-								<span class="text-xs text-muted-foreground/60">—</span>
-							{/if}
-						</div>
-					</td>
+					{#if hasRowActions}
+						<td class="px-3.5 py-2.5 text-right align-middle whitespace-nowrap">
+							<div class="inline-flex items-center justify-end gap-1.5">
+								{#if canConnect}
+									<a
+										href={`/servers/${row.id}/terminal`}
+										title="Terminal"
+										aria-label="Terminal"
+										class="inline-flex size-8 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+									>
+										<Terminal class="size-3.5" aria-hidden="true" />
+										<span class="sr-only">Terminal</span>
+									</a>
+								{/if}
+								{#if showLogs}
+									<a
+										href={`/servers/${row.id}/logs`}
+										title="Logs"
+										aria-label="Logs"
+										class="inline-flex size-8 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+									>
+										<ScrollText class="size-3.5" aria-hidden="true" />
+										<span class="sr-only">Logs</span>
+									</a>
+								{/if}
+								{#if showFiles}
+									<a
+										href={`/servers/${row.id}/files`}
+										title="Files"
+										aria-label="Files"
+										class="inline-flex size-8 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+									>
+										<FolderOpen class="size-3.5" aria-hidden="true" />
+										<span class="sr-only">Files</span>
+									</a>
+								{/if}
+							</div>
+						</td>
+					{/if}
 				</tr>
 			{/each}
 		</tbody>

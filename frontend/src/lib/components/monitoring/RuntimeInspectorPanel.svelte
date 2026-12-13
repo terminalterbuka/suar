@@ -14,6 +14,7 @@
 	} from '@lucide/svelte';
 	import { ApiError } from '$lib/api/client';
 	import ContainerLogsModal from '$lib/components/monitoring/ContainerLogsModal.svelte';
+	import { ActionMenu, type ActionMenuItem } from '$lib/components/ui/action-menu';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
@@ -73,21 +74,6 @@
 		{ value: 'all', label: 'All' },
 		{ value: 'running', label: 'Running' },
 		{ value: 'stopped', label: 'Stopped' }
-	];
-
-	const SERVICE_ACTIONS: Array<{ action: ServiceAction; label: string }> = [
-		{ action: 'start', label: 'Start' },
-		{ action: 'stop', label: 'Stop' },
-		{ action: 'restart', label: 'Restart' },
-		{ action: 'reload', label: 'Reload' },
-		{ action: 'enable', label: 'Enable' },
-		{ action: 'disable', label: 'Disable' }
-	];
-
-	const CONTAINER_ACTIONS: Array<{ action: ContainerAction; label: string }> = [
-		{ action: 'start', label: 'Start' },
-		{ action: 'stop', label: 'Stop' },
-		{ action: 'restart', label: 'Restart' }
 	];
 
 	let overview = $state<RuntimeOverview | null>(null);
@@ -238,6 +224,55 @@
 
 	function handleReload(): void {
 		manualReloadTick += 1;
+	}
+
+	function buildServiceMenuItems(svc: SystemdService): ActionMenuItem[] {
+		return [
+			{
+				id: 'start',
+				label: 'Start',
+				onclick: () => requestServiceAction(svc, 'start')
+			},
+			{
+				id: 'stop',
+				label: 'Stop',
+				variant: 'destructive',
+				separatorBefore: true,
+				onclick: () => requestServiceAction(svc, 'stop')
+			},
+			{
+				id: 'reload',
+				label: 'Reload',
+				onclick: () => requestServiceAction(svc, 'reload')
+			},
+			{
+				id: 'enable',
+				label: 'Enable',
+				onclick: () => requestServiceAction(svc, 'enable')
+			},
+			{
+				id: 'disable',
+				label: 'Disable',
+				onclick: () => requestServiceAction(svc, 'disable')
+			}
+		];
+	}
+
+	function buildContainerMenuItems(item: ContainerItem): ActionMenuItem[] {
+		return [
+			{
+				id: 'start',
+				label: 'Start',
+				onclick: () => requestContainerAction(item, 'start')
+			},
+			{
+				id: 'stop',
+				label: 'Stop',
+				variant: 'destructive',
+				separatorBefore: true,
+				onclick: () => requestContainerAction(item, 'stop')
+			}
+		];
 	}
 
 	function requestServiceAction(svc: SystemdService, action: ServiceAction): void {
@@ -539,14 +574,17 @@
 						No systemd services match the current filter.
 					</p>
 				{:else}
-					<div class="overflow-x-auto rounded-md border border-border">
+					{@const showServiceActions = canReadLogs || canManageRuntime}
+					<div class="max-h-[520px] overflow-auto rounded-md border border-border" data-testid="systemd-services-scroll">
 						<table class="w-full border-collapse text-xs" data-testid="systemd-services-table">
-							<thead class="border-b bg-muted/40 text-[11px] text-muted-foreground">
+							<thead class="sticky top-0 z-10 border-b bg-muted/95 text-[11px] text-muted-foreground backdrop-blur-xs">
 								<tr>
 									<th scope="col" class="px-3 py-2 text-left font-medium">Unit</th>
 									<th scope="col" class="px-3 py-2 text-left font-medium">State</th>
 									<th scope="col" class="px-3 py-2 text-left font-medium">Description</th>
-									<th scope="col" class="px-3 py-2 text-right font-medium">Actions</th>
+									{#if showServiceActions}
+										<th scope="col" class="px-3 py-2 text-right font-medium">Actions</th>
+									{/if}
 								</tr>
 							</thead>
 							<tbody class="divide-y divide-border">
@@ -573,36 +611,41 @@
 										<td class="px-3 py-2 align-middle text-muted-foreground">
 											<span class="line-clamp-2">{svc.description || '—'}</span>
 										</td>
-										<td class="px-3 py-2 text-right align-middle">
-											<div class="inline-flex flex-wrap items-center justify-end gap-1">
-												{#if canReadLogs}
-													<Button
-														variant="outline"
-														size="xs"
-														href={`/servers/${serverId}/logs?unit=${encodeURIComponent(svc.unit)}`}
-													>
-														<ScrollText class="size-3" aria-hidden="true" />
-														<span>Logs</span>
-													</Button>
-												{/if}
-												{#if canManageRuntime}
-													{#each SERVICE_ACTIONS as act (act.action)}
+										{#if showServiceActions}
+											<td class="px-3 py-2 text-right align-middle whitespace-nowrap">
+												<div class="inline-flex flex-nowrap items-center justify-end gap-1.5 whitespace-nowrap">
+													{#if canReadLogs}
+														<Button
+															variant="outline"
+															size="xs"
+															href={`/servers/${serverId}/logs?unit=${encodeURIComponent(svc.unit)}`}
+														>
+															<ScrollText class="size-3" aria-hidden="true" />
+															<span>Logs</span>
+														</Button>
+													{/if}
+													{#if canManageRuntime}
 														<Button
 															type="button"
-															variant={act.action === 'stop' ? 'destructive' : 'outline'}
+															variant="outline"
 															size="xs"
 															disabled={actionPendingKey !== null}
-															onclick={() => requestServiceAction(svc, act.action)}
+															onclick={() => requestServiceAction(svc, 'restart')}
 														>
-															{#if actionPendingKey === `service:${svc.unit}:${act.action}`}
+															{#if actionPendingKey === `service:${svc.unit}:restart`}
 																<Loader2 class="size-3 animate-spin" aria-hidden="true" />
 															{/if}
-															<span>{act.label}</span>
+															<span>Restart</span>
 														</Button>
-													{/each}
-												{/if}
-											</div>
-										</td>
+														<ActionMenu
+															items={buildServiceMenuItems(svc)}
+															label={`More actions for ${svc.unit}`}
+															disabled={actionPendingKey !== null}
+														/>
+													{/if}
+												</div>
+											</td>
+										{/if}
 									</tr>
 								{/each}
 							</tbody>
@@ -695,9 +738,9 @@
 						No containers match the current filter.
 					</p>
 				{:else}
-					<div class="overflow-x-auto rounded-md border border-border">
+					<div class="max-h-[420px] overflow-auto rounded-md border border-border" data-testid="containers-scroll">
 						<table class="w-full border-collapse text-xs" data-testid="containers-table">
-							<thead class="border-b bg-muted/40 text-[11px] text-muted-foreground">
+							<thead class="sticky top-0 z-10 border-b bg-muted/95 text-[11px] text-muted-foreground backdrop-blur-xs">
 								<tr>
 									<th scope="col" class="px-3 py-2 text-left font-medium">Container</th>
 									<th scope="col" class="px-3 py-2 text-left font-medium">Runtime</th>
@@ -740,8 +783,8 @@
 										<td class="px-3 py-2 align-middle font-mono text-[11px] tabular-nums text-muted-foreground">
 											{item.ports || '—'}
 										</td>
-										<td class="px-3 py-2 text-right align-middle">
-											<div class="inline-flex flex-wrap items-center justify-end gap-1">
+										<td class="px-3 py-2 text-right align-middle whitespace-nowrap">
+											<div class="inline-flex flex-nowrap items-center justify-end gap-1.5 whitespace-nowrap">
 												<Button
 													type="button"
 													variant="outline"
@@ -758,20 +801,23 @@
 													<span>Logs</span>
 												</Button>
 												{#if canManageRuntime}
-													{#each CONTAINER_ACTIONS as act (act.action)}
-														<Button
-															type="button"
-															variant={act.action === 'stop' ? 'destructive' : 'outline'}
-															size="xs"
-															disabled={actionPendingKey !== null}
-															onclick={() => requestContainerAction(item, act.action)}
-														>
-															{#if actionPendingKey === `container:${item.runtime}:${item.id || item.name}:${act.action}`}
-																<Loader2 class="size-3 animate-spin" aria-hidden="true" />
-															{/if}
-															<span>{act.label}</span>
-														</Button>
-													{/each}
+													<Button
+														type="button"
+														variant="outline"
+														size="xs"
+														disabled={actionPendingKey !== null}
+														onclick={() => requestContainerAction(item, 'restart')}
+													>
+														{#if actionPendingKey === `container:${item.runtime}:${item.id || item.name}:restart`}
+															<Loader2 class="size-3 animate-spin" aria-hidden="true" />
+														{/if}
+														<span>Restart</span>
+													</Button>
+													<ActionMenu
+														items={buildContainerMenuItems(item)}
+														label={`More actions for ${item.name || item.shortId}`}
+														disabled={actionPendingKey !== null}
+													/>
 												{/if}
 											</div>
 										</td>

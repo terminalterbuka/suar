@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { X } from '@lucide/svelte';
-	import { formatAuditAction } from '$lib/audit/format';
+	import { onDestroy } from 'svelte';
+	import { Check, Copy, X } from '@lucide/svelte';
+	import { formatAuditAction, formatAuditMetadataEntries } from '$lib/audit/format';
 	import type { AuditEventRecord } from '$lib/audit/types';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -18,6 +19,52 @@
 	const formattedMetadata = $derived(
 		event.metadata !== null ? JSON.stringify(event.metadata, null, 2) : null
 	);
+	const metadataEntries = $derived(formatAuditMetadataEntries(event.metadata));
+
+	let showRawJson = $state(false);
+	let copied = $state(false);
+	let lastEventId: number | null = null;
+	let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
+
+	$effect(() => {
+		const id = event.id;
+		if (lastEventId !== id) {
+			lastEventId = id;
+			showRawJson = false;
+			copied = false;
+			if (copyResetTimer) {
+				clearTimeout(copyResetTimer);
+				copyResetTimer = null;
+			}
+		}
+	});
+
+	async function copyMetadataJson(): Promise<void> {
+		if (
+			formattedMetadata === null ||
+			typeof navigator === 'undefined' ||
+			!navigator.clipboard?.writeText
+		) {
+			return;
+		}
+		try {
+			await navigator.clipboard.writeText(formattedMetadata);
+			copied = true;
+			if (copyResetTimer) clearTimeout(copyResetTimer);
+			copyResetTimer = setTimeout(() => {
+				copied = false;
+				copyResetTimer = null;
+			}, 2000);
+		} catch {
+			copied = false;
+		}
+	}
+
+	onDestroy(() => {
+		if (copyResetTimer) {
+			clearTimeout(copyResetTimer);
+		}
+	});
 
 	function outcomeVariant(outcome: string): 'secondary' | 'destructive' | 'outline' {
 		const normalized = outcome.toLowerCase();
@@ -89,14 +136,67 @@
 			<dd class="font-mono break-all text-foreground">{event.correlationId || '—'}</dd>
 		</dl>
 
-		<div class="space-y-1.5 border-t border-border pt-3">
-			<h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-				Metadata
-			</h3>
+		<div class="space-y-2 border-t border-border pt-3">
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+					Metadata
+				</h3>
+				{#if formattedMetadata !== null}
+					<div class="flex items-center gap-1.5">
+						{#if metadataEntries.length > 0}
+							<Button
+								type="button"
+								variant={showRawJson ? 'secondary' : 'outline'}
+								size="xs"
+								data-testid="audit-metadata-toggle"
+								aria-pressed={showRawJson}
+								onclick={() => {
+									showRawJson = !showRawJson;
+								}}
+							>
+								Raw JSON
+							</Button>
+						{/if}
+						<Button
+							type="button"
+							variant="outline"
+							size="xs"
+							data-testid="audit-metadata-copy"
+							onclick={copyMetadataJson}
+						>
+							{#if copied}
+								<Check class="size-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+								<span>Copied</span>
+							{:else}
+								<Copy class="size-3" aria-hidden="true" />
+								<span>Copy JSON</span>
+							{/if}
+						</Button>
+					</div>
+				{/if}
+			</div>
 			{#if formattedMetadata !== null}
-				<pre
-					class="max-h-80 overflow-auto rounded-md border border-border bg-surface-code p-3 font-mono text-xs text-foreground"
-				>{formattedMetadata}</pre>
+				{#if showRawJson}
+					<pre
+						class="max-h-80 overflow-auto rounded-md border border-border bg-surface-code p-3 font-mono text-xs text-foreground"
+					>{formattedMetadata}</pre>
+				{:else if metadataEntries.length > 0}
+					<dl
+						data-testid="audit-metadata-formatted"
+						class="divide-y divide-border rounded-md border border-border bg-muted/20 text-xs"
+					>
+						{#each metadataEntries as entry (entry.key)}
+							<div class="grid grid-cols-[minmax(7rem,auto)_1fr] gap-x-3 gap-y-1 px-3 py-2">
+								<dt class="font-medium text-muted-foreground">{entry.label}</dt>
+								<dd class="font-mono break-all text-foreground tabular-nums">{entry.value}</dd>
+							</div>
+						{/each}
+					</dl>
+				{:else}
+					<p class="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+						No metadata recorded.
+					</p>
+				{/if}
 			{:else}
 				<p class="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
 					No metadata recorded.

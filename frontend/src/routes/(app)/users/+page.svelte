@@ -14,6 +14,7 @@
 	} from '@lucide/svelte';
 	import { ApiError, type CurrentUserWithPermissions } from '$lib/api/client';
 	import { hasPermission } from '$lib/auth/permissions';
+	import { ActionMenu, type ActionMenuItem } from '$lib/components/ui/action-menu';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Select } from '$lib/components/ui/select';
@@ -190,6 +191,62 @@
 			namesText: names.join(', '),
 			titleText: titleParts.join(', ')
 		};
+	}
+
+	function userActionItems(row: UserRecord, isSelf: boolean): ActionMenuItem[] {
+		const items: ActionMenuItem[] = [
+			{
+				id: 'change-role',
+				label: 'Change role',
+				disabled: isSelf,
+				title: isSelf ? 'You cannot change your own role.' : `Change role for ${row.username}`,
+				onclick: () => (activeModal = { kind: 'change-role', user: row })
+			},
+			{
+				id: 'reset-password',
+				label: 'Reset password',
+				title: `Reset password for ${row.username}`,
+				onclick: () => (activeModal = { kind: 'reset-password', user: row })
+			}
+		];
+
+		if (!isSelf && row.totpEnabled === true) {
+			items.push({
+				id: 'reset-2fa',
+				label: 'Reset 2FA',
+				title: `Reset 2FA for ${row.username}`,
+				onclick: () => (activeModal = { kind: 'reset_2fa', user: row })
+			});
+		}
+
+		items.push({
+			id: 'revoke-sessions',
+			label: 'Revoke sessions',
+			title: `Revoke active sessions for ${row.username}`,
+			onclick: () => (activeModal = { kind: 'revoke-sessions', user: row })
+		});
+
+		if (row.status === 'active') {
+			items.push({
+				id: 'disable',
+				label: 'Disable',
+				variant: 'destructive',
+				disabled: isSelf,
+				separatorBefore: true,
+				title: isSelf ? 'You cannot disable your own account.' : `Disable ${row.username}`,
+				onclick: () => (activeModal = { kind: 'disable', user: row })
+			});
+		} else {
+			items.push({
+				id: 'enable',
+				label: 'Enable',
+				separatorBefore: true,
+				title: `Enable ${row.username}`,
+				onclick: () => (activeModal = { kind: 'enable', user: row })
+			});
+		}
+
+		return items;
 	}
 
 	const summaryMetrics = $derived([
@@ -392,23 +449,24 @@
 						<caption class="sr-only">Workspace users</caption>
 						<thead class="border-b border-border bg-muted/40 text-[11px] uppercase tracking-wider text-muted-foreground">
 							<tr>
-								<th scope="col" class="px-4 py-2.5 align-middle font-medium">User</th>
+								<th scope="col" class="px-3 py-2.5 align-middle font-medium">User</th>
 								<th scope="col" class="px-3 py-2.5 align-middle font-medium">Role</th>
 								<th scope="col" class="px-3 py-2.5 align-middle font-medium">Scope</th>
 								<th scope="col" class="px-3 py-2.5 align-middle font-medium">Status</th>
 								<th scope="col" class="px-3 py-2.5 align-middle font-medium">2FA</th>
-								<th scope="col" class="px-3 py-2.5 align-middle font-medium">Sessions</th>
-								<th scope="col" class="hidden px-3 py-2.5 align-middle font-medium md:table-cell">Last Login</th>
-								<th scope="col" class="hidden px-3 py-2.5 align-middle font-medium lg:table-cell">Created</th>
-								<th scope="col" class="px-4 py-2.5 text-right align-middle font-medium">Actions</th>
+								<th scope="col" class="hidden px-3 py-2.5 align-middle font-medium xl:table-cell">Sessions</th>
+								<th scope="col" class="hidden px-3 py-2.5 align-middle font-medium lg:table-cell">Last Login</th>
+								<th scope="col" class="hidden px-3 py-2.5 align-middle font-medium 2xl:table-cell">Created</th>
+								<th scope="col" class="px-3 py-2.5 text-right align-middle font-medium">Actions</th>
 							</tr>
 						</thead>
 						<tbody class="divide-y divide-border">
 							{#each users as row (row.id)}
 								{@const isSelf = row.id === currentUser?.id}
 								{@const scope = scopeSummary(row)}
+								{@const actionItems = userActionItems(row, isSelf)}
 								<tr class="transition-colors hover:bg-muted/20" data-testid={`user-row-${row.id}`}>
-									<td class="px-4 py-2.5 align-middle font-medium text-foreground whitespace-nowrap">
+									<td class="px-3 py-2.5 align-middle font-medium text-foreground whitespace-nowrap">
 										<div class="flex items-center gap-2">
 											<span class="font-mono text-xs sm:text-sm">{row.username}</span>
 											{#if isSelf}
@@ -480,10 +538,10 @@
 											<Badge variant="outline" class="text-[11px] text-muted-foreground">Off</Badge>
 										{/if}
 									</td>
-									<td class="px-3 py-2.5 align-middle text-xs tabular-nums text-muted-foreground whitespace-nowrap">
+									<td class="hidden px-3 py-2.5 align-middle text-xs tabular-nums text-muted-foreground whitespace-nowrap xl:table-cell">
 										{row.activeSessions}
 									</td>
-									<td class="hidden px-3 py-2.5 align-middle text-xs text-muted-foreground whitespace-nowrap md:table-cell">
+									<td class="hidden px-3 py-2.5 align-middle text-xs tabular-nums text-muted-foreground whitespace-nowrap lg:table-cell">
 										{#if row.lastLoginAt}
 											<time
 												datetime={row.lastLoginAt}
@@ -495,7 +553,7 @@
 											<span>Never</span>
 										{/if}
 									</td>
-									<td class="hidden px-3 py-2.5 align-middle text-xs text-muted-foreground whitespace-nowrap lg:table-cell">
+									<td class="hidden px-3 py-2.5 align-middle text-xs tabular-nums text-muted-foreground whitespace-nowrap 2xl:table-cell">
 										<time
 											datetime={row.createdAt}
 											title={formatAbsoluteTime(row.createdAt) ?? row.createdAt}
@@ -503,20 +561,8 @@
 											{formatRelativeTime(row.createdAt, now) ?? formatAbsoluteTime(row.createdAt) ?? row.createdAt}
 										</time>
 									</td>
-									<td class="px-4 py-2.5 text-right align-middle whitespace-nowrap">
+									<td class="px-3 py-2.5 text-right align-middle whitespace-nowrap">
 										<div class="inline-flex flex-nowrap items-center justify-end gap-1.5">
-											<Button
-												type="button"
-												variant="outline"
-												size="xs"
-												class="h-7 px-2.5 text-xs"
-												disabled={isSelf}
-												aria-label="Change role"
-												title={isSelf ? 'You cannot change your own role.' : `Change role for ${row.username}`}
-												onclick={() => (activeModal = { kind: 'change-role', user: row })}
-											>
-												Change role
-											</Button>
 											{#if canManageUsers && row.role !== 'admin'}
 												<Button
 													type="button"
@@ -531,67 +577,11 @@
 													Scope
 												</Button>
 											{/if}
-											<Button
-												type="button"
-												variant="outline"
-												size="xs"
-												class="h-7 px-2.5 text-xs"
-												aria-label="Reset password"
-												title={`Reset password for ${row.username}`}
-												onclick={() => (activeModal = { kind: 'reset-password', user: row })}
-											>
-												Reset password
-											</Button>
-											{#if !isSelf && row.totpEnabled === true}
-												<Button
-													type="button"
-													variant="outline"
-													size="xs"
-													class="h-7 px-2.5 text-xs"
-													aria-label="Reset 2FA"
-													title={`Reset 2FA for ${row.username}`}
-													onclick={() => (activeModal = { kind: 'reset_2fa', user: row })}
-												>
-													Reset 2FA
-												</Button>
-											{/if}
-											<Button
-												type="button"
-												variant="outline"
-												size="xs"
-												class="h-7 px-2.5 text-xs"
-												aria-label="Revoke sessions"
-												title={`Revoke active sessions for ${row.username}`}
-												onclick={() => (activeModal = { kind: 'revoke-sessions', user: row })}
-											>
-												Revoke sessions
-											</Button>
-											{#if row.status === 'active'}
-												<Button
-													type="button"
-													variant="destructive"
-													size="xs"
-													class="h-7 min-w-[4.5rem] px-2.5 text-xs"
-													disabled={isSelf}
-													aria-label="Disable"
-													title={isSelf ? 'You cannot disable your own account.' : `Disable ${row.username}`}
-													onclick={() => (activeModal = { kind: 'disable', user: row })}
-												>
-													Disable
-												</Button>
-											{:else}
-												<Button
-													type="button"
-													variant="outline"
-													size="xs"
-													class="h-7 min-w-[4.5rem] px-2.5 text-xs"
-													aria-label="Enable"
-													title={`Enable ${row.username}`}
-													onclick={() => (activeModal = { kind: 'enable', user: row })}
-												>
-													Enable
-												</Button>
-											{/if}
+											<ActionMenu
+												label={`Actions for ${row.username}`}
+												triggerTestId={`user-actions-btn-${row.id}`}
+												items={actionItems}
+											/>
 										</div>
 									</td>
 								</tr>

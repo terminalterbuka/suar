@@ -26,7 +26,10 @@ const mocks = vi.hoisted(() => ({
 		username: 'admin',
 		role: 'admin' as 'admin' | 'operator' | 'viewer',
 		createdAt: '2026-01-01T00:00:00Z',
-		permissions: ['servers.read', 'runbooks.read', 'runbooks.execute', 'runbooks.manage']
+		permissions: ['servers.read', 'runbooks.read', 'runbooks.execute', 'runbooks.manage'],
+		accessScope: undefined as 'all' | 'restricted' | undefined,
+		allowedGroups: undefined as Array<{ id: number; name: string }> | undefined,
+		allowedTags: undefined as Array<{ id: number; name: string }> | undefined
 	}
 }));
 
@@ -270,7 +273,10 @@ beforeEach(() => {
 		username: 'admin',
 		role: 'admin',
 		createdAt: '2026-01-01T00:00:00Z',
-		permissions: ['servers.read', 'runbooks.read', 'runbooks.execute', 'runbooks.manage']
+		permissions: ['servers.read', 'runbooks.read', 'runbooks.execute', 'runbooks.manage'],
+		accessScope: undefined,
+		allowedGroups: undefined,
+		allowedTags: undefined
 	};
 	vi.mocked(listRunbooks).mockReset().mockResolvedValue(sampleRunbooksResponse);
 	vi.mocked(listRunbookRuns).mockReset().mockResolvedValue(sampleRunsResponse);
@@ -311,20 +317,24 @@ describe('runbooks page', () => {
 	});
 
 	it('enforces RBAC across admin, operator, and viewer roles', async () => {
-		// 1. Admin sees New Runbook, Edit, Delete, Run, and Cancel
+		// 1. Admin sees New Runbook, ActionMenu (Edit, Delete), Run, and Cancel
 		const { unmount } = render(RunbooksPage);
 		await waitFor(() => expect(screen.getByTestId('runbook-row-1')).toBeTruthy());
 		expect(screen.getAllByRole('button', { name: /New Runbook/i }).length).toBeGreaterThan(0);
 		expect(screen.getByRole('button', { name: 'Run Deploy Config Reload' })).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Edit Deploy Config Reload' })).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Delete Deploy Config Reload' })).toBeTruthy();
+		const row1 = screen.getByTestId('runbook-row-1');
+		await fireEvent.click(within(row1).getByTestId('runbook-actions-btn-1'));
+		const menu = within(row1).getByRole('menu', { name: 'More actions for Deploy Config Reload' });
+		expect(within(menu).getByRole('menuitem', { name: 'Edit' })).toBeTruthy();
+		expect(within(menu).getByRole('menuitem', { name: 'Delete' })).toBeTruthy();
+		await fireEvent.click(within(row1).getByTestId('runbook-actions-btn-1'));
 
 		await fireEvent.click(screen.getByRole('tab', { name: /Execution History/i }));
 		await waitFor(() => expect(screen.getByTestId('run-row-202')).toBeTruthy());
 		expect(screen.getByRole('button', { name: 'Cancel run 202' })).toBeTruthy();
 		unmount();
 
-		// 2. Operator sees Run & Cancel only (no New Runbook, Edit, Delete)
+		// 2. Operator sees Run & Cancel only (no New Runbook or manage ActionMenu)
 		mocks.user = {
 			...mocks.user,
 			username: 'operator',
@@ -334,8 +344,7 @@ describe('runbooks page', () => {
 		const opRender = render(RunbooksPage);
 		await waitFor(() => expect(screen.getByTestId('runbook-row-1')).toBeTruthy());
 		expect(screen.queryByRole('button', { name: /New Runbook/i })).toBeNull();
-		expect(screen.queryByRole('button', { name: /Edit /i })).toBeNull();
-		expect(screen.queryByRole('button', { name: /Delete /i })).toBeNull();
+		expect(screen.queryByTestId('runbook-actions-btn-1')).toBeNull();
 		expect(screen.getByRole('button', { name: 'Run Deploy Config Reload' })).toBeTruthy();
 
 		await fireEvent.click(screen.getByRole('tab', { name: /Execution History/i }));
@@ -343,7 +352,7 @@ describe('runbooks page', () => {
 		expect(screen.getByRole('button', { name: 'Cancel run 202' })).toBeTruthy();
 		opRender.unmount();
 
-		// 3. Viewer with runbooks.read is strictly read-only (no Run, New, Edit, Delete, Cancel)
+		// 3. Viewer with runbooks.read is strictly read-only (no Actions column, Run, New, Edit, Delete, Cancel)
 		mocks.user = {
 			...mocks.user,
 			username: 'viewer',
@@ -354,13 +363,43 @@ describe('runbooks page', () => {
 		await waitFor(() => expect(screen.getByTestId('runbook-row-1')).toBeTruthy());
 		expect(screen.queryByRole('button', { name: /New Runbook/i })).toBeNull();
 		expect(screen.queryByRole('button', { name: /Run /i })).toBeNull();
-		expect(screen.queryByRole('button', { name: /Edit /i })).toBeNull();
-		expect(screen.queryByRole('button', { name: /Delete /i })).toBeNull();
+		expect(screen.queryByTestId('runbook-actions-btn-1')).toBeNull();
+		expect(screen.queryByRole('columnheader', { name: 'Actions' })).toBeNull();
 
 		await fireEvent.click(screen.getByRole('tab', { name: /Execution History/i }));
 		await waitFor(() => expect(screen.getByTestId('run-row-202')).toBeTruthy());
 		expect(screen.queryByRole('button', { name: /Cancel run/i })).toBeNull();
 		expect(screen.getByRole('button', { name: 'Inspect run 202' })).toBeTruthy();
+	});
+
+	it('renders calm restricted-scope empty state in execution history when no servers are assigned', async () => {
+		mocks.user = {
+			...mocks.user,
+			username: 'restricted-viewer',
+			role: 'viewer',
+			permissions: ['servers.read', 'runbooks.read'],
+			accessScope: 'restricted',
+			allowedGroups: [],
+			allowedTags: []
+		};
+		vi.mocked(listRunbooks).mockResolvedValueOnce({
+			items: [],
+			summary: { totalRunbooks: 0, activeRuns: 0, completed24h: 0, failedOrPartial24h: 0 }
+		});
+		vi.mocked(listRunbookRuns).mockResolvedValueOnce({
+			items: [],
+			pagination: { page: 1, pageSize: 20, total: 0, totalPages: 1 }
+		});
+
+		render(RunbooksPage);
+		await waitFor(() => expect(screen.getByText('No runbooks saved yet')).toBeTruthy());
+		expect(screen.queryByRole('button', { name: /New Runbook/i })).toBeNull();
+
+		await fireEvent.click(screen.getByRole('tab', { name: /Execution History/i }));
+		await waitFor(() => expect(screen.getByText('No servers assigned to your scope')).toBeTruthy());
+		expect(
+			screen.getByText('Runbook executions for assigned server groups or tags will appear here.')
+		).toBeTruthy();
 	});
 
 	it('creates a runbook with dynamic parameter rows and deletes a runbook via RunbookEditorModal', async () => {
@@ -462,8 +501,10 @@ describe('runbooks page', () => {
 			'Created runbook "Cache Flush".'
 		);
 
-		// Delete Disk Cleanup
-		await fireEvent.click(screen.getByRole('button', { name: 'Delete Disk Cleanup' }));
+		// Delete Disk Cleanup via ActionMenu
+		const row2 = screen.getByTestId('runbook-row-2');
+		await fireEvent.click(within(row2).getByTestId('runbook-actions-btn-2'));
+		await fireEvent.click(within(row2).getByRole('menuitem', { name: 'Delete' }));
 		const deleteDialog = screen.getByRole('dialog');
 		await fireEvent.click(within(deleteDialog).getByRole('button', { name: 'Delete' }));
 		await waitFor(() => expect(vi.mocked(deleteRunbook)).toHaveBeenCalledWith(2));

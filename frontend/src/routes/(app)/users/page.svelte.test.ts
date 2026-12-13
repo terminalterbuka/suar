@@ -164,12 +164,19 @@ describe('users page', () => {
 
 		const selfRow = screen.getByTestId('user-row-1');
 		expect(within(selfRow).getByText('You')).toBeTruthy();
-		expect(within(selfRow).getByRole('button', { name: 'Change role' })).toBeDisabled();
-		expect(within(selfRow).getByRole('button', { name: 'Disable' })).toBeDisabled();
+		expect(within(selfRow).queryByTestId('user-scope-btn-1')).toBeNull();
+		await fireEvent.click(within(selfRow).getByTestId('user-actions-btn-1'));
+		const selfMenu = within(selfRow).getByRole('menu', { name: 'Actions for admin' });
+		expect(within(selfMenu).getByRole('menuitem', { name: 'Change role' })).toBeDisabled();
+		expect(within(selfMenu).getByRole('menuitem', { name: 'Disable' })).toBeDisabled();
+		await fireEvent.click(within(selfRow).getByTestId('user-actions-btn-1'));
 
 		const aliceRow = screen.getByTestId('user-row-2');
-		expect(within(aliceRow).getByRole('button', { name: 'Change role' })).not.toBeDisabled();
-		expect(within(aliceRow).getByRole('button', { name: 'Disable' })).not.toBeDisabled();
+		expect(within(aliceRow).getByTestId('user-scope-btn-2')).toBeTruthy();
+		await fireEvent.click(within(aliceRow).getByTestId('user-actions-btn-2'));
+		const aliceMenu = within(aliceRow).getByRole('menu', { name: 'Actions for alice' });
+		expect(within(aliceMenu).getByRole('menuitem', { name: 'Change role' })).not.toBeDisabled();
+		expect(within(aliceMenu).getByRole('menuitem', { name: 'Disable' })).not.toBeDisabled();
 	});
 
 	it('filters users by search, role, and status and clears filters', async () => {
@@ -303,7 +310,8 @@ describe('users page', () => {
 		await waitFor(() => expect(screen.getByTestId('user-row-2')).toBeTruthy());
 
 		const aliceRow = screen.getByTestId('user-row-2');
-		await fireEvent.click(within(aliceRow).getByRole('button', { name: 'Change role' }));
+		await fireEvent.click(within(aliceRow).getByTestId('user-actions-btn-2'));
+		await fireEvent.click(within(aliceRow).getByRole('menuitem', { name: 'Change role' }));
 		const roleDialog = screen.getByRole('dialog');
 		await fireEvent.click(within(roleDialog).getByRole('button', { name: 'Save role' }));
 
@@ -314,7 +322,8 @@ describe('users page', () => {
 		});
 		await fireEvent.click(within(roleDialog).getByRole('button', { name: 'Cancel' }));
 
-		await fireEvent.click(within(aliceRow).getByRole('button', { name: 'Reset password' }));
+		await fireEvent.click(within(aliceRow).getByTestId('user-actions-btn-2'));
+		await fireEvent.click(within(aliceRow).getByRole('menuitem', { name: 'Reset password' }));
 		const resetDialog = screen.getByRole('dialog');
 		expect(resetDialog).toHaveTextContent('All active user sessions will be revoked immediately');
 		await fireEvent.input(within(resetDialog).getByLabelText('New password'), {
@@ -346,25 +355,28 @@ describe('users page', () => {
 		await waitFor(() => expect(screen.getByTestId('user-row-2')).toBeTruthy());
 
 		const aliceRow = screen.getByTestId('user-row-2');
-		await fireEvent.click(within(aliceRow).getByRole('button', { name: 'Disable' }));
+		await fireEvent.click(within(aliceRow).getByTestId('user-actions-btn-2'));
+		await fireEvent.click(within(aliceRow).getByRole('menuitem', { name: 'Disable' }));
 		const disableDialog = screen.getByRole('dialog');
 		expect(disableDialog).toHaveTextContent('terminal or log streams');
 		await fireEvent.click(within(disableDialog).getByRole('button', { name: 'Disable user' }));
 		await waitFor(() => expect(vi.mocked(disableUser)).toHaveBeenCalledWith(2));
 
 		const bobRow = screen.getByTestId('user-row-3');
-		await fireEvent.click(within(bobRow).getByRole('button', { name: 'Enable' }));
+		await fireEvent.click(within(bobRow).getByTestId('user-actions-btn-3'));
+		await fireEvent.click(within(bobRow).getByRole('menuitem', { name: 'Enable' }));
 		await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Enable user' }));
 		await waitFor(() => expect(vi.mocked(enableUser)).toHaveBeenCalledWith(3));
 
-		await fireEvent.click(within(aliceRow).getByRole('button', { name: 'Revoke sessions' }));
+		await fireEvent.click(within(aliceRow).getByTestId('user-actions-btn-2'));
+		await fireEvent.click(within(aliceRow).getByRole('menuitem', { name: 'Revoke sessions' }));
 		await fireEvent.click(
 			within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke sessions' })
 		);
 		await waitFor(() => expect(vi.mocked(revokeUserSessions)).toHaveBeenCalledWith(2));
 	});
 
-	it('displays 2FA badges, scopes Reset 2FA button visibility, and confirms 2FA reset', async () => {
+	it('displays 2FA badges, scopes Reset 2FA menu item visibility, and confirms 2FA reset', async () => {
 		vi.mocked(resetUserTwoFactor).mockResolvedValue({
 			user: { ...sampleUsers[1], totpEnabled: false, activeSessions: 0 },
 			revokedSessions: 3
@@ -375,18 +387,23 @@ describe('users page', () => {
 
 		const selfRow = screen.getByTestId('user-row-1');
 		expect(screen.getByTestId('user-2fa-1')).toHaveTextContent('Enabled');
-		expect(within(selfRow).queryByRole('button', { name: 'Reset 2FA' })).toBeNull();
-
-		const aliceRow = screen.getByTestId('user-row-2');
-		expect(screen.getByTestId('user-2fa-2')).toHaveTextContent('Enabled');
-		const resetBtn = within(aliceRow).getByRole('button', { name: 'Reset 2FA' });
-		expect(resetBtn).toBeTruthy();
+		await fireEvent.click(within(selfRow).getByTestId('user-actions-btn-1'));
+		expect(within(selfRow).queryByRole('menuitem', { name: 'Reset 2FA' })).toBeNull();
+		await fireEvent.click(within(selfRow).getByTestId('user-actions-btn-1'));
 
 		const bobRow = screen.getByTestId('user-row-3');
 		expect(screen.getByTestId('user-2fa-3')).toHaveTextContent('Off');
-		expect(within(bobRow).queryByRole('button', { name: 'Reset 2FA' })).toBeNull();
+		await fireEvent.click(within(bobRow).getByTestId('user-actions-btn-3'));
+		expect(within(bobRow).queryByRole('menuitem', { name: 'Reset 2FA' })).toBeNull();
+		await fireEvent.click(within(bobRow).getByTestId('user-actions-btn-3'));
 
-		await fireEvent.click(resetBtn);
+		const aliceRow = screen.getByTestId('user-row-2');
+		expect(screen.getByTestId('user-2fa-2')).toHaveTextContent('Enabled');
+		await fireEvent.click(within(aliceRow).getByTestId('user-actions-btn-2'));
+		const resetItem = within(aliceRow).getByRole('menuitem', { name: 'Reset 2FA' });
+		expect(resetItem).toBeTruthy();
+
+		await fireEvent.click(resetItem);
 		const dialog = screen.getByRole('dialog');
 		expect(dialog).toHaveTextContent('authenticator secret and recovery codes');
 		expect(dialog).toHaveTextContent('Terminal and Log streams');

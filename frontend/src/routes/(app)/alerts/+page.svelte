@@ -8,12 +8,10 @@
 		Check,
 		CheckCircle2,
 		Loader2,
-		Pencil,
 		Plus,
 		RefreshCw,
 		Send,
 		ShieldAlert,
-		Trash2,
 		X
 	} from '@lucide/svelte';
 	import {
@@ -54,6 +52,7 @@
 	import AlertRuleModal, {
 		type AlertRuleModalState
 	} from '$lib/components/alerts/AlertRuleModal.svelte';
+	import { ActionMenu, type ActionMenuItem } from '$lib/components/ui/action-menu';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
@@ -84,6 +83,57 @@
 	);
 	const canReadAlerts = $derived(hasPermission(currentUser, 'alerts.read'));
 	const canManageAlerts = $derived(hasPermission(currentUser, 'alerts.manage'));
+	const isEmptyRestrictedScope = $derived(
+		currentUser?.accessScope === 'restricted' &&
+			(currentUser.allowedGroups?.length ?? 0) === 0 &&
+			(currentUser.allowedTags?.length ?? 0) === 0
+	);
+
+	function ruleActionItems(rule: AlertRule): ActionMenuItem[] {
+		if (!canManageAlerts) return [];
+		return [
+			{
+				id: 'edit',
+				label: 'Edit',
+				title: `Edit rule ${rule.name}`,
+				onclick: () => (ruleModal = { kind: 'edit', rule })
+			},
+			{
+				id: 'delete',
+				label: 'Delete',
+				variant: 'destructive',
+				separatorBefore: true,
+				title: `Delete rule ${rule.name}`,
+				onclick: () => {
+					deleteError = null;
+					deleteTarget = { kind: 'rule', rule };
+				}
+			}
+		];
+	}
+
+	function channelActionItems(channel: AlertChannel): ActionMenuItem[] {
+		if (!canManageAlerts) return [];
+		return [
+			{
+				id: 'edit',
+				label: 'Edit',
+				title: `Edit channel ${channel.name}`,
+				onclick: () => (channelModal = { kind: 'edit', channel })
+			},
+			{
+				id: 'delete',
+				label: 'Delete',
+				variant: 'destructive',
+				separatorBefore: true,
+				title: `Delete channel ${channel.name}`,
+				onclick: () => {
+					deleteError = null;
+					deleteTarget = { kind: 'channel', channel };
+				}
+			}
+		];
+	}
 
 	let activeTab = $state<AlertTab>('history');
 
@@ -641,11 +691,18 @@
 						</div>
 					{:else if firing.length === 0}
 						<div class="flex flex-col items-center gap-1.5 rounded-lg border border-border bg-card px-6 py-8 text-center">
-							<CheckCircle2 class="size-6 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-							<p class="text-sm font-medium text-foreground">No firing incidents</p>
-							<p class="text-xs text-muted-foreground">
-								All enabled alert rules are currently healthy.
-							</p>
+							{#if isEmptyRestrictedScope}
+								<p class="text-sm font-medium text-foreground">No servers assigned to your scope</p>
+								<p class="text-xs text-muted-foreground">
+									No servers are currently assigned to your scope. Alert incidents for assigned server groups or tags will appear here.
+								</p>
+							{:else}
+								<CheckCircle2 class="size-6 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+								<p class="text-sm font-medium text-foreground">No firing incidents</p>
+								<p class="text-xs text-muted-foreground">
+									All enabled alert rules are currently healthy.
+								</p>
+							{/if}
 						</div>
 					{:else}
 						<div class="overflow-hidden rounded-lg border border-border bg-card">
@@ -814,6 +871,11 @@
 										Clear filters
 									</Button>
 								</div>
+							{:else if isEmptyRestrictedScope}
+								<p class="text-sm font-medium text-foreground">No servers assigned to your scope</p>
+								<p class="mt-1 text-xs text-muted-foreground">
+									No servers are currently assigned to your scope. Alert deliveries for assigned server groups or tags will appear here.
+								</p>
 							{:else}
 								<p class="text-sm font-medium text-foreground">No alert deliveries yet</p>
 								<p class="mt-1 text-xs text-muted-foreground">
@@ -955,15 +1017,22 @@
 				{#if rules.length === 0}
 					<div class="flex flex-col items-center gap-2 rounded-lg border border-border bg-card px-6 py-12 text-center">
 						<Bell class="size-7 text-muted-foreground" aria-hidden="true" />
-						<p class="text-sm font-medium text-foreground">No alert rules configured</p>
-						<p class="text-xs text-muted-foreground">
-							Create a rule to notify channels when servers go offline or exceed resource limits.
-						</p>
-						{#if canManageAlerts}
-							<Button type="button" size="sm" class="mt-2" onclick={() => (ruleModal = { kind: 'create' })}>
-								<Plus class="size-4" aria-hidden="true" />
-								<span>Create rule</span>
-							</Button>
+						{#if isEmptyRestrictedScope}
+							<p class="text-sm font-medium text-foreground">No servers assigned to your scope</p>
+							<p class="text-xs text-muted-foreground">
+								No servers are currently assigned to your scope. Alert rules for assigned server groups or tags will appear here.
+							</p>
+						{:else}
+							<p class="text-sm font-medium text-foreground">No alert rules configured</p>
+							<p class="text-xs text-muted-foreground">
+								Create a rule to notify channels when servers go offline or exceed resource limits.
+							</p>
+							{#if canManageAlerts}
+								<Button type="button" size="sm" class="mt-2" onclick={() => (ruleModal = { kind: 'create' })}>
+									<Plus class="size-4" aria-hidden="true" />
+									<span>Create rule</span>
+								</Button>
+							{/if}
 						{/if}
 					</div>
 				{:else}
@@ -1064,31 +1133,11 @@
 											{#if canManageAlerts}
 												<td class="px-4 py-2.5 text-right align-middle whitespace-nowrap">
 													<div class="inline-flex items-center justify-end gap-1.5">
-														<Button
-															type="button"
-															variant="outline"
-															size="xs"
-															class="h-7 px-2.5 text-xs"
-															aria-label={`Edit rule ${rule.name}`}
-															onclick={() => (ruleModal = { kind: 'edit', rule })}
-														>
-															<Pencil class="size-3" aria-hidden="true" />
-															<span>Edit</span>
-														</Button>
-														<Button
-															type="button"
-															variant="destructive"
-															size="xs"
-															class="h-7 px-2.5 text-xs"
-															aria-label={`Delete rule ${rule.name}`}
-															onclick={() => {
-																deleteError = null;
-																deleteTarget = { kind: 'rule', rule };
-															}}
-														>
-															<Trash2 class="size-3" aria-hidden="true" />
-															<span>Delete</span>
-														</Button>
+														<ActionMenu
+															label={`Actions for rule ${rule.name}`}
+															triggerTestId={`rule-actions-btn-${rule.id}`}
+															items={ruleActionItems(rule)}
+														/>
 													</div>
 												</td>
 											{/if}
@@ -1205,31 +1254,11 @@
 																{/if}
 																<span>Send Test</span>
 															</Button>
-															<Button
-																type="button"
-																variant="outline"
-																size="xs"
-																class="h-7 px-2.5 text-xs"
-																aria-label={`Edit channel ${channel.name}`}
-																onclick={() => (channelModal = { kind: 'edit', channel })}
-															>
-																<Pencil class="size-3" aria-hidden="true" />
-																<span>Edit</span>
-															</Button>
-															<Button
-																type="button"
-																variant="destructive"
-																size="xs"
-																class="h-7 px-2.5 text-xs"
-																aria-label={`Delete channel ${channel.name}`}
-																onclick={() => {
-																	deleteError = null;
-																	deleteTarget = { kind: 'channel', channel };
-																}}
-															>
-																<Trash2 class="size-3" aria-hidden="true" />
-																<span>Delete</span>
-															</Button>
+															<ActionMenu
+																label={`Actions for channel ${channel.name}`}
+																triggerTestId={`channel-actions-btn-${channel.id}`}
+																items={channelActionItems(channel)}
+															/>
 														</div>
 														{#if testResult}
 															<div

@@ -11,12 +11,10 @@
 		KeyRound,
 		Loader2,
 		Lock,
-		Pencil,
 		Plus,
 		RefreshCw,
 		Search,
 		ShieldAlert,
-		Trash2,
 		X
 	} from '@lucide/svelte';
 	import { ApiError, type CurrentUserWithPermissions } from '$lib/api/client';
@@ -24,6 +22,7 @@
 	import SSHKeyDetailModal from '$lib/components/ssh-keys/SSHKeyDetailModal.svelte';
 	import SSHKeyModal, { type SSHKeyModalState } from '$lib/components/ssh-keys/SSHKeyModal.svelte';
 	import SSHKeyRotateModal from '$lib/components/ssh-keys/SSHKeyRotateModal.svelte';
+	import { ActionMenu, type ActionMenuItem } from '$lib/components/ui/action-menu';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
@@ -73,6 +72,41 @@
 				k.fingerprintSha256.toLowerCase().includes(q)
 		);
 	});
+
+	function sshKeyActionItems(row: SSHKey): ActionMenuItem[] {
+		if (!canManageKeys) return [];
+		return [
+			{
+				id: 'view',
+				label: 'View',
+				title: `View ${row.name}`,
+				onclick: () => (detailTarget = row)
+			},
+			{
+				id: 'edit',
+				label: 'Edit',
+				title: `Edit ${row.name}`,
+				onclick: () => (activeModal = { kind: 'edit', key: row })
+			},
+			{
+				id: 'rotate',
+				label: 'Rotate',
+				title: `Rotate ${row.name}`,
+				onclick: () => (rotateTarget = row)
+			},
+			{
+				id: 'delete',
+				label: 'Delete',
+				variant: 'destructive',
+				separatorBefore: true,
+				title:
+					row.attachedServerCount > 0
+						? `Attached to ${row.attachedServerCount} server(s). Detach before deleting.`
+						: `Delete ${row.name}`,
+				onclick: () => openDeleteConfirm(row)
+			}
+		];
+	}
 
 	const summaryMetrics = $derived([
 		{
@@ -349,9 +383,19 @@
 					<KeyRound class="size-5" aria-hidden="true" />
 				</div>
 				<p class="text-sm font-medium text-foreground">No SSH keys in the vault</p>
-				<p class="mt-1 max-w-md text-xs text-muted-foreground">
-					Generate an Ed25519 key pair or import an existing private key to reuse across servers.
-				</p>
+				{#if currentUser?.accessScope === 'restricted'}
+					<p class="mt-1 max-w-md text-xs text-muted-foreground">
+						SSH keys accessible to your restricted server scope will appear here once assigned.
+					</p>
+				{:else if !canManageKeys}
+					<p class="mt-1 max-w-md text-xs text-muted-foreground">
+						Shared SSH keys registered by an administrator will appear here.
+					</p>
+				{:else}
+					<p class="mt-1 max-w-md text-xs text-muted-foreground">
+						Generate an Ed25519 key pair or import an existing private key to reuse across servers.
+					</p>
+				{/if}
 				{#if canManageKeys}
 					<div class="mt-4">
 						<Button type="button" size="sm" onclick={() => (activeModal = { kind: 'create' })}>
@@ -466,53 +510,23 @@
 													<span>Copy Public Key</span>
 												{/if}
 											</Button>
-											<Button
-												type="button"
-												variant="outline"
-												size="xs"
-												class="h-7 px-2 text-xs"
-												onclick={() => (detailTarget = row)}
-												aria-label={`View ${row.name}`}
-											>
-												<Eye class="size-3.5" aria-hidden="true" />
-												<span>View</span>
-											</Button>
 											{#if canManageKeys}
+												<ActionMenu
+													label={`More actions for ${row.name}`}
+													triggerTestId={`ssh-key-actions-btn-${row.id}`}
+													items={sshKeyActionItems(row)}
+												/>
+											{:else}
 												<Button
 													type="button"
 													variant="outline"
 													size="xs"
 													class="h-7 px-2 text-xs"
-													onclick={() => (activeModal = { kind: 'edit', key: row })}
-													aria-label={`Edit ${row.name}`}
+													onclick={() => (detailTarget = row)}
+													aria-label={`View ${row.name}`}
 												>
-													<Pencil class="size-3.5" aria-hidden="true" />
-													<span>Edit</span>
-												</Button>
-												<Button
-													type="button"
-													variant="outline"
-													size="xs"
-													class="h-7 px-2 text-xs"
-													onclick={() => (rotateTarget = row)}
-													aria-label={`Rotate ${row.name}`}
-												>
-													<RefreshCw class="size-3.5" aria-hidden="true" />
-													<span>Rotate</span>
-												</Button>
-												<Button
-													type="button"
-													variant="outline"
-													size="xs"
-													class="h-7 px-2 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
-													onclick={() => openDeleteConfirm(row)}
-													title={row.attachedServerCount > 0
-														? `Attached to ${row.attachedServerCount} server(s). Detach before deleting.`
-														: `Delete ${row.name}`}
-													aria-label={`Delete ${row.name}`}
-												>
-													<Trash2 class="size-3.5" aria-hidden="true" />
-													<span>Delete</span>
+													<Eye class="size-3.5" aria-hidden="true" />
+													<span>View</span>
 												</Button>
 											{/if}
 										</div>

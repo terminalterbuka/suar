@@ -35,7 +35,7 @@
 	type NavItem = { href: string; label: string; icon: typeof LayoutDashboard };
 	type NavGroup = { heading: string; items: NavItem[] };
 
-	const navGroups = $derived<NavGroup[]>(
+	const primaryNavGroups = $derived<NavGroup[]>(
 		data.user
 			? [
 					{
@@ -54,20 +54,27 @@
 						]
 					},
 					{
-						heading: 'System',
+						heading: 'Access',
 						items: [
 							...(hasPermission(data.user, 'users.manage')
 								? [{ href: '/users', label: 'Users', icon: Users }]
 								: []),
 							...(hasPermission(data.user, 'ssh_keys.read')
 								? [{ href: '/ssh-keys', label: 'SSH Keys', icon: KeyRound }]
-								: []),
-							...(hasPermission(data.user, 'audit.read')
-								? [{ href: '/audit', label: 'Audit Events', icon: ScrollText }]
-								: []),
-							{ href: '/settings', label: 'Settings', icon: Settings }
+								: [])
 						]
 					}
+				].filter((group) => group.items.length > 0)
+			: []
+	);
+
+	const bottomNavItems = $derived<NavItem[]>(
+		data.user
+			? [
+					...(hasPermission(data.user, 'audit.read')
+						? [{ href: '/audit', label: 'Audit Events', icon: ScrollText }]
+						: []),
+					{ href: '/settings', label: 'Settings', icon: Settings }
 				]
 			: []
 	);
@@ -140,8 +147,26 @@
 	}
 </script>
 
-{#snippet navSections(collapsed: boolean, onNavigate?: () => void)}
-	{#each navGroups as group (group.heading)}
+{#snippet navLink(item: NavItem, collapsed: boolean, onNavigate?: () => void)}
+	<a
+		href={item.href}
+		title={item.label}
+		aria-label={collapsed ? item.label : undefined}
+		aria-current={active(item.href) ? 'page' : undefined}
+		onclick={onNavigate}
+		class="flex items-center rounded-md text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring {collapsed
+			? 'justify-center px-2 py-2'
+			: 'gap-2.5 px-2.5 py-1.5'} {active(item.href)
+			? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
+			: 'text-muted-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-foreground'}"
+	>
+		<item.icon class="size-4 shrink-0" aria-hidden="true" />
+		<span class={collapsed ? 'sr-only' : 'truncate'}>{item.label}</span>
+	</a>
+{/snippet}
+
+{#snippet primarySections(collapsed: boolean, onNavigate?: () => void)}
+	{#each primaryNavGroups as group (group.heading)}
 		<div class="space-y-1">
 			{#if !collapsed}
 				<div class="px-2.5 pt-2 pb-1 text-[10px] font-semibold tracking-wider uppercase text-muted-foreground/80">
@@ -151,23 +176,20 @@
 				<div class="mx-2 my-1.5 border-t border-sidebar-border/80" aria-hidden="true"></div>
 			{/if}
 			{#each group.items as item (item.href)}
-				<a
-					href={item.href}
-					title={item.label}
-					aria-label={collapsed ? item.label : undefined}
-					aria-current={active(item.href) ? 'page' : undefined}
-					onclick={onNavigate}
-					class="flex items-center rounded-md text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring {collapsed
-						? 'justify-center px-2 py-2'
-						: 'gap-2.5 px-2.5 py-1.5'} {active(item.href)
-						? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
-						: 'text-muted-foreground hover:bg-sidebar-accent/70 hover:text-sidebar-foreground'}"
-				>
-					<item.icon class="size-4 shrink-0" aria-hidden="true" />
-					<span class={collapsed ? 'sr-only' : 'truncate'}>{item.label}</span>
-				</a>
+				{@render navLink(item, collapsed, onNavigate)}
 			{/each}
 		</div>
+	{/each}
+{/snippet}
+
+{#snippet bottomSection(collapsed: boolean, onNavigate?: () => void)}
+	{#if !collapsed}
+		<div class="px-2.5 pt-1 pb-1 text-[10px] font-semibold tracking-wider uppercase text-muted-foreground/80">
+			System
+		</div>
+	{/if}
+	{#each bottomNavItems as item (item.href)}
+		{@render navLink(item, collapsed, onNavigate)}
 	{/each}
 {/snippet}
 
@@ -212,10 +234,9 @@
 					{/if}
 				</Button>
 
-				<a href="/" class="flex items-center gap-2 rounded-md px-1 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-					<RadioTower class="size-4 text-primary" aria-hidden="true" />
-					<span class="text-sm font-semibold tracking-tight">Suar</span>
-					<span class="hidden text-xs text-muted-foreground lg:inline">Observe. Access. Operate.</span>
+				<a href="/" class="flex items-center gap-2.5 rounded-md px-1 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+					<RadioTower class="size-5 text-primary" aria-hidden="true" />
+					<span class="text-base font-semibold tracking-tight">Suar</span>
 				</a>
 
 				<Button
@@ -263,27 +284,38 @@
 
 		{#if mobileMenuOpen}
 			<nav
-				class="border-b border-border bg-sidebar px-3 py-2 md:hidden"
+				class="space-y-3 border-b border-border bg-sidebar px-3 py-2 md:hidden"
 				aria-label="Mobile"
 			>
-				{@render navSections(false, () => (mobileMenuOpen = false))}
+				{@render primarySections(false, () => (mobileMenuOpen = false))}
+				<div class="space-y-1 border-t border-sidebar-border/80 pt-2">
+					{@render bottomSection(false, () => (mobileMenuOpen = false))}
+				</div>
 			</nav>
 		{/if}
 
 		<div class="flex min-h-0 flex-1">
-			<!-- Collapsible Categorized Sidebar -->
+			<!-- Fixed Sticky Collapsible Categorized Sidebar -->
 			<aside
 				data-collapsed={sidebarCollapsed ? 'true' : 'false'}
-				class="hidden shrink-0 flex-col border-r border-sidebar-border bg-sidebar transition-[width] duration-150 md:flex {sidebarCollapsed
+				class="sticky top-14 hidden h-[calc(100vh-3.5rem)] shrink-0 flex-col border-r border-sidebar-border bg-sidebar transition-[width] duration-150 md:flex {sidebarCollapsed
 					? 'w-14'
 					: 'w-56'}"
 			>
-				<nav class="flex-1 space-y-3 overflow-y-auto p-2" aria-label="Main">
-					{@render navSections(sidebarCollapsed)}
+				<nav class="flex min-h-0 flex-1 flex-col" aria-label="Main">
+					<div class="flex-1 space-y-3 overflow-y-auto p-2">
+						{@render primarySections(sidebarCollapsed)}
+					</div>
+					<div
+						class="mt-auto shrink-0 space-y-1 border-t border-sidebar-border/80 p-2"
+						data-testid="sidebar-bottom-nav"
+					>
+						{@render bottomSection(sidebarCollapsed)}
+					</div>
 				</nav>
 
 				<div
-					class="border-t border-sidebar-border px-3 py-2.5 text-[11px] tabular-nums text-muted-foreground {sidebarCollapsed
+					class="shrink-0 border-t border-sidebar-border px-3 py-2.5 text-[11px] tabular-nums text-muted-foreground {sidebarCollapsed
 						? 'text-center px-1'
 						: ''}"
 					data-testid="app-version"

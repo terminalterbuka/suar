@@ -27,10 +27,10 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 let mockParams: Record<string, string> = { id: '42' };
 const testUrl = new URL('http://suar.test/servers');
-const mockUser = {
+const defaultMockUser = {
 	id: 1,
 	username: 'admin',
-	role: 'admin',
+	role: 'admin' as 'admin' | 'operator' | 'viewer',
 	permissions: [
 		'servers.read',
 		'servers.create',
@@ -38,8 +38,12 @@ const mockUser = {
 		'servers.delete',
 		'servers.connect',
 		'ssh_keys.read'
-	]
+	],
+	accessScope: undefined as 'all' | 'restricted' | undefined,
+	allowedGroups: undefined as Array<{ id: number; name: string }> | undefined,
+	allowedTags: undefined as Array<{ id: number; name: string }> | undefined
 };
+let mockUser = { ...defaultMockUser };
 
 vi.mock('$app/state', () => ({
 	page: {
@@ -120,6 +124,7 @@ const sampleCaps: Capability[] = [
 ];
 
 beforeEach(() => {
+	mockUser = { ...defaultMockUser };
 	vi.mocked(goto).mockReset();
 	vi.mocked(listServers).mockReset().mockResolvedValue([sampleServer]);
 	vi.mocked(getServer).mockReset().mockResolvedValue(sampleServer);
@@ -148,13 +153,67 @@ describe('servers inventory page', () => {
 		});
 	});
 
-	it('renders empty state when no servers exist', async () => {
+	it('renders empty state when no servers exist for creators, read-only users, and restricted scope', async () => {
 		vi.mocked(listServers).mockResolvedValue([]);
-		render(ServersList);
+		const creatorView = render(ServersList);
 
 		await waitFor(() => {
 			expect(screen.getByText('No servers registered')).toBeTruthy();
 		});
+		expect(screen.getAllByRole('button', { name: 'Add Server' }).length).toBeGreaterThan(0);
+		creatorView.unmount();
+
+		mockUser = {
+			...defaultMockUser,
+			role: 'viewer',
+			permissions: ['servers.read'],
+			accessScope: 'all'
+		};
+		const viewerView = render(ServersList);
+		await waitFor(() => {
+			expect(screen.getByText('No servers registered yet.')).toBeTruthy();
+		});
+		expect(screen.queryByRole('button', { name: 'Add Server' })).toBeNull();
+		viewerView.unmount();
+
+		mockUser = {
+			...defaultMockUser,
+			role: 'viewer',
+			permissions: ['servers.read'],
+			accessScope: 'restricted',
+			allowedGroups: [],
+			allowedTags: []
+		};
+		render(ServersList);
+		await waitFor(() => {
+			expect(screen.getByText('No servers assigned to your scope')).toBeTruthy();
+		});
+		expect(
+			screen.getByText(
+				'Your account has restricted server access and currently matches no servers. Contact an administrator to assign server groups or tags.'
+			)
+		).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Add Server' })).toBeNull();
+	});
+
+	it('hides Actions column completely for read-only users without row actions', async () => {
+		mockUser = {
+			...defaultMockUser,
+			role: 'viewer',
+			permissions: ['servers.read']
+		};
+		vi.mocked(listServers).mockResolvedValue([sampleServer]);
+		render(ServersList);
+
+		await waitFor(() => {
+			expect(screen.getByText('web-prod-01')).toBeTruthy();
+		});
+		expect(screen.queryByRole('columnheader', { name: 'Actions' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Test' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Terminal' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Logs' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Files' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Edit' })).toBeNull();
 	});
 
 	it('triggers connection test and shows outcome', async () => {

@@ -37,8 +37,9 @@ beforeEach(() => {
 });
 
 describe('login page', () => {
-	it('renders accessible username and password fields with a submit button', () => {
+	it('renders accessible username and password fields, 2D beacon backdrop, and submit button', () => {
 		render(LoginPage);
+		expect(screen.getByTestId('login-beacon-backdrop')).toBeTruthy();
 		expect(screen.getByLabelText('Username')).toBeTruthy();
 		expect(screen.getByLabelText('Password')).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Sign in' })).toBeTruthy();
@@ -159,7 +160,7 @@ describe('login page', () => {
 		expect(document.activeElement).toBe(codeInput);
 
 		await fireEvent.input(codeInput, { target: { value: '123456' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Verify & Sign in' }));
 
 		await waitFor(() => {
 			expect(vi.mocked(loginTwoFactor)).toHaveBeenCalledWith('chal-123', '123456');
@@ -190,7 +191,7 @@ describe('login page', () => {
 		expect(screen.getByRole('button', { name: 'Use authenticator code' })).toBeTruthy();
 
 		await fireEvent.input(recInput, { target: { value: 'ABCD-EFGH-IJKL-MNOP' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Verify & Sign in' }));
 
 		await waitFor(() => {
 			expect(vi.mocked(loginTwoFactor)).toHaveBeenCalledWith('chal-rec', 'ABCD-EFGH-IJKL-MNOP');
@@ -216,13 +217,13 @@ describe('login page', () => {
 		await waitFor(() => expect(screen.getByText('Two-factor verification')).toBeTruthy());
 
 		await fireEvent.input(screen.getByLabelText('Verification code'), { target: { value: '000000' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Verify & Sign in' }));
 
 		await waitFor(() => {
 			expect(screen.getByTestId('login-2fa-error')).toHaveTextContent('Invalid verification code');
 		});
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Verify & Sign in' }));
 		await waitFor(() => {
 			expect(screen.getByTestId('login-2fa-error')).toHaveTextContent('Verification challenge expired');
 		});

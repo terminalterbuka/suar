@@ -128,7 +128,11 @@ describe('RuntimeInspectorPanel', () => {
 			props: { serverId: 42, canManageRuntime: true, canReadLogs: true }
 		});
 
-		const servicesTable = await screen.findByTestId('systemd-services-table');
+		const scrollContainer = await screen.findByTestId('systemd-services-scroll');
+		expect(scrollContainer).toBeTruthy();
+		expect(screen.getByTestId('containers-scroll')).toBeTruthy();
+
+		const servicesTable = screen.getByTestId('systemd-services-table');
 		expect(within(servicesTable).getByText('nginx.service')).toBeTruthy();
 		expect(within(servicesTable).getByText('postgresql.service')).toBeTruthy();
 		expect(within(servicesTable).getByText('sshd.service')).toBeTruthy();
@@ -180,16 +184,27 @@ describe('RuntimeInspectorPanel', () => {
 		const logsLink = within(nginxRow).getByRole('link', { name: 'Logs' });
 		expect(logsLink.getAttribute('href')).toBe('/servers/42/logs?unit=nginx.service');
 
-		expect(within(nginxRow).queryByRole('button', { name: 'Start' })).toBeNull();
-		expect(within(nginxRow).queryByRole('button', { name: 'Stop' })).toBeNull();
 		expect(within(nginxRow).queryByRole('button', { name: 'Restart' })).toBeNull();
+		expect(within(nginxRow).queryByRole('button', { name: 'More actions for nginx.service' })).toBeNull();
 
 		const containersTable = screen.getByTestId('containers-table');
 		const containerRow = containersTable.querySelector('tr[data-container="api-gateway"]') as HTMLElement;
 		expect(within(containerRow).getByRole('button', { name: 'Logs' })).toBeTruthy();
-		expect(within(containerRow).queryByRole('button', { name: 'Start' })).toBeNull();
-		expect(within(containerRow).queryByRole('button', { name: 'Stop' })).toBeNull();
 		expect(within(containerRow).queryByRole('button', { name: 'Restart' })).toBeNull();
+		expect(within(containerRow).queryByRole('button', { name: 'More actions for api-gateway' })).toBeNull();
+	});
+
+	it('hides the systemd Actions column completely when neither logs nor runtime management is permitted', async () => {
+		render(RuntimeInspectorPanel, {
+			props: { serverId: 42, canManageRuntime: false, canReadLogs: false }
+		});
+
+		const servicesTable = await screen.findByTestId('systemd-services-table');
+		expect(within(servicesTable).queryByRole('columnheader', { name: 'Actions' })).toBeNull();
+		const nginxRow = servicesTable.querySelector('tr[data-unit="nginx.service"]') as HTMLElement;
+		expect(nginxRow.querySelectorAll('td')).toHaveLength(3);
+		expect(within(nginxRow).queryByRole('link', { name: 'Logs' })).toBeNull();
+		expect(within(nginxRow).queryByRole('button')).toBeNull();
 	});
 
 	it('requires confirmation dialog for Stop and any action on sshd.service with SSH disconnect warning', async () => {
@@ -211,9 +226,10 @@ describe('RuntimeInspectorPanel', () => {
 		await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
 		expect(screen.queryByTestId('runtime-confirm-dialog')).toBeNull();
 
-		// Stop on non-SSH service also prompts confirmation and runs on confirm
+		// Stop on non-SSH service (inside ActionMenu) also prompts confirmation and runs on confirm
 		const nginxRow = servicesTable.querySelector('tr[data-unit="nginx.service"]') as HTMLElement;
-		await fireEvent.click(within(nginxRow).getByRole('button', { name: 'Stop' }));
+		await fireEvent.click(within(nginxRow).getByRole('button', { name: 'More actions for nginx.service' }));
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Stop' }));
 		const stopDialog = await screen.findByTestId('runtime-confirm-dialog');
 		expect(stopDialog.textContent).toContain('nginx.service');
 		expect(stopDialog.textContent).toContain('stop');
@@ -256,7 +272,8 @@ describe('RuntimeInspectorPanel', () => {
 
 		const containersTable = screen.getByTestId('containers-table');
 		const containerRow = containersTable.querySelector('tr[data-container="api-gateway"]') as HTMLElement;
-		await fireEvent.click(within(containerRow).getByRole('button', { name: 'Stop' }));
+		await fireEvent.click(within(containerRow).getByRole('button', { name: 'More actions for api-gateway' }));
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Stop' }));
 		const dialog = await screen.findByTestId('runtime-confirm-dialog');
 		expect(dialog.textContent).toContain('api-gateway');
 		await fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }));

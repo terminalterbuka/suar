@@ -177,7 +177,13 @@ describe('audit events page', () => {
 		});
 	});
 
-	it('paginates with Next button and opens side detail panel with JSONB metadata', async () => {
+	it('paginates with Next button and opens side detail panel with formatted metadata, Raw JSON toggle, and Copy JSON', async () => {
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, 'clipboard', {
+			configurable: true,
+			value: { writeText }
+		});
+
 		render(AuditPage);
 		await waitFor(() => expect(screen.getByTestId('audit-row-101')).toBeTruthy());
 
@@ -187,7 +193,36 @@ describe('audit events page', () => {
 		expect(within(panel).getByText('users.create')).toBeTruthy();
 		expect(within(panel).getByText('corr-abc-101')).toBeTruthy();
 		expect(within(panel).getByText('10 Dec 2026, 10:15:00 UTC')).toBeTruthy();
+
+		// Formatted metadata shown by default
+		const formattedDl = within(panel).getByTestId('audit-metadata-formatted');
+		expect(within(formattedDl).getByText('Target username')).toBeTruthy();
+		expect(within(formattedDl).getByText('carol')).toBeTruthy();
+		expect(within(formattedDl).getByText('Assigned role')).toBeTruthy();
+		expect(within(formattedDl).getByText('viewer')).toBeTruthy();
+
+		// Toggle to Raw JSON <pre>
+		const toggleBtn = within(panel).getByTestId('audit-metadata-toggle');
+		expect(toggleBtn.getAttribute('aria-pressed')).toBe('false');
+		await fireEvent.click(toggleBtn);
+		expect(toggleBtn.getAttribute('aria-pressed')).toBe('true');
+		expect(within(panel).queryByTestId('audit-metadata-formatted')).toBeNull();
 		expect(within(panel).getByText(/"targetUsername": "carol"/)).toBeTruthy();
+
+		// Copy JSON copies formatted JSON string
+		await fireEvent.click(within(panel).getByTestId('audit-metadata-copy'));
+		await waitFor(() =>
+			expect(writeText).toHaveBeenCalledWith(
+				JSON.stringify(sampleItems[0].metadata, null, 2)
+			)
+		);
+		expect(within(panel).getByText('Copied')).toBeTruthy();
+
+		// Selecting another event resets Raw JSON toggle back to formatted view
+		await fireEvent.click(screen.getByTestId('audit-row-102'));
+		expect(toggleBtn.getAttribute('aria-pressed')).toBe('false');
+		const nextDl = within(panel).getByTestId('audit-metadata-formatted');
+		expect(within(nextDl).getByText('/etc/shadow')).toBeTruthy();
 
 		await fireEvent.click(within(panel).getByRole('button', { name: 'Close detail panel' }));
 		expect(screen.queryByTestId('audit-detail-panel')).toBeNull();
@@ -200,5 +235,29 @@ describe('audit events page', () => {
 				expect.any(Object)
 			);
 		});
+	});
+
+	it('renders XSS payloads in audit metadata safely as plain text without script injection', async () => {
+		const xssPayload = '<script>window.__xss=1</script>';
+		vi.mocked(listAuditEvents).mockResolvedValueOnce(
+			makeResponse({
+				items: [
+					{
+						...sampleItems[0],
+						id: 999,
+						metadata: { note: xssPayload }
+					}
+				]
+			})
+		);
+
+		render(AuditPage);
+		await waitFor(() => expect(screen.getByTestId('audit-row-999')).toBeTruthy());
+		await fireEvent.click(screen.getByTestId('audit-row-999'));
+
+		const panel = screen.getByTestId('audit-detail-panel');
+		const formattedDl = within(panel).getByTestId('audit-metadata-formatted');
+		expect(formattedDl.querySelector('script')).toBeNull();
+		expect(within(formattedDl).getByText(xssPayload)).toBeTruthy();
 	});
 });

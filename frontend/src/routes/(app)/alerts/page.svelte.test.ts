@@ -31,7 +31,10 @@ const mocks = vi.hoisted(() => ({
 		username: 'admin',
 		role: 'admin' as 'admin' | 'operator' | 'viewer',
 		createdAt: '2026-01-01T00:00:00Z',
-		permissions: ['servers.read', 'alerts.read', 'alerts.manage', 'audit.read']
+		permissions: ['servers.read', 'alerts.read', 'alerts.manage', 'audit.read'],
+		accessScope: undefined as 'all' | 'restricted' | undefined,
+		allowedGroups: undefined as Array<{ id: number; name: string }> | undefined,
+		allowedTags: undefined as Array<{ id: number; name: string }> | undefined
 	}
 }));
 
@@ -224,7 +227,10 @@ beforeEach(() => {
 		username: 'admin',
 		role: 'admin',
 		createdAt: '2026-01-01T00:00:00Z',
-		permissions: ['servers.read', 'alerts.read', 'alerts.manage', 'audit.read']
+		permissions: ['servers.read', 'alerts.read', 'alerts.manage', 'audit.read'],
+		accessScope: undefined,
+		allowedGroups: undefined,
+		allowedTags: undefined
 	};
 	vi.mocked(getAlertOverview).mockReset().mockResolvedValue(sampleOverview);
 	vi.mocked(listAlertDeliveries).mockReset().mockResolvedValue(sampleDeliveriesResponse);
@@ -364,14 +370,65 @@ describe('alerts page', () => {
 		await fireEvent.click(screen.getByRole('tab', { name: 'Alert Rules' }));
 		expect(screen.queryByRole('button', { name: 'Create rule' })).toBeNull();
 		expect(screen.queryByRole('switch')).toBeNull();
-		expect(screen.queryByRole('button', { name: /Edit rule/i })).toBeNull();
-		expect(screen.queryByRole('button', { name: /Delete rule/i })).toBeNull();
+		expect(screen.queryByRole('columnheader', { name: 'Actions' })).toBeNull();
+		expect(screen.queryByTestId('rule-actions-btn-10')).toBeNull();
 
 		await fireEvent.click(screen.getByRole('tab', { name: 'Notification Channels' }));
 		expect(screen.queryByRole('button', { name: 'Create channel' })).toBeNull();
 		expect(screen.queryByRole('button', { name: /Send test/i })).toBeNull();
-		expect(screen.queryByRole('button', { name: /Edit channel/i })).toBeNull();
-		expect(screen.queryByRole('button', { name: /Delete channel/i })).toBeNull();
+		expect(screen.queryByRole('columnheader', { name: 'Actions' })).toBeNull();
+		expect(screen.queryByTestId('channel-actions-btn-1')).toBeNull();
+	});
+
+	it('renders calm restricted-scope empty states when no servers are assigned to user scope', async () => {
+		mocks.user = {
+			...mocks.user,
+			role: 'viewer',
+			permissions: ['servers.read', 'alerts.read'],
+			accessScope: 'restricted',
+			allowedGroups: [],
+			allowedTags: []
+		};
+		vi.mocked(getAlertOverview).mockResolvedValueOnce({
+			summary: {
+				firingCount: 0,
+				acknowledgedCount: 0,
+				enabledRules: 0,
+				totalRules: 0,
+				enabledChannels: 0,
+				totalChannels: 0,
+				deliveries24h: 0,
+				failed24h: 0
+			},
+			firing: []
+		});
+		vi.mocked(listAlertDeliveries).mockResolvedValueOnce({
+			items: [],
+			pagination: { page: 1, pageSize: 20, total: 0, totalPages: 1 }
+		});
+		vi.mocked(listAlertRules).mockResolvedValueOnce([]);
+		vi.mocked(listAlertChannels).mockResolvedValueOnce([]);
+
+		render(AlertsPage);
+		await waitFor(() =>
+			expect(screen.getAllByText('No servers assigned to your scope')).toHaveLength(2)
+		);
+		expect(
+			screen.getByText(/Alert incidents for assigned server groups or tags will appear here/i)
+		).toBeTruthy();
+		expect(
+			screen.getByText(/Alert deliveries for assigned server groups or tags will appear here/i)
+		).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('tab', { name: 'Alert Rules' }));
+		expect(screen.getByText('No servers assigned to your scope')).toBeTruthy();
+		expect(
+			screen.getByText(/Alert rules for assigned server groups or tags will appear here/i)
+		).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Create rule' })).toBeNull();
+
+		await fireEvent.click(screen.getByRole('tab', { name: 'Notification Channels' }));
+		expect(screen.queryByRole('button', { name: 'Create channel' })).toBeNull();
 	});
 
 	it('supports rule creation with threshold validation and dynamic group scope, toggling, and deletion', async () => {
@@ -466,8 +523,10 @@ describe('alerts page', () => {
 			'Created rule "Prod Memory High".'
 		);
 
-		// Delete rule via confirmation modal
-		await fireEvent.click(screen.getByRole('button', { name: 'Delete rule Host Offline' }));
+		// Delete rule via ActionMenu + confirmation modal
+		const ruleRow11 = screen.getByTestId('rule-row-11');
+		await fireEvent.click(within(ruleRow11).getByTestId('rule-actions-btn-11'));
+		await fireEvent.click(within(ruleRow11).getByRole('menuitem', { name: 'Delete' }));
 		const deleteDialog = screen.getByRole('dialog');
 		await fireEvent.click(within(deleteDialog).getByRole('button', { name: 'Delete' }));
 		await waitFor(() => expect(vi.mocked(deleteAlertRule)).toHaveBeenCalledWith(11));
@@ -601,8 +660,10 @@ describe('alerts page', () => {
 			});
 		});
 
-		// Edit Webhook channel preserves blank encrypted fields & keeps kind fixed
-		await fireEvent.click(screen.getByRole('button', { name: 'Edit channel Pager Webhook' }));
+		// Edit Webhook channel via ActionMenu preserves blank encrypted fields & keeps kind fixed
+		const channelRow2 = screen.getByTestId('channel-row-2');
+		await fireEvent.click(within(channelRow2).getByTestId('channel-actions-btn-2'));
+		await fireEvent.click(within(channelRow2).getByRole('menuitem', { name: 'Edit' }));
 		dialog = screen.getByRole('dialog');
 		expect(within(dialog).queryByRole('combobox', { name: 'Channel type' })).toBeNull();
 		expect(dialog).toHaveTextContent(
@@ -626,8 +687,10 @@ describe('alerts page', () => {
 			});
 		});
 
-		// Delete channel
-		await fireEvent.click(screen.getByRole('button', { name: 'Delete channel Ops Telegram' }));
+		// Delete channel via ActionMenu
+		const channelRow1 = screen.getByTestId('channel-row-1');
+		await fireEvent.click(within(channelRow1).getByTestId('channel-actions-btn-1'));
+		await fireEvent.click(within(channelRow1).getByRole('menuitem', { name: 'Delete' }));
 		await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
 		await waitFor(() => expect(vi.mocked(deleteAlertChannel)).toHaveBeenCalledWith(1));
 	});

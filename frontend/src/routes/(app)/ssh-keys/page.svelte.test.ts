@@ -19,7 +19,10 @@ const mocks = vi.hoisted(() => ({
 		username: 'admin',
 		role: 'admin' as 'admin' | 'operator' | 'viewer',
 		createdAt: '2026-01-01T00:00:00Z',
-		permissions: ['servers.read', 'ssh_keys.read', 'ssh_keys.manage']
+		permissions: ['servers.read', 'ssh_keys.read', 'ssh_keys.manage'],
+		accessScope: undefined as 'all' | 'restricted' | undefined,
+		allowedGroups: undefined as Array<{ id: number; name: string }> | undefined,
+		allowedTags: undefined as Array<{ id: number; name: string }> | undefined
 	}
 }));
 
@@ -86,7 +89,10 @@ beforeEach(() => {
 		username: 'admin',
 		role: 'admin',
 		createdAt: '2026-01-01T00:00:00Z',
-		permissions: ['servers.read', 'ssh_keys.read', 'ssh_keys.manage']
+		permissions: ['servers.read', 'ssh_keys.read', 'ssh_keys.manage'],
+		accessScope: undefined,
+		allowedGroups: undefined,
+		allowedTags: undefined
 	};
 	vi.mocked(listSSHKeys).mockReset().mockResolvedValue(sampleKeys);
 	vi.mocked(getSSHKey).mockReset().mockResolvedValue(detailKey1);
@@ -152,7 +158,7 @@ describe('ssh keys workspace page', () => {
 		});
 	});
 
-	it('enforces RBAC: operator and viewer see Copy Public Key & View only without manage buttons', async () => {
+	it('enforces RBAC: operator and viewer see Copy Public Key & View only without ActionMenu manage actions', async () => {
 		for (const role of ['operator', 'viewer'] as const) {
 			mocks.user = {
 				...mocks.user,
@@ -166,11 +172,31 @@ describe('ssh keys workspace page', () => {
 			const row1 = screen.getByTestId('ssh-key-row-1');
 			expect(within(row1).getByRole('button', { name: /Copy Public Key/i })).toBeTruthy();
 			expect(within(row1).getByRole('button', { name: /View/i })).toBeTruthy();
+			expect(within(row1).queryByTestId('ssh-key-actions-btn-1')).toBeNull();
 			expect(within(row1).queryByRole('button', { name: /Edit/i })).toBeNull();
 			expect(within(row1).queryByRole('button', { name: /Rotate/i })).toBeNull();
 			expect(within(row1).queryByRole('button', { name: /Delete/i })).toBeNull();
 			view.unmount();
 		}
+	});
+
+	it('renders calm read-only empty state for restricted scope without Add SSH Key CTA', async () => {
+		mocks.user = {
+			...mocks.user,
+			role: 'viewer',
+			permissions: ['servers.read', 'ssh_keys.read'],
+			accessScope: 'restricted',
+			allowedGroups: [],
+			allowedTags: []
+		};
+		vi.mocked(listSSHKeys).mockResolvedValueOnce([]);
+
+		render(SSHKeysPage);
+		await waitFor(() => expect(screen.getByText('No SSH keys in the vault')).toBeTruthy());
+		expect(
+			screen.getByText('SSH keys accessible to your restricted server scope will appear here once assigned.')
+		).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Add SSH Key' })).toBeNull();
 	});
 
 	it('supports generating an Ed25519 key and copying the resulting public key', async () => {
@@ -273,8 +299,10 @@ describe('ssh keys workspace page', () => {
 		});
 		await fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
 
-		// Edit existing key
-		await fireEvent.click(within(screen.getByTestId('ssh-key-row-2')).getByRole('button', { name: /Edit/i }));
+		// Edit existing key via ActionMenu
+		const row2 = screen.getByTestId('ssh-key-row-2');
+		await fireEvent.click(within(row2).getByTestId('ssh-key-actions-btn-2'));
+		await fireEvent.click(within(row2).getByRole('menuitem', { name: 'Edit' }));
 		const editDialog = screen.getByRole('dialog');
 		await fireEvent.input(within(editDialog).getByLabelText(/Name/), {
 			target: { value: 'legacy-rsa-updated' }
@@ -303,8 +331,10 @@ describe('ssh keys workspace page', () => {
 		render(SSHKeysPage);
 		await waitFor(() => expect(screen.getByTestId('ssh-key-row-1')).toBeTruthy());
 
-		// View detail modal
-		await fireEvent.click(within(screen.getByTestId('ssh-key-row-1')).getByRole('button', { name: /View/i }));
+		// View detail modal via ActionMenu
+		const row1 = screen.getByTestId('ssh-key-row-1');
+		await fireEvent.click(within(row1).getByTestId('ssh-key-actions-btn-1'));
+		await fireEvent.click(within(row1).getByRole('menuitem', { name: 'View' }));
 		const detailDialog = screen.getByRole('dialog');
 		await waitFor(() => {
 			expect(vi.mocked(getSSHKey)).toHaveBeenCalledWith(1, undefined, expect.any(Object));
@@ -313,8 +343,9 @@ describe('ssh keys workspace page', () => {
 		});
 		await fireEvent.click(within(detailDialog).getAllByRole('button', { name: 'Close' })[0]);
 
-		// Rotate modal
-		await fireEvent.click(within(screen.getByTestId('ssh-key-row-1')).getByRole('button', { name: /Rotate/i }));
+		// Rotate modal via ActionMenu
+		await fireEvent.click(within(row1).getByTestId('ssh-key-actions-btn-1'));
+		await fireEvent.click(within(row1).getByRole('menuitem', { name: 'Rotate' }));
 		const rotateDialog = screen.getByRole('dialog');
 		await waitFor(() => {
 			expect(within(rotateDialog).getByText(/This key is attached to/i)).toBeTruthy();
@@ -336,8 +367,9 @@ describe('ssh keys workspace page', () => {
 		});
 		await fireEvent.click(within(rotateDialog).getByRole('button', { name: 'Done' }));
 
-		// Delete 409 key_in_use error handling
-		await fireEvent.click(within(screen.getByTestId('ssh-key-row-1')).getByRole('button', { name: /Delete/i }));
+		// Delete 409 key_in_use error handling via ActionMenu
+		await fireEvent.click(within(row1).getByTestId('ssh-key-actions-btn-1'));
+		await fireEvent.click(within(row1).getByRole('menuitem', { name: 'Delete' }));
 		const deleteDialog = screen.getByRole('dialog');
 		await fireEvent.click(within(deleteDialog).getByRole('button', { name: 'Confirm Delete' }));
 

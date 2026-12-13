@@ -22,7 +22,12 @@ import { goto } from '$app/navigation';
 const mocks = vi.hoisted(() => ({
 	url: new URL('http://suar.test/'),
 	afterNavigate: null as null | (() => void | Promise<void>),
-	user: undefined as undefined | { permissions: string[] }
+	user: undefined as undefined | {
+		permissions: string[];
+		accessScope?: 'all' | 'restricted';
+		allowedGroups?: Array<{ id: number; name: string }>;
+		allowedTags?: Array<{ id: number; name: string }>;
+	}
 }));
 
 vi.mock('$app/state', () => ({
@@ -145,14 +150,39 @@ describe('fleet loading states', () => {
 		expect(screen.getAllByRole('link', { name: 'web-01' })[0]).toHaveAttribute('href', '/servers/7');
 	});
 
-	it('shows a distinct empty fleet state', async () => {
+	it('shows a distinct empty fleet state for creators, read-only users, and restricted scope', async () => {
+		mocks.user = { permissions: ['servers.read', 'servers.create'] };
 		vi.mocked(getFleetOverview).mockResolvedValue(makeResponse({
 			summary: { total: 0, online: 0, degraded: 0, offline: 0, unknown: 0, stale: 0 },
 			servers: []
 		}));
-		render(Fleet);
+		const creatorView = render(Fleet);
 		await navigateTo();
 		await waitFor(() => expect(screen.getByText('No servers registered')).toBeTruthy());
+		expect(screen.getByText('Register a server under Servers to see it here.')).toBeTruthy();
+		creatorView.unmount();
+
+		mocks.user = { permissions: ['servers.read'], accessScope: 'all' };
+		const viewerView = render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('No servers registered yet.')).toBeTruthy());
+		expect(screen.queryByText('Register a server under Servers to see it here.')).toBeNull();
+		viewerView.unmount();
+
+		mocks.user = {
+			permissions: ['servers.read'],
+			accessScope: 'restricted',
+			allowedGroups: [],
+			allowedTags: []
+		};
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('No servers assigned to your scope')).toBeTruthy());
+		expect(
+			screen.getByText(
+				'Your account has restricted server access and currently matches no servers. Contact an administrator to assign server groups or tags.'
+			)
+		).toBeTruthy();
 	});
 
 	it('shows a filter-specific empty state with reset', async () => {
@@ -696,10 +726,12 @@ describe('fleet table metrics column & terminal quick action', () => {
 		expect(loadEl.getAttribute('aria-label')).toContain('negative load');
 	});
 
-	it('shows Terminal quick link only when user has servers.connect', async () => {
+	it('shows Terminal quick link only when user has servers.connect and hides Actions column for read-only users', async () => {
+		mocks.user = { permissions: ['servers.read'] };
 		const view = render(Fleet);
 		await navigateTo();
 		await waitFor(() => expect(screen.getByText('web-01')).toBeTruthy());
+		expect(screen.queryByRole('columnheader', { name: 'Actions' })).toBeNull();
 		expect(screen.queryByRole('link', { name: 'Terminal' })).toBeNull();
 		expect(screen.queryByRole('link', { name: 'Details' })).toBeNull();
 		expect(screen.getByRole('link', { name: 'web-01' })).toHaveAttribute('href', '/servers/7');
@@ -709,6 +741,7 @@ describe('fleet table metrics column & terminal quick action', () => {
 		const withConnect = render(Fleet);
 		await navigateTo();
 		const terminalLink = await screen.findByRole('link', { name: 'Terminal' });
+		expect(screen.getByRole('columnheader', { name: 'Actions' })).toBeTruthy();
 		expect(terminalLink).toHaveAttribute('href', '/servers/7/terminal');
 		expect(terminalLink).toHaveAttribute('title', 'Terminal');
 		expect(screen.queryByRole('link', { name: 'Logs' })).toBeNull();

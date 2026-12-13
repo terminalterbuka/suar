@@ -1,5 +1,19 @@
 # Changelog
 
+## [v1.0.0] — 2026-12-13 — Cross-Menu & Cross-Role UI/UX Precision Pass
+
+Stable **v1.0.0** release finalizing the NetBird-inspired full-width workspace, responsive action menus, cross-role consistency, and login experience across all Suar modules.
+
+### Changed
+- **App Shell & Fixed Sidebar (`V100-UI-POLISH-01`):**
+  - Enlarged the **Suar** brand mark in the top bar without the tagline, locked the sidebar to viewport height (`sticky top-14 h-[calc(100vh-3.5rem)]`), omitted empty group headers for `operator`/`viewer` roles, and pinned `Audit Events` & `Settings` (`System`) cleanly above `Suar v1.0.0`.
+- **Login & 2D Beacon Backdrop (`V100-UI-POLISH-01`):**
+  - Added pure-SVG + CSS `LoginBeaconBackdrop` (with `@media (prefers-reduced-motion: reduce)` support), widened spacing in `/login`, and polished the two-factor verification step (`ShieldCheck`, `tabular-nums` 6-digit input, `Verify & Sign in`, and recovery code toggle).
+- **Tables, Action Menus & Cross-Role Empty States (`V100-UI-POLISH-01`):**
+  - Introduced reusable viewport-clamped `ActionMenu` (`⋯`) across `RuntimeInspectorPanel`, `/users`, `/runbooks`, `/ssh-keys`, and `/alerts`, eliminating horizontal clipping at `1280×800` and `1440×900`.
+  - Bounded `RuntimeInspectorPanel` Systemd Services (`max-h-[520px]`) and Containers (`max-h-[420px]`) tables with sticky headers, hid empty `Actions` columns for read-only users on `/fleet`, `/servers`, `/runbooks`, and `/alerts`, and standardized calm empty states for `restricted` 0-server accounts.
+  - Removed the redundant `Appearance` card from `/settings`, grouped `Effective permissions` into 4 collapsible domains, and rendered `/audit` event metadata as XSS-safe formatted key-value pairs with `Raw JSON` and `Copy JSON` toggles.
+
 ## [v0.10.0] — 2026-12-13 — Two-Factor Authentication, Central SSH Key Vault & Scoped RBAC
 
 Minor release adding **TOTP Two-Factor Authentication**, a **Central SSH Key Vault** with multi-server reuse and atomic rotation, and **Scoped RBAC** for group/tag-based server access isolation across all subsystems.

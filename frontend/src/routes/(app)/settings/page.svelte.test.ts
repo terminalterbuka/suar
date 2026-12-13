@@ -81,9 +81,14 @@ beforeEach(() => {
 });
 
 describe('settings page', () => {
-	it('shows service health and simplified application information', async () => {
+	it('shows service health, simplified application information, and omits Appearance section', async () => {
 		render(Settings);
 		expect(screen.getByRole('heading', { name: 'Settings' })).toBeTruthy();
+		expect(screen.queryByRole('region', { name: 'Appearance' })).toBeNull();
+		expect(screen.queryByRole('heading', { name: 'Appearance' })).toBeNull();
+		expect(
+			screen.getByText('Account security, two-factor authentication, and service diagnostics.')
+		).toBeTruthy();
 		await waitFor(() => expect(screen.getByText('database')).toBeTruthy());
 		await waitFor(() => expect(screen.getByText('v9.9.9')).toBeTruthy());
 		expect(screen.getByText('Suar')).toBeTruthy();
@@ -343,5 +348,71 @@ describe('settings page', () => {
 		render(Settings);
 		await waitFor(() => expect(screen.getByText('database')).toBeTruthy());
 		expect(screen.queryByTestId('settings-access-scope')).toBeNull();
+	});
+
+	it('groups effective permissions by domain and toggles the expanded badge list across roles', async () => {
+		mocks.user = {
+			id: 1,
+			username: 'admin',
+			role: 'admin',
+			createdAt: '2026-01-01T00:00:00Z',
+			permissions: [
+				'servers.read',
+				'logs.read',
+				'runtime.manage',
+				'alerts.read',
+				'ssh_keys.manage',
+				'users.manage',
+				'custom.unknown'
+			],
+			accessScope: 'all'
+		};
+		const adminRender = render(Settings);
+		await waitFor(() => expect(screen.getByText('database')).toBeTruthy());
+
+		const summary = screen.getByTestId('settings-permissions-summary');
+		expect(summary).toHaveTextContent('Servers & Fleet');
+		expect(summary).toHaveTextContent('2');
+		expect(summary).toHaveTextContent('Runtime & Runbooks');
+		expect(summary).toHaveTextContent('1');
+		expect(summary).toHaveTextContent('Alerts & SSH Keys');
+		expect(summary).toHaveTextContent('System & Administration');
+
+		const toggleBtn = screen.getByTestId('toggle-permissions-btn');
+		expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+		expect(toggleBtn).toHaveTextContent('Show permissions');
+		expect(screen.queryByTestId('settings-permissions-list')).toBeNull();
+
+		await fireEvent.click(toggleBtn);
+		expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+		expect(toggleBtn).toHaveTextContent('Hide permissions');
+		const list = screen.getByTestId('settings-permissions-list');
+		expect(within(list).getByText('servers.read')).toBeTruthy();
+		expect(within(list).getByText('runtime.manage')).toBeTruthy();
+		expect(within(list).getByText('ssh_keys.manage')).toBeTruthy();
+		expect(within(list).getByText('custom.unknown')).toBeTruthy();
+
+		await fireEvent.click(toggleBtn);
+		expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+		expect(screen.queryByTestId('settings-permissions-list')).toBeNull();
+		adminRender.unmount();
+
+		// Viewer with only fleet permissions omits empty domain buckets
+		mocks.user = {
+			id: 4,
+			username: 'viewer',
+			role: 'viewer',
+			createdAt: '2026-02-01T00:00:00Z',
+			permissions: ['servers.read', 'monitoring.read'],
+			accessScope: 'all'
+		};
+		render(Settings);
+		await waitFor(() => expect(screen.getByText('database')).toBeTruthy());
+
+		const viewerSummary = screen.getByTestId('settings-permissions-summary');
+		expect(viewerSummary).toHaveTextContent('Servers & Fleet');
+		expect(viewerSummary).not.toHaveTextContent('Runtime & Runbooks');
+		expect(viewerSummary).not.toHaveTextContent('Alerts & SSH Keys');
+		expect(viewerSummary).not.toHaveTextContent('System & Administration');
 	});
 });

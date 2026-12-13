@@ -15,6 +15,7 @@
 		getFleetOverview,
 		listGroups,
 		listTags,
+		type CurrentUserWithPermissions,
 		type Group,
 		type Tag
 	} from '$lib/api/client';
@@ -53,10 +54,14 @@
 	let visibilityHandler: (() => void) | null = null;
 	let destroyed = false;
 
-	const canConnect = $derived(hasPermission(page.data?.user, 'servers.connect'));
-	const canReadLogs = $derived(hasPermission(page.data?.user, 'logs.read'));
-	const canReadFiles = $derived(hasPermission(page.data?.user, 'files.read'));
-	const canOrganize = $derived(hasPermission(page.data?.user, 'servers.organize'));
+	const currentUser = $derived(
+		(page.data?.user as CurrentUserWithPermissions | null | undefined) ?? null
+	);
+	const canCreate = $derived(hasPermission(currentUser, 'servers.create'));
+	const canConnect = $derived(hasPermission(currentUser, 'servers.connect'));
+	const canReadLogs = $derived(hasPermission(currentUser, 'logs.read'));
+	const canReadFiles = $derived(hasPermission(currentUser, 'files.read'));
+	const canOrganize = $derived(hasPermission(currentUser, 'servers.organize'));
 
 	const pageSizeOptions = [25, 50, 100];
 
@@ -381,6 +386,13 @@
 					<p class="text-sm font-medium">No servers match these filters</p>
 					<p class="mt-1 text-sm text-muted-foreground">Try widening the current filters.</p>
 					<div class="mt-4"><Button size="sm" variant="outline" onclick={onReset}>Clear filters</Button></div>
+				{:else if currentUser?.accessScope === 'restricted'}
+					<p class="text-sm font-medium">No servers assigned to your scope</p>
+					<p class="mt-1 text-sm text-muted-foreground">
+						Your account has restricted server access and currently matches no servers. Contact an administrator to assign server groups or tags.
+					</p>
+				{:else if !canCreate}
+					<p class="text-sm font-medium">No servers registered yet.</p>
 				{:else}
 					<p class="text-sm font-medium">No servers registered</p>
 					<p class="mt-1 text-sm text-muted-foreground">

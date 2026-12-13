@@ -8,14 +8,12 @@
 		Check,
 		Eye,
 		Loader2,
-		Pencil,
 		Play,
 		Plus,
 		RefreshCw,
 		Search,
 		ShieldAlert,
 		TerminalSquare,
-		Trash2,
 		X
 	} from '@lucide/svelte';
 	import { ApiError, type CurrentUserWithPermissions } from '$lib/api/client';
@@ -25,6 +23,7 @@
 	} from '$lib/components/runbooks/RunbookEditorModal.svelte';
 	import RunbookExecuteModal from '$lib/components/runbooks/RunbookExecuteModal.svelte';
 	import RunbookRunDetailPanel from '$lib/components/runbooks/RunbookRunDetailPanel.svelte';
+	import { ActionMenu, type ActionMenuItem } from '$lib/components/ui/action-menu';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
@@ -73,6 +72,34 @@
 	const canExecuteRunbooks = $derived(hasPermission(currentUser, 'runbooks.execute'));
 	const canManageRunbooks = $derived(hasPermission(currentUser, 'runbooks.manage'));
 	const hasAnyLibraryAction = $derived(canExecuteRunbooks || canManageRunbooks);
+	const isEmptyRestrictedScope = $derived(
+		currentUser?.accessScope === 'restricted' &&
+			(currentUser.allowedGroups?.length ?? 0) === 0 &&
+			(currentUser.allowedTags?.length ?? 0) === 0
+	);
+
+	function runbookActionItems(rb: Runbook): ActionMenuItem[] {
+		if (!canManageRunbooks) return [];
+		return [
+			{
+				id: 'edit',
+				label: 'Edit',
+				title: `Edit ${rb.name}`,
+				onclick: () => (editorModal = { kind: 'edit', runbook: rb })
+			},
+			{
+				id: 'delete',
+				label: 'Delete',
+				variant: 'destructive',
+				separatorBefore: true,
+				title: `Delete ${rb.name}`,
+				onclick: () => {
+					deleteError = null;
+					deleteTarget = rb;
+				}
+			}
+		];
+	}
 
 	let activeTab = $state<RunbookTab>('library');
 
@@ -686,31 +713,11 @@
 															</Button>
 														{/if}
 														{#if canManageRunbooks}
-															<Button
-																type="button"
-																variant="outline"
-																size="xs"
-																class="h-7 px-2.5 text-xs"
-																aria-label={`Edit ${rb.name}`}
-																onclick={() => (editorModal = { kind: 'edit', runbook: rb })}
-															>
-																<Pencil class="size-3" aria-hidden="true" />
-																<span>Edit</span>
-															</Button>
-															<Button
-																type="button"
-																variant="destructive"
-																size="xs"
-																class="h-7 px-2.5 text-xs"
-																aria-label={`Delete ${rb.name}`}
-																onclick={() => {
-																	deleteError = null;
-																	deleteTarget = rb;
-																}}
-															>
-																<Trash2 class="size-3" aria-hidden="true" />
-																<span>Delete</span>
-															</Button>
+															<ActionMenu
+																label={`More actions for ${rb.name}`}
+																triggerTestId={`runbook-actions-btn-${rb.id}`}
+																items={runbookActionItems(rb)}
+															/>
 														{/if}
 													</div>
 												</td>
@@ -789,6 +796,11 @@
 							>
 								Clear filter
 							</Button>
+						{:else if isEmptyRestrictedScope}
+							<p class="text-sm font-medium text-foreground">No servers assigned to your scope</p>
+							<p class="text-xs text-muted-foreground">
+								Runbook executions for assigned server groups or tags will appear here.
+							</p>
 						{:else}
 							<p class="text-sm font-medium text-foreground">No runbook executions yet</p>
 							<p class="text-xs text-muted-foreground">

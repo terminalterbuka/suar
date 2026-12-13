@@ -97,8 +97,81 @@ export function formatAuditAction(action: string): string {
 	].join(' ');
 }
 
+const METADATA_ACRONYMS: Record<string, string> = {
+	id: 'ID',
+	ids: 'IDs',
+	ssh: 'SSH',
+	'2fa': '2FA',
+	http: 'HTTP',
+	url: 'URL',
+	ip: 'IP'
+};
+
+function formatMetadataKeyLabel(key: string): string {
+	const trimmed = key.trim();
+	if (!trimmed) return 'Unknown';
+
+	const words = trimmed
+		.replace(/2[fF][aA]/g, ' 2fa ')
+		.replace(/IDs(?=[A-Z_.\-\s]|$)/g, ' Ids ')
+		.replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+		.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+		.replace(/[._-]+/g, ' ')
+		.trim()
+		.split(/\s+/)
+		.filter(Boolean);
+
+	if (words.length === 0) return trimmed;
+
+	return words
+		.map((word, index) => {
+			const lower = word.toLowerCase();
+			if (METADATA_ACRONYMS[lower]) {
+				return METADATA_ACRONYMS[lower];
+			}
+			if (index === 0) {
+				return lower.charAt(0).toUpperCase() + lower.slice(1);
+			}
+			return lower;
+		})
+		.join(' ');
+}
+
+function formatMetadataScalarOrJson(value: unknown): string {
+	if (value === null || value === undefined) return '—';
+	if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+	if (typeof value === 'number') return String(value);
+	if (typeof value === 'string') return value === '' ? '—' : value;
+	try {
+		return JSON.stringify(value) ?? String(value);
+	} catch {
+		return String(value);
+	}
+}
+
+function formatMetadataValue(value: unknown): string {
+	if (Array.isArray(value)) {
+		if (value.length === 0) return 'None';
+		return value.map((item) => formatMetadataScalarOrJson(item)).join(', ');
+	}
+	return formatMetadataScalarOrJson(value);
+}
+
 export function formatAuditCategory(category: string): string {
 	const trimmed = category.trim();
 	if (!trimmed) return 'All actions';
 	return CATEGORY_LABELS[trimmed] ?? formatAuditAction(trimmed);
+}
+
+export function formatAuditMetadataEntries(
+	metadata: Record<string, unknown> | null
+): Array<{ key: string; label: string; value: string }> {
+	if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+		return [];
+	}
+	return Object.entries(metadata).map(([key, value]) => ({
+		key,
+		label: formatMetadataKeyLabel(key),
+		value: formatMetadataValue(value)
+	}));
 }

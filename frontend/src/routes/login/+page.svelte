@@ -2,12 +2,13 @@
 	import { tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { Loader2, RadioTower } from '@lucide/svelte';
+	import { Loader2, RadioTower, ShieldCheck } from '@lucide/svelte';
 	import * as Card from '$lib/components/ui/card';
 	import { Button } from '$lib/components/ui/button';
 	import { ApiError, login } from '$lib/api/client';
 	import { loginTwoFactor } from '$lib/auth/twofa';
 	import { markAuthenticatedSession } from '$lib/auth/session-marker';
+	import LoginBeaconBackdrop from '$lib/components/auth/LoginBeaconBackdrop.svelte';
 	import ThemeSwitcher from '$lib/components/ThemeSwitcher.svelte';
 	import type { LoginPageData } from './+page';
 
@@ -146,14 +147,16 @@
 	<title>Sign in · Suar</title>
 </svelte:head>
 
-<main class="relative flex min-h-svh items-center justify-center bg-background px-4 py-12">
-	<div class="absolute top-5 right-5">
+<main class="relative flex min-h-svh items-center justify-center overflow-hidden bg-background px-4 py-12">
+	<LoginBeaconBackdrop />
+
+	<div class="absolute top-5 right-5 z-20">
 		<ThemeSwitcher compact />
 	</div>
 
-	<div class="w-full max-w-sm space-y-6">
-		<div class="flex flex-col items-center gap-2 text-center">
-			<div class="flex size-12 items-center justify-center rounded-xl border border-border bg-card shadow-xs">
+	<div class="relative z-10 w-full max-w-md space-y-6">
+		<div class="flex flex-col items-center gap-2.5 text-center">
+			<div class="flex size-12 items-center justify-center rounded-xl border border-border bg-card/95 shadow-xs backdrop-blur-xs">
 				<RadioTower class="size-6 text-primary" aria-hidden="true" />
 			</div>
 			<div class="space-y-0.5">
@@ -162,38 +165,43 @@
 			</div>
 		</div>
 
-		<Card.Root class="gap-0 border-border/90 py-0 shadow-sm">
-			<Card.Header class="px-6 pt-6 pb-4">
-				<Card.Title class="text-base">
-					{challengeToken ? 'Two-factor verification' : 'Sign in'}
+		<Card.Root class="gap-0 border-border/90 bg-card/95 py-0 shadow-sm backdrop-blur-xs">
+			<Card.Header class="px-6 pt-7 pb-5 sm:px-8 sm:pt-8">
+				<Card.Title class="flex items-center gap-2 text-base">
+					{#if challengeToken}
+						<ShieldCheck class="size-4 text-primary" aria-hidden="true" />
+						<span>Two-factor verification</span>
+					{:else}
+						<span>Sign in</span>
+					{/if}
 				</Card.Title>
-				<Card.Description>
+				<Card.Description class="pt-0.5">
 					{#if challengeToken}
 						{useRecoveryCode
-							? 'Enter one of your one-time recovery codes.'
+							? 'Enter one of your single-use recovery codes to complete sign-in.'
 							: 'Enter the 6-digit code from your authenticator app.'}
 					{:else}
-						Use your Suar account.
+						Use your Suar account credentials.
 					{/if}
 				</Card.Description>
 			</Card.Header>
-			<Card.Content class="px-6 pb-6">
+			<Card.Content class="px-6 pb-7 sm:px-8 sm:pb-8">
 				{#if bootstrapMessage}
-					<div role="alert" data-testid="bootstrap-error" class="mb-4 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+					<div role="alert" data-testid="bootstrap-error" class="mb-5 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm text-destructive">
 						{bootstrapMessage}
 					</div>
 				{/if}
 				{#if sessionExpired}
-					<p role="status" class="mb-4 rounded-md border px-3 py-2 text-sm text-muted-foreground">
+					<p role="status" class="mb-5 rounded-md border px-3 py-2.5 text-sm text-muted-foreground">
 						Your session has ended. Sign in again to continue.
 					</p>
 				{/if}
 
 				{#if challengeToken}
 					<form onsubmit={submitTwoFactor} novalidate aria-busy={submitting}>
-						<div class="space-y-4">
+						<div class="space-y-5">
 							<div class="space-y-2">
-								<label for="twofa-code" class="text-sm font-medium leading-none">
+								<label for="twofa-code" class="block text-sm font-medium leading-none">
 									{useRecoveryCode ? 'Recovery code' : 'Verification code'}
 								</label>
 								{#if useRecoveryCode}
@@ -211,7 +219,7 @@
 										bind:value={twoFactorCode}
 										oninput={() => (twoFactorCodeError = null)}
 										disabled={submitting}
-										class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 font-mono text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
+										class="flex h-11 w-full rounded-md border border-input bg-background/70 px-3.5 py-2 font-mono text-sm tracking-wider shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
 									/>
 								{:else}
 									<input
@@ -229,7 +237,7 @@
 										bind:value={twoFactorCode}
 										oninput={() => (twoFactorCodeError = null)}
 										disabled={submitting}
-										class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 font-mono text-sm tabular-nums shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
+										class="flex h-12 w-full rounded-md border border-input bg-background/70 px-3.5 py-2 text-center font-mono text-lg tracking-[0.25em] tabular-nums shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
 									/>
 								{/if}
 								{#if twoFactorCodeError}
@@ -239,7 +247,7 @@
 
 							{#if formError}
 								<div role="alert" data-testid="login-2fa-error"
-									class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+									class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm text-destructive">
 									{formError}
 								</div>
 							{/if}
@@ -248,10 +256,10 @@
 								{#if submitting}
 									<Loader2 class="animate-spin" aria-hidden="true" />
 								{/if}
-								{submitting ? 'Verifying' : 'Verify'}
+								{submitting ? 'Verifying…' : 'Verify & Sign in'}
 							</Button>
 
-							<div class="flex items-center justify-between gap-2 pt-1">
+							<div class="flex items-center justify-between gap-2 border-t border-border/60 pt-4">
 								<button
 									type="button"
 									onclick={toggleRecoveryMode}
@@ -273,9 +281,9 @@
 					</form>
 				{:else}
 					<form onsubmit={submit} novalidate aria-busy={submitting}>
-						<div class="space-y-4">
+						<div class="space-y-5">
 							<div class="space-y-2">
-								<label for="username" class="text-sm font-medium leading-none">Username</label>
+								<label for="username" class="block text-sm font-medium leading-none">Username</label>
 								<input
 									id="username"
 									name="username"
@@ -288,7 +296,7 @@
 									bind:value={username}
 									oninput={() => (usernameError = null)}
 									disabled={submitting}
-									class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
+									class="flex h-10 w-full rounded-md border border-input bg-background/70 px-3.5 py-2 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
 								/>
 								{#if usernameError}
 									<p id="username-error" class="text-xs text-destructive">{usernameError}</p>
@@ -296,7 +304,7 @@
 							</div>
 
 							<div class="space-y-2">
-								<label for="password" class="text-sm font-medium leading-none">Password</label>
+								<label for="password" class="block text-sm font-medium leading-none">Password</label>
 								<input
 									id="password"
 									name="password"
@@ -308,7 +316,7 @@
 									bind:value={password}
 									oninput={() => (passwordError = null)}
 									disabled={submitting}
-									class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
+									class="flex h-10 w-full rounded-md border border-input bg-background/70 px-3.5 py-2 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
 								/>
 								{#if passwordError}
 									<p id="password-error" class="text-xs text-destructive">{passwordError}</p>
@@ -317,7 +325,7 @@
 
 							{#if formError}
 								<div role="alert" data-testid="login-error"
-									class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+									class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm text-destructive">
 									{formError}
 								</div>
 							{/if}

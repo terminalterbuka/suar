@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatAuditAction, formatAuditCategory } from './format';
+import { formatAuditAction, formatAuditCategory, formatAuditMetadataEntries } from './format';
 
 describe('audit action formatter', () => {
 	it('maps known IAM, auth, terminal, logs, files, and monitoring codes to human labels', () => {
@@ -56,5 +56,40 @@ describe('audit action formatter', () => {
 		expect(formatAuditCategory('runtime')).toBe('Runtime');
 		expect(formatAuditCategory('runbooks')).toBe('Runbooks');
 		expect(formatAuditCategory('ssh_keys')).toBe('SSH Keys');
+	});
+
+	it('formats audit metadata entries with readable labels, acronyms, and safe plain values', () => {
+		expect(formatAuditMetadataEntries(null)).toEqual([]);
+		expect(formatAuditMetadataEntries({})).toEqual([]);
+
+		expect(
+			formatAuditMetadataEntries({
+				targetUsername: 'carol',
+				userId: 42,
+				serverIDs: [1, 2, 3],
+				ssh_key_id: 9,
+				'2fa_enabled': true,
+				httpStatus: 200,
+				callbackUrl: 'https://example.test/hook',
+				ip_address: '10.0.0.5',
+				dryRun: false,
+				emptyList: [],
+				nested: { scope: 'prod' },
+				scriptPayload: '<script>alert(1)</script>'
+			})
+		).toEqual([
+			{ key: 'targetUsername', label: 'Target username', value: 'carol' },
+			{ key: 'userId', label: 'User ID', value: '42' },
+			{ key: 'serverIDs', label: 'Server IDs', value: '1, 2, 3' },
+			{ key: 'ssh_key_id', label: 'SSH key ID', value: '9' },
+			{ key: '2fa_enabled', label: '2FA enabled', value: 'Yes' },
+			{ key: 'httpStatus', label: 'HTTP status', value: '200' },
+			{ key: 'callbackUrl', label: 'Callback URL', value: 'https://example.test/hook' },
+			{ key: 'ip_address', label: 'IP address', value: '10.0.0.5' },
+			{ key: 'dryRun', label: 'Dry run', value: 'No' },
+			{ key: 'emptyList', label: 'Empty list', value: 'None' },
+			{ key: 'nested', label: 'Nested', value: '{"scope":"prod"}' },
+			{ key: 'scriptPayload', label: 'Script payload', value: '<script>alert(1)</script>' }
+		]);
 	});
 });

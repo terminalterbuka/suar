@@ -130,6 +130,29 @@ describe('authenticated application shell', () => {
 		expect(within(nav).queryByRole('link', { name: /SSH Keys/i })).toBeNull();
 	});
 
+	it('omits tagline from brand header and keeps sticky NetBird sidebar with bottom-pinned system links', () => {
+		const { container } = renderShell();
+		expect(screen.queryByText(/Observe\. Access\. Operate\./i)).toBeNull();
+
+		const aside = container.querySelector('aside');
+		expect(aside).toBeTruthy();
+		expect(aside?.className).toContain('sticky');
+		expect(aside?.className).toContain('h-[calc(100vh-3.5rem)]');
+
+		const bottomNav = screen.getByTestId('sidebar-bottom-nav');
+		expect(within(bottomNav).getByRole('link', { name: /Audit Events/i })).toHaveAttribute('href', '/audit');
+		expect(within(bottomNav).getByRole('link', { name: /Settings/i })).toHaveAttribute('href', '/settings');
+	});
+
+	it('hides Access group header when neither users.manage nor ssh_keys.read is granted', () => {
+		renderShell('/', ['servers.read', 'alerts.read']);
+		const nav = mainNav();
+		expect(within(nav).queryByText('Access')).toBeNull();
+		const bottomNav = screen.getByTestId('sidebar-bottom-nav');
+		expect(within(bottomNav).queryByRole('link', { name: /Audit Events/i })).toBeNull();
+		expect(within(bottomNav).getByRole('link', { name: /Settings/i })).toBeTruthy();
+	});
+
 	it('hides Servers, Alerts and Runbooks without read permissions', () => {
 		renderShell('/', []);
 		const nav = mainNav();

@@ -25,6 +25,7 @@
 		ApiError,
 		listServers,
 		testServer,
+		type CurrentUserWithPermissions,
 		type ServerResponse,
 		type TestResultResponse
 	} from '$lib/api/client';
@@ -37,11 +38,15 @@
 	let testFeedback = $state<Record<number, TestResultResponse>>({});
 	let searchQuery = $state('');
 
-	const canCreate = $derived(hasPermission(page.data.user, 'servers.create'));
-	const canConnect = $derived(hasPermission(page.data.user, 'servers.connect'));
-	const canReadLogs = $derived(hasPermission(page.data.user, 'logs.read'));
-	const canReadFiles = $derived(hasPermission(page.data.user, 'files.read'));
-	const canUpdate = $derived(hasPermission(page.data.user, 'servers.update'));
+	const currentUser = $derived(
+		(page.data?.user as CurrentUserWithPermissions | null | undefined) ?? null
+	);
+	const canCreate = $derived(hasPermission(currentUser, 'servers.create'));
+	const canConnect = $derived(hasPermission(currentUser, 'servers.connect'));
+	const canReadLogs = $derived(hasPermission(currentUser, 'logs.read'));
+	const canReadFiles = $derived(hasPermission(currentUser, 'files.read'));
+	const canUpdate = $derived(hasPermission(currentUser, 'servers.update'));
+	const hasRowActions = $derived(canConnect || canReadLogs || canReadFiles || canUpdate);
 
 	const filteredServers = $derived.by(() => {
 		const q = searchQuery.trim().toLowerCase();
@@ -171,11 +176,18 @@
 				<div class="mb-4 rounded-full bg-muted p-3 text-muted-foreground">
 					<ServerIcon class="size-6" aria-hidden="true" />
 				</div>
-				<h2 class="text-lg font-medium">No servers registered</h2>
-				<p class="mt-1 max-w-md text-sm text-muted-foreground">
-					Add your remote Linux servers to monitor reachability, verify SSH host keys, and inspect system capabilities.
-				</p>
-				{#if canCreate}
+				{#if currentUser?.accessScope === 'restricted'}
+					<h2 class="text-lg font-medium">No servers assigned to your scope</h2>
+					<p class="mt-1 max-w-md text-sm text-muted-foreground">
+						Your account has restricted server access and currently matches no servers. Contact an administrator to assign server groups or tags.
+					</p>
+				{:else if !canCreate}
+					<h2 class="text-lg font-medium">No servers registered yet.</h2>
+				{:else}
+					<h2 class="text-lg font-medium">No servers registered</h2>
+					<p class="mt-1 max-w-md text-sm text-muted-foreground">
+						Add your remote Linux servers to monitor reachability, verify SSH host keys, and inspect system capabilities.
+					</p>
 					<Button class="mt-6" size="sm" onclick={() => goto('/servers/new')}>
 						<Plus class="size-4" aria-hidden="true" />
 						Add Server
@@ -223,7 +235,9 @@
 								<th scope="col" class="px-4 py-2.5 font-medium">Host Key</th>
 								<th scope="col" class="px-4 py-2.5 font-medium">Credentials</th>
 								<th scope="col" class="px-4 py-2.5 font-medium">OS / Arch</th>
-								<th scope="col" class="px-4 py-2.5 text-right font-medium">Actions</th>
+								{#if hasRowActions}
+									<th scope="col" class="px-4 py-2.5 text-right font-medium">Actions</th>
+								{/if}
 							</tr>
 						</thead>
 						<tbody class="divide-y divide-border">
@@ -287,68 +301,70 @@
 											<span class="text-muted-foreground/60">Not detected</span>
 										{/if}
 									</td>
-									<td class="px-4 py-2.5 text-right whitespace-nowrap">
-										<div class="inline-flex items-center justify-end gap-1.5">
-											{#if canConnect}
-												<Button
-													variant="outline"
-													size="sm"
-													class="h-7 px-2.5 text-xs"
-													onclick={() => handleTest(s)}
-													disabled={testingId === s.id}
-												>
-													{#if testingId === s.id}
-														<Loader2 class="size-3 animate-spin" aria-hidden="true" />
-														<span>Testing...</span>
-													{:else}
-														<span>Test</span>
-													{/if}
-												</Button>
-												<a
-													href={`/servers/${s.id}/terminal`}
-													title="Terminal"
-													aria-label="Terminal"
-													class="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-												>
-													<Terminal class="size-3.5" aria-hidden="true" />
-													<span class="sr-only">Terminal</span>
-												</a>
-											{/if}
-											{#if canReadLogs}
-												<a
-													href={`/servers/${s.id}/logs`}
-													title="Logs"
-													aria-label="Logs"
-													class="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-												>
-													<ScrollText class="size-3.5" aria-hidden="true" />
-													<span class="sr-only">Logs</span>
-												</a>
-											{/if}
-											{#if canReadFiles}
-												<a
-													href={`/servers/${s.id}/files`}
-													title="Files"
-													aria-label="Files"
-													class="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-												>
-													<FolderOpen class="size-3.5" aria-hidden="true" />
-													<span class="sr-only">Files</span>
-												</a>
-											{/if}
-											{#if canUpdate}
-												<a
-													href={`/servers/${s.id}/edit`}
-													title="Edit"
-													aria-label="Edit"
-													class="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-												>
-													<Edit class="size-3.5" aria-hidden="true" />
-													<span class="sr-only">Edit</span>
-												</a>
-											{/if}
-										</div>
-									</td>
+									{#if hasRowActions}
+										<td class="px-4 py-2.5 text-right whitespace-nowrap">
+											<div class="inline-flex items-center justify-end gap-1.5">
+												{#if canConnect}
+													<Button
+														variant="outline"
+														size="sm"
+														class="h-7 px-2.5 text-xs"
+														onclick={() => handleTest(s)}
+														disabled={testingId === s.id}
+													>
+														{#if testingId === s.id}
+															<Loader2 class="size-3 animate-spin" aria-hidden="true" />
+															<span>Testing...</span>
+														{:else}
+															<span>Test</span>
+														{/if}
+													</Button>
+													<a
+														href={`/servers/${s.id}/terminal`}
+														title="Terminal"
+														aria-label="Terminal"
+														class="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+													>
+														<Terminal class="size-3.5" aria-hidden="true" />
+														<span class="sr-only">Terminal</span>
+													</a>
+												{/if}
+												{#if canReadLogs}
+													<a
+														href={`/servers/${s.id}/logs`}
+														title="Logs"
+														aria-label="Logs"
+														class="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+													>
+														<ScrollText class="size-3.5" aria-hidden="true" />
+														<span class="sr-only">Logs</span>
+													</a>
+												{/if}
+												{#if canReadFiles}
+													<a
+														href={`/servers/${s.id}/files`}
+														title="Files"
+														aria-label="Files"
+														class="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+													>
+														<FolderOpen class="size-3.5" aria-hidden="true" />
+														<span class="sr-only">Files</span>
+													</a>
+												{/if}
+												{#if canUpdate}
+													<a
+														href={`/servers/${s.id}/edit`}
+														title="Edit"
+														aria-label="Edit"
+														class="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+													>
+														<Edit class="size-3.5" aria-hidden="true" />
+														<span class="sr-only">Edit</span>
+													</a>
+												{/if}
+											</div>
+										</td>
+									{/if}
 								</tr>
 							{/each}
 						</tbody>

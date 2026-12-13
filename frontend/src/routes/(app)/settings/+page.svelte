@@ -9,12 +9,10 @@
 		Key,
 		Loader2,
 		Lock,
-		Monitor,
 		RefreshCw,
 		Shield,
 		Tag
 	} from '@lucide/svelte';
-	import ThemeSwitcher from '$lib/components/ThemeSwitcher.svelte';
 	import TwoFactorCard from '$lib/components/settings/TwoFactorCard.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -26,12 +24,58 @@
 		type HealthReport,
 		type VersionInfo
 	} from '$lib/api/client';
-	import { theme } from '$lib/theme.svelte';
 	import { changeOwnPassword } from '$lib/users/client';
+
+	interface PermissionGroup {
+		label: string;
+		permissions: string[];
+	}
+
+	const PERMISSION_BUCKETS: ReadonlyArray<{ label: string; prefixes: readonly string[] }> = [
+		{
+			label: 'Servers & Fleet',
+			prefixes: ['servers.', 'logs.', 'files.', 'terminal.', 'monitoring.']
+		},
+		{
+			label: 'Runtime & Runbooks',
+			prefixes: ['runtime.', 'runbooks.']
+		},
+		{
+			label: 'Alerts & SSH Keys',
+			prefixes: ['alerts.', 'ssh_keys.']
+		},
+		{
+			label: 'System & Administration',
+			prefixes: ['users.', 'audit.', 'settings.']
+		}
+	];
+
+	function groupPermissions(permissions: string[]): PermissionGroup[] {
+		const buckets = PERMISSION_BUCKETS.map((bucket) => ({
+			label: bucket.label,
+			permissions: [] as string[]
+		}));
+		const fallbackIndex = buckets.length - 1;
+
+		for (const perm of permissions) {
+			const matchIndex = PERMISSION_BUCKETS.findIndex((bucket) =>
+				bucket.prefixes.some((prefix) => perm.startsWith(prefix))
+			);
+			const target = buckets[matchIndex >= 0 ? matchIndex : fallbackIndex];
+			target.permissions.push(perm);
+		}
+
+		return buckets.filter((bucket) => bucket.permissions.length > 0);
+	}
 
 	const currentUser = $derived(
 		(page.data?.user as CurrentUserWithPermissions | null | undefined) ?? null
 	);
+	const permissionGroups = $derived(
+		currentUser ? groupPermissions(currentUser.permissions) : []
+	);
+
+	let permissionsExpanded = $state(false);
 
 	let health = $state<HealthReport | null>(null);
 	let version = $state<VersionInfo | null>(null);
@@ -114,7 +158,7 @@
 		<div>
 			<h1 class="text-2xl font-semibold tracking-tight text-foreground">Settings</h1>
 			<p class="mt-1 text-sm text-muted-foreground">
-				Appearance, session security, and service diagnostics.
+				Account security, two-factor authentication, and service diagnostics.
 			</p>
 		</div>
 		<Button variant="outline" size="sm" onclick={handleReload} disabled={loading}>
@@ -137,40 +181,7 @@
 		</div>
 	{/if}
 
-	<div class="grid grid-cols-1 gap-5 lg:grid-cols-2">
-		<!-- Appearance -->
-		<section aria-labelledby="appearance-heading" class="rounded-lg border border-border bg-card">
-			<div class="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
-				<div class="flex items-center gap-2">
-					<Monitor class="size-4 text-muted-foreground" aria-hidden="true" />
-					<h2 id="appearance-heading" class="text-sm font-semibold text-foreground">Appearance</h2>
-				</div>
-				<Badge variant="outline" class="text-[11px] capitalize">
-					{theme.resolved} active
-				</Badge>
-			</div>
-			<div class="space-y-4 px-4 py-4">
-				<div class="flex flex-wrap items-center justify-between gap-3">
-					<div class="space-y-0.5">
-						<p class="text-sm font-medium text-foreground">Theme preference</p>
-						<p class="text-xs text-muted-foreground">
-							Synced with the top bar switcher across your browser.
-						</p>
-					</div>
-					<ThemeSwitcher />
-				</div>
-				<div class="rounded-md border border-border bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground">
-					{#if theme.mode === 'system'}
-						Following your operating system preference (currently resolved to
-						<span class="font-medium text-foreground">{theme.resolved}</span>).
-					{:else}
-						Locked to <span class="font-medium text-foreground">{theme.mode}</span> mode. Select
-						<span class="font-medium text-foreground">System</span> to follow OS changes automatically.
-					{/if}
-				</div>
-			</div>
-		</section>
-
+	<div class="grid grid-cols-1 items-start gap-5 lg:grid-cols-2">
 		<!-- Account & Security -->
 		<section aria-labelledby="account-security-heading" class="rounded-lg border border-border bg-card">
 			<div class="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
@@ -191,17 +202,56 @@
 							<span class="text-muted-foreground">Signed in as</span>
 							<span class="font-mono font-medium text-foreground">{currentUser.username}</span>
 						</div>
-						<div class="space-y-1.5">
-							<div class="flex items-center justify-between text-xs text-muted-foreground">
+						<div class="space-y-2">
+							<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
 								<span>Effective permissions</span>
-								<span class="tabular-nums">{currentUser.permissions.length} granted</span>
+								<div class="flex items-center gap-2">
+									<span class="tabular-nums">{currentUser.permissions.length} granted</span>
+									{#if currentUser.permissions.length > 0}
+										<Button
+											type="button"
+											variant="ghost"
+											size="xs"
+											data-testid="toggle-permissions-btn"
+											aria-expanded={permissionsExpanded}
+											onclick={() => {
+												permissionsExpanded = !permissionsExpanded;
+											}}
+										>
+											{permissionsExpanded ? 'Hide permissions' : 'Show permissions'}
+										</Button>
+									{/if}
+								</div>
 							</div>
 							{#if currentUser.permissions.length > 0}
-								<div class="flex flex-wrap gap-1.5">
-									{#each currentUser.permissions as perm (perm)}
-										<Badge variant="outline" class="font-mono text-[11px]">{perm}</Badge>
+								<div class="flex flex-wrap gap-1.5" data-testid="settings-permissions-summary">
+									{#each permissionGroups as group (group.label)}
+										<Badge variant="secondary" class="gap-1.5 text-[11px] font-normal">
+											<span>{group.label}</span>
+											<span class="font-mono font-medium tabular-nums">{group.permissions.length}</span>
+										</Badge>
 									{/each}
 								</div>
+								{#if permissionsExpanded}
+									<div
+										class="space-y-2.5 rounded-md border border-border bg-muted/20 p-3"
+										data-testid="settings-permissions-list"
+									>
+										{#each permissionGroups as group (group.label)}
+											<div class="space-y-1">
+												<div class="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+													<span>{group.label}</span>
+													<span class="tabular-nums">{group.permissions.length}</span>
+												</div>
+												<div class="flex flex-wrap gap-1.5">
+													{#each group.permissions as perm (perm)}
+														<Badge variant="outline" class="font-mono text-[11px]">{perm}</Badge>
+													{/each}
+												</div>
+											</div>
+										{/each}
+									</div>
+								{/if}
 							{:else}
 								<p class="text-xs text-muted-foreground">No permissions granted.</p>
 							{/if}
