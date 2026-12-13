@@ -239,6 +239,7 @@ func serve() error {
 		Runtime:      runtimeSvc,
 		Runbooks:     runbooksSvc,
 		SSHKeys:      sshKeySvc,
+		ScopeChecker: serverStore,
 		SessionTTL:   cfg.SessionTTL,
 		CookieSecure: cfg.CookieSecure,
 		WebDir:       cfg.WebDir,

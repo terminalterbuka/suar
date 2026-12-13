@@ -18,6 +18,7 @@
 	import { Button } from '$lib/components/ui/button';
 	import { Select } from '$lib/components/ui/select';
 	import UserModals, { type UserModalState } from '$lib/components/users/UserModals.svelte';
+	import UserScopeModal from '$lib/components/users/UserScopeModal.svelte';
 	import { formatAbsoluteTime, formatRelativeTime } from '$lib/fleet/format';
 	import { formatUserApiError, listUsers } from '$lib/users/client';
 	import type { UserRecord, UserRole, UserStatus, UsersSummary } from '$lib/users/types';
@@ -40,6 +41,7 @@
 	let statusFilter = $state<UserStatus | ''>('');
 
 	let activeModal = $state<UserModalState | null>(null);
+	let scopeModalUser = $state<UserRecord | null>(null);
 
 	let requestSeq = 0;
 	let requestController: AbortController | null = null;
@@ -135,6 +137,7 @@
 
 	async function handleModalSuccess(notice: string) {
 		activeModal = null;
+		scopeModalUser = null;
 		statusNotice = notice;
 		await loadUsersList();
 	}
@@ -143,6 +146,50 @@
 		if (role === 'admin') return 'default';
 		if (role === 'operator') return 'secondary';
 		return 'outline';
+	}
+
+	function scopeSummary(user: UserRecord): {
+		kind: 'all' | 'scoped' | 'none';
+		label: string;
+		namesText: string;
+		titleText: string;
+	} {
+		if (user.role === 'admin' || user.accessScope !== 'restricted') {
+			return {
+				kind: 'all',
+				label: 'All servers',
+				namesText: '',
+				titleText: 'Access to all servers'
+			};
+		}
+		const groups = user.allowedGroups ?? [];
+		const tags = user.allowedTags ?? [];
+		if (groups.length === 0 && tags.length === 0) {
+			return {
+				kind: 'none',
+				label: 'No access',
+				namesText: '',
+				titleText: 'Restricted scope with no groups or tags assigned'
+			};
+		}
+		const countParts: string[] = [];
+		if (groups.length > 0) {
+			countParts.push(`${groups.length} ${groups.length === 1 ? 'group' : 'groups'}`);
+		}
+		if (tags.length > 0) {
+			countParts.push(`${tags.length} ${tags.length === 1 ? 'tag' : 'tags'}`);
+		}
+		const names = [...groups.map((g) => g.name), ...tags.map((t) => t.name)];
+		const titleParts = [
+			...groups.map((g) => `Group: ${g.name}`),
+			...tags.map((t) => `Tag: ${t.name}`)
+		];
+		return {
+			kind: 'scoped',
+			label: `Scoped · ${countParts.join(', ')}`,
+			namesText: names.join(', '),
+			titleText: titleParts.join(', ')
+		};
 	}
 
 	const summaryMetrics = $derived([
@@ -347,6 +394,7 @@
 							<tr>
 								<th scope="col" class="px-4 py-2.5 align-middle font-medium">User</th>
 								<th scope="col" class="px-3 py-2.5 align-middle font-medium">Role</th>
+								<th scope="col" class="px-3 py-2.5 align-middle font-medium">Scope</th>
 								<th scope="col" class="px-3 py-2.5 align-middle font-medium">Status</th>
 								<th scope="col" class="px-3 py-2.5 align-middle font-medium">2FA</th>
 								<th scope="col" class="px-3 py-2.5 align-middle font-medium">Sessions</th>
@@ -358,6 +406,7 @@
 						<tbody class="divide-y divide-border">
 							{#each users as row (row.id)}
 								{@const isSelf = row.id === currentUser?.id}
+								{@const scope = scopeSummary(row)}
 								<tr class="transition-colors hover:bg-muted/20" data-testid={`user-row-${row.id}`}>
 									<td class="px-4 py-2.5 align-middle font-medium text-foreground whitespace-nowrap">
 										<div class="flex items-center gap-2">
@@ -371,6 +420,41 @@
 										<Badge variant={roleBadgeVariant(row.role)} class="capitalize text-[11px]">
 											{row.role}
 										</Badge>
+									</td>
+									<td class="px-3 py-2.5 align-middle whitespace-nowrap" data-testid={`user-scope-${row.id}`}>
+										{#if scope.kind === 'all'}
+											<Badge
+												variant="outline"
+												class="text-[11px] text-muted-foreground"
+												title={scope.titleText}
+											>
+												{scope.label}
+											</Badge>
+										{:else if scope.kind === 'none'}
+											<Badge
+												variant="secondary"
+												class="bg-amber-500/15 text-[11px] text-amber-700 dark:text-amber-300"
+												title={scope.titleText}
+											>
+												{scope.label}
+											</Badge>
+										{:else}
+											<div class="flex flex-col gap-0.5">
+												<Badge
+													variant="secondary"
+													class="bg-sky-500/15 text-[11px] tabular-nums text-sky-700 dark:text-sky-300"
+													title={scope.titleText}
+												>
+													{scope.label}
+												</Badge>
+												<span
+													class="max-w-[14rem] truncate text-[11px] text-muted-foreground"
+													title={scope.titleText}
+												>
+													{scope.namesText}
+												</span>
+											</div>
+										{/if}
 									</td>
 									<td class="px-3 py-2.5 align-middle whitespace-nowrap">
 										{#if row.status === 'active'}
@@ -433,6 +517,20 @@
 											>
 												Change role
 											</Button>
+											{#if canManageUsers && row.role !== 'admin'}
+												<Button
+													type="button"
+													variant="outline"
+													size="xs"
+													class="h-7 px-2.5 text-xs"
+													data-testid={`user-scope-btn-${row.id}`}
+													aria-label="Scope"
+													title={`Manage server access scope for ${row.username}`}
+													onclick={() => (scopeModalUser = row)}
+												>
+													Scope
+												</Button>
+											{/if}
 											<Button
 												type="button"
 												variant="outline"
@@ -509,5 +607,11 @@
 <UserModals
 	modal={activeModal}
 	onClose={() => (activeModal = null)}
+	onSuccess={handleModalSuccess}
+/>
+
+<UserScopeModal
+	user={scopeModalUser}
+	onClose={() => (scopeModalUser = null)}
 	onSuccess={handleModalSuccess}
 />

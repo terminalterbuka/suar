@@ -2,12 +2,15 @@ import { ApiError, fetchApi, type RequestOptions } from '$lib/api/client';
 import type {
 	ChangeOwnPasswordResponse,
 	CreateUserInput,
+	UpdateUserScopeInput,
 	UserRecord,
 	UserRole,
 	UserSessionActionResponse,
 	UsersListResponse,
 	UsersQueryParams
 } from './types';
+
+export type { UpdateUserScopeInput } from './types';
 
 type Fetch = typeof fetch;
 
@@ -54,6 +57,20 @@ export function updateUserRole(
 			method: 'PATCH',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ role })
+		}
+	});
+}
+
+export function updateUserScope(
+	id: number,
+	input: UpdateUserScopeInput,
+	fetchFn: Fetch = fetch
+): Promise<UserRecord> {
+	return fetchApi<UserRecord>(`/users/${encodeURIComponent(id)}/scope`, fetchFn, {
+		init: {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(input)
 		}
 	});
 }

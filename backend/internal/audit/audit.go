@@ -54,6 +54,7 @@ const (
 	ActionUserPasswordReset          = "users.password_reset"
 	ActionUserSessionsRevoked        = "users.sessions_revoked"
 	ActionUser2FAReset               = "users.2fa_reset"
+	ActionUserScopeUpdated           = "users.scope_updated"
 	ActionAuthPasswordChanged        = "auth.password_changed"
 	ActionAuth2FAEnabled             = "auth.2fa.enabled"
 	ActionAuth2FADisabled            = "auth.2fa.disabled"

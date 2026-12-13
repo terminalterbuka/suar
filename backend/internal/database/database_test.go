@@ -46,8 +46,8 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 11 || applied[0] != 1 || applied[10] != 11 {
-		t.Fatalf("applied = %v, want [1 2 3 4 5 6 7 8 9 10 11]", applied)
+	if len(applied) != 12 || applied[0] != 1 || applied[11] != 12 {
+		t.Fatalf("applied = %v, want [1 2 3 4 5 6 7 8 9 10 11 12]", applied)
 	}
 
 	var roleIdx int
@@ -176,6 +176,30 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 		  AND indexname IN ('ssh_keys_name_lower', 'servers_ssh_key_id')`).Scan(&sshKeyIdxCount); err != nil || sshKeyIdxCount != 2 {
 		t.Fatalf("ssh_keys index count = %d, err = %v, want 2", sshKeyIdxCount, err)
 	}
+
+	// Verify scoped RBAC column, tables, and indexes exist.
+	var scopeColCount int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.columns
+		WHERE table_schema = current_schema()
+		  AND table_name = 'users'
+		  AND column_name = 'access_scope'`).Scan(&scopeColCount); err != nil || scopeColCount != 1 {
+		t.Fatalf("users.access_scope column count = %d, err = %v, want 1", scopeColCount, err)
+	}
+	var scopeTableCount int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.tables
+		WHERE table_schema = current_schema()
+		  AND table_name IN ('user_server_groups', 'user_server_tags')`).Scan(&scopeTableCount); err != nil || scopeTableCount != 2 {
+		t.Fatalf("scoped RBAC table count = %d, err = %v, want 2", scopeTableCount, err)
+	}
+	var scopeIdxCount int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM pg_indexes
+		WHERE schemaname = current_schema()
+		  AND indexname IN ('user_server_groups_group_id', 'user_server_tags_tag_id')`).Scan(&scopeIdxCount); err != nil || scopeIdxCount != 2 {
+		t.Fatalf("scoped RBAC index count = %d, err = %v, want 2", scopeIdxCount, err)
+	}
 }
 
 func TestMigrateAppliesInOrderAndRollsBackFailures(t *testing.T) {
@@ -259,8 +283,8 @@ func TestMigrateConcurrentAdvisoryLock(t *testing.T) {
 	for n := range appliedCounts {
 		totalApplied += n
 	}
-	if totalApplied != 11 {
-		t.Fatalf("total applied across concurrent runners = %d, want 11", totalApplied)
+	if totalApplied != 12 {
+		t.Fatalf("total applied across concurrent runners = %d, want 12", totalApplied)
 	}
 }
 
@@ -280,8 +304,8 @@ func TestUpgradeFromV012Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 10 || applied[0] != 2 || applied[1] != 3 || applied[2] != 4 || applied[3] != 5 || applied[4] != 6 || applied[5] != 7 || applied[6] != 8 || applied[7] != 9 || applied[8] != 10 || applied[9] != 11 {
-		t.Fatalf("applied = %v, want [2 3 4 5 6 7 8 9 10 11]", applied)
+	if len(applied) != 11 || applied[0] != 2 || applied[1] != 3 || applied[2] != 4 || applied[3] != 5 || applied[4] != 6 || applied[5] != 7 || applied[6] != 8 || applied[7] != 9 || applied[8] != 10 || applied[9] != 11 || applied[10] != 12 {
+		t.Fatalf("applied = %v, want [2 3 4 5 6 7 8 9 10 11 12]", applied)
 	}
 
 	if _, err := db.Exec(`INSERT INTO users (username, password_hash, role, created_at, updated_at)
@@ -326,11 +350,11 @@ func TestUpgradeFromV021Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 9 || applied[0] != 3 || applied[1] != 4 || applied[2] != 5 || applied[3] != 6 || applied[4] != 7 || applied[5] != 8 || applied[6] != 9 || applied[7] != 10 || applied[8] != 11 {
-		t.Fatalf("applied = %v, want [3 4 5 6 7 8 9 10 11]", applied)
+	if len(applied) != 10 || applied[0] != 3 || applied[1] != 4 || applied[2] != 5 || applied[3] != 6 || applied[4] != 7 || applied[5] != 8 || applied[6] != 9 || applied[7] != 10 || applied[8] != 11 || applied[9] != 12 {
+		t.Fatalf("applied = %v, want [3 4 5 6 7 8 9 10 11 12]", applied)
 	}
-	if v, _ := CurrentVersion(ctx, db); v != 11 {
-		t.Fatalf("current version = %d, want 11", v)
+	if v, _ := CurrentVersion(ctx, db); v != 12 {
+		t.Fatalf("current version = %d, want 12", v)
 	}
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil || n != 1 {

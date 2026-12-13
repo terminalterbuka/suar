@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"suar/internal/audit"
+	"suar/internal/auth"
 )
 
 type auditWriter interface {
@@ -641,15 +642,29 @@ func (s *Store) Delete(ctx context.Context, actor Actor, id int64) error {
 }
 
 func resolveTargetsTx(ctx context.Context, exec dbExecer, v validatedExecute) ([]resolvedTarget, error) {
+	filter := auth.ScopeFilterFrom(ctx)
+	if filter.IsEmpty() {
+		return nil, ErrForbidden
+	}
+
 	var (
 		rows *sql.Rows
 		err  error
 	)
 	switch v.ScopeType {
 	case ScopeAll:
-		rows, err = exec.QueryContext(ctx, `
-			SELECT s.id, s.name FROM servers s ORDER BY s.id ASC`)
+		if filter.Unrestricted {
+			rows, err = exec.QueryContext(ctx, `
+				SELECT s.id, s.name FROM servers s ORDER BY s.id ASC`)
+		} else {
+			clause, scopeArgs, _ := auth.SQLServerScopeClause("s", filter, 1)
+			rows, err = exec.QueryContext(ctx, `
+				SELECT s.id, s.name FROM servers s WHERE `+clause+` ORDER BY s.id ASC`, scopeArgs...)
+		}
 	case ScopeGroup:
+		if !filter.Unrestricted && !filter.HasGroup(*v.ScopeID) {
+			return nil, ErrForbidden
+		}
 		rows, err = exec.QueryContext(ctx, `
 			SELECT s.id, s.name
 			FROM servers s
@@ -657,6 +672,9 @@ func resolveTargetsTx(ctx context.Context, exec dbExecer, v validatedExecute) ([
 			WHERE m.group_id = $1
 			ORDER BY s.id ASC`, *v.ScopeID)
 	case ScopeTag:
+		if !filter.Unrestricted && !filter.HasTag(*v.ScopeID) {
+			return nil, ErrForbidden
+		}
 		rows, err = exec.QueryContext(ctx, `
 			SELECT s.id, s.name
 			FROM servers s
@@ -664,11 +682,25 @@ func resolveTargetsTx(ctx context.Context, exec dbExecer, v validatedExecute) ([
 			WHERE m.tag_id = $1
 			ORDER BY s.id ASC`, *v.ScopeID)
 	case ScopeServer:
-		rows, err = exec.QueryContext(ctx, `
-			SELECT s.id, s.name FROM servers s WHERE s.id = $1 ORDER BY s.id ASC`, *v.ScopeID)
+		if filter.Unrestricted {
+			rows, err = exec.QueryContext(ctx, `
+				SELECT s.id, s.name FROM servers s WHERE s.id = $1 ORDER BY s.id ASC`, *v.ScopeID)
+		} else {
+			clause, scopeArgs, _ := auth.SQLServerScopeClause("s", filter, 2)
+			args := append([]any{*v.ScopeID}, scopeArgs...)
+			rows, err = exec.QueryContext(ctx, `
+				SELECT s.id, s.name FROM servers s WHERE s.id = $1 AND `+clause+` ORDER BY s.id ASC`, args...)
+		}
 	case ScopeCustom:
-		rows, err = exec.QueryContext(ctx, `
-			SELECT s.id, s.name FROM servers s WHERE s.id = ANY($1) ORDER BY s.id ASC`, v.ServerIDs)
+		if filter.Unrestricted {
+			rows, err = exec.QueryContext(ctx, `
+				SELECT s.id, s.name FROM servers s WHERE s.id = ANY($1) ORDER BY s.id ASC`, v.ServerIDs)
+		} else {
+			clause, scopeArgs, _ := auth.SQLServerScopeClause("s", filter, 2)
+			args := append([]any{v.ServerIDs}, scopeArgs...)
+			rows, err = exec.QueryContext(ctx, `
+				SELECT s.id, s.name FROM servers s WHERE s.id = ANY($1) AND `+clause+` ORDER BY s.id ASC`, args...)
+		}
 	default:
 		return nil, fmt.Errorf("%w: invalid scopeType", ErrInvalidInput)
 	}
@@ -687,6 +719,14 @@ func resolveTargetsTx(ctx context.Context, exec dbExecer, v validatedExecute) ([
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if !filter.Unrestricted {
+		if v.ScopeType == ScopeServer && len(targets) == 0 {
+			return nil, ErrForbidden
+		}
+		if v.ScopeType == ScopeCustom && len(targets) != len(v.ServerIDs) {
+			return nil, ErrForbidden
+		}
 	}
 	if len(targets) == 0 {
 		return nil, fmt.Errorf("%w: no matching target servers", ErrInvalidInput)
@@ -907,24 +947,76 @@ func (s *Store) finalizeRun(ctx context.Context, runID int64, forceCanceled bool
 	})
 }
 
-// ListRuns queries paginated runbook execution history.
+// ListRuns queries paginated runbook execution history visible under the caller's scope.
 func (s *Store) ListRuns(ctx context.Context, filter RunListFilter) (RunListPage, error) {
 	f := NormalizeRunListFilter(filter)
 	if err := ValidateRunListFilter(f); err != nil {
 		return RunListPage{}, err
 	}
 
-	clauses := make([]string, 0, 2)
-	args := make([]any, 0, 4)
+	scopeFilter := auth.ScopeFilterFrom(ctx)
+	if scopeFilter.IsEmpty() {
+		return RunListPage{
+			Items: []RunbookRun{},
+			Pagination: Pagination{
+				Page:       f.Page,
+				PageSize:   f.PageSize,
+				Total:      0,
+				TotalPages: 0,
+			},
+		}, nil
+	}
+
+	var (
+		clauses    []string
+		args       []any
+		fromClause string
+		selectCols string
+	)
+	nextIdx := 1
+	if !scopeFilter.Unrestricted {
+		clause, scopeArgs, nIdx := auth.SQLServerScopeClause("srv", scopeFilter, nextIdx)
+		args = append(args, scopeArgs...)
+		nextIdx = nIdx
+		fromClause = fmt.Sprintf(`
+		FROM runbook_runs r
+		JOIN LATERAL (
+			SELECT
+				COUNT(*)::int AS target_count,
+				COUNT(*) FILTER (WHERE t.status = 'succeeded')::int AS succeeded_count,
+				COUNT(*) FILTER (WHERE t.status IN ('failed', 'timed_out'))::int AS failed_count,
+				COUNT(*) FILTER (WHERE t.status = 'canceled')::int AS canceled_count
+			FROM runbook_run_targets t
+			JOIN servers srv ON srv.id = t.server_id
+			WHERE t.run_id = r.id AND %s
+		) agg ON agg.target_count > 0`, clause)
+		selectCols = `
+			r.id, r.runbook_id, r.runbook_name, r.script_snapshot, r.interpreter,
+			r.timeout_seconds, r.max_concurrency, r.scope_type, r.scope_id,
+			agg.target_count, agg.succeeded_count, agg.failed_count, agg.canceled_count,
+			r.status, r.parameter_values, r.triggered_by, r.triggered_by_username,
+			r.started_at, r.finished_at`
+	} else {
+		fromClause = ` FROM runbook_runs r`
+		selectCols = `
+			r.id, r.runbook_id, r.runbook_name, r.script_snapshot, r.interpreter,
+			r.timeout_seconds, r.max_concurrency, r.scope_type, r.scope_id,
+			r.target_count, r.succeeded_count, r.failed_count, r.canceled_count,
+			r.status, r.parameter_values, r.triggered_by, r.triggered_by_username,
+			r.started_at, r.finished_at`
+	}
+
 	nextParam := func(v any) string {
 		args = append(args, v)
-		return fmt.Sprintf("$%d", len(args))
+		p := fmt.Sprintf("$%d", nextIdx)
+		nextIdx++
+		return p
 	}
 	if f.Status != "" {
-		clauses = append(clauses, "status = "+nextParam(f.Status))
+		clauses = append(clauses, "r.status = "+nextParam(f.Status))
 	}
 	if f.RunbookID > 0 {
-		clauses = append(clauses, "runbook_id = "+nextParam(f.RunbookID))
+		clauses = append(clauses, "r.runbook_id = "+nextParam(f.RunbookID))
 	}
 
 	where := ""
@@ -939,7 +1031,7 @@ func (s *Store) ListRuns(ctx context.Context, filter RunListFilter) (RunListPage
 	defer func() { _ = tx.Rollback() }()
 
 	var total int64
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM runbook_runs`+where, args...).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*)`+fromClause+where, args...).Scan(&total); err != nil {
 		return RunListPage{}, classifyDBError(err)
 	}
 
@@ -954,9 +1046,8 @@ func (s *Store) ListRuns(ctx context.Context, filter RunListFilter) (RunListPage
 	listArgs = append(listArgs, f.PageSize, (f.Page-1)*f.PageSize)
 
 	rows, err := tx.QueryContext(ctx, `
-		SELECT `+runSelectCols+`
-		FROM runbook_runs`+where+fmt.Sprintf(`
-		ORDER BY started_at DESC, id DESC
+		SELECT `+selectCols+fromClause+where+fmt.Sprintf(`
+		ORDER BY r.started_at DESC, r.id DESC
 		LIMIT %s OFFSET %s`, limitParam, offsetParam), listArgs...)
 	if err != nil {
 		return RunListPage{}, classifyDBError(err)
@@ -989,11 +1080,12 @@ func (s *Store) ListRuns(ctx context.Context, filter RunListFilter) (RunListPage
 	}, nil
 }
 
-// GetRun returns one run and all of its target results ordered by target id.
+// GetRun returns one run and its visible target results ordered by target id.
 func (s *Store) GetRun(ctx context.Context, runID int64) (RunDetail, error) {
 	if runID <= 0 {
 		return RunDetail{}, ErrNotFound
 	}
+	scopeFilter := auth.ScopeFilterFrom(ctx)
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return RunDetail{}, classifyDBError(err)
@@ -1011,13 +1103,31 @@ func (s *Store) GetRun(ctx context.Context, runID int64) (RunDetail, error) {
 		return RunDetail{}, classifyDBError(err)
 	}
 
-	rows, err := tx.QueryContext(ctx, `
-		SELECT id, run_id, server_id, server_name, status,
-		       exit_code, output, output_truncated, error_message,
-		       started_at, finished_at
-		FROM runbook_run_targets
-		WHERE run_id = $1
-		ORDER BY id ASC`, runID)
+	if scopeFilter.IsEmpty() {
+		return RunDetail{}, ErrForbidden
+	}
+
+	var rows *sql.Rows
+	if scopeFilter.Unrestricted {
+		rows, err = tx.QueryContext(ctx, `
+			SELECT id, run_id, server_id, server_name, status,
+			       exit_code, output, output_truncated, error_message,
+			       started_at, finished_at
+			FROM runbook_run_targets
+			WHERE run_id = $1
+			ORDER BY id ASC`, runID)
+	} else {
+		clause, scopeArgs, _ := auth.SQLServerScopeClause("srv", scopeFilter, 2)
+		args := append([]any{runID}, scopeArgs...)
+		rows, err = tx.QueryContext(ctx, `
+			SELECT t.id, t.run_id, t.server_id, t.server_name, t.status,
+			       t.exit_code, t.output, t.output_truncated, t.error_message,
+			       t.started_at, t.finished_at
+			FROM runbook_run_targets t
+			JOIN servers srv ON srv.id = t.server_id
+			WHERE t.run_id = $1 AND `+clause+`
+			ORDER BY t.id ASC`, args...)
+	}
 	if err != nil {
 		return RunDetail{}, classifyDBError(err)
 	}
@@ -1034,6 +1144,25 @@ func (s *Store) GetRun(ctx context.Context, runID int64) (RunDetail, error) {
 	if err := rows.Err(); err != nil {
 		return RunDetail{}, classifyDBError(err)
 	}
+	if !scopeFilter.Unrestricted {
+		if len(targets) == 0 {
+			return RunDetail{}, ErrForbidden
+		}
+		run.TargetCount = len(targets)
+		run.SucceededCount = 0
+		run.FailedCount = 0
+		run.CanceledCount = 0
+		for _, tgt := range targets {
+			switch tgt.Status {
+			case TargetStatusSucceeded:
+				run.SucceededCount++
+			case TargetStatusFailed, TargetStatusTimedOut:
+				run.FailedCount++
+			case TargetStatusCanceled:
+				run.CanceledCount++
+			}
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return RunDetail{}, classifyDBError(err)
 	}
@@ -1048,6 +1177,7 @@ func (s *Store) markRunCanceledTx(ctx context.Context, actor Actor, runID int64)
 	if runID <= 0 {
 		return RunbookRun{}, ErrNotFound
 	}
+	scopeFilter := auth.ScopeFilterFrom(ctx)
 	var updated RunbookRun
 	err := s.runTx(ctx, func(tx *sql.Tx) error {
 		cur, err := scanRunbookRun(tx.QueryRowContext(ctx, `
@@ -1060,6 +1190,26 @@ func (s *Store) markRunCanceledTx(ctx context.Context, actor Actor, runID int64)
 				return ErrNotFound
 			}
 			return err
+		}
+		if !scopeFilter.Unrestricted {
+			if scopeFilter.IsEmpty() {
+				return ErrForbidden
+			}
+			clause, scopeArgs, _ := auth.SQLServerScopeClause("srv", scopeFilter, 2)
+			args := append([]any{runID}, scopeArgs...)
+			var totalTargets, accessibleTargets int
+			if err := tx.QueryRowContext(ctx, `
+				SELECT
+					COUNT(*),
+					COUNT(*) FILTER (WHERE srv.id IS NOT NULL AND `+clause+`)
+				FROM runbook_run_targets t
+				LEFT JOIN servers srv ON srv.id = t.server_id
+				WHERE t.run_id = $1`, args...).Scan(&totalTargets, &accessibleTargets); err != nil {
+				return err
+			}
+			if accessibleTargets == 0 || accessibleTargets != totalTargets {
+				return ErrForbidden
+			}
 		}
 		if cur.Status != RunStatusRunning {
 			return fmt.Errorf("%w: run is already %s", ErrConflict, cur.Status)

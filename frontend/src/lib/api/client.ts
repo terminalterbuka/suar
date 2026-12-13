@@ -40,6 +40,13 @@ export interface VersionInfo {
 	goVersion: string;
 }
 
+export type AccessScope = 'all' | 'restricted';
+
+export interface ScopeRef {
+	id: number;
+	name: string;
+}
+
 /** The authenticated identity the backend returns; never a password hash. */
 export interface CurrentUser {
 	id: number;
@@ -47,6 +54,9 @@ export interface CurrentUser {
 	role: 'admin' | 'operator' | 'viewer';
 	createdAt: string;
 	totpEnabled?: boolean;
+	accessScope?: AccessScope;
+	allowedGroups?: ScopeRef[];
+	allowedTags?: ScopeRef[];
 }
 
 export type LoginResponse =

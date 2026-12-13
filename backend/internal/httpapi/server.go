@@ -70,6 +70,8 @@ type Deps struct {
 	Runbooks RunbooksService
 	// SSHKeys, if non-nil (and Auth is set), enables central SSH key vault endpoints.
 	SSHKeys SSHKeyService
+	// ScopeChecker, if non-nil, enforces per-server access scope for restricted users.
+	ScopeChecker ServerScopeChecker
 }
 
 // NewHandler builds the root HTTP handler.

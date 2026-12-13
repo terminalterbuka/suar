@@ -70,6 +70,8 @@ var (
 	ErrInvalidReference = errors.New("invalid runbook scope reference")
 	// ErrConflict is returned when an operation conflicts with the current run state.
 	ErrConflict = errors.New("runbook state conflict")
+	// ErrForbidden is returned when a scoped caller lacks access to the target servers.
+	ErrForbidden = errors.New("insufficient server scope")
 	// ErrAuditUnavailable is returned when a fail-closed audit write fails.
 	ErrAuditUnavailable = errors.New("audit logging unavailable")
 	// ErrShuttingDown is returned when new executions are rejected during shutdown.

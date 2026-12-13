@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"suar/internal/auth"
 	"suar/internal/authz"
 	"suar/internal/server"
 )
@@ -221,10 +222,37 @@ func handleCreateGroup(d Deps) http.HandlerFunc {
 	}
 }
 
+func enforceGroupScope(w http.ResponseWriter, r *http.Request, groupID int64) bool {
+	filter := auth.ScopeFilterFrom(r.Context())
+	if filter.Unrestricted {
+		return true
+	}
+	if !filter.HasGroup(groupID) {
+		writeError(w, http.StatusForbidden, "forbidden", "insufficient server scope")
+		return false
+	}
+	return true
+}
+
+func enforceTagScope(w http.ResponseWriter, r *http.Request, tagID int64) bool {
+	filter := auth.ScopeFilterFrom(r.Context())
+	if filter.Unrestricted {
+		return true
+	}
+	if !filter.HasTag(tagID) {
+		writeError(w, http.StatusForbidden, "forbidden", "insufficient server scope")
+		return false
+	}
+	return true
+}
+
 func handleGetGroup(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parseID(w, r)
 		if !ok {
+			return
+		}
+		if !enforceGroupScope(w, r, id) {
 			return
 		}
 		group, err := d.Organization.GetGroup(r.Context(), id)
@@ -238,6 +266,9 @@ func handlePatchGroup(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parseID(w, r)
 		if !ok {
+			return
+		}
+		if !enforceGroupScope(w, r, id) {
 			return
 		}
 		var req groupPatchRequest
@@ -267,6 +298,9 @@ func handleDeleteGroup(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceGroupScope(w, r, id) {
+			return
+		}
 		actor, ok := organizationActor(w, r)
 		if !ok {
 			return
@@ -283,6 +317,9 @@ func handleGroupServers(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceGroupScope(w, r, id) {
+			return
+		}
 		ids, err := d.Organization.GroupServers(r.Context(), id)
 		if !writeOrganizationError(w, d.Log, err) {
 			writeJSON(w, http.StatusOK, groupServersResponse{GroupID: id, ServerIDs: ids})
@@ -296,9 +333,17 @@ func handleReplaceGroupServers(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceGroupScope(w, r, id) {
+			return
+		}
 		var req serverIDsRequest
 		if !decodeBody(w, r, maxOrganizationBody, &req) {
 			return
+		}
+		for _, sid := range req.ServerIDs {
+			if !enforceServerScope(w, r, d, sid) {
+				return
+			}
 		}
 		actor, ok := organizationActor(w, r)
 		if !ok {
@@ -347,6 +392,9 @@ func handleGetTag(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceTagScope(w, r, id) {
+			return
+		}
 		tag, err := d.Organization.GetTag(r.Context(), id)
 		if !writeOrganizationError(w, d.Log, err) {
 			writeJSON(w, http.StatusOK, toTagResponse(tag))
@@ -358,6 +406,9 @@ func handlePatchTag(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parseID(w, r)
 		if !ok {
+			return
+		}
+		if !enforceTagScope(w, r, id) {
 			return
 		}
 		var req tagRequest
@@ -381,6 +432,9 @@ func handleDeleteTag(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceTagScope(w, r, id) {
+			return
+		}
 		actor, ok := organizationActor(w, r)
 		if !ok {
 			return
@@ -397,6 +451,9 @@ func handleTagServers(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceTagScope(w, r, id) {
+			return
+		}
 		ids, err := d.Organization.TagServers(r.Context(), id)
 		if !writeOrganizationError(w, d.Log, err) {
 			writeJSON(w, http.StatusOK, tagServersResponse{TagID: id, ServerIDs: ids})
@@ -408,6 +465,9 @@ func handleServerGroups(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parseID(w, r)
 		if !ok {
+			return
+		}
+		if !enforceServerScope(w, r, d, id) {
 			return
 		}
 		ids, err := d.Organization.ServerGroups(r.Context(), id)
@@ -423,9 +483,17 @@ func handleReplaceServerGroups(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
 		var req groupIDsRequest
 		if !decodeBody(w, r, maxOrganizationBody, &req) {
 			return
+		}
+		for _, gid := range req.GroupIDs {
+			if !enforceGroupScope(w, r, gid) {
+				return
+			}
 		}
 		actor, ok := organizationActor(w, r)
 		if !ok {
@@ -444,6 +512,9 @@ func handleServerTags(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
 		ids, err := d.Organization.ServerTags(r.Context(), id)
 		if !writeOrganizationError(w, d.Log, err) {
 			writeJSON(w, http.StatusOK, serverTagsResponse{ServerID: id, TagIDs: ids})
@@ -457,9 +528,17 @@ func handleReplaceServerTags(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
 		var req tagIDsRequest
 		if !decodeBody(w, r, maxOrganizationBody, &req) {
 			return
+		}
+		for _, tid := range req.TagIDs {
+			if !enforceTagScope(w, r, tid) {
+				return
+			}
 		}
 		actor, ok := organizationActor(w, r)
 		if !ok {

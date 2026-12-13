@@ -14,6 +14,7 @@ const ACTION_LABELS: Record<string, string> = {
 	'users.password_reset': 'Password reset',
 	'users.sessions_revoked': 'Sessions revoked',
 	'users.2fa_reset': 'User two-factor reset',
+	'users.scope_updated': 'User access scope updated',
 	'terminal.session.open': 'Terminal opened',
 	'terminal.session.close': 'Terminal closed',
 	'logs.snapshot.read': 'Logs viewed',

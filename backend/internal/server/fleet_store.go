@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"suar/internal/auth"
 )
 
 // fleetColumns deliberately excludes credential_ciphertext and raw host_key.
@@ -38,15 +40,23 @@ func escapeLike(v string) string {
 	return b.String()
 }
 
-func fleetWhere(q FleetQuery, cutoff time.Time, startIdx int) (string, []any) {
-	clauses := make([]string, 0, 6)
-	args := make([]any, 0, 8)
+func fleetWhere(ctx context.Context, q FleetQuery, cutoff time.Time, startIdx int) (string, []any) {
+	clauses := make([]string, 0, 7)
+	args := make([]any, 0, 10)
 	idx := startIdx
 	nextParam := func(v any) string {
 		args = append(args, v)
 		p := fmt.Sprintf("$%d", idx)
 		idx++
 		return p
+	}
+	if filter := auth.ScopeFilterFrom(ctx); !filter.Unrestricted {
+		clause, scopeArgs, nextIdx := auth.SQLServerScopeClause("s", filter, idx)
+		if clause != "" {
+			clauses = append(clauses, clause)
+			args = append(args, scopeArgs...)
+			idx = nextIdx
+		}
 	}
 	if q.Q != "" {
 		pattern := "%" + escapeLike(q.Q) + "%"
@@ -196,7 +206,7 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 }
 
 func (s *Store) CountFleet(ctx context.Context, exec dbExecer, q FleetQuery, cutoff time.Time) (int64, error) {
-	where, args := fleetWhere(q, cutoff, 1)
+	where, args := fleetWhere(ctx, q, cutoff, 1)
 	query := `SELECT COUNT(*)` + fleetFrom
 	if where != "" {
 		query += ` WHERE ` + where
@@ -207,7 +217,7 @@ func (s *Store) CountFleet(ctx context.Context, exec dbExecer, q FleetQuery, cut
 }
 
 func (s *Store) SummarizeFleet(ctx context.Context, exec dbExecer, q FleetQuery, cutoff time.Time) (FleetSummary, error) {
-	where, args := fleetWhere(q, cutoff, 2)
+	where, args := fleetWhere(ctx, q, cutoff, 2)
 	query := `SELECT COUNT(*),
 		COALESCE(SUM(CASE WHEN COALESCE(m.operational_status, 'unknown') = 'online' THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN COALESCE(m.operational_status, 'unknown') = 'degraded' THEN 1 ELSE 0 END), 0),
@@ -225,7 +235,7 @@ func (s *Store) SummarizeFleet(ctx context.Context, exec dbExecer, q FleetQuery,
 }
 
 func (s *Store) ListFleet(ctx context.Context, exec dbExecer, q FleetQuery, cutoff time.Time, now time.Time, staleAfter time.Duration) ([]FleetRow, error) {
-	where, args := fleetWhere(q, cutoff, 1)
+	where, args := fleetWhere(ctx, q, cutoff, 1)
 	query := `SELECT ` + fleetColumns + fleetFrom
 	if where != "" {
 		query += ` WHERE ` + where

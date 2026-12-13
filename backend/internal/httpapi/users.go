@@ -16,6 +16,7 @@ type UsersService interface {
 	ListUsers(ctx context.Context, q auth.UserListQuery) (auth.UserListResult, error)
 	CreateUser(ctx context.Context, actorID int64, username, password string, role auth.Role) (auth.UserRecord, error)
 	UpdateRole(ctx context.Context, actorID, targetID int64, role auth.Role) (bool, auth.UserRecord, error)
+	UpdateScope(ctx context.Context, actorID, targetID int64, accessScope string, groupIDs, tagIDs []int64) (auth.UserRecord, error)
 	DisableUser(ctx context.Context, actorID, targetID int64) (auth.UserRecord, int64, error)
 	EnableUser(ctx context.Context, actorID, targetID int64) (auth.UserRecord, error)
 	ResetPassword(ctx context.Context, actorID, targetID int64, currentTokenHash, newPassword string) (auth.UserRecord, int64, error)
@@ -36,6 +37,12 @@ type updateRoleRequest struct {
 	Role string `json:"role"`
 }
 
+type updateScopeRequest struct {
+	AccessScope string  `json:"accessScope"`
+	GroupIDs    []int64 `json:"groupIds"`
+	TagIDs      []int64 `json:"tagIds"`
+}
+
 type resetPasswordRequest struct {
 	Password string `json:"password"`
 }
@@ -46,16 +53,19 @@ type changePasswordRequest struct {
 }
 
 type userDTO struct {
-	ID             int64   `json:"id"`
-	Username       string  `json:"username"`
-	Role           string  `json:"role"`
-	Status         string  `json:"status"`
-	TOTPEnabled    bool    `json:"totpEnabled"`
-	DisabledAt     *string `json:"disabledAt"`
-	ActiveSessions int64   `json:"activeSessions"`
-	LastLoginAt    *string `json:"lastLoginAt"`
-	CreatedAt      string  `json:"createdAt"`
-	UpdatedAt      string  `json:"updatedAt"`
+	ID             int64       `json:"id"`
+	Username       string      `json:"username"`
+	Role           string      `json:"role"`
+	Status         string      `json:"status"`
+	TOTPEnabled    bool        `json:"totpEnabled"`
+	AccessScope    string      `json:"accessScope"`
+	AllowedGroups  []orgRefDTO `json:"allowedGroups"`
+	AllowedTags    []orgRefDTO `json:"allowedTags"`
+	DisabledAt     *string     `json:"disabledAt"`
+	ActiveSessions int64       `json:"activeSessions"`
+	LastLoginAt    *string     `json:"lastLoginAt"`
+	CreatedAt      string      `json:"createdAt"`
+	UpdatedAt      string      `json:"updatedAt"`
 }
 
 type usersSummaryDTO struct {
@@ -80,10 +90,22 @@ type changeOwnPasswordResponse struct {
 	RevokedSessions int64 `json:"revokedSessions"`
 }
 
+func toScopeRefDTOs(refs []auth.ScopeRef) []orgRefDTO {
+	out := make([]orgRefDTO, 0, len(refs))
+	for _, ref := range refs {
+		out = append(out, orgRefDTO{ID: ref.ID, Name: ref.Name})
+	}
+	return out
+}
+
 func toUserDTO(r auth.UserRecord) userDTO {
 	status := "active"
 	if r.Disabled() {
 		status = "disabled"
+	}
+	accessScope := r.AccessScope
+	if accessScope == "" {
+		accessScope = auth.AccessScopeAll
 	}
 	return userDTO{
 		ID:             r.ID,
@@ -91,6 +113,9 @@ func toUserDTO(r auth.UserRecord) userDTO {
 		Role:           string(r.Role),
 		Status:         status,
 		TOTPEnabled:    r.TOTPEnabled,
+		AccessScope:    accessScope,
+		AllowedGroups:  toScopeRefDTOs(r.AllowedGroups),
+		AllowedTags:    toScopeRefDTOs(r.AllowedTags),
 		DisabledAt:     timeOrNilTime(r.DisabledAt),
 		ActiveSessions: r.ActiveSessions,
 		LastLoginAt:    timeOrNilTime(r.LastLoginAt),
@@ -150,6 +175,7 @@ func registerUserRoutes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("GET /api/v1/users", manage(handleListUsers(d)))
 	mux.HandleFunc("POST /api/v1/users", manage(handleCreateUser(d)))
 	mux.HandleFunc("PATCH /api/v1/users/{id}/role", manage(handleUpdateUserRole(d)))
+	mux.HandleFunc("PUT /api/v1/users/{id}/scope", manage(handleUpdateUserScope(d)))
 	mux.HandleFunc("POST /api/v1/users/{id}/disable", manage(handleDisableUser(d)))
 	mux.HandleFunc("POST /api/v1/users/{id}/enable", manage(handleEnableUser(d)))
 	mux.HandleFunc("POST /api/v1/users/{id}/reset-password", manage(handleResetUserPassword(d)))
@@ -230,6 +256,29 @@ func handleUpdateUserRole(d Deps) http.HandlerFunc {
 		if downgraded {
 			killUserStreams(d, targetID)
 		}
+		writeJSON(w, http.StatusOK, toUserDTO(rec))
+	}
+}
+
+func handleUpdateUserScope(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		targetID, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		var req updateScopeRequest
+		if !decodeBody(w, r, maxUserBody, &req) {
+			return
+		}
+		actorID, ok := organizationActor(w, r)
+		if !ok {
+			return
+		}
+		rec, err := d.Users.UpdateScope(r.Context(), actorID, targetID, req.AccessScope, req.GroupIDs, req.TagIDs)
+		if writeUsersError(w, d.Log, err) {
+			return
+		}
+		killUserStreams(d, targetID)
 		writeJSON(w, http.StatusOK, toUserDTO(rec))
 	}
 }

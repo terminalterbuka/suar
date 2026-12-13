@@ -115,6 +115,9 @@ func handleLogTargets(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
 		source, err := logs.ValidateSource(r.URL.Query().Get("source"))
 		if err != nil {
 			writeLogsError(w, d, id, err)
@@ -133,6 +136,9 @@ func handleLogSnapshot(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parseLogsServerID(w, r)
 		if !ok {
+			return
+		}
+		if !enforceServerScope(w, r, d, id) {
 			return
 		}
 		req, err := parseStreamOrSnapshotQuery(r)
@@ -192,6 +198,9 @@ func handleLogStream(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parseLogsServerID(w, r)
 		if !ok {
+			return
+		}
+		if !enforceServerScope(w, r, d, id) {
 			return
 		}
 		req, err := parseStreamOrSnapshotQuery(r)

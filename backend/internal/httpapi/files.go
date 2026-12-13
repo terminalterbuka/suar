@@ -156,6 +156,9 @@ func handleFilesList(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
 		uid, ok := requireFilesIdentity(w, r)
 		if !ok {
 			return
@@ -175,6 +178,9 @@ func handleFilesPreview(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
 		uid, ok := requireFilesIdentity(w, r)
 		if !ok {
 			return
@@ -192,6 +198,9 @@ func handleFilesDownload(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parseFilesServerID(w, r)
 		if !ok {
+			return
+		}
+		if !enforceServerScope(w, r, d, id) {
 			return
 		}
 		uid, ok := requireFilesIdentity(w, r)
@@ -218,6 +227,9 @@ func handleFilesUpload(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parseFilesServerID(w, r)
 		if !ok {
+			return
+		}
+		if !enforceServerScope(w, r, d, id) {
 			return
 		}
 		uid, ok := requireFilesIdentity(w, r)
@@ -381,6 +393,9 @@ func handleFilesEditContent(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
 		uid, ok := requireFilesIdentity(w, r)
 		if !ok {
 			return
@@ -406,6 +421,9 @@ func handleFilesMkdir(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parseFilesServerID(w, r)
 		if !ok {
+			return
+		}
+		if !enforceServerScope(w, r, d, id) {
 			return
 		}
 		uid, ok := requireFilesIdentity(w, r)
@@ -437,6 +455,9 @@ func handleFilesRename(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
 		uid, ok := requireFilesIdentity(w, r)
 		if !ok {
 			return
@@ -458,6 +479,9 @@ func handleFilesDelete(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parseFilesServerID(w, r)
 		if !ok {
+			return
+		}
+		if !enforceServerScope(w, r, d, id) {
 			return
 		}
 		uid, ok := requireFilesIdentity(w, r)

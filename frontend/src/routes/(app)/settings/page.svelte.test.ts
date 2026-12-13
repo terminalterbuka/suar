@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import { ApiError, getHealth, getVersion, type HealthReport, type VersionInfo } from '$lib/api/client';
+import {
+	ApiError,
+	getHealth,
+	getVersion,
+	type CurrentUserWithPermissions,
+	type HealthReport,
+	type VersionInfo
+} from '$lib/api/client';
 import {
 	confirmTwoFactor,
 	disableTwoFactor,
@@ -12,7 +19,18 @@ import { changeOwnPassword } from '$lib/users/client';
 import Settings from './+page.svelte';
 import { goto } from '$app/navigation';
 
+const mocks = vi.hoisted(() => ({
+	user: null as CurrentUserWithPermissions | null
+}));
+
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$app/state', () => ({
+	page: {
+		get data() {
+			return { user: mocks.user };
+		}
+	}
+}));
 vi.mock('$lib/api/client', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/api/client')>();
 	return { ...actual, getHealth: vi.fn(), getVersion: vi.fn() };
@@ -43,6 +61,7 @@ const report: HealthReport = {
 };
 
 beforeEach(() => {
+	mocks.user = null;
 	vi.mocked(goto).mockReset();
 	vi.mocked(getHealth).mockReset();
 	vi.mocked(getVersion).mockReset();
@@ -277,5 +296,52 @@ describe('settings page', () => {
 		});
 		expect(within(card).getByTestId('twofa-status-badge')).toHaveTextContent('Not enabled');
 		expect(within(card).getByTestId('twofa-recovery-remaining')).toHaveTextContent('0');
+	});
+
+	it('displays Server access scope badges for restricted users and hides for all-scope users', async () => {
+		mocks.user = {
+			id: 2,
+			username: 'alice',
+			role: 'operator',
+			createdAt: '2026-06-01T00:00:00Z',
+			permissions: ['servers.read'],
+			accessScope: 'restricted',
+			allowedGroups: [{ id: 10, name: 'prod' }],
+			allowedTags: [{ id: 20, name: 'linux' }]
+		};
+		const first = render(Settings);
+		await waitFor(() => expect(screen.getByText('database')).toBeTruthy());
+		const scopeEl = screen.getByTestId('settings-access-scope');
+		expect(scopeEl).toHaveTextContent('Server access scope');
+		expect(within(scopeEl).getByText('prod')).toBeTruthy();
+		expect(within(scopeEl).getByText('linux')).toBeTruthy();
+		first.unmount();
+
+		mocks.user = {
+			id: 3,
+			username: 'bob',
+			role: 'viewer',
+			createdAt: '2026-07-01T00:00:00Z',
+			permissions: ['servers.read'],
+			accessScope: 'restricted',
+			allowedGroups: [],
+			allowedTags: []
+		};
+		const second = render(Settings);
+		await waitFor(() => expect(screen.getByText('database')).toBeTruthy());
+		expect(screen.getByTestId('settings-access-scope')).toHaveTextContent('No servers assigned');
+		second.unmount();
+
+		mocks.user = {
+			id: 1,
+			username: 'admin',
+			role: 'admin',
+			createdAt: '2026-01-01T00:00:00Z',
+			permissions: ['servers.read', 'users.manage'],
+			accessScope: 'all'
+		};
+		render(Settings);
+		await waitFor(() => expect(screen.getByText('database')).toBeTruthy());
+		expect(screen.queryByTestId('settings-access-scope')).toBeNull();
 	});
 });

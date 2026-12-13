@@ -15,6 +15,7 @@ describe('audit action formatter', () => {
 		expect(formatAuditAction('users.password_reset')).toBe('Password reset');
 		expect(formatAuditAction('users.sessions_revoked')).toBe('Sessions revoked');
 		expect(formatAuditAction('users.2fa_reset')).toBe('User two-factor reset');
+		expect(formatAuditAction('users.scope_updated')).toBe('User access scope updated');
 		expect(formatAuditAction('terminal.session.open')).toBe('Terminal opened');
 		expect(formatAuditAction('terminal.session.close')).toBe('Terminal closed');
 		expect(formatAuditAction('logs.snapshot.read')).toBe('Logs viewed');

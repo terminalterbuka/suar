@@ -302,6 +302,9 @@ func (s *Service) VerifyLoginTwoFactor(ctx context.Context, clientKey, challenge
 		}
 
 		u.TOTPEnabled = true
+		if err := loadUserScopeExec(ctx, tx, &u); err != nil {
+			return err
+		}
 		identity = u.identity()
 		sessionToken = tok
 		outErr = nil

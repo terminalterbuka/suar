@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"suar/internal/auth"
 )
 
 type dbExecer interface {
@@ -169,13 +171,24 @@ func (s *Store) ensureExistsForUpdate(ctx context.Context, exec dbExecer, table 
 	return s.ensureExistsQuery(ctx, exec, table, id, true)
 }
 
-// GroupServers returns the server IDs currently in one group.
+// GroupServers returns the visible server IDs currently in one group.
 func (s *Store) GroupServers(ctx context.Context, tx *sql.Tx, groupID int64) ([]int64, error) {
 	exec := execFor(s.db, tx)
 	if err := s.ensureExists(ctx, exec, "server_groups", groupID); err != nil {
 		return nil, err
 	}
-	return s.readIDs(ctx, exec, `SELECT server_id FROM server_group_members WHERE group_id = $1`, groupID)
+	filter := auth.ScopeFilterFrom(ctx)
+	if filter.Unrestricted {
+		return s.readIDs(ctx, exec, `SELECT server_id FROM server_group_members WHERE group_id = $1`, groupID)
+	}
+	if filter.IsEmpty() {
+		return []int64{}, nil
+	}
+	clause, scopeArgs, _ := auth.SQLServerScopeClause("s", filter, 2)
+	args := append([]any{groupID}, scopeArgs...)
+	return s.readIDs(ctx, exec,
+		`SELECT m.server_id FROM server_group_members m JOIN servers s ON s.id = m.server_id WHERE m.group_id = $1 AND `+clause,
+		args...)
 }
 
 // ServerGroups returns the group IDs currently attached to one server.
@@ -196,13 +209,24 @@ func (s *Store) ServerTags(ctx context.Context, tx *sql.Tx, serverID int64) ([]i
 	return s.readIDs(ctx, exec, `SELECT tag_id FROM server_tag_members WHERE server_id = $1`, serverID)
 }
 
-// TagServers returns the server IDs currently carrying one tag.
+// TagServers returns the visible server IDs currently carrying one tag.
 func (s *Store) TagServers(ctx context.Context, tx *sql.Tx, tagID int64) ([]int64, error) {
 	exec := execFor(s.db, tx)
 	if err := s.ensureExists(ctx, exec, "server_tags", tagID); err != nil {
 		return nil, err
 	}
-	return s.readIDs(ctx, exec, `SELECT server_id FROM server_tag_members WHERE tag_id = $1`, tagID)
+	filter := auth.ScopeFilterFrom(ctx)
+	if filter.Unrestricted {
+		return s.readIDs(ctx, exec, `SELECT server_id FROM server_tag_members WHERE tag_id = $1`, tagID)
+	}
+	if filter.IsEmpty() {
+		return []int64{}, nil
+	}
+	clause, scopeArgs, _ := auth.SQLServerScopeClause("s", filter, 2)
+	args := append([]any{tagID}, scopeArgs...)
+	return s.readIDs(ctx, exec,
+		`SELECT m.server_id FROM server_tag_members m JOIN servers s ON s.id = m.server_id WHERE m.tag_id = $1 AND `+clause,
+		args...)
 }
 
 // CreateGroup inserts a group. It validates before touching the database.
@@ -279,11 +303,25 @@ func (s *Store) GetGroupTx(ctx context.Context, tx *sql.Tx, id int64) (Group, er
 	return s.getGroupExec(ctx, execFor(s.db, tx), id, tx != nil)
 }
 
-// ListGroups returns all groups ordered by name key.
+// ListGroups returns visible groups ordered by name key.
 func (s *Store) ListGroups(ctx context.Context) ([]Group, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, name_key, description, created_at, updated_at
-		FROM server_groups ORDER BY name_key, id`)
+	filter := auth.ScopeFilterFrom(ctx)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if filter.Unrestricted {
+		rows, err = s.db.QueryContext(ctx,
+			`SELECT id, name, name_key, description, created_at, updated_at
+			FROM server_groups ORDER BY name_key, id`)
+	} else {
+		if len(filter.GroupIDs) == 0 {
+			return []Group{}, nil
+		}
+		rows, err = s.db.QueryContext(ctx,
+			`SELECT id, name, name_key, description, created_at, updated_at
+			FROM server_groups WHERE id = ANY($1) ORDER BY name_key, id`, filter.GroupIDs)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -403,10 +441,23 @@ func (s *Store) GetTagTx(ctx context.Context, tx *sql.Tx, id int64) (Tag, error)
 	return s.getTagExec(ctx, execFor(s.db, tx), id, tx != nil)
 }
 
-// ListTags returns all tags ordered by name key.
+// ListTags returns visible tags ordered by name key.
 func (s *Store) ListTags(ctx context.Context) ([]Tag, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, name_key, created_at FROM server_tags ORDER BY name_key, id`)
+	filter := auth.ScopeFilterFrom(ctx)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if filter.Unrestricted {
+		rows, err = s.db.QueryContext(ctx,
+			`SELECT id, name, name_key, created_at FROM server_tags ORDER BY name_key, id`)
+	} else {
+		if len(filter.TagIDs) == 0 {
+			return []Tag{}, nil
+		}
+		rows, err = s.db.QueryContext(ctx,
+			`SELECT id, name, name_key, created_at FROM server_tags WHERE id = ANY($1) ORDER BY name_key, id`, filter.TagIDs)
+	}
 	if err != nil {
 		return nil, err
 	}

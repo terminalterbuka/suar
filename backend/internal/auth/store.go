@@ -29,10 +29,13 @@ var (
 func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
 	u.CreatedAt = u.CreatedAt.UTC().Truncate(time.Second)
 	u.UpdatedAt = u.CreatedAt
+	u.AccessScope = normalizeAccessScope(u.AccessScope)
+	u.AllowedGroups = []ScopeRef{}
+	u.AllowedTags = []ScopeRef{}
 	err := s.db.QueryRowContext(ctx,
-		`INSERT INTO users (username, password_hash, role, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-		u.Username, u.PasswordHash, string(u.Role), u.CreatedAt, u.UpdatedAt,
+		`INSERT INTO users (username, password_hash, role, access_scope, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+		u.Username, u.PasswordHash, string(u.Role), u.AccessScope, u.CreatedAt, u.UpdatedAt,
 	).Scan(&u.ID)
 	if err != nil {
 		return User{}, err
@@ -40,14 +43,14 @@ func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
 	return u, nil
 }
 
-const userColumns = `id, username, password_hash, role, disabled_at, last_login_at, created_at, updated_at`
+const userColumns = `id, username, password_hash, role, access_scope, disabled_at, last_login_at, created_at, updated_at`
 
-const userWithTOTPColumns = `u.id, u.username, u.password_hash, u.role, u.disabled_at, u.last_login_at, u.created_at, u.updated_at, COALESCE(ut.enabled, FALSE)`
+const userWithTOTPColumns = `u.id, u.username, u.password_hash, u.role, u.access_scope, u.disabled_at, u.last_login_at, u.created_at, u.updated_at, COALESCE(ut.enabled, FALSE)`
 
 func scanUser(row interface{ Scan(...any) error }) (User, error) {
 	var u User
 	var disabledAt, lastLoginAt sql.NullTime
-	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &disabledAt, &lastLoginAt, &u.CreatedAt, &u.UpdatedAt); err != nil {
+	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.AccessScope, &disabledAt, &lastLoginAt, &u.CreatedAt, &u.UpdatedAt); err != nil {
 		return User{}, err
 	}
 	if disabledAt.Valid {
@@ -61,13 +64,16 @@ func scanUser(row interface{ Scan(...any) error }) (User, error) {
 	u.CreatedAt = u.CreatedAt.UTC()
 	u.UpdatedAt = u.UpdatedAt.UTC()
 	u.Role = Role(u.Role)
+	u.AccessScope = normalizeAccessScope(u.AccessScope)
+	u.AllowedGroups = []ScopeRef{}
+	u.AllowedTags = []ScopeRef{}
 	return u, nil
 }
 
 func scanUserWithTOTP(row interface{ Scan(...any) error }) (User, error) {
 	var u User
 	var disabledAt, lastLoginAt sql.NullTime
-	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &disabledAt, &lastLoginAt, &u.CreatedAt, &u.UpdatedAt, &u.TOTPEnabled); err != nil {
+	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.AccessScope, &disabledAt, &lastLoginAt, &u.CreatedAt, &u.UpdatedAt, &u.TOTPEnabled); err != nil {
 		return User{}, err
 	}
 	if disabledAt.Valid {
@@ -81,7 +87,63 @@ func scanUserWithTOTP(row interface{ Scan(...any) error }) (User, error) {
 	u.CreatedAt = u.CreatedAt.UTC()
 	u.UpdatedAt = u.UpdatedAt.UTC()
 	u.Role = Role(u.Role)
+	u.AccessScope = normalizeAccessScope(u.AccessScope)
+	u.AllowedGroups = []ScopeRef{}
+	u.AllowedTags = []ScopeRef{}
 	return u, nil
+}
+
+type queryExecer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func loadUserScopeExec(ctx context.Context, exec queryExecer, u *User) error {
+	u.AccessScope = normalizeAccessScope(u.AccessScope)
+	u.AllowedGroups = []ScopeRef{}
+	u.AllowedTags = []ScopeRef{}
+	if u.Role == RoleAdmin || u.AccessScope != AccessScopeRestricted {
+		return nil
+	}
+
+	gRows, err := exec.QueryContext(ctx, `
+		SELECT g.id, g.name
+		FROM user_server_groups usg
+		JOIN server_groups g ON g.id = usg.group_id
+		WHERE usg.user_id = $1
+		ORDER BY LOWER(g.name) ASC, g.id ASC`, u.ID)
+	if err != nil {
+		return err
+	}
+	defer gRows.Close()
+	for gRows.Next() {
+		var ref ScopeRef
+		if err := gRows.Scan(&ref.ID, &ref.Name); err != nil {
+			return err
+		}
+		u.AllowedGroups = append(u.AllowedGroups, ref)
+	}
+	if err := gRows.Err(); err != nil {
+		return err
+	}
+
+	tRows, err := exec.QueryContext(ctx, `
+		SELECT t.id, t.name
+		FROM user_server_tags ust
+		JOIN server_tags t ON t.id = ust.tag_id
+		WHERE ust.user_id = $1
+		ORDER BY LOWER(t.name) ASC, t.id ASC`, u.ID)
+	if err != nil {
+		return err
+	}
+	defer tRows.Close()
+	for tRows.Next() {
+		var ref ScopeRef
+		if err := tRows.Scan(&ref.ID, &ref.Name); err != nil {
+			return err
+		}
+		u.AllowedTags = append(u.AllowedTags, ref)
+	}
+	return tRows.Err()
 }
 
 // TouchLastLogin records the timestamp of a user's most recent successful login.
@@ -99,7 +161,13 @@ func (s *Store) UserByUsername(ctx context.Context, username string) (User, erro
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNoUser
 	}
-	return u, err
+	if err != nil {
+		return User{}, err
+	}
+	if err := loadUserScopeExec(ctx, s.db, &u); err != nil {
+		return User{}, err
+	}
+	return u, nil
 }
 
 // UserByID fetches a single user by primary key.
@@ -110,7 +178,13 @@ func (s *Store) UserByID(ctx context.Context, id int64) (User, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNoUser
 	}
-	return u, err
+	if err != nil {
+		return User{}, err
+	}
+	if err := loadUserScopeExec(ctx, s.db, &u); err != nil {
+		return User{}, err
+	}
+	return u, nil
 }
 
 // CountUsers returns the number of accounts. It decides first-run bootstrap.

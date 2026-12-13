@@ -117,6 +117,9 @@ func handleRuntimeOverview(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
 		res, err := d.Runtime.Overview(r.Context(), id)
 		if err != nil {
 			writeRuntimeError(w, d, id, err)
@@ -130,6 +133,9 @@ func handleRuntimeServiceAction(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parseRuntimeServerID(w, r)
 		if !ok {
+			return
+		}
+		if !enforceServerScope(w, r, d, id) {
 			return
 		}
 		identity, ok := IdentityFrom(r.Context())
@@ -156,6 +162,9 @@ func handleRuntimeContainerAction(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
 		identity, ok := IdentityFrom(r.Context())
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
@@ -178,6 +187,9 @@ func handleRuntimeContainerLogs(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parseRuntimeServerID(w, r)
 		if !ok {
+			return
+		}
+		if !enforceServerScope(w, r, d, id) {
 			return
 		}
 		tail, err := runtime.ValidateTail(r.URL.Query().Get("tail"))

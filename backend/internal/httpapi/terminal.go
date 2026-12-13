@@ -224,6 +224,9 @@ func handleTerminal(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
 
 		// (4)–(6) Preconditions. The fingerprint anchors revalidation:
 		// the session closes if the trusted key stops being

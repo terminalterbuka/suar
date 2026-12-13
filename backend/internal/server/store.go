@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"suar/internal/auth"
 )
 
 // Store persists servers and capabilities in PostgreSQL with TIMESTAMPTZ UTC
@@ -188,10 +190,46 @@ func (s *Store) GetByID(ctx context.Context, id int64) (Server, error) {
 	return srv, err
 }
 
-// List returns every server ordered by name.
+// CanAccessServer reports whether serverID exists and is visible under filter.
+func (s *Store) CanAccessServer(ctx context.Context, filter auth.AccessScopeFilter, serverID int64) (bool, error) {
+	if serverID <= 0 {
+		return false, nil
+	}
+	if filter.Unrestricted {
+		var exists bool
+		err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM servers WHERE id = $1)`, serverID).Scan(&exists)
+		return exists, err
+	}
+	if filter.IsEmpty() {
+		return false, nil
+	}
+	clause, args, _ := auth.SQLServerScopeClause("s", filter, 2)
+	query := fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM servers s WHERE s.id = $1 AND %s)`, clause)
+	queryArgs := append([]any{serverID}, args...)
+	var allowed bool
+	if err := s.db.QueryRowContext(ctx, query, queryArgs...).Scan(&allowed); err != nil {
+		return false, err
+	}
+	return allowed, nil
+}
+
+// List returns every visible server ordered by name.
 func (s *Store) List(ctx context.Context) ([]Server, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+serverColumns+serverFrom+` ORDER BY LOWER(s.name)`)
+	filter := auth.ScopeFilterFrom(ctx)
+	if filter.IsEmpty() {
+		return []Server{}, nil
+	}
+	query := `SELECT ` + serverColumns + serverFrom
+	var args []any
+	if !filter.Unrestricted {
+		clause, scopeArgs, _ := auth.SQLServerScopeClause("s", filter, 1)
+		if clause != "" {
+			query += ` WHERE ` + clause
+			args = append(args, scopeArgs...)
+		}
+	}
+	query += ` ORDER BY LOWER(s.name)`
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

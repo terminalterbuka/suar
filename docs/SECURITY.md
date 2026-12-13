@@ -69,6 +69,11 @@ keyed to the client, not the username.
 - **Zero plaintext key exposure:** Private keys and passphrases are never returned in any API response, log entry, or `audit_events.metadata`; responses expose only public key material, SHA-256 fingerprint, type, `hasPassphrase`, and attached server metadata.
 - **RBAC, referential integrity & fail-closed auditing:** Read/copy operations require `ssh_keys.read` (`admin`, `operator`, `viewer`), whereas create, generate, edit, rotate, and delete require `ssh_keys.manage` (`admin` only) + CSRF `Origin`. Deletion fails with `409 key_in_use` (`ON DELETE RESTRICT` + locked check) whenever servers reference the key. All mutations persist fail-closed `ssh_keys.*` audit events in the same transaction (`503 audit_unavailable` on audit failure).
 
+### Scoped RBAC (Group & Tag Server Restriction, v0.10.0-dev)
+- **Deny-by-default & union evaluation:** Restricted users (`users.access_scope = 'restricted'`) are bound by `auth.AccessScopeFilter` attached by `requireAuth` and evaluated via `server_group_members` OR `server_tag_members`. A restricted user with 0 assigned groups and 0 assigned tags cannot list or access any server (`403 forbidden`).
+- **Uniform enforcement & zero cross-scope leakage:** `enforceServerScope` protects every `/api/v1/servers/{id}*` route (including Terminal and Logs WebSocket handshakes before upgrade). List queries across Inventory, Fleet, Groups/Tags, Alerts, SSH Keys `attachedServers`, and Fleet Runbooks (plus runbook `GetRun`/`CancelRun` and `custom`/`server` execution target validation) isolate out-of-scope servers and never expose out-of-scope stdout/stderr.
+- **Admin invariant & live stream revocation:** `admin` accounts are always `all`-scoped (promoting a user to `admin` automatically clears `access_scope = 'all'` and removes group/tag restrictions in the same transaction). Updating scope (`PUT /api/v1/users/{id}/scope`) writes fail-closed `users.scope_updated` audit metadata and calls `killUserStreams(targetID)` so revoked Terminal and Log streams terminate immediately.
+
 ## Authorization (v0.2.1, in production use since v0.3.0)
 
 Role-based access control is centralized in `backend/internal/authz` and enforced by

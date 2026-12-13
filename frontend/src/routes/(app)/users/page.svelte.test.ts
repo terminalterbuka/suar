@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import UsersPage from './+page.svelte';
-import { ApiError } from '$lib/api/client';
+import { ApiError, listGroups, listTags } from '$lib/api/client';
 import {
 	createUser,
 	disableUser,
@@ -10,7 +10,8 @@ import {
 	resetUserPassword,
 	resetUserTwoFactor,
 	revokeUserSessions,
-	updateUserRole
+	updateUserRole,
+	updateUserScope
 } from '$lib/users/client';
 import type { UserRecord, UsersListResponse } from '$lib/users/types';
 import { goto } from '$app/navigation';
@@ -33,6 +34,14 @@ vi.mock('$app/state', () => ({
 		}
 	}
 }));
+vi.mock('$lib/api/client', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/api/client')>();
+	return {
+		...actual,
+		listGroups: vi.fn(),
+		listTags: vi.fn()
+	};
+});
 vi.mock('$lib/users/client', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/users/client')>();
 	return {
@@ -40,6 +49,7 @@ vi.mock('$lib/users/client', async (importOriginal) => {
 		listUsers: vi.fn(),
 		createUser: vi.fn(),
 		updateUserRole: vi.fn(),
+		updateUserScope: vi.fn(),
 		disableUser: vi.fn(),
 		enableUser: vi.fn(),
 		resetUserPassword: vi.fn(),
@@ -111,11 +121,24 @@ beforeEach(() => {
 	vi.mocked(listUsers).mockReset().mockResolvedValue(makeResponse());
 	vi.mocked(createUser).mockReset();
 	vi.mocked(updateUserRole).mockReset();
+	vi.mocked(updateUserScope).mockReset();
 	vi.mocked(disableUser).mockReset();
 	vi.mocked(enableUser).mockReset();
 	vi.mocked(resetUserPassword).mockReset();
 	vi.mocked(resetUserTwoFactor).mockReset();
 	vi.mocked(revokeUserSessions).mockReset();
+	vi.mocked(listGroups)
+		.mockReset()
+		.mockResolvedValue([
+			{ id: 10, name: 'prod', description: null, createdAt: 't', updatedAt: 't' },
+			{ id: 11, name: 'staging', description: null, createdAt: 't', updatedAt: 't' }
+		]);
+	vi.mocked(listTags)
+		.mockReset()
+		.mockResolvedValue([
+			{ id: 20, name: 'linux', createdAt: 't' },
+			{ id: 21, name: 'db', createdAt: 't' }
+		]);
 });
 
 describe('users page', () => {
@@ -373,5 +396,167 @@ describe('users page', () => {
 		expect(screen.getByTestId('users-status-notice')).toHaveTextContent(
 			'Reset 2FA for "alice" (3 sessions revoked).'
 		);
+	});
+
+	it('renders All servers, Scoped, and No access badges and hides Scope button for admins', async () => {
+		const scopedUsers: UserRecord[] = [
+			{ ...sampleUsers[0], accessScope: 'all' },
+			{ ...sampleUsers[1], accessScope: 'all' },
+			{
+				...sampleUsers[2],
+				accessScope: 'restricted',
+				allowedGroups: [{ id: 10, name: 'prod' }],
+				allowedTags: [
+					{ id: 20, name: 'linux' },
+					{ id: 21, name: 'db' }
+				]
+			},
+			{
+				id: 4,
+				username: 'carol',
+				role: 'viewer',
+				status: 'active',
+				disabledAt: null,
+				activeSessions: 0,
+				lastLoginAt: null,
+				createdAt: '2026-08-01T00:00:00Z',
+				updatedAt: '2026-08-01T00:00:00Z',
+				totpEnabled: false,
+				accessScope: 'restricted',
+				allowedGroups: [],
+				allowedTags: []
+			}
+		];
+		vi.mocked(listUsers).mockResolvedValueOnce(makeResponse(scopedUsers));
+
+		render(UsersPage);
+		await waitFor(() => expect(screen.getByTestId('user-row-4')).toBeTruthy());
+
+		expect(screen.getByTestId('user-scope-1')).toHaveTextContent('All servers');
+		expect(screen.queryByTestId('user-scope-btn-1')).toBeNull();
+
+		expect(screen.getByTestId('user-scope-2')).toHaveTextContent('All servers');
+		expect(screen.getByTestId('user-scope-btn-2')).toBeTruthy();
+
+		const bobScope = screen.getByTestId('user-scope-3');
+		expect(bobScope).toHaveTextContent('Scoped · 1 group, 2 tags');
+		expect(bobScope).toHaveTextContent('prod, linux, db');
+		expect(screen.getByTestId('user-scope-btn-3')).toBeTruthy();
+
+		expect(screen.getByTestId('user-scope-4')).toHaveTextContent('No access');
+		expect(screen.getByTestId('user-scope-btn-4')).toBeTruthy();
+	});
+
+	it('opens UserScopeModal, toggles All <-> Restricted, selects groups/tags, and submits updateUserScope', async () => {
+		vi.mocked(updateUserScope).mockResolvedValue({
+			...sampleUsers[1],
+			accessScope: 'restricted',
+			allowedGroups: [{ id: 10, name: 'prod' }],
+			allowedTags: [{ id: 20, name: 'linux' }]
+		});
+
+		render(UsersPage);
+		await waitFor(() => expect(screen.getByTestId('user-row-2')).toBeTruthy());
+
+		await fireEvent.click(screen.getByTestId('user-scope-btn-2'));
+		const dialog = screen.getByTestId('user-scope-modal');
+		expect(dialog).toHaveTextContent('Server access scope');
+		expect(dialog).toHaveTextContent('Terminal and Log streams');
+
+		const allRadio = within(dialog).getByRole('radio', { name: /All Servers/i }) as HTMLInputElement;
+		const restrictedRadio = within(dialog).getByRole('radio', {
+			name: /Restricted to Groups & Tags/i
+		}) as HTMLInputElement;
+		expect(allRadio.checked).toBe(true);
+		expect(restrictedRadio.checked).toBe(false);
+
+		await fireEvent.click(restrictedRadio);
+		await waitFor(() => expect(within(dialog).getByLabelText('prod')).toBeTruthy());
+		expect(within(dialog).getByTestId('scope-groups-count')).toHaveTextContent('0 selected');
+		expect(within(dialog).getByTestId('scope-tags-count')).toHaveTextContent('0 selected');
+
+		await fireEvent.click(within(dialog).getByLabelText('prod'));
+		await fireEvent.click(within(dialog).getByLabelText('linux'));
+		expect(within(dialog).getByTestId('scope-groups-count')).toHaveTextContent('1 selected');
+		expect(within(dialog).getByTestId('scope-tags-count')).toHaveTextContent('1 selected');
+
+		// Toggling back to All and then Restricted preserves selections without redundant fetches
+		await fireEvent.click(allRadio);
+		await fireEvent.click(restrictedRadio);
+		expect((within(dialog).getByLabelText('prod') as HTMLInputElement).checked).toBe(true);
+		expect((within(dialog).getByLabelText('linux') as HTMLInputElement).checked).toBe(true);
+		expect(vi.mocked(listGroups)).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(listTags)).toHaveBeenCalledTimes(1);
+
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save scope' }));
+		await waitFor(() => {
+			expect(vi.mocked(updateUserScope)).toHaveBeenCalledWith(2, {
+				accessScope: 'restricted',
+				groupIds: [10],
+				tagIds: [20]
+			});
+			expect(screen.queryByTestId('user-scope-modal')).toBeNull();
+			expect(screen.getByTestId('users-status-notice')).toHaveTextContent(
+				'Updated access scope for "alice" to restricted server scope.'
+			);
+		});
+	});
+
+	it('renders scope update errors, handles option load errors, and allows switching restricted user back to All Servers', async () => {
+		const restrictedBob: UserRecord = {
+			...sampleUsers[2],
+			accessScope: 'restricted',
+			allowedGroups: [{ id: 10, name: 'prod' }],
+			allowedTags: [{ id: 20, name: 'linux' }]
+		};
+		vi.mocked(listUsers).mockResolvedValue(makeResponse([sampleUsers[0], sampleUsers[1], restrictedBob]));
+		vi.mocked(listGroups).mockRejectedValueOnce(new ApiError(500, 'internal_error', 'Groups unavailable'));
+		vi.mocked(updateUserScope)
+			.mockRejectedValueOnce(new ApiError(400, 'invalid_request', 'Invalid scope payload'))
+			.mockResolvedValueOnce({
+				...sampleUsers[2],
+				accessScope: 'all',
+				allowedGroups: [],
+				allowedTags: []
+			});
+
+		render(UsersPage);
+		await waitFor(() => expect(screen.getByTestId('user-row-3')).toBeTruthy());
+
+		await fireEvent.click(screen.getByTestId('user-scope-btn-3'));
+		const dialog = screen.getByTestId('user-scope-modal');
+
+		await waitFor(() => {
+			expect(within(dialog).getByTestId('user-scope-load-error')).toHaveTextContent(
+				'Groups unavailable'
+			);
+		});
+		expect(within(dialog).getByRole('button', { name: 'Save scope' })).toBeDisabled();
+
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Retry' }));
+		await waitFor(() => expect(within(dialog).getByLabelText('prod')).toBeTruthy());
+		expect((within(dialog).getByLabelText('prod') as HTMLInputElement).checked).toBe(true);
+		expect((within(dialog).getByLabelText('linux') as HTMLInputElement).checked).toBe(true);
+
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save scope' }));
+		await waitFor(() => {
+			expect(within(dialog).getByTestId('user-scope-modal-error')).toHaveTextContent(
+				'Invalid scope payload'
+			);
+		});
+
+		await fireEvent.click(within(dialog).getByRole('radio', { name: /All Servers/i }));
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save scope' }));
+		await waitFor(() => {
+			expect(vi.mocked(updateUserScope)).toHaveBeenLastCalledWith(3, {
+				accessScope: 'all',
+				groupIds: [],
+				tagIds: []
+			});
+			expect(screen.queryByTestId('user-scope-modal')).toBeNull();
+			expect(screen.getByTestId('users-status-notice')).toHaveTextContent(
+				'Updated access scope for "bob" to all servers.'
+			);
+		});
 	});
 });

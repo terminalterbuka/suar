@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -60,6 +61,9 @@ func (r UserRecord) MarshalJSON() ([]byte, error) {
 		Role           Role       `json:"role"`
 		Status         string     `json:"status"`
 		TOTPEnabled    bool       `json:"totpEnabled"`
+		AccessScope    string     `json:"accessScope"`
+		AllowedGroups  []ScopeRef `json:"allowedGroups"`
+		AllowedTags    []ScopeRef `json:"allowedTags"`
 		DisabledAt     *time.Time `json:"disabledAt"`
 		ActiveSessions int64      `json:"activeSessions"`
 		LastLoginAt    *time.Time `json:"lastLoginAt"`
@@ -71,6 +75,9 @@ func (r UserRecord) MarshalJSON() ([]byte, error) {
 		Role:           r.Role,
 		Status:         status,
 		TOTPEnabled:    r.TOTPEnabled,
+		AccessScope:    normalizeAccessScope(r.AccessScope),
+		AllowedGroups:  nonNilScopeRefs(r.AllowedGroups),
+		AllowedTags:    nonNilScopeRefs(r.AllowedTags),
 		DisabledAt:     r.DisabledAt,
 		ActiveSessions: r.ActiveSessions,
 		LastLoginAt:    r.LastLoginAt,
@@ -120,16 +127,19 @@ func NewUserService(store *Store, auditStore auditWriter) *UserService {
 // SetClock replaces the time source (tests only).
 func (s *UserService) SetClock(now func() time.Time) { s.now = now }
 
-const safeUserColumns = `id, username, role, disabled_at, last_login_at, created_at, updated_at`
+const safeUserColumns = `id, username, role, access_scope, disabled_at, last_login_at, created_at, updated_at`
 
 func scanSafeUser(row interface{ Scan(...any) error }) (User, error) {
 	var u User
 	var role string
 	var disabledAt, lastLoginAt sql.NullTime
-	if err := row.Scan(&u.ID, &u.Username, &role, &disabledAt, &lastLoginAt, &u.CreatedAt, &u.UpdatedAt); err != nil {
+	if err := row.Scan(&u.ID, &u.Username, &role, &u.AccessScope, &disabledAt, &lastLoginAt, &u.CreatedAt, &u.UpdatedAt); err != nil {
 		return User{}, err
 	}
 	u.Role = Role(role)
+	u.AccessScope = normalizeAccessScope(u.AccessScope)
+	u.AllowedGroups = []ScopeRef{}
+	u.AllowedTags = []ScopeRef{}
 	if disabledAt.Valid {
 		t := disabledAt.Time.UTC()
 		u.DisabledAt = &t
@@ -290,7 +300,7 @@ func userRecordByIDTx(ctx context.Context, tx *sql.Tx, userID int64, now time.Ti
 	var disabledAt, lastLoginAt sql.NullTime
 	var activeSessions int64
 	err := tx.QueryRowContext(ctx,
-		`SELECT u.id, u.username, u.role, u.disabled_at, u.last_login_at, u.created_at, u.updated_at,
+		`SELECT u.id, u.username, u.role, u.access_scope, u.disabled_at, u.last_login_at, u.created_at, u.updated_at,
 			COALESCE(ut.enabled, FALSE) AS totp_enabled,
 			COUNT(s.token_hash) FILTER (WHERE s.expires_at > $2) AS active_sessions
 		FROM users u
@@ -300,7 +310,7 @@ func userRecordByIDTx(ctx context.Context, tx *sql.Tx, userID int64, now time.Ti
 		GROUP BY u.id, ut.enabled`,
 		userID, now.UTC(),
 	).Scan(
-		&u.ID, &u.Username, &role, &disabledAt, &lastLoginAt,
+		&u.ID, &u.Username, &role, &u.AccessScope, &disabledAt, &lastLoginAt,
 		&u.CreatedAt, &u.UpdatedAt, &u.TOTPEnabled, &activeSessions,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -320,6 +330,9 @@ func userRecordByIDTx(ctx context.Context, tx *sql.Tx, userID int64, now time.Ti
 	}
 	u.CreatedAt = u.CreatedAt.UTC()
 	u.UpdatedAt = u.UpdatedAt.UTC()
+	if err := loadUserScopeExec(ctx, tx, &u); err != nil {
+		return UserRecord{}, err
+	}
 	return UserRecord{User: u, ActiveSessions: activeSessions}, nil
 }
 
@@ -441,7 +454,7 @@ func (s *UserService) ListUsers(ctx context.Context, q UserListQuery) (UserListR
 		clauses = append(clauses, `u.disabled_at IS NOT NULL`)
 	}
 
-	query := `SELECT u.id, u.username, u.role, u.disabled_at, u.last_login_at, u.created_at, u.updated_at,
+	query := `SELECT u.id, u.username, u.role, u.access_scope, u.disabled_at, u.last_login_at, u.created_at, u.updated_at,
 		COALESCE(ut.enabled, FALSE) AS totp_enabled,
 		COUNT(s.token_hash) FILTER (WHERE s.expires_at > $1) AS active_sessions
 		FROM users u
@@ -459,18 +472,23 @@ func (s *UserService) ListUsers(ctx context.Context, q UserListQuery) (UserListR
 	defer rows.Close()
 
 	users := make([]UserRecord, 0)
+	byID := make(map[int64]*UserRecord)
+	restrictedIDs := make([]int64, 0)
 	for rows.Next() {
 		var u User
 		var role string
 		var disabledAt, lastLoginAt sql.NullTime
 		var activeSessions int64
 		if err := rows.Scan(
-			&u.ID, &u.Username, &role, &disabledAt, &lastLoginAt,
+			&u.ID, &u.Username, &role, &u.AccessScope, &disabledAt, &lastLoginAt,
 			&u.CreatedAt, &u.UpdatedAt, &u.TOTPEnabled, &activeSessions,
 		); err != nil {
 			return UserListResult{}, err
 		}
 		u.Role = Role(role)
+		u.AccessScope = normalizeAccessScope(u.AccessScope)
+		u.AllowedGroups = []ScopeRef{}
+		u.AllowedTags = []ScopeRef{}
 		if disabledAt.Valid {
 			t := disabledAt.Time.UTC()
 			u.DisabledAt = &t
@@ -486,11 +504,70 @@ func (s *UserService) ListUsers(ctx context.Context, q UserListQuery) (UserListR
 	if err := rows.Err(); err != nil {
 		return UserListResult{}, err
 	}
+	for i := range users {
+		byID[users[i].ID] = &users[i]
+		if users[i].Role != RoleAdmin && users[i].AccessScope == AccessScopeRestricted {
+			restrictedIDs = append(restrictedIDs, users[i].ID)
+		}
+	}
+	if len(restrictedIDs) > 0 {
+		if err := batchLoadUserScopesTx(ctx, tx, restrictedIDs, byID); err != nil {
+			return UserListResult{}, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return UserListResult{}, err
 	}
 
 	return UserListResult{Users: users, Summary: summary}, nil
+}
+
+func batchLoadUserScopesTx(ctx context.Context, tx *sql.Tx, userIDs []int64, byID map[int64]*UserRecord) error {
+	gRows, err := tx.QueryContext(ctx, `
+		SELECT usg.user_id, g.id, g.name
+		FROM user_server_groups usg
+		JOIN server_groups g ON g.id = usg.group_id
+		WHERE usg.user_id = ANY($1)
+		ORDER BY LOWER(g.name) ASC, g.id ASC`, userIDs)
+	if err != nil {
+		return err
+	}
+	defer gRows.Close()
+	for gRows.Next() {
+		var uid int64
+		var ref ScopeRef
+		if err := gRows.Scan(&uid, &ref.ID, &ref.Name); err != nil {
+			return err
+		}
+		if rec := byID[uid]; rec != nil {
+			rec.AllowedGroups = append(rec.AllowedGroups, ref)
+		}
+	}
+	if err := gRows.Err(); err != nil {
+		return err
+	}
+
+	tRows, err := tx.QueryContext(ctx, `
+		SELECT ust.user_id, t.id, t.name
+		FROM user_server_tags ust
+		JOIN server_tags t ON t.id = ust.tag_id
+		WHERE ust.user_id = ANY($1)
+		ORDER BY LOWER(t.name) ASC, t.id ASC`, userIDs)
+	if err != nil {
+		return err
+	}
+	defer tRows.Close()
+	for tRows.Next() {
+		var uid int64
+		var ref ScopeRef
+		if err := tRows.Scan(&uid, &ref.ID, &ref.Name); err != nil {
+			return err
+		}
+		if rec := byID[uid]; rec != nil {
+			rec.AllowedTags = append(rec.AllowedTags, ref)
+		}
+	}
+	return tRows.Err()
 }
 
 // CreateUser creates a new account with an Argon2id password hash and writes
@@ -583,12 +660,29 @@ func (s *UserService) UpdateRole(ctx context.Context, actorID, targetID int64, r
 			return ErrLastAdminProtected
 		}
 
-		updated, err := scanSafeUser(tx.QueryRowContext(ctx,
-			`UPDATE users SET role = $1, updated_at = $2 WHERE id = $3 RETURNING `+safeUserColumns,
-			string(parsedRole), now, targetID,
-		))
-		if err != nil {
-			return err
+		var updated User
+		if parsedRole == RoleAdmin {
+			updated, err = scanSafeUser(tx.QueryRowContext(ctx,
+				`UPDATE users SET role = $1, access_scope = 'all', updated_at = $2 WHERE id = $3 RETURNING `+safeUserColumns,
+				string(parsedRole), now, targetID,
+			))
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM user_server_groups WHERE user_id = $1`, targetID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM user_server_tags WHERE user_id = $1`, targetID); err != nil {
+				return err
+			}
+		} else {
+			updated, err = scanSafeUser(tx.QueryRowContext(ctx,
+				`UPDATE users SET role = $1, updated_at = $2 WHERE id = $3 RETURNING `+safeUserColumns,
+				string(parsedRole), now, targetID,
+			))
+			if err != nil {
+				return err
+			}
 		}
 		if err := s.writeAuditTx(ctx, tx, actorID, audit.ActionUserRoleUpdated, updated.ID, map[string]any{
 			"target_user_id":  updated.ID,
@@ -604,6 +698,146 @@ func (s *UserService) UpdateRole(ctx context.Context, actorID, targetID int64, r
 		return err
 	})
 	return downgraded, rec, err
+}
+
+func normalizeScopeIDs(ids []int64) ([]int64, error) {
+	if len(ids) == 0 {
+		return []int64{}, nil
+	}
+	seen := make(map[int64]struct{}, len(ids))
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			return nil, fmt.Errorf("%w: scope id must be positive", ErrInvalidUserInput)
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func isForeignKeyPGError(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+}
+
+// UpdateScope updates targetID's access_scope and allowed server group/tag
+// memberships, rejecting attempts to restrict administrators or reference
+// missing groups/tags, and writes a fail-closed users.scope_updated audit event.
+func (s *UserService) UpdateScope(ctx context.Context, actorID, targetID int64, accessScope string, groupIDs, tagIDs []int64) (UserRecord, error) {
+	if actorID <= 0 || targetID <= 0 {
+		return UserRecord{}, fmt.Errorf("%w: invalid user id", ErrInvalidUserInput)
+	}
+	scope := strings.TrimSpace(accessScope)
+	if scope != AccessScopeAll && scope != AccessScopeRestricted {
+		return UserRecord{}, fmt.Errorf("%w: invalid accessScope", ErrInvalidUserInput)
+	}
+	cleanGroupIDs, err := normalizeScopeIDs(groupIDs)
+	if err != nil {
+		return UserRecord{}, err
+	}
+	cleanTagIDs, err := normalizeScopeIDs(tagIDs)
+	if err != nil {
+		return UserRecord{}, err
+	}
+	if scope == AccessScopeAll {
+		cleanGroupIDs = []int64{}
+		cleanTagIDs = []int64{}
+	}
+
+	var rec UserRecord
+	err = s.runTx(ctx, func(tx *sql.Tx) error {
+		target, err := lockUserForUpdate(ctx, tx, targetID)
+		if err != nil {
+			return err
+		}
+		if target.Role == RoleAdmin && scope == AccessScopeRestricted {
+			return fmt.Errorf("%w: cannot restrict administrator access scope", ErrInvalidUserInput)
+		}
+
+		if scope == AccessScopeRestricted {
+			if len(cleanGroupIDs) > 0 {
+				var count int
+				if err := tx.QueryRowContext(ctx,
+					`SELECT COUNT(*) FROM server_groups WHERE id = ANY($1)`,
+					cleanGroupIDs,
+				).Scan(&count); err != nil {
+					return err
+				}
+				if count != len(cleanGroupIDs) {
+					return fmt.Errorf("%w: one or more server groups not found", ErrInvalidUserInput)
+				}
+			}
+			if len(cleanTagIDs) > 0 {
+				var count int
+				if err := tx.QueryRowContext(ctx,
+					`SELECT COUNT(*) FROM server_tags WHERE id = ANY($1)`,
+					cleanTagIDs,
+				).Scan(&count); err != nil {
+					return err
+				}
+				if count != len(cleanTagIDs) {
+					return fmt.Errorf("%w: one or more server tags not found", ErrInvalidUserInput)
+				}
+			}
+		}
+
+		now := s.now().UTC()
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE users SET access_scope = $1, updated_at = $2 WHERE id = $3`,
+			scope, now, targetID,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM user_server_groups WHERE user_id = $1`, targetID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM user_server_tags WHERE user_id = $1`, targetID); err != nil {
+			return err
+		}
+
+		if scope == AccessScopeRestricted {
+			for _, gid := range cleanGroupIDs {
+				if _, err := tx.ExecContext(ctx,
+					`INSERT INTO user_server_groups (user_id, group_id, created_at) VALUES ($1, $2, $3)`,
+					targetID, gid, now,
+				); err != nil {
+					if isForeignKeyPGError(err) {
+						return fmt.Errorf("%w: server group not found", ErrInvalidUserInput)
+					}
+					return err
+				}
+			}
+			for _, tid := range cleanTagIDs {
+				if _, err := tx.ExecContext(ctx,
+					`INSERT INTO user_server_tags (user_id, tag_id, created_at) VALUES ($1, $2, $3)`,
+					targetID, tid, now,
+				); err != nil {
+					if isForeignKeyPGError(err) {
+						return fmt.Errorf("%w: server tag not found", ErrInvalidUserInput)
+					}
+					return err
+				}
+			}
+		}
+
+		if err := s.writeAuditTx(ctx, tx, actorID, audit.ActionUserScopeUpdated, target.ID, map[string]any{
+			"target_username": target.Username,
+			"access_scope":    scope,
+			"group_ids":       cleanGroupIDs,
+			"tag_ids":         cleanTagIDs,
+		}, now); err != nil {
+			return err
+		}
+
+		rec, err = userRecordByIDTx(ctx, tx, targetID, now)
+		return err
+	})
+	return rec, err
 }
 
 // DisableUser disables targetID, deletes all of their sessions, and writes an
@@ -937,7 +1171,10 @@ func (s *UserService) ResetTwoFactor(ctx context.Context, actorID, targetID int6
 		}, now); err != nil {
 			return err
 		}
-		rec = UserRecord{User: target, ActiveSessions: 0}
+		rec, err = userRecordByIDTx(ctx, tx, targetID, now)
+		if err != nil {
+			return err
+		}
 		revoked = n
 		return nil
 	})

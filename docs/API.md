@@ -731,6 +731,12 @@ Centralized reusable SSH keys stored AES-256-GCM encrypted in PostgreSQL (`ssh_k
 - `DELETE /api/v1/ssh-keys/{id}` (`ssh_keys.manage` + CSRF `Origin`): rejects with `409 key_in_use` if any server references the key (`attachedServerCount > 0`); otherwise deletes the key, writes fail-closed `ssh_keys.deleted` audit, and returns `200 OK` (`{ "ok": true }`).
 - **Server `vault_key` Credential Support (`/api/v1/servers`, `/api/v1/servers/{id}`):** `authMethod` accepts `"vault_key"` alongside `"password"` and `"ssh_key"`. `credential` accepts `{ "sshKeyId": number }` (returning `404 not_found` if unknown), clearing any inline `credential_ciphertext`. Server projections include `sshKeyId`, `sshKeyName`, and `sshKeyFingerprint` when attached, and all SSH subsystems resolve `vault_key` transparently.
 
+### Scoped RBAC (Group & Tag Server Access Restriction, v0.10.0-dev)
+`GET /api/v1/auth/me` and `/api/v1/users` include `accessScope` (`"all"` | `"restricted"`), `allowedGroups` (`[{ "id", "name" }]`), and `allowedTags` (`[{ "id", "name" }]`). Administrators always have `accessScope: "all"`; promoting a user to `admin` via `PATCH /api/v1/users/{id}/role` automatically resets `access_scope = 'all'` and removes group/tag restrictions.
+
+- `PUT /api/v1/users/{id}/scope` (`users.manage` + CSRF `Origin`): body `{ "accessScope": "all" | "restricted", "groupIds": number[], "tagIds": number[] }`. Rejects restricting an `admin` account (`400 invalid_request`), validates group/tag references (`400 invalid_request`), persists changes with fail-closed `users.scope_updated` auditing (`503 audit_unavailable`), disconnects active Terminal & Log streams (`killUserStreams`), and returns `200 OK` with the updated user DTO.
+- **Cross-Subsystem Enforcement (`403 forbidden`, zero leakage):** Restricted callers use union semantics (`server_group_members` OR `server_tag_members`); a `restricted` user with 0 assigned groups and 0 assigned tags sees 0 servers. Out-of-scope `/api/v1/servers/{id}*` routes (inventory, monitoring, telemetry, organization, terminal WebSocket pre-upgrade, logs HTTP/WS pre-upgrade, SFTP files, runtime inspector) return `403 forbidden`. Fleet overview, SSH key attached server lists/counts, alert overview/deliveries/rules, group/tag listings, and Fleet Runbook execution/run histories strictly filter or reject out-of-scope targets.
+
 ## Planned
 
 ## Servers

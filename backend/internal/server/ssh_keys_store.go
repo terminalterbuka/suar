@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"suar/internal/auth"
 )
 
 const sshKeySelectColumns = `k.id, k.name, k.description, k.key_type, k.fingerprint_sha256,
@@ -122,14 +124,24 @@ func (s *Store) InsertSSHKey(ctx context.Context, exec dbExecer, row sshKeyInser
 	return created, nil
 }
 
-// ListSSHKeys returns all stored SSH keys ordered by LOWER(name) with attached server counts.
+// ListSSHKeys returns all stored SSH keys ordered by LOWER(name) with scoped attached server counts.
 func (s *Store) ListSSHKeys(ctx context.Context) ([]SSHKey, error) {
+	filter := auth.ScopeFilterFrom(ctx)
+	joinCond := `s.ssh_key_id = k.id`
+	var args []any
+	if !filter.Unrestricted {
+		clause, scopeArgs, _ := auth.SQLServerScopeClause("s", filter, 1)
+		if clause != "" {
+			joinCond += ` AND ` + clause
+			args = append(args, scopeArgs...)
+		}
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT `+sshKeySelectColumns+`, COUNT(s.id) AS attached_server_count
 		FROM ssh_keys k
-		LEFT JOIN servers s ON s.ssh_key_id = k.id
+		LEFT JOIN servers s ON `+joinCond+`
 		GROUP BY k.id
-		ORDER BY LOWER(k.name) ASC, k.id ASC`)
+		ORDER BY LOWER(k.name) ASC, k.id ASC`, args...)
 	if err != nil {
 		return nil, classifySSHKeyDBError(err)
 	}
@@ -149,7 +161,7 @@ func (s *Store) ListSSHKeys(ctx context.Context) ([]SSHKey, error) {
 	return out, nil
 }
 
-// GetSSHKeyDetail returns one SSH key and its attached servers in a consistent read snapshot.
+// GetSSHKeyDetail returns one SSH key and its accessible attached servers in a consistent read snapshot.
 func (s *Store) GetSSHKeyDetail(ctx context.Context, id int64) (SSHKeyDetail, error) {
 	if id <= 0 {
 		return SSHKeyDetail{}, ErrSSHKeyNotFound
@@ -171,26 +183,36 @@ func (s *Store) GetSSHKeyDetail(ctx context.Context, id int64) (SSHKeyDetail, er
 		return SSHKeyDetail{}, classifySSHKeyDBError(err)
 	}
 
-	rows, err := tx.QueryContext(ctx, `
-		SELECT id, name, hostname
-		FROM servers
-		WHERE ssh_key_id = $1
-		ORDER BY LOWER(name) ASC, id ASC`, id)
-	if err != nil {
-		return SSHKeyDetail{}, classifySSHKeyDBError(err)
-	}
-	defer rows.Close()
-
+	filter := auth.ScopeFilterFrom(ctx)
 	attached := []AttachedServer{}
-	for rows.Next() {
-		var srv AttachedServer
-		if err := rows.Scan(&srv.ID, &srv.Name, &srv.Host); err != nil {
+	if !filter.IsEmpty() {
+		query := `SELECT s.id, s.name, s.hostname FROM servers s WHERE s.ssh_key_id = $1`
+		args := []any{id}
+		if !filter.Unrestricted {
+			clause, scopeArgs, _ := auth.SQLServerScopeClause("s", filter, 2)
+			if clause != "" {
+				query += ` AND ` + clause
+				args = append(args, scopeArgs...)
+			}
+		}
+		query += ` ORDER BY LOWER(s.name) ASC, s.id ASC`
+
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
 			return SSHKeyDetail{}, classifySSHKeyDBError(err)
 		}
-		attached = append(attached, srv)
-	}
-	if err := rows.Err(); err != nil {
-		return SSHKeyDetail{}, classifySSHKeyDBError(err)
+		defer rows.Close()
+
+		for rows.Next() {
+			var srv AttachedServer
+			if err := rows.Scan(&srv.ID, &srv.Name, &srv.Host); err != nil {
+				return SSHKeyDetail{}, classifySSHKeyDBError(err)
+			}
+			attached = append(attached, srv)
+		}
+		if err := rows.Err(); err != nil {
+			return SSHKeyDetail{}, classifySSHKeyDBError(err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return SSHKeyDetail{}, classifySSHKeyDBError(err)

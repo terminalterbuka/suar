@@ -239,6 +239,9 @@ func handleServerOverview(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
 		overview, err := d.Fleet.ServerOverview(r.Context(), id)
 		if err != nil {
 			writeFleetError(w, d.Log, err)
@@ -252,6 +255,9 @@ func handleServerMonitoring(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parseID(w, r)
 		if !ok {
+			return
+		}
+		if !enforceServerScope(w, r, d, id) {
 			return
 		}
 		view, err := d.Fleet.Monitoring(r.Context(), id)
@@ -268,6 +274,9 @@ func handleServerTelemetryHistory(d Deps) http.HandlerFunc {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil || id <= 0 {
 			writeError(w, http.StatusBadRequest, "invalid_request", "invalid server id")
+			return
+		}
+		if !enforceServerScope(w, r, d, id) {
 			return
 		}
 		ranges := r.URL.Query()["range"]

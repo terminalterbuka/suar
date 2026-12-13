@@ -25,6 +25,8 @@ type fakeUsersService struct {
 	updateDown   bool
 	updateResult auth.UserRecord
 	updateErr    error
+	scopeResult  auth.UserRecord
+	scopeErr     error
 	disableRec   auth.UserRecord
 	disableRev   int64
 	disableErr   error
@@ -63,6 +65,12 @@ func (f *fakeUsersService) UpdateRole(_ context.Context, actorID, targetID int64
 	f.lastActorID = actorID
 	f.lastTargetID = targetID
 	return f.updateDown, f.updateResult, f.updateErr
+}
+
+func (f *fakeUsersService) UpdateScope(_ context.Context, actorID, targetID int64, _ string, _, _ []int64) (auth.UserRecord, error) {
+	f.lastActorID = actorID
+	f.lastTargetID = targetID
+	return f.scopeResult, f.scopeErr
 }
 
 func (f *fakeUsersService) DisableUser(_ context.Context, actorID, targetID int64) (auth.UserRecord, int64, error) {
@@ -214,6 +222,7 @@ func TestUsersAndAuditRBACAndCSRF(t *testing.T) {
 		listResult:   auth.UserListResult{Users: []auth.UserRecord{sampleUserRecord(1, "actor", auth.RoleAdmin, false)}},
 		createResult: sampleUserRecord(2, "bob", auth.RoleOperator, false),
 		updateResult: sampleUserRecord(2, "bob", auth.RoleViewer, false),
+		scopeResult:  sampleUserRecord(2, "bob", auth.RoleViewer, false),
 		disableRec:   sampleUserRecord(2, "bob", auth.RoleViewer, true),
 		enableResult: sampleUserRecord(2, "bob", auth.RoleViewer, false),
 		resetRec:     sampleUserRecord(2, "bob", auth.RoleViewer, false),
@@ -235,6 +244,7 @@ func TestUsersAndAuditRBACAndCSRF(t *testing.T) {
 		{http.MethodGet, "/api/v1/users", "", http.StatusOK},
 		{http.MethodPost, "/api/v1/users", `{"username":"bob","password":"password123","role":"operator"}`, http.StatusCreated},
 		{http.MethodPatch, "/api/v1/users/2/role", `{"role":"viewer"}`, http.StatusOK},
+		{http.MethodPut, "/api/v1/users/2/scope", `{"accessScope":"restricted","groupIds":[1],"tagIds":[]}`, http.StatusOK},
 		{http.MethodPost, "/api/v1/users/2/disable", "", http.StatusOK},
 		{http.MethodPost, "/api/v1/users/2/enable", "", http.StatusOK},
 		{http.MethodPost, "/api/v1/users/2/reset-password", `{"password":"newpassword123"}`, http.StatusOK},
@@ -400,6 +410,7 @@ func TestUsersKillUserHooksOnRegistries(t *testing.T) {
 	svc := &fakeUsersService{
 		updateDown:   false, // upgrade / lateral: should NOT kill user 9
 		updateResult: sampleUserRecord(9, "target", auth.RoleAdmin, false),
+		scopeResult:  sampleUserRecord(9, "target", auth.RoleViewer, false),
 		disableRec:   sampleUserRecord(9, "target", auth.RoleViewer, true),
 		resetRec:     sampleUserRecord(9, "target", auth.RoleViewer, false),
 		revokeRec:    sampleUserRecord(9, "target", auth.RoleViewer, false),
@@ -449,6 +460,13 @@ func TestUsersKillUserHooksOnRegistries(t *testing.T) {
 	rec = doAuthReq(h, http.MethodPost, "/api/v1/users/9/reset-2fa", "", "", true)
 	if rec.Code != http.StatusOK || termReg.Count() != 1 || logsReg.Count() != 1 {
 		t.Fatalf("reset-2fa code=%d counts=%d/%d, want 200 and 1/1", rec.Code, termReg.Count(), logsReg.Count())
+	}
+
+	// Scope update on another user kills user 9 streams.
+	reserveFor("h9")
+	rec = doAuthReq(h, http.MethodPut, "/api/v1/users/9/scope", `{"accessScope":"restricted","groupIds":[],"tagIds":[]}`, "", true)
+	if rec.Code != http.StatusOK || termReg.Count() != 1 || logsReg.Count() != 1 {
+		t.Fatalf("update-scope code=%d counts=%d/%d, want 200 and 1/1", rec.Code, termReg.Count(), logsReg.Count())
 	}
 }
 

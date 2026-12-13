@@ -221,6 +221,9 @@ func handleGetServer(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
 		s, err := d.Servers.Get(r.Context(), id)
 		if !writeServiceError(w, d.Log, err) {
 			writeJSON(w, http.StatusOK, toServerResponse(s, d.Servers.CredentialStatus(s)))
@@ -257,6 +260,9 @@ func handleUpdateServer(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
 		var req updateServerRequest
 		if !decodeBody(w, r, maxServersBody, &req) {
 			return
@@ -283,6 +289,9 @@ func handleDeleteServer(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
 		if err := d.Servers.Delete(r.Context(), id); !writeServiceError(w, d.Log, err) {
 			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		}
@@ -295,6 +304,9 @@ func handleScanHostKey(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parseID(w, r)
 		if !ok {
+			return
+		}
+		if !enforceServerScope(w, r, d, id) {
 			return
 		}
 		res, err := d.Servers.ScanHostKey(r.Context(), id)
@@ -320,6 +332,9 @@ func handleTrustHostKey(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
 		var req hostKeyRequest
 		if !decodeBody(w, r, maxServersBody, &req) {
 			return
@@ -338,6 +353,9 @@ func handleRevokeHostKey(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
 		updated, err := d.Servers.RevokeHostKey(r.Context(), id)
 		if !writeServiceError(w, d.Log, err) {
 			writeJSON(w, http.StatusOK, toServerResponse(updated, d.Servers.CredentialStatus(updated)))
@@ -351,6 +369,9 @@ func handleTestServer(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parseID(w, r)
 		if !ok {
+			return
+		}
+		if !enforceServerScope(w, r, d, id) {
 			return
 		}
 		_, res, err := d.Servers.Test(r.Context(), id)
@@ -424,6 +445,9 @@ func handleServerCapabilities(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parseID(w, r)
 		if !ok {
+			return
+		}
+		if !enforceServerScope(w, r, d, id) {
 			return
 		}
 		caps, err := d.Servers.Capabilities(r.Context(), id)

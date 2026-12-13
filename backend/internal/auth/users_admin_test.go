@@ -380,4 +380,188 @@ func TestUserServiceAuditUnavailableRollsBack(t *testing.T) {
 	if err != nil || gotBob.Disabled() {
 		t.Fatalf("disable persisted after audit failure: %+v, %v", gotBob, err)
 	}
+
+	if _, err := badSvc.UpdateScope(ctx, admin.ID, bob.ID, AccessScopeRestricted, nil, nil); !errors.Is(err, ErrAuditUnavailable) {
+		t.Fatalf("UpdateScope err = %v, want ErrAuditUnavailable", err)
+	}
+	gotBob, err = store.UserByID(ctx, bob.ID)
+	if err != nil || gotBob.AccessScope != AccessScopeAll {
+		t.Fatalf("scope change persisted after audit failure: %+v, %v", gotBob, err)
+	}
+}
+
+func TestAccessScopeFilterAndSQLClause(t *testing.T) {
+	if def := ScopeFilterFrom(context.Background()); !def.Unrestricted || def.IsEmpty() {
+		t.Fatalf("default ScopeFilterFrom = %+v, want unrestricted", def)
+	}
+
+	empty := AccessScopeFilter{}
+	if !empty.IsEmpty() || empty.HasGroup(1) || empty.HasTag(1) {
+		t.Fatalf("empty filter unexpected: %+v", empty)
+	}
+	if clause, args, next := SQLServerScopeClause("s", empty, 3); clause != "FALSE" || len(args) != 0 || next != 3 {
+		t.Fatalf("empty SQLServerScopeClause = (%q, %v, %d)", clause, args, next)
+	}
+
+	unrestricted := AccessScopeFilter{Unrestricted: true}
+	if clause, args, next := SQLServerScopeClause("s", unrestricted, 2); clause != "" || len(args) != 0 || next != 2 {
+		t.Fatalf("unrestricted SQLServerScopeClause = (%q, %v, %d)", clause, args, next)
+	}
+
+	both := AccessScopeFilter{GroupIDs: []int64{10, 20}, TagIDs: []int64{5}}
+	if both.IsEmpty() || !both.HasGroup(20) || both.HasGroup(99) || !both.HasTag(5) || both.HasTag(0) {
+		t.Fatalf("both filter predicates failed: %+v", both)
+	}
+	clause, args, next := SQLServerScopeClause("srv", both, 4)
+	if !strings.Contains(clause, "srv.id") || !strings.Contains(clause, "ANY($4)") || !strings.Contains(clause, "ANY($5)") || len(args) != 2 || next != 6 {
+		t.Fatalf("both SQLServerScopeClause = (%q, %v, %d)", clause, args, next)
+	}
+
+	ctx := WithScopeFilter(context.Background(), both)
+	if got := ScopeFilterFrom(ctx); got.Unrestricted || !got.HasGroup(10) || !got.HasTag(5) {
+		t.Fatalf("ScopeFilterFrom(WithScopeFilter) = %+v", got)
+	}
+
+	adminID := Identity{Role: RoleAdmin, AccessScope: AccessScopeRestricted, AllowedGroups: []ScopeRef{{ID: 1, Name: "g"}}}
+	if f := adminID.ScopeFilter(); !f.Unrestricted {
+		t.Fatalf("admin Identity.ScopeFilter must always be unrestricted: %+v", f)
+	}
+	opID := Identity{Role: RoleOperator, AccessScope: AccessScopeRestricted, AllowedGroups: []ScopeRef{{ID: 1, Name: "g"}}, AllowedTags: []ScopeRef{{ID: 2, Name: "t"}}}
+	if f := opID.ScopeFilter(); f.Unrestricted || !f.HasGroup(1) || !f.HasTag(2) {
+		t.Fatalf("operator ScopeFilter = %+v", f)
+	}
+}
+
+func TestUserServiceUpdateScopeAndPromoteReset(t *testing.T) {
+	ctx := context.Background()
+	db, store, _, svc, _ := newUserTestEnv(t)
+
+	admin, err := svc.CreateUser(ctx, 1, "admin", "adminpass123", RoleAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, err := svc.CreateUser(ctx, admin.ID, "op_scoped", "operatorpass123", RoleOperator)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var gProdID, gBetaID, tStagingID int64
+	if err := db.QueryRowContext(ctx, `INSERT INTO server_groups (name, name_key) VALUES ('Production', 'production') RETURNING id`).Scan(&gProdID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `INSERT INTO server_groups (name, name_key) VALUES ('Alpha', 'alpha') RETURNING id`).Scan(&gBetaID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `INSERT INTO server_tags (name, name_key) VALUES ('staging', 'staging') RETURNING id`).Scan(&tStagingID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Admin cannot be restricted.
+	if _, err := svc.UpdateScope(ctx, admin.ID, admin.ID, AccessScopeRestricted, []int64{gProdID}, nil); !errors.Is(err, ErrInvalidUserInput) {
+		t.Fatalf("restrict admin err = %v, want ErrInvalidUserInput", err)
+	}
+	// Invalid scope, non-positive IDs, missing refs, missing user.
+	if _, err := svc.UpdateScope(ctx, admin.ID, op.ID, "bogus", nil, nil); !errors.Is(err, ErrInvalidUserInput) {
+		t.Fatalf("invalid scope err = %v", err)
+	}
+	if _, err := svc.UpdateScope(ctx, admin.ID, op.ID, AccessScopeRestricted, []int64{0}, nil); !errors.Is(err, ErrInvalidUserInput) {
+		t.Fatalf("non-positive groupId err = %v", err)
+	}
+	if _, err := svc.UpdateScope(ctx, admin.ID, op.ID, AccessScopeRestricted, []int64{99999}, nil); !errors.Is(err, ErrInvalidUserInput) {
+		t.Fatalf("missing group err = %v", err)
+	}
+	if _, err := svc.UpdateScope(ctx, admin.ID, op.ID, AccessScopeRestricted, nil, []int64{99999}); !errors.Is(err, ErrInvalidUserInput) {
+		t.Fatalf("missing tag err = %v", err)
+	}
+	if _, err := svc.UpdateScope(ctx, admin.ID, 99999, AccessScopeRestricted, nil, nil); !errors.Is(err, ErrNoUser) {
+		t.Fatalf("missing user err = %v, want ErrNoUser", err)
+	}
+
+	// Valid restricted scope with duplicate IDs deduplicated and ordered by name.
+	updated, err := svc.UpdateScope(ctx, admin.ID, op.ID, AccessScopeRestricted, []int64{gProdID, gBetaID, gProdID}, []int64{tStagingID, tStagingID})
+	if err != nil {
+		t.Fatalf("UpdateScope restricted: %v", err)
+	}
+	if updated.AccessScope != AccessScopeRestricted || len(updated.AllowedGroups) != 2 || len(updated.AllowedTags) != 1 {
+		t.Fatalf("updated scope = %+v", updated)
+	}
+	if updated.AllowedGroups[0].Name != "Alpha" || updated.AllowedGroups[1].Name != "Production" {
+		t.Fatalf("AllowedGroups ordering = %+v", updated.AllowedGroups)
+	}
+
+	// UserByID, UserByUsername, ListUsers, and Identity.ScopeFilter reflect scope.
+	byID, err := store.UserByID(ctx, op.ID)
+	if err != nil || byID.AccessScope != AccessScopeRestricted || len(byID.AllowedGroups) != 2 || len(byID.AllowedTags) != 1 {
+		t.Fatalf("UserByID = %+v, err = %v", byID, err)
+	}
+	byName, err := store.UserByUsername(ctx, "op_scoped")
+	if err != nil || byName.AccessScope != AccessScopeRestricted || len(byName.AllowedGroups) != 2 {
+		t.Fatalf("UserByUsername = %+v, err = %v", byName, err)
+	}
+	listRes, err := svc.ListUsers(ctx, UserListQuery{Q: "op_scoped"})
+	if err != nil || len(listRes.Users) != 1 || listRes.Users[0].AccessScope != AccessScopeRestricted || len(listRes.Users[0].AllowedGroups) != 2 {
+		t.Fatalf("ListUsers = %+v, err = %v", listRes.Users, err)
+	}
+	// JSON serialization includes non-null arrays and accessScope.
+	raw, err := json.Marshal(updated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"accessScope":"restricted"`) || !strings.Contains(string(raw), `"allowedGroups":[`) || !strings.Contains(string(raw), `"allowedTags":[`) {
+		t.Fatalf("UserRecord JSON = %s", raw)
+	}
+
+	// Verify users.scope_updated audit event metadata.
+	var auditMetaRaw string
+	if err := db.QueryRowContext(ctx,
+		`SELECT metadata::text FROM audit_events WHERE action = $1 AND resource_id = $2`,
+		audit.ActionUserScopeUpdated, op.ID,
+	).Scan(&auditMetaRaw); err != nil {
+		t.Fatalf("query scope audit: %v", err)
+	}
+	var auditMeta map[string]any
+	if err := json.Unmarshal([]byte(auditMetaRaw), &auditMeta); err != nil {
+		t.Fatal(err)
+	}
+	if auditMeta["target_username"] != "op_scoped" || auditMeta["access_scope"] != AccessScopeRestricted {
+		t.Fatalf("audit metadata = %v", auditMeta)
+	}
+
+	// Promoting restricted operator to admin auto-resets access_scope to 'all' and deletes scope rows.
+	_, promoted, err := svc.UpdateRole(ctx, admin.ID, op.ID, RoleAdmin)
+	if err != nil {
+		t.Fatalf("UpdateRole promote: %v", err)
+	}
+	if promoted.AccessScope != AccessScopeAll || len(promoted.AllowedGroups) != 0 || len(promoted.AllowedTags) != 0 {
+		t.Fatalf("promoted record not reset: %+v", promoted)
+	}
+	var grpRows, tagRows int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_server_groups WHERE user_id = $1`, op.ID).Scan(&grpRows); err != nil || grpRows != 0 {
+		t.Fatalf("user_server_groups remaining = %d, err = %v", grpRows, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_server_tags WHERE user_id = $1`, op.ID).Scan(&tagRows); err != nil || tagRows != 0 {
+		t.Fatalf("user_server_tags remaining = %d, err = %v", tagRows, err)
+	}
+
+	// Demote back to operator, restrict again, then clear via AccessScopeAll.
+	if _, _, err := svc.UpdateRole(ctx, admin.ID, op.ID, RoleOperator); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UpdateScope(ctx, admin.ID, op.ID, AccessScopeRestricted, []int64{gProdID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := svc.UpdateScope(ctx, admin.ID, op.ID, AccessScopeAll, []int64{gProdID}, []int64{tStagingID})
+	if err != nil {
+		t.Fatalf("UpdateScope all: %v", err)
+	}
+	if cleared.AccessScope != AccessScopeAll || len(cleared.AllowedGroups) != 0 || len(cleared.AllowedTags) != 0 {
+		t.Fatalf("cleared record = %+v", cleared)
+	}
+	emptyJSON, err := json.Marshal(cleared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(emptyJSON), `"allowedGroups":[]`) || !strings.Contains(string(emptyJSON), `"allowedTags":[]`) {
+		t.Fatalf("cleared JSON had null slices: %s", emptyJSON)
+	}
 }

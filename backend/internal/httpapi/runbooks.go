@@ -109,6 +109,8 @@ func writeRunbooksError(w http.ResponseWriter, log *slog.Logger, err error) bool
 	switch {
 	case errors.Is(err, runbooks.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")
+	case errors.Is(err, runbooks.ErrForbidden):
+		writeError(w, http.StatusForbidden, "forbidden", "insufficient server scope")
 	case errors.Is(err, runbooks.ErrAlreadyExists):
 		writeError(w, http.StatusConflict, "already_exists", "runbook name already exists")
 	case errors.Is(err, runbooks.ErrConflict):

@@ -127,7 +127,9 @@ func requireAuth(svc AuthService, next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 			return
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, id)))
+		ctx := context.WithValue(r.Context(), identityKey{}, id)
+		ctx = auth.WithScopeFilter(ctx, id.ScopeFilter())
+		next(w, r.WithContext(ctx))
 	}
 }
 
@@ -198,11 +200,12 @@ func handleLogin(d Deps) http.HandlerFunc {
 				})
 				return
 			}
+			id := normalizeIdentityForJSON(res.Identity)
 			setSessionCookie(w, d, res.SessionToken)
 			writeJSON(w, http.StatusOK, loginSuccessResponse{
-				Identity:    res.Identity,
+				Identity:    id,
 				MFARequired: false,
-				User:        res.Identity,
+				User:        id,
 			})
 			return
 		}
@@ -222,6 +225,7 @@ func handleLogin(d Deps) http.HandlerFunc {
 			return
 		}
 
+		user = normalizeIdentityForJSON(user)
 		setSessionCookie(w, d, token)
 		writeJSON(w, http.StatusOK, loginSuccessResponse{
 			Identity:    user,
@@ -285,6 +289,7 @@ func handleLoginTwoFactor(d Deps) http.HandlerFunc {
 		if writeTwoFactorError(w, d.Log, err) {
 			return
 		}
+		user = normalizeIdentityForJSON(user)
 		setSessionCookie(w, d, token)
 		writeJSON(w, http.StatusOK, loginSuccessResponse{
 			Identity:    user,
@@ -504,6 +509,19 @@ type meResponse struct {
 	Permissions []authz.Permission `json:"permissions"`
 }
 
+func normalizeIdentityForJSON(id auth.Identity) auth.Identity {
+	if id.AccessScope == "" {
+		id.AccessScope = auth.AccessScopeAll
+	}
+	if id.AllowedGroups == nil {
+		id.AllowedGroups = []auth.ScopeRef{}
+	}
+	if id.AllowedTags == nil {
+		id.AllowedTags = []auth.ScopeRef{}
+	}
+	return id
+}
+
 // handleMe returns the authenticated identity (never the password hash)
 // plus its effective permissions.
 func handleMe() http.HandlerFunc {
@@ -513,7 +531,7 @@ func handleMe() http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 			return
 		}
-		writeJSON(w, http.StatusOK, meResponse{Identity: id, Permissions: authz.PermissionsForRole(id.Role)})
+		writeJSON(w, http.StatusOK, meResponse{Identity: normalizeIdentityForJSON(id), Permissions: authz.PermissionsForRole(id.Role)})
 	}
 }
 

@@ -2,7 +2,18 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
-	import { AlertCircle, Check, Key, Loader2, Lock, Monitor, RefreshCw, Shield } from '@lucide/svelte';
+	import {
+		AlertCircle,
+		Check,
+		Folder,
+		Key,
+		Loader2,
+		Lock,
+		Monitor,
+		RefreshCw,
+		Shield,
+		Tag
+	} from '@lucide/svelte';
 	import ThemeSwitcher from '$lib/components/ThemeSwitcher.svelte';
 	import TwoFactorCard from '$lib/components/settings/TwoFactorCard.svelte';
 	import { Badge } from '$lib/components/ui/badge';
@@ -195,6 +206,39 @@
 								<p class="text-xs text-muted-foreground">No permissions granted.</p>
 							{/if}
 						</div>
+						{#if currentUser.accessScope === 'restricted'}
+							{@const scopeGroups = currentUser.allowedGroups ?? []}
+							{@const scopeTags = currentUser.allowedTags ?? []}
+							<div class="space-y-1.5" data-testid="settings-access-scope">
+								<div class="flex items-center justify-between text-xs text-muted-foreground">
+									<span>Server access scope</span>
+									<span class="tabular-nums">
+										{scopeGroups.length + scopeTags.length > 0 ? 'Restricted' : 'No access'}
+									</span>
+								</div>
+								{#if scopeGroups.length > 0 || scopeTags.length > 0}
+									<div class="flex flex-wrap gap-1.5">
+										{#each scopeGroups as group (`group-${group.id}`)}
+											<Badge
+												variant="secondary"
+												class="bg-sky-500/15 text-[11px] text-sky-700 dark:text-sky-300"
+											>
+												<Folder class="size-3" aria-hidden="true" />
+												<span>{group.name}</span>
+											</Badge>
+										{/each}
+										{#each scopeTags as tag (`tag-${tag.id}`)}
+											<Badge variant="outline" class="text-[11px]">
+												<Tag class="size-3" aria-hidden="true" />
+												<span>{tag.name}</span>
+											</Badge>
+										{/each}
+									</div>
+								{:else}
+									<p class="text-xs text-amber-700 dark:text-amber-300">No servers assigned</p>
+								{/if}
+							</div>
+						{/if}
 					</div>
 				{:else}
 					<p class="text-xs text-muted-foreground">

@@ -1,5 +1,20 @@
 # Changelog
 
+## [v0.10.0] — 2026-12-13 — Two-Factor Authentication, Central SSH Key Vault & Scoped RBAC
+
+Minor release adding **TOTP Two-Factor Authentication**, a **Central SSH Key Vault** with multi-server reuse and atomic rotation, and **Scoped RBAC** for group/tag-based server access isolation across all subsystems.
+
+### Added
+- **Two-Factor Authentication (`V0100-2FA-01`):**
+  - Added migration `0010_totp_2fa.sql` (`user_totp`, `user_recovery_codes`, `auth_challenges`), RFC 6238 TOTP engine with AES-256-GCM vault-encrypted secrets, pure-Go QR SVG (`rsc.io/qr`), single-use Argon2id recovery codes, two-step login (`/api/v1/auth/login` -> `/api/v1/auth/login/2fa`), self-service `/api/v1/auth/2fa/*` endpoints, and admin `POST /api/v1/users/{id}/reset-2fa` with session revocation.
+  - Added two-step 2FA login UI, `TwoFactorCard` in `/settings`, `2FA` badge & `Reset 2FA` action in `/users`, and `auth.2fa.*` / `users.2fa_reset` labels in `/audit`.
+- **Central SSH Key Vault (`V0100-KEYVAULT-01`):**
+  - Added migration `0011_ssh_key_vault.sql` (`ssh_keys` and `server_credentials.ssh_key_id` with `ON DELETE RESTRICT` + `vault_key` method), `ssh_keys.read` / `ssh_keys.manage` RBAC permissions, native Ed25519 key generation, encrypted PEM + passphrase import, atomic key rotation, `409 key_in_use` delete protection, and transparent credential resolution across Monitoring, Terminal, Logs, SFTP, Runtime, and Runbooks.
+  - Added `/ssh-keys` workspace, `SSH Key Vault` picker in server credentials, and `ssh_keys.*` labels in `/audit`.
+- **Scoped RBAC (`V0100-SCOPED-RBAC-01`):**
+  - Added migration `0012_scoped_rbac.sql` (`users.access_scope`, `user_server_groups`, `user_server_tags`), `PUT /api/v1/users/{id}/scope` (with automatic reset to `all` upon promotion to `admin`), and centralized `AccessScopeFilter` enforcement across Fleet, Servers, Monitoring, Telemetry, Terminal WS, Logs, SFTP, Runtime, Alerts, Fleet Runbooks, and SSH Key Vault `attachedServers`.
+  - Added `Scope` column & `UserScopeModal` in `/users`, scope summary in `/settings`, and `users.scope_updated` label in `/audit`.
+
 ## [v0.9.0] — 2026-12-11 — Fleet Runbooks, Parameterized Bulk SSH Execution & Per-Host Output Inspector
 
 Minor release adding **Fleet Runbooks** with parameterized bulk SSH execution, secret redaction, active cancellation, and a live per-host output inspector at `/runbooks`.

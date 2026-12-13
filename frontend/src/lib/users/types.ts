@@ -1,3 +1,7 @@
+import type { AccessScope, ScopeRef } from '$lib/api/client';
+
+export type { AccessScope, ScopeRef };
+
 export type UserRole = 'admin' | 'operator' | 'viewer';
 
 export type UserStatus = 'active' | 'disabled';
@@ -13,6 +17,9 @@ export interface UserRecord {
 	createdAt: string;
 	updatedAt: string;
 	totpEnabled?: boolean;
+	accessScope?: AccessScope;
+	allowedGroups?: ScopeRef[];
+	allowedTags?: ScopeRef[];
 }
 
 export interface UsersSummary {
@@ -37,6 +44,12 @@ export interface CreateUserInput {
 	username: string;
 	password: string;
 	role: UserRole;
+}
+
+export interface UpdateUserScopeInput {
+	accessScope: AccessScope;
+	groupIds: number[];
+	tagIds: number[];
 }
 
 export interface UserSessionActionResponse {

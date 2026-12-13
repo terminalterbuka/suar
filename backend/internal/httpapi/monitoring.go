@@ -98,6 +98,9 @@ func handleRefresh(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
 		identity, ok := IdentityFrom(r.Context())
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")

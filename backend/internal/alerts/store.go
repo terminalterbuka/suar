@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"suar/internal/audit"
+	"suar/internal/auth"
 	"suar/internal/vault"
 )
 
@@ -770,24 +771,104 @@ func (s *Store) getRuleTx(ctx context.Context, exec dbExecer, id int64) (Rule, e
 	return rules[0], nil
 }
 
-// ListRules returns all alert rules ordered by name, with hydrated channels.
+func filterRulesByScope(ctx context.Context, exec dbExecer, filter auth.AccessScopeFilter, rules []Rule) ([]Rule, error) {
+	if filter.Unrestricted || len(rules) == 0 {
+		return rules, nil
+	}
+	if filter.IsEmpty() {
+		return []Rule{}, nil
+	}
+
+	serverIDs := make([]int64, 0)
+	seenServers := make(map[int64]struct{})
+	for _, r := range rules {
+		if r.ScopeType == ScopeServer && r.ScopeID != nil && *r.ScopeID > 0 {
+			if _, ok := seenServers[*r.ScopeID]; !ok {
+				seenServers[*r.ScopeID] = struct{}{}
+				serverIDs = append(serverIDs, *r.ScopeID)
+			}
+		}
+	}
+
+	accessibleServers := make(map[int64]bool, len(serverIDs))
+	if len(serverIDs) > 0 {
+		clause, scopeArgs, _ := auth.SQLServerScopeClause("srv", filter, 2)
+		args := append([]any{serverIDs}, scopeArgs...)
+		rows, err := exec.QueryContext(ctx,
+			`SELECT srv.id FROM servers srv WHERE srv.id = ANY($1) AND `+clause,
+			args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			accessibleServers[id] = true
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+
+	out := make([]Rule, 0, len(rules))
+	for _, r := range rules {
+		switch r.ScopeType {
+		case ScopeAll:
+			out = append(out, r)
+		case ScopeGroup:
+			if r.ScopeID != nil && filter.HasGroup(*r.ScopeID) {
+				out = append(out, r)
+			}
+		case ScopeTag:
+			if r.ScopeID != nil && filter.HasTag(*r.ScopeID) {
+				out = append(out, r)
+			}
+		case ScopeServer:
+			if r.ScopeID != nil && accessibleServers[*r.ScopeID] {
+				out = append(out, r)
+			}
+		}
+	}
+	return out, nil
+}
+
+// ListRules returns visible alert rules ordered by name, with hydrated channels.
 func (s *Store) ListRules(ctx context.Context) ([]Rule, error) {
+	filter := auth.ScopeFilterFrom(ctx)
+	if filter.IsEmpty() {
+		return []Rule{}, nil
+	}
+
 	rows, err := s.db.QueryContext(ctx, ruleSelectSQL+` ORDER BY LOWER(r.name) ASC, r.id ASC`)
 	if err != nil {
 		return nil, classifyDBError(err)
 	}
-	defer rows.Close()
 
 	out := make([]Rule, 0)
 	for rows.Next() {
 		r, err := scanRuleBase(rows)
 		if err != nil {
+			_ = rows.Close()
 			return nil, classifyDBError(err)
 		}
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return nil, classifyDBError(err)
+	}
+	_ = rows.Close()
+
+	if !filter.Unrestricted {
+		out, err = filterRulesByScope(ctx, s.db, filter, out)
+		if err != nil {
+			return nil, classifyDBError(err)
+		}
 	}
 	if err := hydrateRuleChannels(ctx, s.db, out); err != nil {
 		return nil, classifyDBError(err)
@@ -1109,8 +1190,10 @@ const alertStateSelectSQL = `
 	JOIN servers srv ON srv.id = s.server_id
 	LEFT JOIN users u ON u.id = s.acknowledged_by`
 
-// Overview returns alerting summary counts and all active firing incidents.
+// Overview returns alerting summary metrics and all active firing incidents
+// visible under the caller's access scope.
 func (s *Store) Overview(ctx context.Context) (Overview, error) {
+	filter := auth.ScopeFilterFrom(ctx)
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return Overview{}, classifyDBError(err)
@@ -1120,42 +1203,120 @@ func (s *Store) Overview(ctx context.Context) (Overview, error) {
 	var sum OverviewSummary
 	if err := tx.QueryRowContext(ctx, `
 		SELECT
-			COUNT(*) FILTER (WHERE s.status = 'firing'),
-			COUNT(*) FILTER (WHERE s.status = 'firing' AND s.acknowledged_at IS NOT NULL)
-		FROM alert_states s`).Scan(&sum.FiringCount, &sum.AcknowledgedCount); err != nil {
-		return Overview{}, classifyDBError(err)
-	}
-
-	if err := tx.QueryRowContext(ctx, `
-		SELECT
-			COUNT(*) FILTER (WHERE enabled),
-			COUNT(*)
-		FROM alert_rules`).Scan(&sum.EnabledRules, &sum.TotalRules); err != nil {
-		return Overview{}, classifyDBError(err)
-	}
-
-	if err := tx.QueryRowContext(ctx, `
-		SELECT
 			COUNT(*) FILTER (WHERE enabled),
 			COUNT(*)
 		FROM alert_channels`).Scan(&sum.EnabledChannels, &sum.TotalChannels); err != nil {
 		return Overview{}, classifyDBError(err)
 	}
 
-	cutoff := s.clock().Add(-24 * time.Hour)
-	if err := tx.QueryRowContext(ctx, `
-		SELECT
-			COUNT(*),
-			COUNT(*) FILTER (WHERE delivery_status = 'failed')
-		FROM alert_deliveries
-		WHERE created_at >= $1`, cutoff).Scan(&sum.Deliveries24h, &sum.Failed24h); err != nil {
-		return Overview{}, classifyDBError(err)
+	if filter.IsEmpty() {
+		if err := tx.Commit(); err != nil {
+			return Overview{}, classifyDBError(err)
+		}
+		return Overview{
+			Summary: sum,
+			Firing:  []AlertStateItem{},
+		}, nil
 	}
 
-	rows, err := tx.QueryContext(ctx, alertStateSelectSQL+`
-		WHERE s.status = 'firing'
+	cutoff := s.clock().Add(-24 * time.Hour)
+	if filter.Unrestricted {
+		if err := tx.QueryRowContext(ctx, `
+			SELECT
+				COUNT(*) FILTER (WHERE s.status = 'firing'),
+				COUNT(*) FILTER (WHERE s.status = 'firing' AND s.acknowledged_at IS NOT NULL)
+			FROM alert_states s`).Scan(&sum.FiringCount, &sum.AcknowledgedCount); err != nil {
+			return Overview{}, classifyDBError(err)
+		}
+
+		if err := tx.QueryRowContext(ctx, `
+			SELECT
+				COUNT(*) FILTER (WHERE enabled),
+				COUNT(*)
+			FROM alert_rules`).Scan(&sum.EnabledRules, &sum.TotalRules); err != nil {
+			return Overview{}, classifyDBError(err)
+		}
+
+		if err := tx.QueryRowContext(ctx, `
+			SELECT
+				COUNT(*),
+				COUNT(*) FILTER (WHERE delivery_status = 'failed')
+			FROM alert_deliveries
+			WHERE created_at >= $1`, cutoff).Scan(&sum.Deliveries24h, &sum.Failed24h); err != nil {
+			return Overview{}, classifyDBError(err)
+		}
+	} else {
+		scopeClause, scopeArgs, _ := auth.SQLServerScopeClause("srv", filter, 1)
+		if err := tx.QueryRowContext(ctx, `
+			SELECT
+				COUNT(*) FILTER (WHERE s.status = 'firing'),
+				COUNT(*) FILTER (WHERE s.status = 'firing' AND s.acknowledged_at IS NOT NULL)
+			FROM alert_states s
+			JOIN servers srv ON srv.id = s.server_id
+			WHERE `+scopeClause, scopeArgs...).Scan(&sum.FiringCount, &sum.AcknowledgedCount); err != nil {
+			return Overview{}, classifyDBError(err)
+		}
+
+		ruleRows, err := tx.QueryContext(ctx, `SELECT id, enabled, scope_type, scope_id FROM alert_rules`)
+		if err != nil {
+			return Overview{}, classifyDBError(err)
+		}
+		var allRules []Rule
+		for ruleRows.Next() {
+			var r Rule
+			var scopeID sql.NullInt64
+			if err := ruleRows.Scan(&r.ID, &r.Enabled, &r.ScopeType, &scopeID); err != nil {
+				_ = ruleRows.Close()
+				return Overview{}, classifyDBError(err)
+			}
+			if scopeID.Valid {
+				v := scopeID.Int64
+				r.ScopeID = &v
+			}
+			allRules = append(allRules, r)
+		}
+		if err := ruleRows.Err(); err != nil {
+			_ = ruleRows.Close()
+			return Overview{}, classifyDBError(err)
+		}
+		_ = ruleRows.Close()
+
+		visibleRules, err := filterRulesByScope(ctx, tx, filter, allRules)
+		if err != nil {
+			return Overview{}, classifyDBError(err)
+		}
+		sum.TotalRules = int64(len(visibleRules))
+		for _, r := range visibleRules {
+			if r.Enabled {
+				sum.EnabledRules++
+			}
+		}
+
+		dClause, dArgs, _ := auth.SQLServerScopeClause("srv", filter, 2)
+		delivArgs := append([]any{cutoff}, dArgs...)
+		if err := tx.QueryRowContext(ctx, `
+			SELECT
+				COUNT(*),
+				COUNT(*) FILTER (WHERE d.delivery_status = 'failed')
+			FROM alert_deliveries d
+			JOIN servers srv ON srv.id = d.server_id
+			WHERE d.created_at >= $1 AND `+dClause, delivArgs...).Scan(&sum.Deliveries24h, &sum.Failed24h); err != nil {
+			return Overview{}, classifyDBError(err)
+		}
+	}
+
+	firingQuery := alertStateSelectSQL + ` WHERE s.status = 'firing'`
+	var firingArgs []any
+	if !filter.Unrestricted {
+		fClause, fArgs, _ := auth.SQLServerScopeClause("srv", filter, 1)
+		firingQuery += ` AND ` + fClause
+		firingArgs = fArgs
+	}
+	firingQuery += `
 		ORDER BY CASE r.severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END,
-		         s.fired_at DESC NULLS LAST, s.rule_id ASC, s.server_id ASC`)
+		         s.fired_at DESC NULLS LAST, s.rule_id ASC, s.server_id ASC`
+
+	rows, err := tx.QueryContext(ctx, firingQuery, firingArgs...)
 	if err != nil {
 		return Overview{}, classifyDBError(err)
 	}
@@ -1281,30 +1442,53 @@ func ValidateDeliveryQuery(q DeliveryQuery) error {
 	return nil
 }
 
-// ListDeliveries queries paginated alert delivery history.
+// ListDeliveries queries paginated alert delivery history visible under the caller's scope.
 func (s *Store) ListDeliveries(ctx context.Context, q DeliveryQuery) (DeliveryPage, error) {
 	q = NormalizeDeliveryQuery(q)
 	if err := ValidateDeliveryQuery(q); err != nil {
 		return DeliveryPage{}, err
 	}
 
-	clauses := make([]string, 0, 4)
-	args := make([]any, 0, 6)
+	filter := auth.ScopeFilterFrom(ctx)
+	if filter.IsEmpty() {
+		return DeliveryPage{
+			Items: []DeliveryRecord{},
+			Pagination: Pagination{
+				Page:       q.Page,
+				PageSize:   q.PageSize,
+				Total:      0,
+				TotalPages: 0,
+			},
+		}, nil
+	}
+
+	clauses := make([]string, 0, 5)
+	args := make([]any, 0, 7)
 	nextParam := func(v any) string {
 		args = append(args, v)
 		return fmt.Sprintf("$%d", len(args))
 	}
 	if q.Status != "" {
-		clauses = append(clauses, "delivery_status = "+nextParam(q.Status))
+		clauses = append(clauses, "d.delivery_status = "+nextParam(q.Status))
 	}
 	if q.EventType != "" {
-		clauses = append(clauses, "event_type = "+nextParam(q.EventType))
+		clauses = append(clauses, "d.event_type = "+nextParam(q.EventType))
 	}
 	if q.RuleID > 0 {
-		clauses = append(clauses, "rule_id = "+nextParam(q.RuleID))
+		clauses = append(clauses, "d.rule_id = "+nextParam(q.RuleID))
 	}
 	if q.ServerID > 0 {
-		clauses = append(clauses, "server_id = "+nextParam(q.ServerID))
+		clauses = append(clauses, "d.server_id = "+nextParam(q.ServerID))
+	}
+
+	fromClause := ` FROM alert_deliveries d`
+	if !filter.Unrestricted {
+		fromClause += ` JOIN servers srv ON srv.id = d.server_id`
+		clause, scopeArgs, _ := auth.SQLServerScopeClause("srv", filter, len(args)+1)
+		if clause != "" {
+			clauses = append(clauses, clause)
+			args = append(args, scopeArgs...)
+		}
 	}
 
 	where := ""
@@ -1319,7 +1503,7 @@ func (s *Store) ListDeliveries(ctx context.Context, q DeliveryQuery) (DeliveryPa
 	defer func() { _ = tx.Rollback() }()
 
 	var total int64
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM alert_deliveries`+where, args...).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*)`+fromClause+where, args...).Scan(&total); err != nil {
 		return DeliveryPage{}, classifyDBError(err)
 	}
 
@@ -1334,11 +1518,11 @@ func (s *Store) ListDeliveries(ctx context.Context, q DeliveryQuery) (DeliveryPa
 	listArgs = append(listArgs, q.PageSize, (q.Page-1)*q.PageSize)
 
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, rule_id, rule_name, server_id, server_name,
-		       channel_id, channel_name, channel_kind, event_type, severity,
-		       summary, delivery_status, http_status, error_message, created_at
-		FROM alert_deliveries`+where+fmt.Sprintf(`
-		ORDER BY created_at DESC, id DESC
+		SELECT d.id, d.rule_id, d.rule_name, d.server_id, d.server_name,
+		       d.channel_id, d.channel_name, d.channel_kind, d.event_type, d.severity,
+		       d.summary, d.delivery_status, d.http_status, d.error_message, d.created_at`+
+		fromClause+where+fmt.Sprintf(`
+		ORDER BY d.created_at DESC, d.id DESC
 		LIMIT %s OFFSET %s`, limitParam, offsetParam), listArgs...)
 	if err != nil {
 		return DeliveryPage{}, classifyDBError(err)
