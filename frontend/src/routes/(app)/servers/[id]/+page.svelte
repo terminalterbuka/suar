@@ -24,6 +24,7 @@
 	import * as Card from '$lib/components/ui/card';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
+	import { Select } from '$lib/components/ui/select';
 	import {
 		ApiError,
 		deleteServer,
@@ -38,6 +39,7 @@
 		trustHostKey,
 		updateServer,
 		type Capability,
+		type CredentialInput,
 		type HostKeyScanResult,
 		type ServerMonitoringResponse,
 		type ServerOverviewResponse,
@@ -45,6 +47,13 @@
 		type TestResultResponse
 	} from '$lib/api/client';
 	import { hasPermission } from '$lib/auth/permissions';
+	import {
+		formatSSHKeyApiError,
+		formatSSHKeyType,
+		listSSHKeys,
+		shortSSHKeyFingerprint
+	} from '$lib/ssh-keys/client';
+	import type { SSHKey } from '$lib/ssh-keys/types';
 	import ServerOrganizationCard from '$lib/components/fleet/ServerOrganizationCard.svelte';
 	import MonitoringPanel from '$lib/components/monitoring/MonitoringPanel.svelte';
 	import type { MonitoringSystem } from '$lib/fleet/types';
@@ -65,6 +74,7 @@ import type {
 	const canReadFiles = $derived(hasPermission(page.data?.user, 'files.read'));
 	const canOrganize = $derived(hasPermission(page.data?.user, 'servers.organize'));
 	const canManageRuntime = $derived(hasPermission(page.data?.user, 'runtime.manage'));
+	const canReadSSHKeys = $derived(hasPermission(page.data?.user, 'ssh_keys.read'));
 
 	let server = $state<ServerResponse | null>(null);
 	let capabilities = $state<Capability[]>([]);
@@ -88,8 +98,22 @@ import type {
 	let credPassword = $state('');
 	let credPrivateKeyPEM = $state('');
 	let credPassphrase = $state('');
+	let credSSHKeyId = $state('');
 	let credError = $state<string | null>(null);
 	let credSuccess = $state<string | null>(null);
+	let vaultKeys = $state<SSHKey[]>([]);
+	let vaultKeysLoaded = $state(false);
+	let loadingVaultKeys = $state(false);
+	let vaultKeysError = $state<string | null>(null);
+	let vaultController: AbortController | null = null;
+	let vaultSeq = 0;
+
+	const vaultKeyOptions = $derived(
+		vaultKeys.map((k) => ({
+			value: String(k.id),
+			label: `${k.name} (${formatSSHKeyType(k.keyType)} · ${shortSSHKeyFingerprint(k.fingerprintSha256)})`
+		}))
+	);
 
 	// Delete state
 	let deleting = $state(false);
@@ -199,6 +223,39 @@ import type {
 		deactivated = true;
 		monitoringEpoch++;
 		monitoringController?.abort();
+		vaultSeq++;
+		vaultController?.abort();
+	}
+
+	async function loadVaultKeys() {
+		if (!canReadSSHKeys) return;
+		const seq = ++vaultSeq;
+		vaultController?.abort();
+		const controller = new AbortController();
+		vaultController = controller;
+		loadingVaultKeys = true;
+		vaultKeysError = null;
+		try {
+			const res = await listSSHKeys(undefined, { signal: controller.signal });
+			if (seq !== vaultSeq) return;
+			vaultKeys = res;
+			vaultKeysLoaded = true;
+		} catch (e) {
+			if (seq !== vaultSeq) return;
+			if (e instanceof ApiError && e.code === 'aborted') return;
+			vaultKeysError = formatSSHKeyApiError(e, 'Failed to load SSH key vault.');
+		} finally {
+			if (seq === vaultSeq) loadingVaultKeys = false;
+		}
+	}
+
+	function openCredForm() {
+		showCredForm = true;
+		credError = null;
+		credSSHKeyId = server?.sshKeyId ? String(server.sshKeyId) : '';
+		if (server?.authMethod === 'vault_key' && canReadSSHKeys && !vaultKeysLoaded && !loadingVaultKeys) {
+			void loadVaultKeys();
+		}
 	}
 
 	async function loadServer() {
@@ -296,7 +353,7 @@ import type {
 		credError = null;
 		credSuccess = null;
 
-		const credInput: { password?: string; privateKeyPEM?: string; passphrase?: string } = {};
+		const credInput: CredentialInput = {};
 
 		if (server.authMethod === 'password') {
 			if (!credPassword) {
@@ -304,6 +361,12 @@ import type {
 				return;
 			}
 			credInput.password = credPassword;
+		} else if (server.authMethod === 'vault_key') {
+			if (!credSSHKeyId) {
+				credError = 'Please select an SSH key from the vault.';
+				return;
+			}
+			credInput.sshKeyId = Number(credSSHKeyId);
 		} else {
 			if (!credPrivateKeyPEM.trim()) {
 				credError = 'Private key is required.';
@@ -602,9 +665,33 @@ import type {
 								{server.credentialStatus === 'ok' ? 'configured' : server.credentialStatus}
 							</Badge>
 						</div>
-						<Card.Description>Method: {server.authMethod === 'ssh_key' ? 'SSH Private Key' : 'Password'}</Card.Description>
+						<Card.Description>
+							Method: {server.authMethod === 'vault_key'
+								? 'SSH Key Vault'
+								: server.authMethod === 'ssh_key'
+									? 'SSH Private Key'
+									: 'Password'}
+						</Card.Description>
 					</Card.Header>
 					<Card.Content class="space-y-4">
+						{#if server.authMethod === 'vault_key' && server.sshKeyName}
+							<div
+								data-testid="server-vault-key-info"
+								class="rounded-md border border-border bg-muted/20 p-3 text-xs space-y-1"
+							>
+								<div class="flex items-center justify-between gap-2">
+									<span class="font-medium text-foreground">{server.sshKeyName}</span>
+									<a href="/ssh-keys" class="font-medium text-primary hover:underline">
+										SSH Key Vault
+									</a>
+								</div>
+								{#if server.sshKeyFingerprint}
+									<div class="truncate font-mono text-[11px] text-muted-foreground" title={server.sshKeyFingerprint}>
+										{server.sshKeyFingerprint}
+									</div>
+								{/if}
+							</div>
+						{/if}
 						{#if server.credentialStatus === 'ok'}
 							<div class="flex items-start gap-2 rounded-md border border-emerald-500/25 bg-emerald-500/5 p-3 text-xs text-muted-foreground dark:border-emerald-400/25 dark:bg-emerald-500/10">
 								<CheckCircle2 class="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
@@ -630,13 +717,17 @@ import type {
 
 						{#if canUpdate}
 							{#if !showCredForm}
-								<Button variant="outline" size="sm" onclick={() => (showCredForm = true)}>
+								<Button variant="outline" size="sm" onclick={openCredForm}>
 									{server.credentialStatus === 'unset' ? 'Configure Credentials' : 'Replace Credentials'}
 								</Button>
 							{:else}
 								<form onsubmit={handleUpdateCredentials} class="space-y-3 rounded-md border border-border bg-muted/20 p-3">
 									<h3 class="text-xs font-semibold uppercase text-muted-foreground">
-										{server.credentialStatus === 'unset' ? 'Set' : 'Replace'} {server.authMethod === 'ssh_key' ? 'Private Key' : 'Password'}
+										{server.credentialStatus === 'unset' ? 'Set' : 'Replace'} {server.authMethod === 'vault_key'
+											? 'Vault Key'
+											: server.authMethod === 'ssh_key'
+												? 'Private Key'
+												: 'Password'}
 									</h3>
 
 									{#if credError}
@@ -654,6 +745,48 @@ import type {
 												disabled={updatingCred}
 												class="flex h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
 											/>
+										</div>
+									{:else if server.authMethod === 'vault_key'}
+										<div class="space-y-2">
+											<div class="flex items-center justify-between gap-2">
+												<label for="update-vault-key" class="text-xs font-medium">Vault SSH Key</label>
+												<a href="/ssh-keys" class="text-[11px] font-medium text-primary hover:underline">
+													Manage Vault
+												</a>
+											</div>
+											{#if !canReadSSHKeys}
+												<p class="text-xs text-muted-foreground">
+													You do not have permission to browse the SSH Key Vault.
+												</p>
+											{:else if loadingVaultKeys}
+												<div class="flex items-center gap-1.5 text-xs text-muted-foreground">
+													<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
+													<span>Loading vault keys…</span>
+												</div>
+											{:else if vaultKeysError}
+												<div class="flex items-center justify-between gap-2 rounded border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-xs text-destructive">
+													<span>{vaultKeysError}</span>
+													<Button type="button" size="xs" variant="outline" onclick={loadVaultKeys}>
+														Retry
+													</Button>
+												</div>
+											{:else if vaultKeys.length === 0}
+												<p class="text-xs text-muted-foreground">
+													No keys available in the vault.
+													<a href="/ssh-keys" class="font-medium text-primary hover:underline">Add one in SSH Keys</a>.
+												</p>
+											{:else}
+												<Select
+													id="update-vault-key"
+													aria-label="Vault SSH Key"
+													size="sm"
+													wrapperClass="w-full"
+													placeholder="Select an SSH key from vault…"
+													options={vaultKeyOptions}
+													bind:value={credSSHKeyId}
+													disabled={updatingCred}
+												/>
+											{/if}
 										</div>
 									{:else}
 										<div class="space-y-1">

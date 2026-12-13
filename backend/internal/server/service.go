@@ -152,17 +152,23 @@ type TestResult struct {
 	CandidateFingerprint string
 }
 
-// CredentialInput is the raw credential as submitted by a client. Exactly
-// one of Password or PrivateKeyPEM must be non-empty. Plaintext values
-// exist only inside the request that carries them.
+// CredentialInput is the raw credential as submitted by a client. Either
+// inline material (Password or PrivateKeyPEM) or a central vault SSHKeyID
+// may be supplied. Plaintext values exist only inside the request that
+// carries them.
 type CredentialInput struct {
 	Password      string
 	PrivateKeyPEM string
 	Passphrase    string
+	SSHKeyID      *int64
 }
 
-// has reports whether any credential material is present.
+// has reports whether any credential material or vault key reference is present.
 func (c CredentialInput) has() bool {
+	return c.hasInline() || c.SSHKeyID != nil
+}
+
+func (c CredentialInput) hasInline() bool {
 	return c.Password != "" || c.PrivateKeyPEM != "" || c.Passphrase != ""
 }
 
@@ -249,9 +255,9 @@ func validateCommon(name, hostname, username string, port int, authMethod string
 		return s, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	switch authMethod {
-	case AuthMethodPassword, AuthMethodSSHKey:
+	case AuthMethodPassword, AuthMethodSSHKey, AuthMethodVaultKey:
 	default:
-		return s, fmt.Errorf("%w: auth_method must be %q or %q", ErrInvalid, AuthMethodPassword, AuthMethodSSHKey)
+		return s, fmt.Errorf("%w: auth_method must be %q, %q, or %q", ErrInvalid, AuthMethodPassword, AuthMethodSSHKey, AuthMethodVaultKey)
 	}
 	s.Name, s.Hostname, s.Port, s.Username, s.AuthMethod = name, host, port, username, authMethod
 	if s.Status == "" {
@@ -260,10 +266,15 @@ func validateCommon(name, hostname, username string, port int, authMethod string
 	return s, nil
 }
 
-// Create registers a server. With a credential it runs the AAD-bound
+func (svc *Service) vaultAvailable() bool {
+	return svc.vault != nil && svc.vault.Available()
+}
+
+// Create registers a server. With an inline credential it runs the AAD-bound
 // transaction: insert without ciphertext, encrypt with the assigned ID,
 // update inside the same transaction, then commit — so a failure leaves
-// no half-created row and no ID reuse hazard.
+// no half-created row and no ID reuse hazard. With authMethod "vault_key" and
+// sshKeyId, it verifies the referenced vault key and links it directly.
 func (svc *Service) Create(ctx context.Context, in CreateInput) (Server, error) {
 	base, err := validateCommon(in.Name, in.Hostname, in.Username, in.Port, in.AuthMethod)
 	if err != nil {
@@ -278,6 +289,36 @@ func (svc *Service) Create(ctx context.Context, in CreateInput) (Server, error) 
 		return created, nil
 	}
 
+	if in.Credential.SSHKeyID != nil {
+		if in.Credential.hasInline() {
+			return Server{}, fmt.Errorf("%w: provide either an inline credential or an sshKeyId, not both", ErrAuthMethodMismatch)
+		}
+		if base.AuthMethod != AuthMethodVaultKey {
+			return Server{}, fmt.Errorf("%w: sshKeyId requires auth_method %q", ErrAuthMethodMismatch, AuthMethodVaultKey)
+		}
+		keyID := *in.Credential.SSHKeyID
+		if keyID <= 0 {
+			return Server{}, fmt.Errorf("%w: sshKeyId must be positive", ErrInvalid)
+		}
+		if !svc.vaultAvailable() {
+			return Server{}, ErrVaultUnavailable
+		}
+		exists, err := svc.store.SSHKeyExists(ctx, keyID)
+		if err != nil {
+			return Server{}, err
+		}
+		if !exists {
+			return Server{}, ErrSSHKeyNotFound
+		}
+		base.SSHKeyID = &keyID
+		base.Credential = ""
+		created, err := svc.store.Create(ctx, nil, base)
+		if err != nil {
+			return Server{}, err
+		}
+		return svc.store.GetByID(ctx, created.ID)
+	}
+
 	payload, err := in.Credential.payload()
 	if err != nil {
 		return Server{}, err
@@ -285,7 +326,7 @@ func (svc *Service) Create(ctx context.Context, in CreateInput) (Server, error) 
 	if payload.AuthMethod() != base.AuthMethod {
 		return Server{}, fmt.Errorf("%w: credential does not match auth_method %q", ErrAuthMethodMismatch, base.AuthMethod)
 	}
-	if !svc.vault.Available() {
+	if !svc.vaultAvailable() {
 		return Server{}, ErrVaultUnavailable
 	}
 
@@ -330,15 +371,59 @@ func (svc *Service) vaultErr(err error) error {
 	return fmt.Errorf("%w: %v", ErrVaultUnavailable, err)
 }
 
+// resolveCredentialPayload decrypts and validates the server's credential,
+// supporting both per-server inline credentials and central vault SSH keys.
+func (svc *Service) resolveCredentialPayload(s Server) (CredentialPayload, error) {
+	if !svc.vaultAvailable() {
+		return CredentialPayload{}, ErrVaultUnavailable
+	}
+	if s.AuthMethod == AuthMethodVaultKey {
+		if s.SSHKeyID == nil || *s.SSHKeyID <= 0 || len(s.sshKeyEncryptedPrivate) == 0 {
+			return CredentialPayload{}, fmt.Errorf("%w: vault ssh key material is missing", ErrVaultUnavailable)
+		}
+		priv, err := svc.vault.Decrypt(string(s.sshKeyEncryptedPrivate), sshKeyPrivateAAD(*s.SSHKeyID))
+		if err != nil {
+			return CredentialPayload{}, svc.vaultErr(err)
+		}
+		var pass []byte
+		if len(s.sshKeyEncryptedPassphrase) > 0 {
+			pass, err = svc.vault.Decrypt(string(s.sshKeyEncryptedPassphrase), sshKeyPassphraseAAD(*s.SSHKeyID))
+			if err != nil {
+				return CredentialPayload{}, svc.vaultErr(err)
+			}
+		}
+		return CredentialPayload{
+			Version:       PayloadVersion,
+			Type:          AuthMethodSSHKey,
+			PrivateKeyPEM: string(priv),
+			Passphrase:    string(pass),
+		}, nil
+	}
+
+	data, err := svc.vault.Decrypt(s.Credential, credentialAAD(s.ID))
+	if err != nil {
+		return CredentialPayload{}, svc.vaultErr(err)
+	}
+	payload, err := Decode(data)
+	if err != nil {
+		// A stored payload we cannot interpret is an integrity failure in
+		// the vault domain: the operator must re-enter the credential.
+		return CredentialPayload{}, fmt.Errorf("%w: stored credential is unreadable", ErrVaultUnavailable)
+	}
+	if payload.AuthMethod() != s.AuthMethod {
+		// Only reachable through direct database edits; treat as broken
+		// credential data, same remedy as unreadable.
+		return CredentialPayload{}, fmt.Errorf("%w: stored credential does not match the authentication method", ErrVaultUnavailable)
+	}
+	return payload, nil
+}
+
 // CredentialStatus classifies a server's stored credential.
 func (svc *Service) CredentialStatus(s Server) string {
 	if !s.HasCredential() {
 		return CredentialUnset
 	}
-	if !svc.vault.Available() {
-		return CredentialUnavailable
-	}
-	if _, err := svc.vault.Decrypt(s.Credential, credentialAAD(s.ID)); err != nil {
+	if _, err := svc.resolveCredentialPayload(s); err != nil {
 		return CredentialUnavailable
 	}
 	return CredentialOK
@@ -421,25 +506,55 @@ func (svc *Service) Update(ctx context.Context, id int64, in UpdateInput) (Serve
 	}
 
 	if in.Credential != nil && in.Credential.has() {
-		payload, err := in.Credential.payload()
-		if err != nil {
-			return Server{}, err
+		if in.Credential.SSHKeyID != nil {
+			if in.Credential.hasInline() {
+				return Server{}, fmt.Errorf("%w: provide either an inline credential or an sshKeyId, not both", ErrAuthMethodMismatch)
+			}
+			if in.AuthMethod != nil && *in.AuthMethod != AuthMethodVaultKey {
+				return Server{}, fmt.Errorf("%w: auth_method %q does not match sshKeyId", ErrAuthMethodMismatch, *in.AuthMethod)
+			}
+			keyID := *in.Credential.SSHKeyID
+			if keyID <= 0 {
+				return Server{}, fmt.Errorf("%w: sshKeyId must be positive", ErrInvalid)
+			}
+			if !svc.vaultAvailable() {
+				return Server{}, ErrVaultUnavailable
+			}
+			exists, err := svc.store.SSHKeyExists(ctx, keyID)
+			if err != nil {
+				return Server{}, err
+			}
+			if !exists {
+				return Server{}, ErrSSHKeyNotFound
+			}
+			emptyCred := ""
+			fields.Credential = &emptyCred
+			fields.SSHKeyIDSet = true
+			fields.SSHKeyID = &keyID
+			fields.AuthMethod = strPtr(AuthMethodVaultKey)
+		} else {
+			payload, err := in.Credential.payload()
+			if err != nil {
+				return Server{}, err
+			}
+			// A credential always carries its method; an explicit method that
+			// contradicts it is a client error.
+			if in.AuthMethod != nil && *in.AuthMethod != payload.AuthMethod() {
+				return Server{}, fmt.Errorf("%w: auth_method %q does not match the submitted credential", ErrAuthMethodMismatch, *in.AuthMethod)
+			}
+			if !svc.vaultAvailable() {
+				return Server{}, ErrVaultUnavailable
+			}
+			sealed, err := svc.vault.Encrypt(mustEncode(payload), credentialAAD(id))
+			if err != nil {
+				return Server{}, svc.vaultErr(err)
+			}
+			cred := sealed
+			fields.Credential = &cred
+			fields.AuthMethod = strPtr(payload.AuthMethod())
+			fields.SSHKeyIDSet = true
+			fields.SSHKeyID = nil
 		}
-		// A credential always carries its method; an explicit method that
-		// contradicts it is a client error.
-		if in.AuthMethod != nil && *in.AuthMethod != payload.AuthMethod() {
-			return Server{}, fmt.Errorf("%w: auth_method %q does not match the submitted credential", ErrAuthMethodMismatch, *in.AuthMethod)
-		}
-		if !svc.vault.Available() {
-			return Server{}, ErrVaultUnavailable
-		}
-		sealed, err := svc.vault.Encrypt(mustEncode(payload), credentialAAD(id))
-		if err != nil {
-			return Server{}, svc.vaultErr(err)
-		}
-		cred := sealed
-		fields.Credential = &cred
-		fields.AuthMethod = strPtr(payload.AuthMethod())
 	} else if in.AuthMethod != nil && *in.AuthMethod != current.AuthMethod {
 		// Method change without a new credential would leave the stored
 		// payload inconsistent with the method: reject.
@@ -576,23 +691,9 @@ func (svc *Service) Test(ctx context.Context, id int64) (Server, TestResult, err
 		return s, res, nil
 	}
 
-	if !svc.vault.Available() {
-		return Server{}, TestResult{}, ErrVaultUnavailable
-	}
-	data, err := svc.vault.Decrypt(s.Credential, credentialAAD(id))
+	payload, err := svc.resolveCredentialPayload(s)
 	if err != nil {
-		return Server{}, TestResult{}, svc.vaultErr(err)
-	}
-	payload, err := Decode(data)
-	if err != nil {
-		// A stored payload we cannot interpret is an integrity failure in
-		// the vault domain: the operator must re-enter the credential.
-		return Server{}, TestResult{}, fmt.Errorf("%w: stored credential is unreadable", ErrVaultUnavailable)
-	}
-	if payload.AuthMethod() != s.AuthMethod {
-		// Only reachable through direct database edits; treat as broken
-		// credential data, same remedy as unreadable.
-		return Server{}, TestResult{}, fmt.Errorf("%w: stored credential does not match the authentication method", ErrVaultUnavailable)
+		return Server{}, TestResult{}, err
 	}
 
 	res, err := svc.connector.Test(ctx, TestRequest{

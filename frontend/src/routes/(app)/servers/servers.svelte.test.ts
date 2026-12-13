@@ -19,6 +19,8 @@ import ServersList from './+page.svelte';
 import RegisterServer from './new/+page.svelte';
 import ServerDetail from './[id]/+page.svelte';
 import EditServer from './[id]/edit/+page.svelte';
+import { listSSHKeys } from '$lib/ssh-keys/client';
+import type { SSHKey } from '$lib/ssh-keys/types';
 import { goto } from '$app/navigation';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
@@ -34,7 +36,8 @@ const mockUser = {
 		'servers.create',
 		'servers.update',
 		'servers.delete',
-		'servers.connect'
+		'servers.connect',
+		'ssh_keys.read'
 	]
 };
 
@@ -68,6 +71,27 @@ vi.mock('$lib/api/client', async (importOriginal) => {
 		getServerCapabilities: vi.fn()
 	};
 });
+
+vi.mock('$lib/ssh-keys/client', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/ssh-keys/client')>();
+	return {
+		...actual,
+		listSSHKeys: vi.fn()
+	};
+});
+
+const sampleVaultKey: SSHKey = {
+	id: 7,
+	name: 'prod-vault-ed25519',
+	description: 'Shared production deploy key',
+	keyType: 'ssh-ed25519',
+	fingerprintSha256: 'SHA256:VaultKeyFp1234567890',
+	publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIVaultKey prod-vault',
+	hasPassphrase: false,
+	attachedServerCount: 1,
+	createdAt: '2026-12-01T00:00:00Z',
+	updatedAt: '2026-12-10T00:00:00Z'
+};
 
 const sampleServer: ServerResponse = {
 	id: 42,
@@ -107,6 +131,7 @@ beforeEach(() => {
 	vi.mocked(revokeHostKey).mockReset();
 	vi.mocked(testServer).mockReset();
 	vi.mocked(getServerCapabilities).mockReset().mockResolvedValue([]);
+	vi.mocked(listSSHKeys).mockReset().mockResolvedValue([sampleVaultKey]);
 	mockParams = { id: '42' };
 });
 
@@ -191,6 +216,47 @@ describe('register server page', () => {
 			expect(screen.getByText('Hostname or IP address is required.')).toBeTruthy();
 			expect(screen.getByText('Username is required.')).toBeTruthy();
 			expect(vi.mocked(createServer)).not.toHaveBeenCalled();
+		});
+	});
+
+	it('allows selecting SSH Key Vault (vault_key) and submits credential.sshKeyId', async () => {
+		vi.mocked(createServer).mockResolvedValue({
+			...sampleServer,
+			authMethod: 'vault_key',
+			sshKeyId: 7,
+			sshKeyName: 'prod-vault-ed25519',
+			sshKeyFingerprint: 'SHA256:VaultKeyFp1234567890'
+		});
+
+		render(RegisterServer);
+
+		fireEvent.input(screen.getByLabelText(/Server Name/), { target: { value: 'vault-app-01' } });
+		fireEvent.input(screen.getByLabelText(/Hostname or IP/), { target: { value: '10.0.0.55' } });
+		fireEvent.input(screen.getByLabelText(/SSH Username/), { target: { value: 'deploy' } });
+
+		await fireEvent.click(screen.getByLabelText(/Authentication Method/));
+		await fireEvent.click(screen.getByRole('option', { name: 'SSH Key Vault' }));
+
+		await waitFor(() => {
+			expect(vi.mocked(listSSHKeys)).toHaveBeenCalled();
+			expect(screen.getByLabelText(/Vault SSH Key/)).toBeTruthy();
+		});
+
+		await fireEvent.click(screen.getByLabelText(/Vault SSH Key/));
+		await fireEvent.click(screen.getByRole('option', { name: /prod-vault-ed25519/ }));
+
+		fireEvent.click(screen.getByRole('button', { name: 'Register Server' }));
+
+		await waitFor(() => {
+			expect(vi.mocked(createServer)).toHaveBeenCalledWith(
+				expect.objectContaining({
+					name: 'vault-app-01',
+					hostname: '10.0.0.55',
+					username: 'deploy',
+					authMethod: 'vault_key',
+					credential: { sshKeyId: 7 }
+				})
+			);
 		});
 	});
 });
@@ -284,6 +350,55 @@ describe('server detail page', () => {
 			expect(vi.mocked(goto)).toHaveBeenCalledWith('/servers');
 		});
 	});
+
+	it('renders vault_key metadata and allows replacing the attached vault key', async () => {
+		const secondVaultKey: SSHKey = {
+			...sampleVaultKey,
+			id: 8,
+			name: 'backup-vault-ed25519',
+			fingerprintSha256: 'SHA256:BackupVaultFp987654321'
+		};
+		vi.mocked(listSSHKeys).mockResolvedValue([sampleVaultKey, secondVaultKey]);
+		vi.mocked(getServer).mockResolvedValue({
+			...sampleServer,
+			authMethod: 'vault_key',
+			sshKeyId: 7,
+			sshKeyName: 'prod-vault-ed25519',
+			sshKeyFingerprint: 'SHA256:VaultKeyFp1234567890'
+		});
+		vi.mocked(updateServer).mockResolvedValue({
+			...sampleServer,
+			authMethod: 'vault_key',
+			sshKeyId: 8,
+			sshKeyName: 'backup-vault-ed25519',
+			sshKeyFingerprint: 'SHA256:BackupVaultFp987654321'
+		});
+
+		render(ServerDetail);
+
+		await waitFor(() => {
+			expect(screen.getByText('Method: SSH Key Vault')).toBeTruthy();
+			expect(screen.getByTestId('server-vault-key-info')).toHaveTextContent('prod-vault-ed25519');
+			expect(screen.getByTestId('server-vault-key-info')).toHaveTextContent('SHA256:VaultKeyFp1234567890');
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Replace Credentials' }));
+
+		await waitFor(() => {
+			expect(vi.mocked(listSSHKeys)).toHaveBeenCalled();
+			expect(screen.getByRole('combobox', { name: 'Vault SSH Key' })).toBeTruthy();
+		});
+
+		await fireEvent.click(screen.getByRole('combobox', { name: 'Vault SSH Key' }));
+		await fireEvent.click(screen.getByRole('option', { name: /backup-vault-ed25519/ }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Credential' }));
+
+		await waitFor(() => {
+			expect(vi.mocked(updateServer)).toHaveBeenCalledWith(42, {
+				credential: { sshKeyId: 8 }
+			});
+		});
+	});
 });
 
 describe('edit server page', () => {
@@ -307,6 +422,54 @@ describe('edit server page', () => {
 				screen.getByText('Changing authentication method to password requires entering a password.')
 			).toBeTruthy();
 			expect(vi.mocked(updateServer)).not.toHaveBeenCalled();
+		});
+	});
+
+	it('requires selecting a vault key when switching to vault_key and submits sshKeyId', async () => {
+		vi.mocked(getServer).mockResolvedValue(sampleServer);
+		vi.mocked(updateServer).mockResolvedValue({
+			...sampleServer,
+			authMethod: 'vault_key',
+			sshKeyId: 7
+		});
+
+		render(EditServer);
+
+		await waitFor(() => {
+			expect(screen.getByDisplayValue('web-prod-01')).toBeTruthy();
+		});
+
+		await fireEvent.click(screen.getByLabelText(/Authentication Method/));
+		await fireEvent.click(screen.getByRole('option', { name: 'SSH Key Vault' }));
+
+		await waitFor(() => {
+			expect(vi.mocked(listSSHKeys)).toHaveBeenCalled();
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+		await waitFor(() => {
+			expect(
+				screen.getByText(
+					'Changing authentication method to SSH Key Vault requires selecting a vault key.'
+				)
+			).toBeTruthy();
+			expect(vi.mocked(updateServer)).not.toHaveBeenCalled();
+		});
+
+		await fireEvent.click(screen.getByLabelText(/Vault SSH Key/));
+		await fireEvent.click(screen.getByRole('option', { name: /prod-vault-ed25519/ }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+		await waitFor(() => {
+			expect(vi.mocked(updateServer)).toHaveBeenCalledWith(42, {
+				name: undefined,
+				hostname: undefined,
+				port: undefined,
+				username: undefined,
+				authMethod: 'vault_key',
+				credential: { sshKeyId: 7 }
+			});
+			expect(vi.mocked(goto)).toHaveBeenCalledWith('/servers/42');
 		});
 	});
 });

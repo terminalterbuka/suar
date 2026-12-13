@@ -53,7 +53,12 @@ const ACTION_LABELS: Record<string, string> = {
 	'runbooks.updated': 'Runbook updated',
 	'runbooks.deleted': 'Runbook deleted',
 	'runbooks.executed': 'Runbook executed',
-	'runbooks.run.canceled': 'Runbook run canceled'
+	'runbooks.run.canceled': 'Runbook run canceled',
+	'ssh_keys.created': 'SSH key imported',
+	'ssh_keys.generated': 'SSH key generated',
+	'ssh_keys.updated': 'SSH key updated',
+	'ssh_keys.rotated': 'SSH key rotated',
+	'ssh_keys.deleted': 'SSH key deleted'
 };
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -68,7 +73,8 @@ const CATEGORY_LABELS: Record<string, string> = {
 	server: 'Servers',
 	alerts: 'Alerts',
 	runtime: 'Runtime',
-	runbooks: 'Runbooks'
+	runbooks: 'Runbooks',
+	ssh_keys: 'SSH Keys'
 };
 
 export function formatAuditAction(action: string): string {

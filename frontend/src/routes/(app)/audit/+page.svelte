@@ -31,7 +31,8 @@
 		{ value: 'runbooks', label: formatAuditCategory('runbooks') },
 		{ value: 'alerts', label: formatAuditCategory('alerts') },
 		{ value: 'server_group', label: formatAuditCategory('server_group') },
-		{ value: 'server_tag', label: formatAuditCategory('server_tag') }
+		{ value: 'server_tag', label: formatAuditCategory('server_tag') },
+		{ value: 'ssh_keys', label: formatAuditCategory('ssh_keys') }
 	];
 
 	const TIME_RANGE_OPTIONS: Array<{ value: TimeRangeOption; label: string }> = [

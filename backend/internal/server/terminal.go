@@ -38,7 +38,7 @@ func (svc *Service) TerminalPrereqs(ctx context.Context, id int64) (fingerprint 
 	if !s.HasCredential() {
 		return "", ErrCredentialMissing
 	}
-	if !svc.vault.Available() {
+	if !svc.vaultAvailable() {
 		return "", ErrVaultUnavailable
 	}
 	return fingerprintKeyText(s.HostKey)
@@ -60,23 +60,13 @@ func (svc *Service) TerminalDialRequest(ctx context.Context, id int64) (TestRequ
 	if !s.HasCredential() {
 		return TestRequest{}, "", ErrCredentialMissing
 	}
-	if !svc.vault.Available() {
-		return TestRequest{}, "", ErrVaultUnavailable
-	}
 	fingerprint, err := fingerprintKeyText(s.HostKey)
 	if err != nil {
 		return TestRequest{}, "", fmt.Errorf("%w: stored host key is unreadable", ErrVaultUnavailable)
 	}
-	data, err := svc.vault.Decrypt(s.Credential, credentialAAD(id))
+	payload, err := svc.resolveCredentialPayload(s)
 	if err != nil {
-		return TestRequest{}, "", svc.vaultErr(err)
-	}
-	payload, err := Decode(data)
-	if err != nil {
-		return TestRequest{}, "", fmt.Errorf("%w: stored credential is unreadable", ErrVaultUnavailable)
-	}
-	if payload.AuthMethod() != s.AuthMethod {
-		return TestRequest{}, "", fmt.Errorf("%w: stored credential does not match the authentication method", ErrVaultUnavailable)
+		return TestRequest{}, "", err
 	}
 	return TestRequest{
 		Host: s.Hostname, Port: s.Port, Username: s.Username,

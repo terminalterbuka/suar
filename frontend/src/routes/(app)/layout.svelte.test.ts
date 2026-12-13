@@ -52,6 +52,8 @@ const user: CurrentUserWithPermissions = {
 		'runbooks.execute',
 		'runbooks.manage',
 		'users.manage',
+		'ssh_keys.read',
+		'ssh_keys.manage',
 		'audit.read',
 		'settings.manage'
 	]
@@ -107,17 +109,25 @@ describe('authenticated application shell', () => {
 		expect(within(nav).getByRole('link', { name: /Alerts/i })).toHaveAttribute('href', '/alerts');
 		expect(within(nav).getByRole('link', { name: /Runbooks/i })).toHaveAttribute('href', '/runbooks');
 		expect(within(nav).getByRole('link', { name: /Users/i })).toHaveAttribute('href', '/users');
+		expect(within(nav).getByRole('link', { name: /SSH Keys/i })).toHaveAttribute('href', '/ssh-keys');
 		expect(within(nav).getByRole('link', { name: /Audit Events/i })).toHaveAttribute('href', '/audit');
 		expect(within(nav).getByRole('link', { name: /Settings/i })).toHaveAttribute('href', '/settings');
 	});
 
 	it('hides Users and Audit Events for operator and viewer roles without those permissions', () => {
-		renderShell('/', ['servers.read', 'servers.connect', 'alerts.read', 'logs.read', 'files.read']);
+		renderShell('/', ['servers.read', 'servers.connect', 'alerts.read', 'logs.read', 'files.read', 'ssh_keys.read']);
 		const nav = mainNav();
 		expect(within(nav).getByRole('link', { name: /Alerts/i })).toHaveAttribute('href', '/alerts');
+		expect(within(nav).getByRole('link', { name: /SSH Keys/i })).toHaveAttribute('href', '/ssh-keys');
 		expect(within(nav).queryByRole('link', { name: /Users/i })).toBeNull();
 		expect(within(nav).queryByRole('link', { name: /Audit Events/i })).toBeNull();
 		expect(within(nav).getByRole('link', { name: /Settings/i })).toBeTruthy();
+	});
+
+	it('hides SSH Keys without ssh_keys.read permission', () => {
+		renderShell('/', ['servers.read', 'alerts.read']);
+		const nav = mainNav();
+		expect(within(nav).queryByRole('link', { name: /SSH Keys/i })).toBeNull();
 	});
 
 	it('hides Servers, Alerts and Runbooks without read permissions', () => {
@@ -228,6 +238,11 @@ describe('active navigation state', () => {
 	it('activates Users on /users', () => {
 		renderShell('/users');
 		expect(currentLabel()).toBe('Users');
+	});
+
+	it('activates SSH Keys on /ssh-keys', () => {
+		renderShell('/ssh-keys');
+		expect(currentLabel()).toBe('SSH Keys');
 	});
 
 	it('activates Audit Events on /audit', () => {

@@ -16,6 +16,8 @@ const (
 	AuthMethodPassword = "password"
 	// AuthMethodSSHKey registers public-key authentication.
 	AuthMethodSSHKey = "ssh_key"
+	// AuthMethodVaultKey registers central SSH key vault authentication.
+	AuthMethodVaultKey = "vault_key"
 )
 
 // Resource limits for credential inputs. They bound memory use and reject

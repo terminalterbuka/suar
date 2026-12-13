@@ -89,6 +89,8 @@ permission does not imply its feature exists yet; the current catalog:
 | `alerts.manage` | Create/edit/delete alert rules and notification channels, send channel tests, and acknowledge incidents (`admin` only) |
 | `audit.read` | Query and inspect recorded audit events (`admin` only) |
 | `users.manage` | Create, modify, disable/enable, reset passwords, or revoke sessions for user accounts (`admin` only) |
+| `ssh_keys.read` | List SSH vault keys, copy public keys, and view attached server metadata |
+| `ssh_keys.manage` | Import, generate, edit, rotate, and delete SSH vault keys (`admin` only) |
 | `settings.manage` | Change application settings |
 
 Roles resolve to permissions centrally (`backend/internal/authz`); see the role
@@ -716,6 +718,18 @@ When a user has 2FA enabled, `POST /api/v1/auth/login` does **not** issue a `sua
 - `POST /api/v1/auth/2fa/disable` (`requireAuth` + CSRF `Origin`): body `{ "currentPassword", "code" }` (valid TOTP or recovery code). Deletes `user_totp`, `user_recovery_codes`, and `auth_challenges`, audits `auth.2fa.disabled` (fail-closed), and returns `{ "ok": true, "enabled": false }`.
 - `POST /api/v1/auth/2fa/recovery-codes/regenerate` (`requireAuth` + CSRF `Origin`): body `{ "currentPassword", "code" }` (valid TOTP). Replaces all 8 recovery codes atomically, audits `auth.2fa.recovery_regenerated` (fail-closed), and returns `{ "recoveryCodes" }`.
 - `POST /api/v1/users/{id}/reset-2fa` (`users.manage` + CSRF `Origin`): rejects self-target with `400 self_action_forbidden`. Removes target's `user_totp`, `user_recovery_codes`, and `auth_challenges`, revokes all target sessions + calls `KillUser` on Terminal and Log Stream hubs, audits `users.2fa_reset` (fail-closed), and returns `{ "user", "revokedSessions" }`.
+
+### Central SSH Key Vault (v0.10.0-dev)
+Centralized reusable SSH keys stored AES-256-GCM encrypted in PostgreSQL (`ssh_keys`). Private keys and passphrases are never returned by any API endpoint; responses include only metadata (`id`, `name`, `description`, `keyType`, `fingerprintSha256`, `publicKey`, `hasPassphrase`, `attachedServerCount`, `createdBy`, `updatedBy`, `createdAt`, `updatedAt`). Read endpoints require `ssh_keys.read` (`admin`, `operator`, `viewer`), and mutating endpoints require `ssh_keys.manage` (`admin` only) + CSRF `Origin` validation.
+
+- `GET /api/v1/ssh-keys` (`ssh_keys.read`): lists vault keys ordered by name with `attachedServerCount` (`{ "sshKeys": [...] }`).
+- `GET /api/v1/ssh-keys/{id}` (`ssh_keys.read`): returns one key plus `attachedServers: [{ "id", "name", "host" }]`.
+- `POST /api/v1/ssh-keys` (`ssh_keys.manage` + CSRF `Origin`): imports an existing PEM private key (`{ "name", "description"?, "privateKey", "passphrase"? }`), validates/parses via `golang.org/x/crypto/ssh` (`400 invalid_private_key`), encrypts under ID-bound AAD, writes fail-closed `ssh_keys.created` audit (`503 audit_unavailable`), and returns `201 Created`.
+- `POST /api/v1/ssh-keys/generate` (`ssh_keys.manage` + CSRF `Origin`): generates a native Ed25519 key pair (`{ "name", "description"?, "passphrase"? }`), encrypts under ID-bound AAD, writes fail-closed `ssh_keys.generated` audit, and returns `201 Created` with the OpenSSH `publicKey` and `fingerprintSha256`.
+- `PATCH /api/v1/ssh-keys/{id}` (`ssh_keys.manage` + CSRF `Origin`): updates `name` and/or `description`, writes fail-closed `ssh_keys.updated` audit (`409 conflict` on duplicate name), and returns `200 OK`.
+- `POST /api/v1/ssh-keys/{id}/rotate` (`ssh_keys.manage` + CSRF `Origin`): atomically replaces key material (`{ "mode": "generate" | "import", "privateKey"?, "passphrase"? }`) under the existing key `id`, preserves attached server links, writes fail-closed `ssh_keys.rotated` audit (`old_fingerprint`, `new_fingerprint`, `attached_server_count`, `mode`), and returns `200 OK`.
+- `DELETE /api/v1/ssh-keys/{id}` (`ssh_keys.manage` + CSRF `Origin`): rejects with `409 key_in_use` if any server references the key (`attachedServerCount > 0`); otherwise deletes the key, writes fail-closed `ssh_keys.deleted` audit, and returns `200 OK` (`{ "ok": true }`).
+- **Server `vault_key` Credential Support (`/api/v1/servers`, `/api/v1/servers/{id}`):** `authMethod` accepts `"vault_key"` alongside `"password"` and `"ssh_key"`. `credential` accepts `{ "sshKeyId": number }` (returning `404 not_found` if unknown), clearing any inline `credential_ciphertext`. Server projections include `sshKeyId`, `sshKeyName`, and `sshKeyFingerprint` when attached, and all SSH subsystems resolve `vault_key` transparently.
 
 ## Planned
 

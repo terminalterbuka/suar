@@ -54,7 +54,7 @@ func (s *FleetService) clock() time.Time {
 
 func getServerExec(ctx context.Context, exec dbExecer, id int64) (Server, error) {
 	srv, err := scanServer(exec.QueryRowContext(ctx,
-		`SELECT `+serverColumns+` FROM servers WHERE id = $1`, id))
+		`SELECT `+serverColumns+serverFrom+` WHERE s.id = $1`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Server{}, ErrNoServer
 	}

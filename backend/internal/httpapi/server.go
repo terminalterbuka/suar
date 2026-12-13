@@ -68,6 +68,8 @@ type Deps struct {
 	// Runbooks, if non-nil (and Auth is set), enables fleet runbook CRUD
 	// and parameterized execution endpoints.
 	Runbooks RunbooksService
+	// SSHKeys, if non-nil (and Auth is set), enables central SSH key vault endpoints.
+	SSHKeys SSHKeyService
 }
 
 // NewHandler builds the root HTTP handler.
@@ -119,6 +121,9 @@ func NewHandler(d Deps) http.Handler {
 	}
 	if d.Runbooks != nil && d.Auth != nil {
 		registerRunbookRoutes(mux, d)
+	}
+	if d.SSHKeys != nil && d.Auth != nil {
+		registerSSHKeyRoutes(mux, d)
 	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")

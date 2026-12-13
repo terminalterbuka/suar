@@ -78,6 +78,12 @@ const (
 	ActionRunbookExecuted    = "runbooks.executed"
 	ActionRunbookRunCanceled = "runbooks.run.canceled"
 
+	ActionSSHKeyCreated   = "ssh_keys.created"
+	ActionSSHKeyGenerated = "ssh_keys.generated"
+	ActionSSHKeyUpdated   = "ssh_keys.updated"
+	ActionSSHKeyRotated   = "ssh_keys.rotated"
+	ActionSSHKeyDeleted   = "ssh_keys.deleted"
+
 	// OutcomeInterrupted marks a synthetic close for a session whose
 	// backend died before it could close it normally.
 	OutcomeInterrupted = "interrupted"
@@ -92,6 +98,7 @@ const (
 	ResourceTypeAlertRule    = "alert_rule"
 	ResourceTypeRunbook      = "runbook"
 	ResourceTypeRunbookRun   = "runbook_run"
+	ResourceTypeSSHKey       = "ssh_key"
 
 	// CloseReasonServerRestart is the close reason written by startup
 	// recovery.

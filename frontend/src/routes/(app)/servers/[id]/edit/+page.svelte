@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { AlertCircle, ArrowLeft, CheckCircle2, Key, Loader2, Lock, ShieldCheck } from '@lucide/svelte';
 	import * as Card from '$lib/components/ui/card';
 	import { Button } from '$lib/components/ui/button';
@@ -15,6 +15,13 @@
 		type UpdateServerInput
 	} from '$lib/api/client';
 	import { hasPermission } from '$lib/auth/permissions';
+	import {
+		formatSSHKeyApiError,
+		formatSSHKeyType,
+		listSSHKeys,
+		shortSSHKeyFingerprint
+	} from '$lib/ssh-keys/client';
+	import type { SSHKey } from '$lib/ssh-keys/types';
 
 	const serverId = $derived(Number(page.params.id));
 	const canUpdate = $derived(hasPermission(page.data.user, 'servers.update'));
@@ -37,6 +44,56 @@
 	let password = $state('');
 	let privateKeyPEM = $state('');
 	let passphrase = $state('');
+	let selectedSSHKeyId = $state('');
+	let originalSSHKeyId = $state<number | null>(null);
+
+	const canReadSSHKeys = $derived(hasPermission(page.data?.user, 'ssh_keys.read'));
+	let vaultKeys = $state<SSHKey[]>([]);
+	let vaultKeysLoaded = $state(false);
+	let loadingVaultKeys = $state(false);
+	let vaultKeysError = $state<string | null>(null);
+	let vaultController: AbortController | null = null;
+	let vaultSeq = 0;
+
+	const vaultKeyOptions = $derived(
+		vaultKeys.map((k) => ({
+			value: String(k.id),
+			label: `${k.name} (${formatSSHKeyType(k.keyType)} · ${shortSSHKeyFingerprint(k.fingerprintSha256)})`
+		}))
+	);
+
+	async function loadVaultKeys() {
+		if (!canReadSSHKeys) return;
+		const seq = ++vaultSeq;
+		vaultController?.abort();
+		const controller = new AbortController();
+		vaultController = controller;
+		loadingVaultKeys = true;
+		vaultKeysError = null;
+		try {
+			const res = await listSSHKeys(undefined, { signal: controller.signal });
+			if (seq !== vaultSeq) return;
+			vaultKeys = res;
+			vaultKeysLoaded = true;
+		} catch (e) {
+			if (seq !== vaultSeq) return;
+			if (e instanceof ApiError && e.code === 'aborted') return;
+			vaultKeysError = formatSSHKeyApiError(e, 'Failed to load SSH key vault.');
+		} finally {
+			if (seq === vaultSeq) loadingVaultKeys = false;
+		}
+	}
+
+	$effect(() => {
+		if (authMethod === 'vault_key' && canReadSSHKeys && !vaultKeysLoaded && !loadingVaultKeys) {
+			void loadVaultKeys();
+		}
+	});
+
+	onDestroy(() => {
+		vaultSeq++;
+		vaultController?.abort();
+	});
 
 	const authMethodChanged = $derived(authMethod !== originalAuthMethod);
 
@@ -52,6 +109,8 @@
 			username = s.username;
 			authMethod = s.authMethod;
 			originalAuthMethod = s.authMethod;
+			selectedSSHKeyId = s.sshKeyId ? String(s.sshKeyId) : '';
+			originalSSHKeyId = s.sshKeyId ?? null;
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 401) {
 				await goto('/login?reason=expired');
@@ -94,6 +153,8 @@
 				errors.password = 'Changing authentication method to password requires entering a password.';
 			} else if (authMethod === 'ssh_key' && !privateKeyPEM.trim()) {
 				errors.privateKeyPEM = 'Changing authentication method to SSH key requires entering a private key.';
+			} else if (authMethod === 'vault_key' && !selectedSSHKeyId) {
+				errors.sshKeyId = 'Changing authentication method to SSH Key Vault requires selecting a vault key.';
 			}
 		}
 
@@ -132,6 +193,12 @@
 				privateKeyPEM: privateKeyPEM.trim(),
 				passphrase: passphrase || undefined
 			};
+		} else if (
+			authMethod === 'vault_key' &&
+			selectedSSHKeyId &&
+			(authMethodChanged || Number(selectedSSHKeyId) !== originalSSHKeyId)
+		) {
+			patch.credential = { sshKeyId: Number(selectedSSHKeyId) };
 		}
 
 		try {
@@ -289,6 +356,7 @@
 							size="md"
 							wrapperClass="w-full"
 							options={[
+								{ value: 'vault_key', label: 'SSH Key Vault' },
 								{ value: 'ssh_key', label: 'SSH Private Key' },
 								{ value: 'password', label: 'Password' }
 							]}
@@ -318,6 +386,61 @@
 							/>
 							{#if fieldErrors.password}
 								<p class="text-xs text-destructive">{fieldErrors.password}</p>
+							{/if}
+						</div>
+					{:else if authMethod === 'vault_key'}
+						<div class="space-y-3 rounded-md border bg-muted/20 p-4">
+							<div class="flex items-center justify-between gap-2">
+								<label for="edit-vault-key" class="text-sm font-medium leading-none">
+									{authMethodChanged ? 'Vault SSH Key (Required)' : 'Vault SSH Key'}
+								</label>
+								{#if canReadSSHKeys}
+									<a href="/ssh-keys" class="text-xs font-medium text-primary hover:underline">
+										Manage Vault
+									</a>
+								{/if}
+							</div>
+
+							{#if !canReadSSHKeys}
+								<p class="text-xs text-muted-foreground">
+									You do not have permission to browse the SSH Key Vault.
+								</p>
+							{:else if loadingVaultKeys}
+								<div class="flex items-center gap-2 text-xs text-muted-foreground">
+									<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
+									<span>Loading vault keys…</span>
+								</div>
+							{:else if vaultKeysError}
+								<div
+									role="alert"
+									class="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+								>
+									<span>{vaultKeysError}</span>
+									<Button type="button" size="xs" variant="outline" onclick={loadVaultKeys}>
+										Retry
+									</Button>
+								</div>
+							{:else if vaultKeys.length === 0}
+								<p class="text-xs text-muted-foreground">
+									No keys in the SSH Key Vault yet.
+									<a href="/ssh-keys" class="font-medium text-primary hover:underline">
+										Generate or import one in SSH Keys
+									</a>.
+								</p>
+							{:else}
+								<Select
+									id="edit-vault-key"
+									size="md"
+									wrapperClass="w-full"
+									placeholder="Select an SSH key from vault…"
+									options={vaultKeyOptions}
+									bind:value={selectedSSHKeyId}
+									disabled={submitting}
+								/>
+							{/if}
+
+							{#if fieldErrors.sshKeyId}
+								<p class="text-xs text-destructive">{fieldErrors.sshKeyId}</p>
 							{/if}
 						</div>
 					{:else}
@@ -405,7 +528,7 @@
 							<div>
 								<p class="font-medium text-foreground">Least-Privilege SSH User</p>
 								<p class="mt-0.5">
-									Switching authentication methods requires providing a matching password or PEM private key immediately.
+									Switching authentication methods requires providing a matching password, PEM private key, or vault key immediately.
 								</p>
 							</div>
 						</div>

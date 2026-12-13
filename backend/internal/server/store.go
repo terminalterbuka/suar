@@ -31,24 +31,45 @@ func (s *Store) clock() time.Time { return s.now().UTC().Truncate(time.Second) }
 // ErrNoServer is returned when a lookup finds nothing.
 var ErrNoServer = errors.New("server not found")
 
-const serverColumns = `id, name, hostname, port, username, auth_method,
-	credential_ciphertext, host_key, host_key_added_at,
-	os, kernel, architecture, remote_hostname,
-	status, last_tested_at, created_at, updated_at`
+const serverColumns = `s.id, s.name, s.hostname, s.port, s.username, s.auth_method,
+	s.credential_ciphertext, s.ssh_key_id, k.name, k.fingerprint_sha256,
+	k.encrypted_private_key, k.encrypted_passphrase,
+	s.host_key, s.host_key_added_at,
+	s.os, s.kernel, s.architecture, s.remote_hostname,
+	s.status, s.last_tested_at, s.created_at, s.updated_at`
+
+const serverFrom = ` FROM servers s LEFT JOIN ssh_keys k ON k.id = s.ssh_key_id`
 
 func scanServer(row interface{ Scan(...any) error }) (Server, error) {
 	var s Server
 	var hostKeyAdded, lastTested sql.NullTime
 	var createdAt, updatedAt time.Time
 	var credential, hostKey, osName, kernel, arch, remoteHostname sql.NullString
+	var sshKeyID sql.NullInt64
+	var sshKeyName, sshKeyFingerprint sql.NullString
+	var encPriv, encPass []byte
 	err := row.Scan(&s.ID, &s.Name, &s.Hostname, &s.Port, &s.Username, &s.AuthMethod,
-		&credential, &hostKey, &hostKeyAdded,
+		&credential, &sshKeyID, &sshKeyName, &sshKeyFingerprint,
+		&encPriv, &encPass,
+		&hostKey, &hostKeyAdded,
 		&osName, &kernel, &arch, &remoteHostname,
 		&s.Status, &lastTested, &createdAt, &updatedAt)
 	if err != nil {
 		return Server{}, err
 	}
 	s.Credential = credential.String
+	if sshKeyID.Valid {
+		id := sshKeyID.Int64
+		s.SSHKeyID = &id
+	}
+	s.SSHKeyName = sshKeyName.String
+	s.SSHKeyFingerprint = sshKeyFingerprint.String
+	if len(encPriv) > 0 {
+		s.sshKeyEncryptedPrivate = append([]byte(nil), encPriv...)
+	}
+	if len(encPass) > 0 {
+		s.sshKeyEncryptedPassphrase = append([]byte(nil), encPass...)
+	}
 	s.HostKey = hostKey.String
 	s.OS = osName.String
 	s.Kernel = kernel.String
@@ -73,18 +94,28 @@ func (e ErrDuplicate) Error() string {
 	return fmt.Sprintf("duplicate %s", e.Constraint)
 }
 
-// classifyConstraint maps a server insert/update UNIQUE failure to the
-// existing domain conflict name.
+// classifyConstraint maps a server insert/update UNIQUE or FK failure to the
+// existing domain error.
 func classifyConstraint(err error) error {
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+	if !errors.As(err, &pgErr) {
 		return err
 	}
-	switch pgErr.ConstraintName {
-	case "servers_name_lower":
-		return ErrDuplicate{Constraint: "name"}
+	switch pgErr.Code {
+	case "23503":
+		if pgErr.ConstraintName == "servers_ssh_key_id_fkey" {
+			return ErrSSHKeyNotFound
+		}
+		return err
+	case "23505":
+		switch pgErr.ConstraintName {
+		case "servers_name_lower":
+			return ErrDuplicate{Constraint: "name"}
+		default:
+			return ErrDuplicate{Constraint: "hostname/port"}
+		}
 	default:
-		return ErrDuplicate{Constraint: "hostname/port"}
+		return err
 	}
 }
 
@@ -106,13 +137,13 @@ func (s *Store) Create(ctx context.Context, tx *sql.Tx, in Server) (Server, erro
 
 	err := exec.QueryRowContext(ctx,
 		`INSERT INTO servers (name, hostname, port, username, auth_method,
-			credential_ciphertext, host_key, host_key_added_at,
+			credential_ciphertext, ssh_key_id, host_key, host_key_added_at,
 			os, kernel, architecture, remote_hostname, status, last_tested_at,
 			created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 		RETURNING id`,
 		in.Name, in.Hostname, in.Port, in.Username, in.AuthMethod,
-		nullString(in.Credential), nullString(in.HostKey), nullTime(in.HostKeyAdded),
+		nullString(in.Credential), in.SSHKeyID, nullString(in.HostKey), nullTime(in.HostKeyAdded),
 		nullString(in.OS), nullString(in.Kernel), nullString(in.Architecture),
 		nullString(in.RemoteHostname), in.Status, nullTime(in.LastTested),
 		in.CreatedAt, in.UpdatedAt,
@@ -149,7 +180,7 @@ func (s *Store) SetCredential(ctx context.Context, tx *sql.Tx, id int64, ciphert
 
 // GetByID fetches a server by primary key.
 func (s *Store) GetByID(ctx context.Context, id int64) (Server, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+serverColumns+` FROM servers WHERE id = $1`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT `+serverColumns+serverFrom+` WHERE s.id = $1`, id)
 	srv, err := scanServer(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Server{}, ErrNoServer
@@ -160,7 +191,7 @@ func (s *Store) GetByID(ctx context.Context, id int64) (Server, error) {
 // List returns every server ordered by name.
 func (s *Store) List(ctx context.Context) ([]Server, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+serverColumns+` FROM servers ORDER BY LOWER(name)`)
+		`SELECT `+serverColumns+serverFrom+` ORDER BY LOWER(s.name)`)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +215,7 @@ func (s *Store) ListAfter(ctx context.Context, afterID int64, limit int) ([]Serv
 		return nil, fmt.Errorf("invalid batch limit %d", limit)
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+serverColumns+` FROM servers WHERE id > $1 ORDER BY id ASC LIMIT $2`, afterID, limit)
+		`SELECT `+serverColumns+serverFrom+` WHERE s.id > $1 ORDER BY s.id ASC LIMIT $2`, afterID, limit)
 	if err != nil {
 		return nil, classifyDBError(err, "")
 	}
@@ -233,7 +264,10 @@ func (s *Store) Update(ctx context.Context, id int64, f UpdateFields) error {
 		addSet("auth_method", *f.AuthMethod)
 	}
 	if f.Credential != nil {
-		addSet("credential_ciphertext", *f.Credential)
+		addSet("credential_ciphertext", nullString(*f.Credential))
+	}
+	if f.SSHKeyIDSet {
+		addSet("ssh_key_id", f.SSHKeyID)
 	}
 	args = append(args, id)
 	res, err := s.db.ExecContext(ctx,
@@ -251,12 +285,14 @@ func (s *Store) Update(ctx context.Context, id int64, f UpdateFields) error {
 
 // UpdateFields carries optional field updates for Update.
 type UpdateFields struct {
-	Name       *string
-	Hostname   *string
-	Port       *int
-	Username   *string
-	AuthMethod *string
-	Credential *string
+	Name        *string
+	Hostname    *string
+	Port        *int
+	Username    *string
+	AuthMethod  *string
+	Credential  *string
+	SSHKeyIDSet bool
+	SSHKeyID    *int64
 }
 
 // SetConnectivityResult stores the outcome of the latest connectivity

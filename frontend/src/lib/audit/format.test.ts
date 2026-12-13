@@ -35,6 +35,11 @@ describe('audit action formatter', () => {
 		expect(formatAuditAction('runbooks.deleted')).toBe('Runbook deleted');
 		expect(formatAuditAction('runbooks.executed')).toBe('Runbook executed');
 		expect(formatAuditAction('runbooks.run.canceled')).toBe('Runbook run canceled');
+		expect(formatAuditAction('ssh_keys.created')).toBe('SSH key imported');
+		expect(formatAuditAction('ssh_keys.generated')).toBe('SSH key generated');
+		expect(formatAuditAction('ssh_keys.updated')).toBe('SSH key updated');
+		expect(formatAuditAction('ssh_keys.rotated')).toBe('SSH key rotated');
+		expect(formatAuditAction('ssh_keys.deleted')).toBe('SSH key deleted');
 	});
 
 	it('formats unknown dotted actions deterministically without raw dots', () => {
@@ -49,5 +54,6 @@ describe('audit action formatter', () => {
 		expect(formatAuditCategory('alerts')).toBe('Alerts');
 		expect(formatAuditCategory('runtime')).toBe('Runtime');
 		expect(formatAuditCategory('runbooks')).toBe('Runbooks');
+		expect(formatAuditCategory('ssh_keys')).toBe('SSH Keys');
 	});
 });

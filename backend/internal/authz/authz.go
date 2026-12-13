@@ -36,6 +36,8 @@ const (
 	AlertsManage      Permission = "alerts.manage"
 	AuditRead         Permission = "audit.read"
 	UsersManage       Permission = "users.manage"
+	SSHKeysRead       Permission = "ssh_keys.read"
+	SSHKeysManage     Permission = "ssh_keys.manage"
 	SettingsManage    Permission = "settings.manage"
 )
 
@@ -60,6 +62,8 @@ var Permissions = []Permission{
 	AlertsManage,
 	AuditRead,
 	UsersManage,
+	SSHKeysRead,
+	SSHKeysManage,
 	SettingsManage,
 }
 
@@ -85,16 +89,16 @@ var rolePermissions = map[auth.Role][]Permission{
 		ServersConnect, MonitoringRefresh, ServersOrganize,
 		LogsRead, FilesRead, FilesWrite, RuntimeManage,
 		RunbooksRead, RunbooksExecute, RunbooksManage,
-		AlertsRead, AlertsManage, AuditRead, UsersManage, SettingsManage,
+		AlertsRead, AlertsManage, AuditRead, UsersManage, SSHKeysRead, SSHKeysManage, SettingsManage,
 	},
 	auth.RoleOperator: {
 		ServersRead, ServersCreate, ServersUpdate,
 		ServersConnect, MonitoringRefresh, ServersOrganize, LogsRead,
 		FilesRead, FilesWrite, RuntimeManage,
-		RunbooksRead, RunbooksExecute, AlertsRead,
+		RunbooksRead, RunbooksExecute, AlertsRead, SSHKeysRead,
 	},
 	auth.RoleViewer: {
-		ServersRead, RunbooksRead, AlertsRead,
+		ServersRead, RunbooksRead, AlertsRead, SSHKeysRead,
 	},
 }
 

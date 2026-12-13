@@ -25,18 +25,8 @@ func (svc *Service) MonitorRequest(ctx context.Context, id int64) (TestRequest, 
 	if !s.HasCredential() {
 		return TestRequest{}, &PrerequisiteFailure{Reason: ReasonCredentialMissing}
 	}
-	if !svc.vault.Available() {
-		return TestRequest{}, &PrerequisiteFailure{Reason: ReasonCredentialInvalid}
-	}
-	data, err := svc.vault.Decrypt(s.Credential, credentialAAD(id))
+	payload, err := svc.resolveCredentialPayload(s)
 	if err != nil {
-		return TestRequest{}, &PrerequisiteFailure{Reason: ReasonCredentialInvalid}
-	}
-	payload, err := Decode(data)
-	if err != nil {
-		return TestRequest{}, &PrerequisiteFailure{Reason: ReasonCredentialInvalid}
-	}
-	if payload.AuthMethod() != s.AuthMethod {
 		return TestRequest{}, &PrerequisiteFailure{Reason: ReasonCredentialInvalid}
 	}
 	return TestRequest{

@@ -200,6 +200,7 @@ func serve() error {
 		Log:      log,
 	})
 	organizationSvc := server.NewOrganizationService(serverStore, auditStore)
+	sshKeySvc := server.NewSSHKeyService(serverStore, v, auditStore)
 	fleetSvc := server.NewFleetService(serverStore, serverSvc, cfg.MonitoringStaleAfter)
 	userSvc := auth.NewUserService(authStore, auditStore)
 	alertsSvc := alerts.NewService(alerts.ServiceOptions{
@@ -237,6 +238,7 @@ func serve() error {
 		Alerts:       alertsSvc,
 		Runtime:      runtimeSvc,
 		Runbooks:     runbooksSvc,
+		SSHKeys:      sshKeySvc,
 		SessionTTL:   cfg.SessionTTL,
 		CookieSecure: cfg.CookieSecure,
 		WebDir:       cfg.WebDir,

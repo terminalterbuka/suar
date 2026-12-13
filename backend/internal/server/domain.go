@@ -32,27 +32,35 @@ const (
 // Server is an inventory entry. Credential material never appears here:
 // only ciphertext presence/decryptability (via CredentialStatus).
 type Server struct {
-	ID             int64
-	Name           string
-	Hostname       string
-	Port           int
-	Username       string
-	AuthMethod     string
-	Credential     string // ciphertext stored in the vault format; never sent to clients
-	HostKey        string // approved OpenSSH public key; empty when untrusted
-	HostKeyAdded   time.Time
-	OS             string
-	Kernel         string
-	Architecture   string
-	RemoteHostname string
-	Status         string
-	LastTested     time.Time
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID                int64
+	Name              string
+	Hostname          string
+	Port              int
+	Username          string
+	AuthMethod        string
+	Credential        string // ciphertext stored in the vault format; never sent to clients
+	SSHKeyID          *int64
+	SSHKeyName        string
+	SSHKeyFingerprint string
+	HostKey           string // approved OpenSSH public key; empty when untrusted
+	HostKeyAdded      time.Time
+	OS                string
+	Kernel            string
+	Architecture      string
+	RemoteHostname    string
+	Status            string
+	LastTested        time.Time
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+
+	sshKeyEncryptedPrivate    []byte
+	sshKeyEncryptedPassphrase []byte
 }
 
-// HasCredential reports whether credential ciphertext is stored.
-func (s Server) HasCredential() bool { return s.Credential != "" }
+// HasCredential reports whether credential ciphertext or an attached vault key is stored.
+func (s Server) HasCredential() bool {
+	return s.Credential != "" || (s.AuthMethod == AuthMethodVaultKey && s.SSHKeyID != nil)
+}
 
 // IsTrusted reports whether a host key has been approved.
 func (s Server) IsTrusted() bool { return s.HostKey != "" }

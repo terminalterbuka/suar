@@ -5,6 +5,7 @@
 	import {
 		AlertCircle,
 		Bell,
+		KeyRound,
 		LayoutDashboard,
 		Loader2,
 		LogOut,
@@ -57,6 +58,9 @@
 						items: [
 							...(hasPermission(data.user, 'users.manage')
 								? [{ href: '/users', label: 'Users', icon: Users }]
+								: []),
+							...(hasPermission(data.user, 'ssh_keys.read')
+								? [{ href: '/ssh-keys', label: 'SSH Keys', icon: KeyRound }]
 								: []),
 							...(hasPermission(data.user, 'audit.read')
 								? [{ href: '/audit', label: 'Audit Events', icon: ScrollText }]

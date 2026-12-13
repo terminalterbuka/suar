@@ -171,7 +171,7 @@ export function getCurrentUser(fetchFn: Fetch = fetch): Promise<CurrentUserWithP
 	return request<CurrentUserWithPermissions>('/auth/me', fetchFn);
 }
 
-export type AuthMethod = 'password' | 'ssh_key';
+export type AuthMethod = 'password' | 'ssh_key' | 'vault_key';
 export type CredentialStatus = 'unset' | 'ok' | 'unavailable';
 export type HostKeyStatus = 'untrusted' | 'trusted' | 'changed';
 export type ServerStatus = 'unknown' | 'reachable' | 'unreachable';
@@ -184,6 +184,9 @@ export interface ServerResponse {
 	username: string;
 	authMethod: AuthMethod;
 	credentialStatus: CredentialStatus;
+	sshKeyId?: number | null;
+	sshKeyName?: string | null;
+	sshKeyFingerprint?: string | null;
 	hostKeyStatus: HostKeyStatus;
 	hostKeyAddedAt: string | null;
 	os: string | null;
@@ -200,6 +203,7 @@ export interface CredentialInput {
 	password?: string;
 	privateKeyPEM?: string;
 	passphrase?: string;
+	sshKeyId?: number;
 }
 
 export interface CreateServerInput {

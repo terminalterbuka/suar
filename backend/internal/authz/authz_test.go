@@ -17,6 +17,7 @@ func TestCatalogContainsExactlyTheDocumentedPermissions(t *testing.T) {
 		"files.read", "files.write", "runtime.manage",
 		"runbooks.read", "runbooks.execute", "runbooks.manage",
 		"alerts.read", "alerts.manage", "audit.read",
+		"ssh_keys.read", "ssh_keys.manage",
 	}
 	got := slices.Clone(Permissions)
 	slices.Sort(got)
@@ -56,7 +57,7 @@ func TestPermissionsForRoleMatrix(t *testing.T) {
 		ServersConnect, MonitoringRefresh, ServersOrganize,
 		LogsRead, FilesRead, FilesWrite, RuntimeManage,
 		RunbooksRead, RunbooksExecute, RunbooksManage,
-		AlertsRead, AlertsManage, AuditRead, UsersManage, SettingsManage,
+		AlertsRead, AlertsManage, AuditRead, UsersManage, SSHKeysRead, SSHKeysManage, SettingsManage,
 	}
 	cases := []struct {
 		role auth.Role
@@ -67,9 +68,9 @@ func TestPermissionsForRoleMatrix(t *testing.T) {
 			ServersRead, ServersCreate, ServersUpdate, ServersConnect,
 			MonitoringRefresh, ServersOrganize, LogsRead,
 			FilesRead, FilesWrite, RuntimeManage,
-			RunbooksRead, RunbooksExecute, AlertsRead,
+			RunbooksRead, RunbooksExecute, AlertsRead, SSHKeysRead,
 		}},
-		{auth.RoleViewer, []Permission{ServersRead, RunbooksRead, AlertsRead}},
+		{auth.RoleViewer, []Permission{ServersRead, RunbooksRead, AlertsRead, SSHKeysRead}},
 	}
 	for _, tc := range cases {
 		got := PermissionsForRole(tc.role)
@@ -117,7 +118,11 @@ func TestHasPermission(t *testing.T) {
 		{auth.RoleAdmin, RunbooksRead, true},
 		{auth.RoleAdmin, RunbooksExecute, true},
 		{auth.RoleAdmin, RunbooksManage, true},
+		{auth.RoleAdmin, SSHKeysRead, true},
+		{auth.RoleAdmin, SSHKeysManage, true},
 		{auth.RoleOperator, AuditRead, false},
+		{auth.RoleOperator, SSHKeysRead, true},
+		{auth.RoleOperator, SSHKeysManage, false},
 		{auth.RoleOperator, UsersManage, false},
 		{auth.RoleOperator, AlertsRead, true},
 		{auth.RoleOperator, AlertsManage, false},
@@ -135,6 +140,8 @@ func TestHasPermission(t *testing.T) {
 		{auth.RoleViewer, ServersRead, true},
 		{auth.RoleViewer, RunbooksRead, true},
 		{auth.RoleViewer, AlertsRead, true},
+		{auth.RoleViewer, SSHKeysRead, true},
+		{auth.RoleViewer, SSHKeysManage, false},
 		{auth.RoleViewer, RunbooksExecute, false},
 		{auth.RoleViewer, RunbooksManage, false},
 		{auth.RoleViewer, RuntimeManage, false},

@@ -42,23 +42,26 @@ const maxServersBody = 96 << 10
 // ciphertext and host-key material are structurally absent: the fields
 // are never serialized, so a response cannot leak them.
 type serverResponse struct {
-	ID               int64   `json:"id"`
-	Name             string  `json:"name"`
-	Hostname         string  `json:"hostname"`
-	Port             int     `json:"port"`
-	Username         string  `json:"username"`
-	AuthMethod       string  `json:"authMethod"`
-	CredentialStatus string  `json:"credentialStatus"`
-	HostKeyStatus    string  `json:"hostKeyStatus"`
-	HostKeyAddedAt   *string `json:"hostKeyAddedAt"`
-	OS               *string `json:"os"`
-	Kernel           *string `json:"kernel"`
-	Architecture     *string `json:"architecture"`
-	RemoteHostname   *string `json:"remoteHostname"`
-	Status           string  `json:"status"`
-	LastTestedAt     *string `json:"lastTestedAt"`
-	CreatedAt        string  `json:"createdAt"`
-	UpdatedAt        string  `json:"updatedAt"`
+	ID                int64   `json:"id"`
+	Name              string  `json:"name"`
+	Hostname          string  `json:"hostname"`
+	Port              int     `json:"port"`
+	Username          string  `json:"username"`
+	AuthMethod        string  `json:"authMethod"`
+	CredentialStatus  string  `json:"credentialStatus"`
+	SSHKeyID          *int64  `json:"sshKeyId,omitempty"`
+	SSHKeyName        string  `json:"sshKeyName,omitempty"`
+	SSHKeyFingerprint string  `json:"sshKeyFingerprint,omitempty"`
+	HostKeyStatus     string  `json:"hostKeyStatus"`
+	HostKeyAddedAt    *string `json:"hostKeyAddedAt"`
+	OS                *string `json:"os"`
+	Kernel            *string `json:"kernel"`
+	Architecture      *string `json:"architecture"`
+	RemoteHostname    *string `json:"remoteHostname"`
+	Status            string  `json:"status"`
+	LastTestedAt      *string `json:"lastTestedAt"`
+	CreatedAt         string  `json:"createdAt"`
+	UpdatedAt         string  `json:"updatedAt"`
 }
 
 func strOrNil(s string) *string {
@@ -87,17 +90,20 @@ func toServerResponse(s server.Server, credStatus string) serverResponse {
 	return serverResponse{
 		ID: s.ID, Name: s.Name, Hostname: s.Hostname, Port: s.Port,
 		Username: s.Username, AuthMethod: s.AuthMethod,
-		CredentialStatus: credStatus,
-		HostKeyStatus:    hostKeyStatus,
-		HostKeyAddedAt:   timeOrNil(s.HostKeyAdded),
-		OS:               strOrNil(s.OS),
-		Kernel:           strOrNil(s.Kernel),
-		Architecture:     strOrNil(s.Architecture),
-		RemoteHostname:   strOrNil(s.RemoteHostname),
-		Status:           s.Status,
-		LastTestedAt:     timeOrNil(s.LastTested),
-		CreatedAt:        s.CreatedAt.UTC().Format(time.RFC3339),
-		UpdatedAt:        s.UpdatedAt.UTC().Format(time.RFC3339),
+		CredentialStatus:  credStatus,
+		SSHKeyID:          s.SSHKeyID,
+		SSHKeyName:        s.SSHKeyName,
+		SSHKeyFingerprint: s.SSHKeyFingerprint,
+		HostKeyStatus:     hostKeyStatus,
+		HostKeyAddedAt:    timeOrNil(s.HostKeyAdded),
+		OS:                strOrNil(s.OS),
+		Kernel:            strOrNil(s.Kernel),
+		Architecture:      strOrNil(s.Architecture),
+		RemoteHostname:    strOrNil(s.RemoteHostname),
+		Status:            s.Status,
+		LastTestedAt:      timeOrNil(s.LastTested),
+		CreatedAt:         s.CreatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt:         s.UpdatedAt.UTC().Format(time.RFC3339),
 	}
 }
 
@@ -106,11 +112,13 @@ type credentialRequest struct {
 	Password      string `json:"password"`
 	PrivateKeyPEM string `json:"privateKeyPEM"`
 	Passphrase    string `json:"passphrase"`
+	SSHKeyID      *int64 `json:"sshKeyId"`
 }
 
 func (c credentialRequest) input() server.CredentialInput {
 	return server.CredentialInput{
 		Password: c.Password, PrivateKeyPEM: c.PrivateKeyPEM, Passphrase: c.Passphrase,
+		SSHKeyID: c.SSHKeyID,
 	}
 }
 
@@ -162,7 +170,7 @@ func writeServiceError(w http.ResponseWriter, log *slog.Logger, err error) bool 
 	}
 	var dup server.ErrDuplicate
 	switch {
-	case errors.Is(err, server.ErrNoServer):
+	case errors.Is(err, server.ErrNoServer), errors.Is(err, server.ErrSSHKeyNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")
 	case errors.Is(err, server.ErrAuthMethodMismatch):
 		writeError(w, http.StatusBadRequest, "invalid_request", "authentication method and credential do not match")

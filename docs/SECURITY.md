@@ -64,6 +64,11 @@ keyed to the client, not the username.
 - **Fail-closed two-step login challenge:** When 2FA is enabled, `POST /api/v1/auth/login` never emits a session cookie or updates `last_login_at`; instead it stores a SHA-256 hashed 256-bit `challengeToken` (`TTL = 5m`, max `5` attempts) that is consumed or burned on exhaustion in `POST /api/v1/auth/login/2fa`.
 - **Lifecycle & admin reset:** Confirming 2FA revokes all other sessions of the user. Admin `POST /api/v1/users/{id}/reset-2fa` forbids self-reset (`400 self_action_forbidden`), deletes all 2FA state/challenges, revokes all target sessions + calls `KillUser` on Terminal and Log Stream hubs, and emits fail-closed `users.2fa_reset` audit metadata.
 
+### Central SSH Key Vault (v0.10.0-dev)
+- **ID-bound AES-256-GCM encryption:** Imported PEM keys and native Go `crypto/ed25519` generated keys (along with optional passphrases) are encrypted via `vault.Vault` before persistence using transactional sequence pre-allocation and AADs `suar:ssh_key:v1:<id>:private_key` and `suar:ssh_key:v1:<id>:passphrase`. If the master key is absent (`!vault.Available()`), create, generate, rotate, and server `vault_key` decrypt/attach operations fail closed (`503 key_unavailable`).
+- **Zero plaintext key exposure:** Private keys and passphrases are never returned in any API response, log entry, or `audit_events.metadata`; responses expose only public key material, SHA-256 fingerprint, type, `hasPassphrase`, and attached server metadata.
+- **RBAC, referential integrity & fail-closed auditing:** Read/copy operations require `ssh_keys.read` (`admin`, `operator`, `viewer`), whereas create, generate, edit, rotate, and delete require `ssh_keys.manage` (`admin` only) + CSRF `Origin`. Deletion fails with `409 key_in_use` (`ON DELETE RESTRICT` + locked check) whenever servers reference the key. All mutations persist fail-closed `ssh_keys.*` audit events in the same transaction (`503 audit_unavailable` on audit failure).
+
 ## Authorization (v0.2.1, in production use since v0.3.0)
 
 Role-based access control is centralized in `backend/internal/authz` and enforced by
@@ -76,8 +81,8 @@ contract (they appear in `/auth/me` responses):
 `servers.read`, `servers.create`, `servers.update`, `servers.delete`,
 `servers.connect`, `monitoring.refresh`, `servers.organize`, `logs.read`,
 `files.read`, `files.write`, `runtime.manage`, `runbooks.read`, `runbooks.execute`,
-`runbooks.manage`, `alerts.read`, `alerts.manage`, `audit.read`, `users.manage`,
-`settings.manage`.
+`runbooks.manage`, `alerts.read`, `alerts.manage`, `audit.read`, `users.manage`, `ssh_keys.read`,
+`ssh_keys.manage`, `settings.manage`.
 
 The catalog is written for the roadmap ahead: defining a permission does not mean
 its feature exists. A permission only has effect once an endpoint is registered
@@ -106,6 +111,8 @@ The current product policy, held in one place (`authz.rolePermissions`):
 | `alerts.manage` | Allow | Deny | Deny |
 | `audit.read` | Allow | Deny | Deny |
 | `users.manage` | Allow | Deny | Deny |
+| `ssh_keys.read` | Allow | Allow | Allow |
+| `ssh_keys.manage` | Allow | Deny | Deny |
 | `settings.manage` | Allow | Deny | Deny |
 
 ### Rules
