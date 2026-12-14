@@ -38,6 +38,7 @@ type fakeSSHServer struct {
 
 	// hangCommands freeze the session when run.
 	hangCommands map[string]bool
+	onExecStart  func(cmd string)
 	// largeOutput makes "hostname" emit an oversized payload.
 	largeOutput bool
 
@@ -349,6 +350,7 @@ func (s *fakeSSHServer) handleExec(ch cryptossh.Channel, req *cryptossh.Request)
 	reject := s.rejectExec
 	reply, hasReply := s.monitorReplies[cmd]
 	hang := s.hangCommands[cmd]
+	onExecStart := s.onExecStart
 	s.mu.Unlock()
 	if reject {
 		_ = req.Reply(false, nil)
@@ -356,6 +358,9 @@ func (s *fakeSSHServer) handleExec(ch cryptossh.Channel, req *cryptossh.Request)
 		return
 	}
 	_ = req.Reply(true, nil)
+	if onExecStart != nil {
+		onExecStart(cmd)
+	}
 	if hasReply {
 		if reply.streamFn != nil {
 			reply.streamFn(ch)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -148,9 +147,14 @@ func TestMonitorStartRejectionFallback(t *testing.T) {
 
 func TestMonitorConcurrentExecRejected(t *testing.T) {
 	ctx := context.Background()
+	execStarted := make(chan struct{}, 1)
 	m, _, req := monitorFixture(t, func(s *fakeSSHServer) {
-		s.monitorReplies = map[string]monitorReply{
-			"cat /proc/uptime": {out: "1.0\n"},
+		s.hangCommands = map[string]bool{"cat /proc/uptime": true}
+		s.onExecStart = func(string) {
+			select {
+			case execStarted <- struct{}{}:
+			default:
+			}
 		}
 	})
 	session, err := m.Dial(ctx, req)
@@ -159,31 +163,29 @@ func TestMonitorConcurrentExecRejected(t *testing.T) {
 	}
 	defer func() { _ = session.Close() }()
 
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	errs := make(chan error, 2)
-	for i := 0; i < 2; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			_, err := session.Exec(ctx, "cat", []string{"/proc/uptime"}, server.NewOutputBudget(64<<10))
-			errs <- err
-		}()
+	ctx1, cancel1 := context.WithCancel(ctx)
+	defer cancel1()
+
+	err1Ch := make(chan error, 1)
+	go func() {
+		_, err := session.Exec(ctx1, "cat", []string{"/proc/uptime"}, server.NewOutputBudget(64<<10))
+		err1Ch <- err
+	}()
+
+	select {
+	case <-execStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for first Exec to start on server")
 	}
-	close(start)
-	wg.Wait()
-	close(errs)
-	concurrent := 0
-	for err := range errs {
-		if errors.Is(err, server.ErrExecConcurrent) {
-			concurrent++
-		} else if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-	}
-	if concurrent != 1 {
-		t.Fatalf("concurrent rejections = %d, want 1", concurrent)
+
+	ctx2, cancel2 := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel2()
+	_, secondErr := session.Exec(ctx2, "cat", []string{"/proc/uptime"}, server.NewOutputBudget(64<<10))
+	cancel1()
+	<-err1Ch
+
+	if !errors.Is(secondErr, server.ErrExecConcurrent) {
+		t.Fatalf("second Exec err = %v, want %v", secondErr, server.ErrExecConcurrent)
 	}
 }
 
