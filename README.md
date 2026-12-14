@@ -22,16 +22,13 @@
 
 ## Screenshots
 
-Sanitized screenshots (`docs/screenshots/`) will be added here prior to public announcement:
-- Fleet Overview & 24-sample Heartbeat Strip
-- Interactive WebSSH Terminal & SFTP Inline Editor
-- SSL/TLS Certificate Monitoring
+| Fleet Overview & Jump Host | Server Detail & Telemetry |
+|---|---|
+| ![Fleet Overview](docs/screenshots/fleet-overview.png) | ![Server Detail](docs/screenshots/server-detail.png) |
 
-<!--
-| Fleet Overview & Heartbeat | WebSSH Terminal & SFTP Editor | SSL/TLS Certificates |
-|---|---|---|
-| ![Fleet Overview](docs/screenshots/fleet-overview.png) | ![WebSSH and SFTP](docs/screenshots/server-terminal-sftp.png) | ![SSL Certificates](docs/screenshots/certificates-monitoring.png) |
--->
+| Interactive WebSSH Terminal | SFTP Inline Config Editor |
+|---|---|
+| ![WebSSH Terminal](docs/screenshots/webssh-terminal.png) | ![SFTP Inline Editor](docs/screenshots/sftp-editor.png) |
 
 ---
 
