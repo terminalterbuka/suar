@@ -46,8 +46,8 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 14 || applied[0] != 1 || applied[13] != 14 {
-		t.Fatalf("applied = %v, want [1 2 3 4 5 6 7 8 9 10 11 12 13 14]", applied)
+	if len(applied) != 15 || applied[0] != 1 || applied[14] != 15 {
+		t.Fatalf("applied = %v, want [1 2 3 4 5 6 7 8 9 10 11 12 13 14 15]", applied)
 	}
 
 	var roleIdx int
@@ -310,8 +310,8 @@ func TestMigrateConcurrentAdvisoryLock(t *testing.T) {
 	for n := range appliedCounts {
 		totalApplied += n
 	}
-	if totalApplied != 14 {
-		t.Fatalf("total applied across concurrent runners = %d, want 14", totalApplied)
+	if totalApplied != 15 {
+		t.Fatalf("total applied across concurrent runners = %d, want 15", totalApplied)
 	}
 }
 
@@ -331,8 +331,8 @@ func TestUpgradeFromV012Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 13 || applied[0] != 2 || applied[1] != 3 || applied[2] != 4 || applied[3] != 5 || applied[4] != 6 || applied[5] != 7 || applied[6] != 8 || applied[7] != 9 || applied[8] != 10 || applied[9] != 11 || applied[10] != 12 || applied[11] != 13 || applied[12] != 14 {
-		t.Fatalf("applied = %v, want [2 3 4 5 6 7 8 9 10 11 12 13 14]", applied)
+	if len(applied) != 14 || applied[0] != 2 || applied[1] != 3 || applied[2] != 4 || applied[3] != 5 || applied[4] != 6 || applied[5] != 7 || applied[6] != 8 || applied[7] != 9 || applied[8] != 10 || applied[9] != 11 || applied[10] != 12 || applied[11] != 13 || applied[12] != 14 || applied[13] != 15 {
+		t.Fatalf("applied = %v, want [2 3 4 5 6 7 8 9 10 11 12 13 14 15]", applied)
 	}
 
 	if _, err := db.Exec(`INSERT INTO users (username, password_hash, role, created_at, updated_at)
@@ -377,11 +377,11 @@ func TestUpgradeFromV021Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 12 || applied[0] != 3 || applied[1] != 4 || applied[2] != 5 || applied[3] != 6 || applied[4] != 7 || applied[5] != 8 || applied[6] != 9 || applied[7] != 10 || applied[8] != 11 || applied[9] != 12 || applied[10] != 13 || applied[11] != 14 {
-		t.Fatalf("applied = %v, want [3 4 5 6 7 8 9 10 11 12 13 14]", applied)
+	if len(applied) != 13 || applied[0] != 3 || applied[1] != 4 || applied[2] != 5 || applied[3] != 6 || applied[4] != 7 || applied[5] != 8 || applied[6] != 9 || applied[7] != 10 || applied[8] != 11 || applied[9] != 12 || applied[10] != 13 || applied[11] != 14 || applied[12] != 15 {
+		t.Fatalf("applied = %v, want [3 4 5 6 7 8 9 10 11 12 13 14 15]", applied)
 	}
-	if v, _ := CurrentVersion(ctx, db); v != 14 {
-		t.Fatalf("current version = %d, want 14", v)
+	if v, _ := CurrentVersion(ctx, db); v != 15 {
+		t.Fatalf("current version = %d, want 15", v)
 	}
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil || n != 1 {

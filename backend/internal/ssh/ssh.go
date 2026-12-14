@@ -24,6 +24,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -172,31 +173,124 @@ func connectWith(ctx context.Context, req server.TestRequest, scanOnly bool,
 	}
 	attemptCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	ctx = attemptCtx
+
+	targetAddr := net.JoinHostPort(req.Host, fmt.Sprint(req.Port))
+	if req.JumpHost == nil {
+		var d net.Dialer
+		dialFn := func(c context.Context, addr string) (net.Conn, error) {
+			return d.DialContext(c, "tcp", addr)
+		}
+		client, kc, err := dialSSHClient(attemptCtx, deadline, dialFn, targetAddr, req.Username, req.TrustedHostKey, scanOnly, authMethods, nil)
+		return client, kc, callerCtx, err
+	}
+
+	jumpMethods, err := authMethodsFromPayload(req.JumpHost.Credential)
+	if err != nil {
+		return nil, &keyContext{}, callerCtx, fmt.Errorf("jump host: %w", err)
+	}
+	var d net.Dialer
+	jumpDialFn := func(c context.Context, addr string) (net.Conn, error) {
+		return d.DialContext(c, "tcp", addr)
+	}
+	jumpAddr := net.JoinHostPort(req.JumpHost.Host, fmt.Sprint(req.JumpHost.Port))
+	jumpClient, _, err := dialSSHClient(attemptCtx, deadline, jumpDialFn, jumpAddr, req.JumpHost.Username, req.JumpHost.TrustedHostKey, false, jumpMethods, nil)
+	if err != nil {
+		return nil, &keyContext{}, callerCtx, fmt.Errorf("jump host: %w", err)
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			_ = jumpClient.Close()
+		}
+	}()
+
+	tunnelDialFn := func(c context.Context, addr string) (net.Conn, error) {
+		done := make(chan struct{})
+		go func() {
+			select {
+			case <-c.Done():
+				_ = jumpClient.Close()
+			case <-done:
+			}
+		}()
+		stop := sync.OnceFunc(func() { close(done) })
+		defer stop()
+		return jumpClient.DialContext(c, "tcp", addr)
+	}
+
+	client, kc, err := dialSSHClient(attemptCtx, deadline, tunnelDialFn, targetAddr, req.Username, req.TrustedHostKey, scanOnly, authMethods, jumpClient)
+	if err != nil {
+		return nil, kc, callerCtx, fmt.Errorf("target via jump host: %w", err)
+	}
+	handedOff = true
+	return client, kc, callerCtx, nil
+}
+
+// jumpSSHConn wraps the target ssh.Conn so closing the target client also
+// closes the tunneled net.Conn and the underlying jump-host ssh.Client.
+type jumpSSHConn struct {
+	cryptossh.Conn
+	tunnelConn net.Conn
+	jumpClient *cryptossh.Client
+	closeOnce  sync.Once
+	closeErr   error
+}
+
+func (c *jumpSSHConn) Close() error {
+	c.closeOnce.Do(func() {
+		var errs []error
+		if c.Conn != nil {
+			if err := c.Conn.Close(); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
+				errs = append(errs, err)
+			}
+		}
+		if c.tunnelConn != nil {
+			if err := c.tunnelConn.Close(); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
+				errs = append(errs, err)
+			}
+		}
+		if c.jumpClient != nil {
+			if err := c.jumpClient.Close(); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
+				errs = append(errs, err)
+			}
+		}
+		c.closeErr = errors.Join(errs...)
+	})
+	return c.closeErr
+}
+
+func authMethodsFromPayload(cred server.CredentialPayload) ([]cryptossh.AuthMethod, error) {
+	return authMethods(cred)
+}
+
+func dialSSHClient(ctx context.Context, deadline time.Time,
+	dialFn func(context.Context, string) (net.Conn, error),
+	addr, username, trustedHostKey string, scanOnly bool,
+	authMethods []cryptossh.AuthMethod, jumpClient *cryptossh.Client) (*cryptossh.Client, *keyContext, error) {
+
 	// annotate folds the attempt-context state into err while both
 	// remain linkable for errors.Is (Go supports multiple %w).
 	annotate := func(err error) error {
-		if derr := attemptCtx.Err(); derr != nil {
+		if derr := ctx.Err(); derr != nil {
 			return fmt.Errorf("%w: %w", err, derr)
 		}
 		return err
 	}
 
 	kc := &keyContext{}
-	if req.TrustedHostKey != "" && !scanOnly {
-		trusted, _, _, _, err := cryptossh.ParseAuthorizedKey([]byte(req.TrustedHostKey))
+	if trustedHostKey != "" && !scanOnly {
+		trusted, _, _, _, err := cryptossh.ParseAuthorizedKey([]byte(trustedHostKey))
 		if err != nil {
-			return nil, kc, callerCtx, fmt.Errorf("stored host key is not parseable: %w", err)
+			return nil, kc, fmt.Errorf("stored host key is not parseable: %w", err)
 		}
 		kc.trusted = trusted
 	}
 
-	var d net.Dialer
-	rawConn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(req.Host, fmt.Sprint(req.Port)))
+	rawConn, err := dialFn(ctx, addr)
 	if err != nil {
-		return nil, kc, callerCtx, fmt.Errorf("%w: %w", errDialPhase, annotate(err))
+		return nil, kc, fmt.Errorf("%w: %w", errDialPhase, annotate(err))
 	}
-	// Layered release: once the TCP connection exists, every failure path
+	// Layered release: once the TCP/tunnel connection exists, every failure path
 	// below must close it (and the client once it exists).
 	var client *cryptossh.Client
 	defer func() {
@@ -206,9 +300,13 @@ func connectWith(ctx context.Context, req server.TestRequest, scanOnly bool,
 	}()
 
 	// The same absolute deadline governs handshake + authentication; they
-	// are network I/O under NewClientConn. No fresh budget after dial.
-	if err := rawConn.SetDeadline(deadline); err != nil {
-		return nil, kc, callerCtx, annotate(err)
+	// are network I/O under NewClientConn. Tunneled SSH channels do not
+	// support SetDeadline, so their deadline is enforced by the attemptCtx
+	// watcher below.
+	if jumpClient == nil {
+		if err := rawConn.SetDeadline(deadline); err != nil {
+			return nil, kc, annotate(err)
+		}
 	}
 
 	// Cancellation watcher: parent-context cancellation (or a deadline
@@ -219,6 +317,9 @@ func connectWith(ctx context.Context, req server.TestRequest, scanOnly bool,
 		select {
 		case <-ctx.Done():
 			_ = rawConn.Close()
+			if jumpClient != nil {
+				_ = jumpClient.Close()
+			}
 		case <-watcherDone:
 		}
 	}()
@@ -229,24 +330,34 @@ func connectWith(ctx context.Context, req server.TestRequest, scanOnly bool,
 	defer stopWatcher()
 
 	config := &cryptossh.ClientConfig{
-		User:            req.Username,
+		User:            username,
 		Auth:            authMethods,
 		HostKeyCallback: kc.callback(scanOnly),
 		// Timeout is only used by ssh.Dial; the conn deadline governs here.
 	}
-	conn, chans, reqs, err := cryptossh.NewClientConn(rawConn, net.JoinHostPort(req.Host, fmt.Sprint(req.Port)), config)
+	conn, chans, reqs, err := cryptossh.NewClientConn(rawConn, addr, config)
 	if err != nil {
-		return nil, kc, callerCtx, fmt.Errorf("%w: %w", errHandshakePhase, annotate(err))
+		return nil, kc, fmt.Errorf("%w: %w", errHandshakePhase, annotate(err))
 	}
 	// Setup completed within the budget. The deadline must not outlive
 	// it: later command sessions get their own per-command budgets and
 	// must not inherit a stale one.
-	if err := rawConn.SetDeadline(time.Time{}); err != nil {
-		return nil, kc, callerCtx, annotate(err)
+	if jumpClient == nil {
+		if err := rawConn.SetDeadline(time.Time{}); err != nil {
+			return nil, kc, annotate(err)
+		}
 	}
-	client = cryptossh.NewClient(conn, chans, reqs)
+	var sshConn cryptossh.Conn = conn
+	if jumpClient != nil {
+		sshConn = &jumpSSHConn{
+			Conn:       conn,
+			tunnelConn: rawConn,
+			jumpClient: jumpClient,
+		}
+	}
+	client = cryptossh.NewClient(sshConn, chans, reqs)
 	stopWatcher()
-	return client, kc, callerCtx, nil
+	return client, kc, nil
 }
 
 // mapConnectError converts a failed connect into either a structured

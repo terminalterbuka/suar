@@ -145,6 +145,7 @@ func serve() error {
 	// recovery closes sessions whose backend died mid-session with a
 	// synthetic "interrupted" close event.
 	auditStore := audit.NewStore(db)
+	serverSvc.SetAuditWriter(auditStore)
 	authSvc.ConfigureTwoFactor(v, auditStore)
 	recovered, err := auditStore.CloseInterruptedSessions(startupCtx, time.Now().UTC())
 	if err != nil {

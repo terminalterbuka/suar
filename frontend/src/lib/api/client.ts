@@ -197,6 +197,8 @@ export interface ServerResponse {
 	sshKeyId?: number | null;
 	sshKeyName?: string | null;
 	sshKeyFingerprint?: string | null;
+	jumpHostId?: number | null;
+	jumpHostName?: string | null;
 	hostKeyStatus: HostKeyStatus;
 	hostKeyAddedAt: string | null;
 	os: string | null;
@@ -222,6 +224,7 @@ export interface CreateServerInput {
 	port?: number;
 	username: string;
 	authMethod: AuthMethod;
+	jumpHostId?: number | null;
 	credential?: CredentialInput;
 }
 
@@ -231,6 +234,7 @@ export interface UpdateServerInput {
 	port?: number;
 	username?: string;
 	authMethod?: AuthMethod;
+	jumpHostId?: number | null;
 	credential?: CredentialInput;
 }
 

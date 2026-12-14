@@ -36,23 +36,25 @@ var ErrNoServer = errors.New("server not found")
 const serverColumns = `s.id, s.name, s.hostname, s.port, s.username, s.auth_method,
 	s.credential_ciphertext, s.ssh_key_id, k.name, k.fingerprint_sha256,
 	k.encrypted_private_key, k.encrypted_passphrase,
+	s.jump_host_id, jh.name,
 	s.host_key, s.host_key_added_at,
 	s.os, s.kernel, s.architecture, s.remote_hostname,
 	s.status, s.last_tested_at, s.created_at, s.updated_at`
 
-const serverFrom = ` FROM servers s LEFT JOIN ssh_keys k ON k.id = s.ssh_key_id`
+const serverFrom = ` FROM servers s LEFT JOIN ssh_keys k ON k.id = s.ssh_key_id LEFT JOIN servers jh ON jh.id = s.jump_host_id`
 
 func scanServer(row interface{ Scan(...any) error }) (Server, error) {
 	var s Server
 	var hostKeyAdded, lastTested sql.NullTime
 	var createdAt, updatedAt time.Time
 	var credential, hostKey, osName, kernel, arch, remoteHostname sql.NullString
-	var sshKeyID sql.NullInt64
-	var sshKeyName, sshKeyFingerprint sql.NullString
+	var sshKeyID, jumpHostID sql.NullInt64
+	var sshKeyName, sshKeyFingerprint, jumpHostName sql.NullString
 	var encPriv, encPass []byte
 	err := row.Scan(&s.ID, &s.Name, &s.Hostname, &s.Port, &s.Username, &s.AuthMethod,
 		&credential, &sshKeyID, &sshKeyName, &sshKeyFingerprint,
 		&encPriv, &encPass,
+		&jumpHostID, &jumpHostName,
 		&hostKey, &hostKeyAdded,
 		&osName, &kernel, &arch, &remoteHostname,
 		&s.Status, &lastTested, &createdAt, &updatedAt)
@@ -64,6 +66,11 @@ func scanServer(row interface{ Scan(...any) error }) (Server, error) {
 		id := sshKeyID.Int64
 		s.SSHKeyID = &id
 	}
+	if jumpHostID.Valid {
+		id := jumpHostID.Int64
+		s.JumpHostID = &id
+	}
+	s.JumpHostName = jumpHostName.String
 	s.SSHKeyName = sshKeyName.String
 	s.SSHKeyFingerprint = sshKeyFingerprint.String
 	if len(encPriv) > 0 {
@@ -105,8 +112,11 @@ func classifyConstraint(err error) error {
 	}
 	switch pgErr.Code {
 	case "23503":
-		if pgErr.ConstraintName == "servers_ssh_key_id_fkey" {
+		switch pgErr.ConstraintName {
+		case "servers_ssh_key_id_fkey":
 			return ErrSSHKeyNotFound
+		case "servers_jump_host_id_fkey":
+			return ErrJumpHostForeignKey
 		}
 		return err
 	case "23505":
@@ -139,13 +149,13 @@ func (s *Store) Create(ctx context.Context, tx *sql.Tx, in Server) (Server, erro
 
 	err := exec.QueryRowContext(ctx,
 		`INSERT INTO servers (name, hostname, port, username, auth_method,
-			credential_ciphertext, ssh_key_id, host_key, host_key_added_at,
+			credential_ciphertext, ssh_key_id, jump_host_id, host_key, host_key_added_at,
 			os, kernel, architecture, remote_hostname, status, last_tested_at,
 			created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 		RETURNING id`,
 		in.Name, in.Hostname, in.Port, in.Username, in.AuthMethod,
-		nullString(in.Credential), in.SSHKeyID, nullString(in.HostKey), nullTime(in.HostKeyAdded),
+		nullString(in.Credential), in.SSHKeyID, in.JumpHostID, nullString(in.HostKey), nullTime(in.HostKeyAdded),
 		nullString(in.OS), nullString(in.Kernel), nullString(in.Architecture),
 		nullString(in.RemoteHostname), in.Status, nullTime(in.LastTested),
 		in.CreatedAt, in.UpdatedAt,
@@ -307,6 +317,9 @@ func (s *Store) Update(ctx context.Context, id int64, f UpdateFields) error {
 	if f.SSHKeyIDSet {
 		addSet("ssh_key_id", f.SSHKeyID)
 	}
+	if f.JumpHostIDSet {
+		addSet("jump_host_id", f.JumpHostID)
+	}
 	args = append(args, id)
 	res, err := s.db.ExecContext(ctx,
 		fmt.Sprintf(`UPDATE servers SET %s WHERE id = $%d`, strings.Join(sets, ", "), len(args)), args...)
@@ -323,14 +336,16 @@ func (s *Store) Update(ctx context.Context, id int64, f UpdateFields) error {
 
 // UpdateFields carries optional field updates for Update.
 type UpdateFields struct {
-	Name        *string
-	Hostname    *string
-	Port        *int
-	Username    *string
-	AuthMethod  *string
-	Credential  *string
-	SSHKeyIDSet bool
-	SSHKeyID    *int64
+	Name          *string
+	Hostname      *string
+	Port          *int
+	Username      *string
+	AuthMethod    *string
+	Credential    *string
+	SSHKeyIDSet   bool
+	SSHKeyID      *int64
+	JumpHostIDSet bool
+	JumpHostID    *int64
 }
 
 // SetConnectivityResult stores the outcome of the latest connectivity
@@ -383,7 +398,7 @@ func (s *Store) SetHostKey(ctx context.Context, id int64, hostKey string) error 
 func (s *Store) Delete(ctx context.Context, id int64) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM servers WHERE id = $1`, id)
 	if err != nil {
-		return err
+		return classifyConstraint(err)
 	}
 	if n, err := res.RowsAffected(); err != nil {
 		return err
@@ -391,6 +406,25 @@ func (s *Store) Delete(ctx context.Context, id int64) error {
 		return ErrNoServer
 	}
 	return nil
+}
+
+// ListDependentServers returns servers that use jumpHostID as their jump host.
+func (s *Store) ListDependentServers(ctx context.Context, jumpHostID int64) ([]ServerRef, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, name FROM servers WHERE jump_host_id = $1 ORDER BY LOWER(name), id`, jumpHostID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ServerRef
+	for rows.Next() {
+		var ref ServerRef
+		if err := rows.Scan(&ref.ID, &ref.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, ref)
+	}
+	return out, rows.Err()
 }
 
 // ReplaceCapabilities overwrites a server's capability rows inside tx.

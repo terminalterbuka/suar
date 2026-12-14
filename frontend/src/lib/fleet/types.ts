@@ -48,6 +48,8 @@ export interface FleetRow {
 	authMethod: string;
 	status: 'unknown' | 'reachable' | 'unreachable';
 	hostKeyStatus: 'untrusted' | 'trusted' | 'changed';
+	jumpHostId?: number | null;
+	jumpHostName?: string | null;
 	os: string | null;
 	architecture: string | null;
 	remoteHostname: string | null;

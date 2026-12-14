@@ -2,6 +2,7 @@
 **/node_modules
 frontend/build
 frontend/.svelte-kit
+dist
 backend/data
 data
 *.db

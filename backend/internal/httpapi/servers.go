@@ -52,6 +52,8 @@ type serverResponse struct {
 	SSHKeyID          *int64  `json:"sshKeyId,omitempty"`
 	SSHKeyName        string  `json:"sshKeyName,omitempty"`
 	SSHKeyFingerprint string  `json:"sshKeyFingerprint,omitempty"`
+	JumpHostID        *int64  `json:"jumpHostId"`
+	JumpHostName      string  `json:"jumpHostName,omitempty"`
 	HostKeyStatus     string  `json:"hostKeyStatus"`
 	HostKeyAddedAt    *string `json:"hostKeyAddedAt"`
 	OS                *string `json:"os"`
@@ -94,6 +96,8 @@ func toServerResponse(s server.Server, credStatus string) serverResponse {
 		SSHKeyID:          s.SSHKeyID,
 		SSHKeyName:        s.SSHKeyName,
 		SSHKeyFingerprint: s.SSHKeyFingerprint,
+		JumpHostID:        s.JumpHostID,
+		JumpHostName:      s.JumpHostName,
 		HostKeyStatus:     hostKeyStatus,
 		HostKeyAddedAt:    timeOrNil(s.HostKeyAdded),
 		OS:                strOrNil(s.OS),
@@ -128,6 +132,7 @@ type createServerRequest struct {
 	Port       int                `json:"port"`
 	Username   string             `json:"username"`
 	AuthMethod string             `json:"authMethod"`
+	JumpHostID *int64             `json:"jumpHostId"`
 	Credential *credentialRequest `json:"credential"`
 }
 
@@ -137,6 +142,7 @@ type updateServerRequest struct {
 	Port       *int               `json:"port"`
 	Username   *string            `json:"username"`
 	AuthMethod *string            `json:"authMethod"`
+	JumpHostID optionalInt64      `json:"jumpHostId"`
 	Credential *credentialRequest `json:"credential"`
 }
 
@@ -169,15 +175,38 @@ func writeServiceError(w http.ResponseWriter, log *slog.Logger, err error) bool 
 		return false
 	}
 	var dup server.ErrDuplicate
+	var jhInUse *server.JumpHostInUseError
 	switch {
-	case errors.Is(err, server.ErrNoServer), errors.Is(err, server.ErrSSHKeyNotFound):
+	case errors.Is(err, server.ErrNoServer), errors.Is(err, server.ErrSSHKeyNotFound), errors.Is(err, server.ErrJumpHostNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")
 	case errors.Is(err, server.ErrAuthMethodMismatch):
 		writeError(w, http.StatusBadRequest, "invalid_request", "authentication method and credential do not match")
+	case errors.Is(err, server.ErrJumpHostSelf):
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, server.ErrVaultUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "key_unavailable", "credential encryption key not available")
 	case errors.Is(err, server.ErrScanUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "scan_failed", "host unreachable during trust confirmation")
+	case errors.As(err, &jhInUse):
+		type dependentDTO struct {
+			ID   int64  `json:"id"`
+			Name string `json:"name"`
+		}
+		deps := make([]dependentDTO, 0, len(jhInUse.Dependents))
+		for _, dep := range jhInUse.Dependents {
+			deps = append(deps, dependentDTO{ID: dep.ID, Name: dep.Name})
+		}
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": map[string]any{
+				"code":       "jump_host_in_use",
+				"message":    jhInUse.Error(),
+				"dependents": deps,
+			},
+		})
+	case errors.Is(err, server.ErrJumpHostChained):
+		writeError(w, http.StatusConflict, "jump_host_chained", err.Error())
+	case errors.Is(err, server.ErrJumpHostNotReady):
+		writeError(w, http.StatusConflict, "jump_host_not_ready", "jump host must have a trusted host key and valid credential before connecting")
 	case errors.Is(err, server.ErrFingerprintConflict):
 		writeError(w, http.StatusConflict, "conflict", "host key fingerprint does not match the scanned key")
 	case errors.As(err, &dup):
@@ -238,9 +267,19 @@ func handleCreateServer(d Deps) http.HandlerFunc {
 		if !decodeBody(w, r, maxServersBody, &req) {
 			return
 		}
+		if req.JumpHostID != nil && *req.JumpHostID > 0 {
+			if !enforceServerScope(w, r, d, *req.JumpHostID) {
+				return
+			}
+		}
 		in := server.CreateInput{
 			Name: req.Name, Hostname: req.Hostname, Port: req.Port,
 			Username: req.Username, AuthMethod: req.AuthMethod,
+			JumpHostID: req.JumpHostID,
+		}
+		if id, ok := IdentityFrom(r.Context()); ok {
+			uid := id.ID
+			in.ActorUserID = &uid
 		}
 		if req.Credential != nil {
 			cred := req.Credential.input()
@@ -267,9 +306,20 @@ func handleUpdateServer(d Deps) http.HandlerFunc {
 		if !decodeBody(w, r, maxServersBody, &req) {
 			return
 		}
+		if req.JumpHostID.Set && req.JumpHostID.Value != nil && *req.JumpHostID.Value > 0 {
+			if !enforceServerScope(w, r, d, *req.JumpHostID.Value) {
+				return
+			}
+		}
 		in := server.UpdateInput{
 			Name: req.Name, Hostname: req.Hostname, Port: req.Port,
 			Username: req.Username, AuthMethod: req.AuthMethod,
+			JumpHostIDSet: req.JumpHostID.Set,
+			JumpHostID:    req.JumpHostID.Value,
+		}
+		if identity, ok := IdentityFrom(r.Context()); ok {
+			uid := identity.ID
+			in.ActorUserID = &uid
 		}
 		if req.Credential != nil {
 			cred := req.Credential.input()

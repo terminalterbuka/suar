@@ -715,6 +715,19 @@ import type {
 								{/if}
 							</dd>
 
+							{#if server.jumpHostId && server.jumpHostName}
+								<dt class="text-muted-foreground">Jump Host</dt>
+								<dd class="text-xs">
+									<a
+										href="/servers/{server.jumpHostId}"
+										data-testid="server-jump-host-link"
+										class="inline-flex items-center rounded bg-muted px-1.5 py-0.5 font-medium text-foreground hover:text-primary hover:underline"
+									>
+										via {server.jumpHostName}
+									</a>
+								</dd>
+							{/if}
+
 							<dt class="text-muted-foreground">Last Tested</dt>
 							<dd class="text-xs text-muted-foreground">
 								{server.lastTestedAt ? new Date(server.lastTestedAt).toLocaleString() : 'Never'}

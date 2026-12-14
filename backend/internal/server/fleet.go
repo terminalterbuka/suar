@@ -180,6 +180,8 @@ type FleetRow struct {
 	AuthMethod        string
 	Status            string
 	HostKeyStatus     string
+	JumpHostID        *int64
+	JumpHostName      *string
 	OS                *string
 	Architecture      *string
 	RemoteHostname    *string

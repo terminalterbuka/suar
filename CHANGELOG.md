@@ -1,5 +1,16 @@
 # Changelog
 
+## [v1.2.0] — 2026-12-14 — SSH Jump Host (Bastion) Support
+
+Minor release adding 1-hop SSH Jump Host (ProxyJump / Bastion) connectivity across all Suar SSH & SFTP subsystems.
+
+### Added
+- **SSH Jump Host (Bastion) (`v1.2.0`):**
+  - Added database migration `0015_server_jump_host.sql` (`jump_host_id` nullable FK referencing `servers(id)` with `ON DELETE RESTRICT`, self-reference `CHECK`, and partial index).
+  - Implemented 1-hop validation (rejects self-reference, multi-hop chains, cross-scope references, and deleting in-use bastions with `409 jump_host_in_use` + dependent server list) and `server.jump_host_updated` audit events.
+  - Implemented anti-leak 2-stage SSH dialer (`jumpSSHConn`) in `internal/ssh` so closing the target client (or any mid-flight failure) cleanly closes the target connection, tunneled `net.Conn`, and jump host connection across Fleet monitoring, WebSSH, SFTP/editor, Runtime inspector, Logs, Runbooks, Host-key scan, and Connection Test.
+  - Added optional **Jump Host (Bastion)** selector in Add/Edit Server forms (1-hop filtered, disabled when server is already used as a bastion) and `via <jump-host>` indicators on `/servers`, `/servers/[id]`, and `/fleet`.
+
 ## [v1.1.3] — 2026-12-13 — Primary Admin Delete Protection & Longer Fleet Heartbeat Bars
 
 Patch release adding deterministic protection for the primary bootstrap administrator account and refining `/fleet` heartbeat bar proportions.

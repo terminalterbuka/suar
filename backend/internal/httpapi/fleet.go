@@ -68,6 +68,8 @@ type fleetRowDTO struct {
 	AuthMethod        string              `json:"authMethod"`
 	Status            string              `json:"status"`
 	HostKeyStatus     string              `json:"hostKeyStatus"`
+	JumpHostID        *int64              `json:"jumpHostId"`
+	JumpHostName      *string             `json:"jumpHostName"`
 	OS                *string             `json:"os"`
 	Architecture      *string             `json:"architecture"`
 	RemoteHostname    *string             `json:"remoteHostname"`
@@ -123,6 +125,8 @@ func toFleetRowDTO(row server.FleetRow) fleetRowDTO {
 		ID: row.ID, Name: row.Name, Hostname: row.Hostname, Port: row.Port,
 		Username: row.Username, AuthMethod: row.AuthMethod, Status: row.Status,
 		HostKeyStatus: row.HostKeyStatus,
+		JumpHostID:    row.JumpHostID,
+		JumpHostName:  row.JumpHostName,
 		OS:            row.OS, Architecture: row.Architecture, RemoteHostname: row.RemoteHostname,
 		Groups: toOrgRefs(row.Groups), Tags: toOrgRefs(row.Tags),
 		Health: row.Health, Freshness: string(row.Freshness),

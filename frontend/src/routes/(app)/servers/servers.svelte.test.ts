@@ -526,9 +526,81 @@ describe('edit server page', () => {
 				port: undefined,
 				username: undefined,
 				authMethod: 'vault_key',
+				jumpHostId: undefined,
 				credential: { sshKeyId: 7 }
 			});
 			expect(vi.mocked(goto)).toHaveBeenCalledWith('/servers/42');
+		});
+	});
+
+	it('renders Jump Host selector (1-hop filtered), via badge on list/detail, and disables jump host on bastion edit', async () => {
+		const bastion: ServerResponse = {
+			...sampleServer,
+			id: 10,
+			name: 'bastion-01',
+			hostname: 'bastion.example.com',
+			jumpHostId: null,
+			jumpHostName: null
+		};
+		const chainedTarget: ServerResponse = {
+			...sampleServer,
+			id: 42,
+			name: 'priv-db-01',
+			hostname: '10.0.1.50',
+			jumpHostId: 10,
+			jumpHostName: 'bastion-01'
+		};
+
+		vi.mocked(listServers).mockResolvedValue([bastion, chainedTarget]);
+		vi.mocked(createServer).mockResolvedValue(chainedTarget);
+
+		const newView = render(RegisterServer);
+		await waitFor(() => {
+			expect(vi.mocked(listServers)).toHaveBeenCalled();
+		});
+
+		await fireEvent.click(screen.getByLabelText(/Jump Host/));
+		expect(screen.getByRole('option', { name: /bastion-01/ })).toBeTruthy();
+		// Chained target already has a jump host, so it must be excluded from 1-hop options.
+		expect(screen.queryByRole('option', { name: /priv-db-01/ })).toBeNull();
+		await fireEvent.click(screen.getByRole('option', { name: /bastion-01/ }));
+
+		await fireEvent.input(screen.getByLabelText(/Server Name/), { target: { value: 'priv-app-01' } });
+		await fireEvent.input(screen.getByLabelText(/Hostname or IP/), { target: { value: '10.0.1.60' } });
+		await fireEvent.input(screen.getByLabelText(/SSH Username/), { target: { value: 'ubuntu' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Register Server' }));
+
+		await waitFor(() => {
+			expect(vi.mocked(createServer)).toHaveBeenCalledWith(
+				expect.objectContaining({
+					name: 'priv-app-01',
+					jumpHostId: 10
+				})
+			);
+		});
+		newView.unmount();
+
+		// List page displays `via bastion-01` badge
+		const listView = render(ServersList);
+		await waitFor(() => {
+			expect(screen.getByTestId('server-jump-host-badge-42')).toHaveTextContent('via bastion-01');
+		});
+		listView.unmount();
+
+		// Detail page displays `via bastion-01` link
+		vi.mocked(getServer).mockResolvedValue(chainedTarget);
+		const detailView = render(ServerDetail);
+		await waitFor(() => {
+			expect(screen.getByTestId('server-jump-host-link')).toHaveTextContent('via bastion-01');
+		});
+		detailView.unmount();
+
+		// Edit page for bastion disables Jump Host selector because priv-db-01 depends on it
+		mockParams = { id: '10' };
+		vi.mocked(getServer).mockResolvedValue(bastion);
+		render(EditServer);
+		await waitFor(() => {
+			expect(screen.getByText(/used as a jump host by other servers/i)).toBeTruthy();
 		});
 	});
 });

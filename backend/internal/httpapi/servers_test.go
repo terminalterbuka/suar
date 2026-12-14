@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -440,5 +441,69 @@ func TestServersInvalidBodyAndUnknownFields(t *testing.T) {
 	}
 	if rec := f.do(t, http.MethodPatch, "/api/v1/servers/notanumber", `{}`); rec.Code != http.StatusNotFound {
 		t.Fatalf("bad id: %d", rec.Code)
+	}
+}
+
+func TestServersJumpHostHTTPContract(t *testing.T) {
+	f := newServersFixture(t, auth.RoleAdmin)
+	rec := f.do(t, http.MethodPost, "/api/v1/servers",
+		`{"name":"bastion-http","hostname":"bastion.local","username":"ops","authMethod":"password","credential":{"password":"secret"}}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create bastion: %d %s", rec.Code, rec.Body.String())
+	}
+	var bastion serverResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &bastion); err != nil {
+		t.Fatal(err)
+	}
+
+	body, _ := json.Marshal(map[string]any{
+		"name":       "priv-http",
+		"hostname":   "10.0.5.10",
+		"port":       22,
+		"username":   "ubuntu",
+		"authMethod": "password",
+		"jumpHostId": bastion.ID,
+		"credential": map[string]string{"password": "secret"},
+	})
+	rec = f.do(t, http.MethodPost, "/api/v1/servers", string(body))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create with jumpHostId: %d %s", rec.Code, rec.Body.String())
+	}
+	var created serverResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.JumpHostID == nil || *created.JumpHostID != bastion.ID || created.JumpHostName != "bastion-http" {
+		t.Fatalf("created jumpHost = (%v, %q), want (%d, bastion-http)", created.JumpHostID, created.JumpHostName, bastion.ID)
+	}
+
+	rec = f.do(t, http.MethodDelete, "/api/v1/servers/"+strconv.FormatInt(bastion.ID, 10), "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("delete in-use bastion: %d %s, want 409", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "jump_host_in_use") || !strings.Contains(rec.Body.String(), "priv-http") {
+		t.Fatalf("expected jump_host_in_use + priv-http, got %s", rec.Body.String())
+	}
+
+	selfPatch, _ := json.Marshal(map[string]any{"jumpHostId": bastion.ID})
+	rec = f.do(t, http.MethodPatch, "/api/v1/servers/"+strconv.FormatInt(bastion.ID, 10), string(selfPatch))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("self jumpHostId patch: %d %s, want 400", rec.Code, rec.Body.String())
+	}
+
+	rec = f.do(t, http.MethodPatch, "/api/v1/servers/"+strconv.FormatInt(created.ID, 10), `{"jumpHostId":null}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear jumpHostId: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.JumpHostID != nil {
+		t.Fatalf("expected nil jumpHostId after clear, got %v", created.JumpHostID)
+	}
+
+	rec = f.do(t, http.MethodDelete, "/api/v1/servers/"+strconv.FormatInt(bastion.ID, 10), "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete cleared bastion: %d %s", rec.Code, rec.Body.String())
 	}
 }

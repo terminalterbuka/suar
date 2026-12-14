@@ -24,9 +24,10 @@ const fleetColumns = `s.id, s.name, s.hostname, s.port, s.username, s.auth_metho
 	m.latency_ms, m.cpu_percent, m.memory_used_percent, m.load_1,
 	m.memory_total_bytes, m.memory_available_bytes, m.uptime_seconds,
 	m.load_5, m.load_15, m.disk_data, m.error_code,
-	m.pending_updates, m.security_updates, m.reboot_required, m.package_manager`
+	m.pending_updates, m.security_updates, m.reboot_required, m.package_manager,
+	s.jump_host_id, jh.name`
 
-const fleetFrom = ` FROM servers s LEFT JOIN server_monitoring_snapshots m ON m.server_id = s.id`
+const fleetFrom = ` FROM servers s LEFT JOIN server_monitoring_snapshots m ON m.server_id = s.id LEFT JOIN servers jh ON jh.id = s.jump_host_id`
 
 func escapeLike(v string) string {
 	var b strings.Builder
@@ -149,6 +150,8 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 	var pendingUpdates, securityUpdates sql.NullInt64
 	var rebootRequired sql.NullBool
 	var packageManager sql.NullString
+	var jumpHostID sql.NullInt64
+	var jumpHostName sql.NullString
 
 	err := row.Scan(&r.ID, &r.Name, &r.Hostname, &r.Port, &r.Username, &r.AuthMethod,
 		&hostKeyStatus, &r.Status, &osName, &arch, &remote,
@@ -156,7 +159,8 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 		&latency, &cpu, &memoryUsed, &load1,
 		&memoryTotal, &memoryAvailable, &uptime, &load5, &load15,
 		&disk, &errorCode,
-		&pendingUpdates, &securityUpdates, &rebootRequired, &packageManager)
+		&pendingUpdates, &securityUpdates, &rebootRequired, &packageManager,
+		&jumpHostID, &jumpHostName)
 	if err != nil {
 		return FleetRow{}, err
 	}
@@ -179,6 +183,11 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 	r.SecurityUpdates = intPtrFromNullInt64(securityUpdates)
 	r.RebootRequired = boolPtrFromNullBool(rebootRequired)
 	r.PackageManager = stringPtr(packageManager)
+	if jumpHostID.Valid {
+		id := jumpHostID.Int64
+		r.JumpHostID = &id
+	}
+	r.JumpHostName = stringPtr(jumpHostName)
 	r.ErrorCode = stringPtr(errorCode)
 
 	if snapshotID.Valid {

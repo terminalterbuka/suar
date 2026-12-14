@@ -42,6 +42,8 @@ type Server struct {
 	SSHKeyID          *int64
 	SSHKeyName        string
 	SSHKeyFingerprint string
+	JumpHostID        *int64
+	JumpHostName      string
 	HostKey           string // approved OpenSSH public key; empty when untrusted
 	HostKeyAdded      time.Time
 	OS                string
@@ -71,4 +73,10 @@ type Capability struct {
 	Available  bool
 	Version    string
 	DetectedAt time.Time
+}
+
+// ServerRef is a minimal server identifier pair used for dependency reports.
+type ServerRef struct {
+	ID   int64
+	Name string
 }

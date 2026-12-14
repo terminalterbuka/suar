@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -41,9 +42,11 @@ type fakeSSHServer struct {
 	largeOutput bool
 
 	// Monitoring-scenario knobs.
-	monitorReplies map[string]monitorReply
-	rejectExec     bool
-	connections    int
+	monitorReplies  map[string]monitorReply
+	rejectExec      bool
+	connections     int
+	activeConns     int
+	allowForwarding bool
 
 	// PTY scenario knobs (terminal tests).
 	rejectPTY bool // pty-req is refused
@@ -216,27 +219,82 @@ func (s *fakeSSHServer) serverConfig() *cryptossh.ServerConfig {
 	return cfg
 }
 
+func (s *fakeSSHServer) activeConnCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activeConns
+}
+
 func (s *fakeSSHServer) handleConn(conn net.Conn) {
 	sconn, chans, reqs, err := cryptossh.NewServerConn(conn, s.serverConfig())
 	if err != nil {
 		_ = conn.Close()
 		return
 	}
-	defer conn.Close()
+	s.mu.Lock()
+	s.activeConns++
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.activeConns--
+		s.mu.Unlock()
+		_ = conn.Close()
+	}()
 	go cryptossh.DiscardRequests(reqs)
 	for newChan := range chans {
-		if newChan.ChannelType() != "session" {
+		switch newChan.ChannelType() {
+		case "session":
+			ch, incoming, err := newChan.Accept()
+			if err != nil {
+				continue
+			}
+			// Each session is handled concurrently: a stuck session must
+			// never block the acceptance of new channels.
+			go s.handleSession(sconn, ch, incoming)
+		case "direct-tcpip":
+			if !s.allowForwarding {
+				_ = newChan.Reject(cryptossh.Prohibited, "forwarding disabled")
+				continue
+			}
+			s.handleDirectTCPIP(newChan)
+		default:
 			_ = newChan.Reject(cryptossh.UnknownChannelType, "unsupported")
-			continue
 		}
-		ch, incoming, err := newChan.Accept()
-		if err != nil {
-			continue
-		}
-		// Each session is handled concurrently: a stuck session must
-		// never block the acceptance of new channels.
-		go s.handleSession(sconn, ch, incoming)
 	}
+}
+
+func (s *fakeSSHServer) handleDirectTCPIP(newChan cryptossh.NewChannel) {
+	var msg struct {
+		DestHost string
+		DestPort uint32
+		OrigHost string
+		OrigPort uint32
+	}
+	if err := cryptossh.Unmarshal(newChan.ExtraData(), &msg); err != nil {
+		_ = newChan.Reject(cryptossh.ConnectionFailed, "bad direct-tcpip payload")
+		return
+	}
+	remote, err := net.DialTimeout("tcp", net.JoinHostPort(msg.DestHost, fmt.Sprint(msg.DestPort)), 2*time.Second)
+	if err != nil {
+		_ = newChan.Reject(cryptossh.ConnectionFailed, err.Error())
+		return
+	}
+	ch, reqs, err := newChan.Accept()
+	if err != nil {
+		_ = remote.Close()
+		return
+	}
+	go cryptossh.DiscardRequests(reqs)
+	go func() {
+		defer ch.Close()
+		defer remote.Close()
+		_, _ = io.Copy(remote, ch)
+	}()
+	go func() {
+		defer ch.Close()
+		defer remote.Close()
+		_, _ = io.Copy(ch, remote)
+	}()
 }
 
 // execPayload extracts the command from an exec request.
@@ -943,4 +1001,133 @@ func TestKeyboardInteractivePasswordFallback(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestJumpHostConnectionsAndCleanup(t *testing.T) {
+	jump := startFakeSSHServer(t, func(s *fakeSSHServer) {
+		s.passwordOK = "jump-secret"
+		s.allowForwarding = true
+	})
+	target := startFakeSSHServer(t, func(s *fakeSSHServer) {
+		s.passwordOK = "target-secret"
+		s.monitorReplies = map[string]monitorReply{
+			"echo ok": {out: "ok\n"},
+		}
+	})
+
+	jumpHost, jumpPortStr, err := net.SplitHostPort(jump.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jumpPort, err := strconv.Atoi(jumpPortStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jumpReq := &server.JumpHostRequest{
+		Host:           jumpHost,
+		Port:           jumpPort,
+		Username:       "bastion",
+		TrustedHostKey: publicKeyText(jump.keys.host.PublicKey()),
+		Credential:     server.CredentialPayload{Version: 1, Type: server.AuthMethodPassword, Password: "jump-secret"},
+	}
+
+	m := newManager(t, 5*time.Second, 2*time.Second)
+
+	t.Run("ScanHostKey and Test succeed via jump host and close both connections", func(t *testing.T) {
+		scanReq := target.scanReq()
+		scanReq.JumpHost = jumpReq
+		scanRes, err := m.ScanHostKey(context.Background(), scanReq)
+		if err != nil {
+			t.Fatalf("ScanHostKey via jump: %v", err)
+		}
+		if scanRes.Reason != server.ScanReasonFound || scanRes.Key == "" {
+			t.Fatalf("scanRes = %+v, want found", scanRes)
+		}
+
+		testReq := target.authReq("target-secret")
+		testReq.JumpHost = jumpReq
+		res, err := m.Test(context.Background(), testReq)
+		if err != nil {
+			t.Fatalf("Test via jump: %v", err)
+		}
+		if !res.Reachable || res.Reason != server.OutcomeConnected {
+			t.Fatalf("res = %+v, want connected", res)
+		}
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if jump.activeConnCount() == 0 && target.activeConnCount() == 0 {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if jump.activeConnCount() != 0 || target.activeConnCount() != 0 {
+			t.Fatalf("leaked active connections: jump=%d target=%d", jump.activeConnCount(), target.activeConnCount())
+		}
+	})
+
+	t.Run("DialSession and Monitor.Dial work via jump host and Close releases jump connection", func(t *testing.T) {
+		req := target.authReq("target-secret")
+		req.JumpHost = jumpReq
+
+		client, err := m.DialSession(context.Background(), req)
+		if err != nil {
+			t.Fatalf("DialSession via jump: %v", err)
+		}
+		if jump.activeConnCount() != 1 || target.activeConnCount() != 1 {
+			t.Fatalf("active during session: jump=%d target=%d, want 1/1", jump.activeConnCount(), target.activeConnCount())
+		}
+		if err := client.Close(); err != nil {
+			t.Fatalf("client.Close: %v", err)
+		}
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if jump.activeConnCount() == 0 && target.activeConnCount() == 0 {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if jump.activeConnCount() != 0 || target.activeConnCount() != 0 {
+			t.Fatalf("leaked active connections after Close: jump=%d target=%d", jump.activeConnCount(), target.activeConnCount())
+		}
+
+		mon := NewMonitor(5*time.Second, 2*time.Second)
+		sess, err := mon.Dial(context.Background(), req)
+		if err != nil {
+			t.Fatalf("Monitor.Dial via jump: %v", err)
+		}
+		res, err := sess.Exec(context.Background(), "echo", []string{"ok"}, server.NewOutputBudget(64<<10))
+		if err != nil || string(res.Stdout) != "ok\n" {
+			t.Fatalf("Monitor.Exec = %+v err=%v", res, err)
+		}
+		_ = sess.Close()
+	})
+
+	t.Run("distinguishes jump host vs target errors and cleans up on mid-flight target failure", func(t *testing.T) {
+		badJump := *jumpReq
+		badJump.Credential = server.CredentialPayload{Version: 1, Type: server.AuthMethodPassword, Password: "wrong"}
+		req := target.authReq("target-secret")
+		req.JumpHost = &badJump
+		if _, _, _, err := m.connect(context.Background(), req, false, []cryptossh.AuthMethod{cryptossh.Password("target-secret")}); err == nil || !strings.Contains(err.Error(), "jump host:") {
+			t.Fatalf("err = %v, want jump host prefix", err)
+		}
+
+		badTargetReq := target.authReq("wrong-target-secret")
+		badTargetReq.JumpHost = jumpReq
+		if _, _, _, err := m.connect(context.Background(), badTargetReq, false, []cryptossh.AuthMethod{cryptossh.Password("wrong-target-secret")}); err == nil || !strings.Contains(err.Error(), "target via jump host:") {
+			t.Fatalf("err = %v, want target via jump host prefix", err)
+		}
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if jump.activeConnCount() == 0 && target.activeConnCount() == 0 {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if jump.activeConnCount() != 0 || target.activeConnCount() != 0 {
+			t.Fatalf("leaked active connections after target failure: jump=%d target=%d", jump.activeConnCount(), target.activeConnCount())
+		}
+	})
 }

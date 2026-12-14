@@ -252,7 +252,16 @@
 										</a>
 									</td>
 									<td class="px-4 py-2.5 font-mono text-xs text-muted-foreground">
-										{s.username}@{s.hostname}:{s.port}
+										<div>{s.username}@{s.hostname}:{s.port}</div>
+										{#if s.jumpHostName}
+											<div
+												data-testid="server-jump-host-badge-{s.id}"
+												class="mt-0.5 inline-flex max-w-[12rem] items-center truncate rounded bg-muted px-1.5 py-0.5 font-sans text-[10px] font-medium text-muted-foreground"
+												title={`Via jump host: ${s.jumpHostName}`}
+											>
+												via {s.jumpHostName}
+											</div>
+										{/if}
 									</td>
 									<td class="px-4 py-2.5">
 										<Badge

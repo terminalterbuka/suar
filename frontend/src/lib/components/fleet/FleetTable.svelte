@@ -122,10 +122,19 @@
 							{#if row.os}
 								<div title={row.os} class="truncate text-[11px] text-muted-foreground/90">{row.os}</div>
 							{/if}
-							{#if row.rebootRequired === true || (typeof row.pendingUpdates === 'number' && row.pendingUpdates > 0)}
+							{#if row.jumpHostName || row.rebootRequired === true || (typeof row.pendingUpdates === 'number' && row.pendingUpdates > 0)}
 								{@const pending = typeof row.pendingUpdates === 'number' ? row.pendingUpdates : 0}
 								{@const security = typeof row.securityUpdates === 'number' ? row.securityUpdates : 0}
 								<div class="flex flex-wrap items-center gap-1 pt-0.5">
+									{#if row.jumpHostName}
+										<span
+											data-testid="fleet-jump-host-badge"
+											title={`Via jump host: ${row.jumpHostName}`}
+											class="inline-flex max-w-[10rem] items-center truncate rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground"
+										>
+											via {row.jumpHostName}
+										</span>
+									{/if}
 									{#if row.rebootRequired === true}
 										<span
 											data-testid="fleet-reboot-badge"

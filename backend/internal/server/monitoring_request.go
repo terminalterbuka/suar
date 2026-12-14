@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 
 	cryptossh "golang.org/x/crypto/ssh"
 )
@@ -29,11 +30,23 @@ func (svc *Service) MonitorRequest(ctx context.Context, id int64) (TestRequest, 
 	if err != nil {
 		return TestRequest{}, &PrerequisiteFailure{Reason: ReasonCredentialInvalid}
 	}
+	jh, err := svc.resolveJumpHost(ctx, s)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrHostKeyUntrusted):
+			return TestRequest{}, &PrerequisiteFailure{Reason: ReasonHostKeyUntrusted}
+		case errors.Is(err, ErrCredentialMissing):
+			return TestRequest{}, &PrerequisiteFailure{Reason: ReasonCredentialMissing}
+		default:
+			return TestRequest{}, &PrerequisiteFailure{Reason: ReasonCredentialInvalid}
+		}
+	}
 	return TestRequest{
 		Host:           s.Hostname,
 		Port:           s.Port,
 		Username:       s.Username,
 		TrustedHostKey: s.HostKey,
 		Credential:     payload,
+		JumpHost:       jh,
 	}, nil
 }

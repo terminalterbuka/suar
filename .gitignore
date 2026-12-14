@@ -11,6 +11,7 @@ backend/data/
 # Build output
 /bin/
 backend/suar
+dist/
 
 # Editors / OS
 .idea/

@@ -4,7 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+
+	cryptossh "golang.org/x/crypto/ssh"
+
+	"suar/internal/audit"
 )
 
 // Sentinel errors with their HTTP meaning documented here so the
@@ -33,7 +38,33 @@ var (
 	// ErrFingerprintConflict rejects trusting a host key whose fresh
 	// fingerprint differs from the one the operator approved.
 	ErrFingerprintConflict = errors.New("host key fingerprint mismatch")
+	// ErrJumpHostNotFound reports that the referenced jump host does not exist.
+	ErrJumpHostNotFound = errors.New("jump host server not found")
+	// ErrJumpHostForeignKey reports a jump_host_id foreign key violation.
+	ErrJumpHostForeignKey = errors.New("jump host foreign key conflict")
+	// ErrJumpHostSelf rejects configuring a server as its own jump host.
+	ErrJumpHostSelf = errors.New("server cannot use itself as a jump host")
+	// ErrJumpHostChained rejects >1-hop jump host chains.
+	ErrJumpHostChained = errors.New("only 1-hop jump host connections are supported")
+	// ErrJumpHostNotReady reports that a configured jump host lacks a
+	// trusted host key or usable credential.
+	ErrJumpHostNotReady = errors.New("jump host is not ready")
 )
+
+// JumpHostInUseError is returned when deleting a server still referenced as a
+// jump host by other servers.
+type JumpHostInUseError struct {
+	Dependents []ServerRef
+}
+
+func (e *JumpHostInUseError) Error() string {
+	names := make([]string, 0, len(e.Dependents))
+	for _, d := range e.Dependents {
+		names = append(names, d.Name)
+	}
+	return fmt.Sprintf("cannot delete server while it is used as a jump host by %d server(s): %s",
+		len(e.Dependents), strings.Join(names, ", "))
+}
 
 // DefaultPort is used when a server is registered without a port.
 const DefaultPort = 22
@@ -79,6 +110,16 @@ type Client interface {
 	Close() error
 }
 
+// JumpHostRequest carries the bastion connection parameters for a 1-hop
+// ProxyJump connection.
+type JumpHostRequest struct {
+	Host           string
+	Port           int
+	Username       string
+	TrustedHostKey string
+	Credential     CredentialPayload
+}
+
 // TestRequest carries everything a connectivity attempt needs. TrustedHostKey
 // is empty only for host-key scans (which never authenticate).
 type TestRequest struct {
@@ -87,6 +128,7 @@ type TestRequest struct {
 	Username       string
 	TrustedHostKey string
 	Credential     CredentialPayload // Type empty means scan-only
+	JumpHost       *JumpHostRequest
 }
 
 // ScanResult is the outcome of a capture-only host-key handshake.
@@ -191,22 +233,32 @@ func (c CredentialInput) payload() (CredentialPayload, error) {
 
 // CreateInput is the registration form.
 type CreateInput struct {
-	Name       string
-	Hostname   string
-	Port       int // zero means DefaultPort
-	Username   string
-	AuthMethod string
-	Credential CredentialInput
+	Name        string
+	Hostname    string
+	Port        int // zero means DefaultPort
+	Username    string
+	AuthMethod  string
+	JumpHostID  *int64
+	ActorUserID *int64
+	Credential  CredentialInput
 }
 
 // UpdateInput is the PATCH form. nil pointer fields are left unchanged.
 type UpdateInput struct {
-	Name       *string
-	Hostname   *string
-	Port       *int
-	Username   *string
-	AuthMethod *string
-	Credential *CredentialInput
+	Name          *string
+	Hostname      *string
+	Port          *int
+	Username      *string
+	AuthMethod    *string
+	JumpHostIDSet bool
+	JumpHostID    *int64
+	ActorUserID   *int64
+	Credential    *CredentialInput
+}
+
+// AuditRecorder persists server configuration audit events.
+type AuditRecorder interface {
+	Insert(ctx context.Context, e audit.Event) error
 }
 
 // Service is the server-inventory application service. It owns
@@ -218,6 +270,12 @@ type Service struct {
 	vault     VaultAPI
 	scanner   Scanner
 	connector Connector
+	audit     AuditRecorder
+}
+
+// SetAuditWriter attaches an optional audit writer for configuration changes.
+func (svc *Service) SetAuditWriter(w AuditRecorder) {
+	svc.audit = w
 }
 
 // VaultAPI is the subset of the vault the service consumes.
@@ -280,11 +338,19 @@ func (svc *Service) Create(ctx context.Context, in CreateInput) (Server, error) 
 	if err != nil {
 		return Server{}, err
 	}
+	if err := svc.validateJumpHost(ctx, 0, in.JumpHostID); err != nil {
+		return Server{}, err
+	}
+	base.JumpHostID = in.JumpHostID
 
 	if !in.Credential.has() {
 		created, err := svc.store.Create(ctx, nil, base)
 		if err != nil {
 			return Server{}, err
+		}
+		if created.JumpHostID != nil {
+			svc.recordJumpHostAudit(ctx, in.ActorUserID, created.ID, nil, created.JumpHostID)
+			return svc.store.GetByID(ctx, created.ID)
 		}
 		return created, nil
 	}
@@ -349,6 +415,10 @@ func (svc *Service) Create(ctx context.Context, in CreateInput) (Server, error) 
 	}
 	if err := tx.Commit(); err != nil {
 		return Server{}, fmt.Errorf("commit create transaction: %w", err)
+	}
+	if created.JumpHostID != nil {
+		svc.recordJumpHostAudit(ctx, in.ActorUserID, created.ID, nil, created.JumpHostID)
+		return svc.store.GetByID(ctx, created.ID)
 	}
 	created.Credential = sealed
 	return created, nil
@@ -504,6 +574,15 @@ func (svc *Service) Update(ctx context.Context, id int64, in UpdateInput) (Serve
 	if method != current.AuthMethod {
 		fields.AuthMethod = &base.AuthMethod
 	}
+	if in.JumpHostIDSet {
+		if err := svc.validateJumpHost(ctx, id, in.JumpHostID); err != nil {
+			return Server{}, err
+		}
+		if !int64PtrEqual(current.JumpHostID, in.JumpHostID) {
+			fields.JumpHostIDSet = true
+			fields.JumpHostID = in.JumpHostID
+		}
+	}
 
 	if in.Credential != nil && in.Credential.has() {
 		if in.Credential.SSHKeyID != nil {
@@ -564,6 +643,9 @@ func (svc *Service) Update(ctx context.Context, id int64, in UpdateInput) (Serve
 	if err := svc.store.Update(ctx, id, fields); err != nil {
 		return Server{}, err
 	}
+	if fields.JumpHostIDSet {
+		svc.recordJumpHostAudit(ctx, in.ActorUserID, id, current.JumpHostID, fields.JumpHostID)
+	}
 	updated, err := svc.store.GetByID(ctx, id)
 	if err != nil {
 		return Server{}, err
@@ -582,8 +664,112 @@ func (svc *Service) ReplaceCredential(ctx context.Context, id int64, in Credenti
 }
 
 // Delete removes a server and its capabilities (cascaded by the schema).
+// Servers still referenced as a jump host by other servers cannot be deleted.
 func (svc *Service) Delete(ctx context.Context, id int64) error {
-	return svc.store.Delete(ctx, id)
+	dependents, err := svc.store.ListDependentServers(ctx, id)
+	if err != nil {
+		return err
+	}
+	if len(dependents) > 0 {
+		return &JumpHostInUseError{Dependents: dependents}
+	}
+	err = svc.store.Delete(ctx, id)
+	if errors.Is(err, ErrJumpHostForeignKey) {
+		deps, derr := svc.store.ListDependentServers(ctx, id)
+		if derr == nil && len(deps) > 0 {
+			return &JumpHostInUseError{Dependents: deps}
+		}
+	}
+	return err
+}
+
+func (svc *Service) validateJumpHost(ctx context.Context, selfID int64, jumpHostID *int64) error {
+	if jumpHostID == nil {
+		return nil
+	}
+	if *jumpHostID <= 0 {
+		return fmt.Errorf("%w: jumpHostId must be positive", ErrInvalid)
+	}
+	if selfID > 0 && *jumpHostID == selfID {
+		return ErrJumpHostSelf
+	}
+	jh, err := svc.store.GetByID(ctx, *jumpHostID)
+	if err != nil {
+		if errors.Is(err, ErrNoServer) {
+			return ErrJumpHostNotFound
+		}
+		return err
+	}
+	if jh.JumpHostID != nil {
+		return fmt.Errorf("%w: %s already uses a jump host", ErrJumpHostChained, jh.Name)
+	}
+	if selfID > 0 {
+		dependents, err := svc.store.ListDependentServers(ctx, selfID)
+		if err != nil {
+			return err
+		}
+		if len(dependents) > 0 {
+			return fmt.Errorf("%w: server is already used as a jump host by %s", ErrJumpHostChained, dependents[0].Name)
+		}
+	}
+	return nil
+}
+
+func int64PtrEqual(a, b *int64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func (svc *Service) recordJumpHostAudit(ctx context.Context, actorUserID *int64, serverID int64, oldID, newID *int64) {
+	if svc.audit == nil {
+		return
+	}
+	_ = svc.audit.Insert(ctx, audit.Event{
+		UserID:       actorUserID,
+		Action:       audit.ActionServerJumpHostUpdated,
+		ResourceType: audit.ResourceTypeServer,
+		ResourceID:   &serverID,
+		Outcome:      audit.OutcomeSuccess,
+		Metadata: map[string]any{
+			"oldJumpHostId": oldID,
+			"newJumpHostId": newID,
+		},
+	})
+}
+
+func (svc *Service) resolveJumpHost(ctx context.Context, s Server) (*JumpHostRequest, error) {
+	if s.JumpHostID == nil {
+		return nil, nil
+	}
+	jh, err := svc.store.GetByID(ctx, *s.JumpHostID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrJumpHostNotReady, err)
+	}
+	if !jh.IsTrusted() {
+		return nil, fmt.Errorf("%w: %w", ErrHostKeyUntrusted, ErrJumpHostNotReady)
+	}
+	if _, _, _, _, err := cryptossh.ParseAuthorizedKey([]byte(jh.HostKey)); err != nil {
+		return nil, fmt.Errorf("%w: stored jump host key is unreadable", ErrVaultUnavailable)
+	}
+	if !jh.HasCredential() {
+		return nil, fmt.Errorf("%w: %w", ErrCredentialMissing, ErrJumpHostNotReady)
+	}
+	payload, err := svc.resolveCredentialPayload(jh)
+	if err != nil {
+		return nil, err
+	}
+	return &JumpHostRequest{
+		Host:           jh.Hostname,
+		Port:           jh.Port,
+		Username:       jh.Username,
+		TrustedHostKey: jh.HostKey,
+		Credential:     payload,
+	}, nil
 }
 
 // ScanHostKey runs a capture-only handshake and reports the candidate
@@ -598,8 +784,12 @@ func (svc *Service) ScanHostKey(ctx context.Context, id int64) (ScanResult, erro
 }
 
 func (svc *Service) scanRequest(ctx context.Context, s Server) (ScanResult, error) {
+	jh, err := svc.resolveJumpHost(ctx, s)
+	if err != nil {
+		return ScanResult{}, fmt.Errorf("%w: %v", ErrJumpHostNotReady, err)
+	}
 	return svc.scanner.ScanHostKey(ctx, TestRequest{
-		Host: s.Hostname, Port: s.Port, Username: s.Username,
+		Host: s.Hostname, Port: s.Port, Username: s.Username, JumpHost: jh,
 	})
 }
 
@@ -695,10 +885,17 @@ func (svc *Service) Test(ctx context.Context, id int64) (Server, TestResult, err
 	if err != nil {
 		return Server{}, TestResult{}, err
 	}
+	jh, err := svc.resolveJumpHost(ctx, s)
+	if err != nil {
+		if errors.Is(err, ErrVaultUnavailable) {
+			return Server{}, TestResult{}, err
+		}
+		return Server{}, TestResult{}, fmt.Errorf("%w: %v", ErrJumpHostNotReady, err)
+	}
 
 	res, err := svc.connector.Test(ctx, TestRequest{
 		Host: s.Hostname, Port: s.Port, Username: s.Username,
-		TrustedHostKey: s.HostKey, Credential: payload,
+		TrustedHostKey: s.HostKey, Credential: payload, JumpHost: jh,
 	})
 	if err != nil {
 		return Server{}, TestResult{}, err

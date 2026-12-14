@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onDestroy } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { AlertCircle, ArrowLeft, CheckCircle2, Key, Loader2, Lock, ShieldCheck } from '@lucide/svelte';
 	import * as Card from '$lib/components/ui/card';
 	import { Button } from '$lib/components/ui/button';
@@ -9,8 +9,10 @@
 	import {
 		ApiError,
 		createServer,
+		listServers,
 		type AuthMethod,
-		type CreateServerInput
+		type CreateServerInput,
+		type ServerResponse
 	} from '$lib/api/client';
 	import { hasPermission } from '$lib/auth/permissions';
 	import {
@@ -31,6 +33,26 @@
 	let privateKeyPEM = $state('');
 	let passphrase = $state('');
 	let selectedSSHKeyId = $state('');
+	let selectedJumpHostId = $state('');
+
+	let availableServers = $state<ServerResponse[]>([]);
+	const jumpHostOptions = $derived([
+		{ value: '', label: 'Direct connection (no jump host)' },
+		...availableServers
+			.filter((s) => !s.jumpHostId)
+			.map((s) => ({
+				value: String(s.id),
+				label: `${s.name} (${s.hostname}:${s.port})`
+			}))
+	]);
+
+	onMount(async () => {
+		try {
+			availableServers = await listServers();
+		} catch {
+			// Optional list: jump host remains direct-only if inventory cannot load.
+		}
+	});
 
 	const canReadSSHKeys = $derived(hasPermission(page.data?.user, 'ssh_keys.read'));
 	let vaultKeys = $state<SSHKey[]>([]);
@@ -146,7 +168,8 @@
 			hostname: hostname.trim(),
 			port,
 			username: username.trim(),
-			authMethod
+			authMethod,
+			jumpHostId: selectedJumpHostId ? Number(selectedJumpHostId) : null
 		};
 
 		if (authMethod === 'password' && password) {
@@ -288,6 +311,23 @@
 					{#if fieldErrors.username}
 						<p class="text-xs text-destructive">{fieldErrors.username}</p>
 					{/if}
+				</div>
+
+				<div class="space-y-2">
+					<label for="server-jump-host" class="text-sm font-medium leading-none">
+						Jump Host (Bastion) <span class="text-xs font-normal text-muted-foreground">(optional, 1-hop)</span>
+					</label>
+					<Select
+						id="server-jump-host"
+						size="md"
+						wrapperClass="w-full"
+						options={jumpHostOptions}
+						bind:value={selectedJumpHostId}
+						disabled={submitting}
+					/>
+					<p class="text-xs text-muted-foreground">
+						Route SSH, SFTP, and monitoring through an existing trusted server in Suar.
+					</p>
 				</div>
 			</Card.Content>
 		</Card.Root>

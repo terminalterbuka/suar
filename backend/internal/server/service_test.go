@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"suar/internal/audit"
 	"suar/internal/vault"
 )
 
@@ -602,5 +603,104 @@ func TestUpdateValidationErrors(t *testing.T) {
 	empty := ""
 	if _, err := svc.Update(ctx, created.ID, UpdateInput{Name: &empty}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("empty name: err = %v", err)
+	}
+}
+
+type fakeServerAudit struct {
+	events []audit.Event
+}
+
+func (f *fakeServerAudit) Insert(_ context.Context, e audit.Event) error {
+	f.events = append(f.events, e)
+	return nil
+}
+
+func TestServerServiceJumpHostValidationAndAudit(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _, _, _ := testVaultService(t)
+	aud := &fakeServerAudit{}
+	svc.SetAuditWriter(aud)
+
+	bastion, err := svc.Create(ctx, CreateInput{
+		Name: "bastion-1", Hostname: "bastion.internal", Port: 22, Username: "ops",
+		AuthMethod: AuthMethodPassword, Credential: CredentialInput{Password: "pw-bastion"},
+	})
+	if err != nil {
+		t.Fatalf("Create bastion: %v", err)
+	}
+	extra, err := svc.Create(ctx, CreateInput{
+		Name: "bastion-2", Hostname: "bastion2.internal", Port: 22, Username: "ops",
+		AuthMethod: AuthMethodPassword, Credential: CredentialInput{Password: "pw-bastion2"},
+	})
+	if err != nil {
+		t.Fatalf("Create extra: %v", err)
+	}
+
+	if _, err := svc.Update(ctx, bastion.ID, UpdateInput{
+		JumpHostIDSet: true,
+		JumpHostID:    &bastion.ID,
+	}); !errors.Is(err, ErrJumpHostSelf) {
+		t.Fatalf("self jump host err = %v, want ErrJumpHostSelf", err)
+	}
+
+	missingID := int64(999999)
+	if _, err := svc.Create(ctx, CreateInput{
+		Name: "bad-ref", Hostname: "bad.internal", Port: 22, Username: "ops",
+		AuthMethod: AuthMethodPassword, JumpHostID: &missingID,
+	}); !errors.Is(err, ErrJumpHostNotFound) {
+		t.Fatalf("missing jump host err = %v, want ErrJumpHostNotFound", err)
+	}
+
+	target, err := svc.Create(ctx, CreateInput{
+		Name: "priv-1", Hostname: "10.0.1.50", Port: 22, Username: "ubuntu",
+		AuthMethod: AuthMethodPassword, JumpHostID: &bastion.ID,
+		Credential: CredentialInput{Password: "pw-priv"},
+	})
+	if err != nil {
+		t.Fatalf("Create target: %v", err)
+	}
+	if target.JumpHostID == nil || *target.JumpHostID != bastion.ID || target.JumpHostName != "bastion-1" {
+		t.Fatalf("target jump host = (%v, %q), want (%d, bastion-1)", target.JumpHostID, target.JumpHostName, bastion.ID)
+	}
+	if len(aud.events) != 1 || aud.events[0].Action != audit.ActionServerJumpHostUpdated {
+		t.Fatalf("audit events = %+v, want 1 ActionServerJumpHostUpdated", aud.events)
+	}
+
+	if _, err := svc.Create(ctx, CreateInput{
+		Name: "hop-2", Hostname: "10.0.2.50", Port: 22, Username: "ubuntu",
+		AuthMethod: AuthMethodPassword, JumpHostID: &target.ID,
+	}); !errors.Is(err, ErrJumpHostChained) {
+		t.Fatalf("2-hop create err = %v, want ErrJumpHostChained", err)
+	}
+
+	if _, err := svc.Update(ctx, bastion.ID, UpdateInput{
+		JumpHostIDSet: true,
+		JumpHostID:    &extra.ID,
+	}); !errors.Is(err, ErrJumpHostChained) {
+		t.Fatalf("bastion chain update err = %v, want ErrJumpHostChained", err)
+	}
+
+	err = svc.Delete(ctx, bastion.ID)
+	var inUse *JumpHostInUseError
+	if !errors.As(err, &inUse) || len(inUse.Dependents) != 1 || inUse.Dependents[0].ID != target.ID {
+		t.Fatalf("Delete bastion err = %v, want *JumpHostInUseError with priv-1", err)
+	}
+
+	if _, err := svc.MonitorRequest(ctx, target.ID); err == nil {
+		t.Fatal("MonitorRequest succeeded with untrusted target/bastion")
+	}
+
+	cleared, err := svc.Update(ctx, target.ID, UpdateInput{
+		JumpHostIDSet: true,
+		JumpHostID:    nil,
+	})
+	if err != nil {
+		t.Fatalf("clear jump host: %v", err)
+	}
+	if cleared.JumpHostID != nil || cleared.JumpHostName != "" {
+		t.Fatalf("cleared jump host = (%v, %q), want nil", cleared.JumpHostID, cleared.JumpHostName)
+	}
+	if err := svc.Delete(ctx, bastion.ID); err != nil {
+		t.Fatalf("Delete bastion after clearing: %v", err)
 	}
 }

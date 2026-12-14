@@ -9,6 +9,7 @@
 	import {
 		ApiError,
 		getServer,
+		listServers,
 		updateServer,
 		type AuthMethod,
 		type ServerResponse,
@@ -46,6 +47,20 @@
 	let passphrase = $state('');
 	let selectedSSHKeyId = $state('');
 	let originalSSHKeyId = $state<number | null>(null);
+	let selectedJumpHostId = $state('');
+	let originalJumpHostId = $state<number | null>(null);
+	let availableServers = $state<ServerResponse[]>([]);
+
+	const isUsedAsJumpHost = $derived(availableServers.some((s) => s.jumpHostId === serverId));
+	const jumpHostOptions = $derived([
+		{ value: '', label: 'Direct connection (no jump host)' },
+		...availableServers
+			.filter((s) => s.id !== serverId && !s.jumpHostId)
+			.map((s) => ({
+				value: String(s.id),
+				label: `${s.name} (${s.hostname}:${s.port})`
+			}))
+	]);
 
 	const canReadSSHKeys = $derived(hasPermission(page.data?.user, 'ssh_keys.read'));
 	let vaultKeys = $state<SSHKey[]>([]);
@@ -101,8 +116,12 @@
 		loading = true;
 		formError = null;
 		try {
-			const s = await getServer(serverId);
+			const [s, allServers] = await Promise.all([
+				getServer(serverId),
+				listServers().catch(() => [] as ServerResponse[])
+			]);
 			server = s;
+			availableServers = allServers;
 			name = s.name;
 			hostname = s.hostname;
 			port = s.port;
@@ -111,6 +130,8 @@
 			originalAuthMethod = s.authMethod;
 			selectedSSHKeyId = s.sshKeyId ? String(s.sshKeyId) : '';
 			originalSSHKeyId = s.sshKeyId ?? null;
+			selectedJumpHostId = s.jumpHostId ? String(s.jumpHostId) : '';
+			originalJumpHostId = s.jumpHostId ?? null;
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 401) {
 				await goto('/login?reason=expired');
@@ -178,12 +199,14 @@
 
 		submitting = true;
 
+		const nextJumpHostId = selectedJumpHostId ? Number(selectedJumpHostId) : null;
 		const patch: UpdateServerInput = {
 			name: name.trim() !== server?.name ? name.trim() : undefined,
 			hostname: hostname.trim() !== server?.hostname ? hostname.trim() : undefined,
 			port: port !== server?.port ? port : undefined,
 			username: username.trim() !== server?.username ? username.trim() : undefined,
-			authMethod: authMethod !== server?.authMethod ? authMethod : undefined
+			authMethod: authMethod !== server?.authMethod ? authMethod : undefined,
+			jumpHostId: nextJumpHostId !== originalJumpHostId ? nextJumpHostId : undefined
 		};
 
 		if (authMethod === 'password' && password) {
@@ -334,6 +357,29 @@
 						/>
 						{#if fieldErrors.username}
 							<p class="text-xs text-destructive">{fieldErrors.username}</p>
+						{/if}
+					</div>
+
+					<div class="space-y-2">
+						<label for="edit-jump-host" class="text-sm font-medium leading-none">
+							Jump Host (Bastion) <span class="text-xs font-normal text-muted-foreground">(optional, 1-hop)</span>
+						</label>
+						<Select
+							id="edit-jump-host"
+							size="md"
+							wrapperClass="w-full"
+							options={jumpHostOptions}
+							bind:value={selectedJumpHostId}
+							disabled={submitting || isUsedAsJumpHost}
+						/>
+						{#if isUsedAsJumpHost}
+							<p class="text-xs text-muted-foreground">
+								This server is used as a jump host by other servers and cannot itself connect through a jump host.
+							</p>
+						{:else}
+							<p class="text-xs text-muted-foreground">
+								Route SSH, SFTP, and monitoring through an existing trusted server in Suar.
+							</p>
 						{/if}
 					</div>
 				</Card.Content>
