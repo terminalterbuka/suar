@@ -150,6 +150,7 @@ server {
 - **Network Isolation:** PostgreSQL runs on an internal-only bridge network (`suar-internal`) with no ports published to the host.
 - **Encrypted Vault & Strict Host Keys:** SSH credentials are encrypted with AES-256-GCM bound to server/key IDs; server host keys require explicit operator trust (no automatic TOFU).
 - **Strictly Read-Only Collectors:** Scheduled monitoring and OS update/reboot checks read local package caches only and never run `apt-get update`, `dnf makecache`, or `sudo`.
+- **SSH Security Model & Least-Privilege User:** See [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) for the agentless threat model and `suar-mon` setup (`restrict,no-pty`, granular IPMI/RAPL access, and operational profile separation).
 - **Vulnerability Reporting:** See [SECURITY.md](SECURITY.md) — please report security issues via GitHub Private Vulnerability Reporting.
 
 ---
@@ -173,6 +174,45 @@ Run all checks (uses Podman or Docker automatically; override with `CONTAINER_RU
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for local setup details.
+
+---
+
+## FAQ
+
+<details>
+<summary>Isn't monitoring over SSH riskier than deploying an agent?</summary>
+
+No — in most environments it reduces attack surface. Traditional agents run a third-party daemon 24/7 (frequently as `root`) and open an extra listening port or persistent outbound tunnel that must be patched separately. Suar reuses your hardened OpenSSH daemon (behind your firewall, VPN, or a 1-hop SSH Jump Host), encrypts credentials with AES-256-GCM in its vault, requires explicit host-key trust (no auto-TOFU), and enforces Scoped RBAC, optional TOTP 2FA, and a fail-closed Audit Log. See [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) for details.
+
+</details>
+
+<details>
+<summary>Does Suar require <code>root</code> access on target servers?</summary>
+
+No. All monitoring collectors, OS update/reboot checks, and power probes run read-only commands and work with a locked, non-`sudo` user such as `suar-mon` (even with `restrict,no-pty` in `authorized_keys`). Only kernel-restricted power sensors such as IPMI (`/dev/ipmi0`) or Intel/AMD RAPL (`energy_uj`) need optional granular group/udev read access if you want hardware wattage readings without `root`. See [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md).
+
+</details>
+
+<details>
+<summary>Why are power (Watt) and energy (kWh) metrics empty on my VPS?</summary>
+
+Suar probes power sources in priority order (`IPMI → UPS → hwmon → RAPL`). Most cloud VPS hypervisors do not expose physical power sensors or RAPL counters to guest VMs, so Suar reports `—` cleanly without marking the server unhealthy. You can optionally set **Idle Watts** and **Max / Rated TDP Watts** in the server's **Power Monitoring** settings to enable CPU-utilization-based Watt and kWh estimation (clearly badged as `Est.`).
+
+</details>
+
+<details>
+<summary>How heavy is SSH polling on target server resources?</summary>
+
+Very lightweight. Each polling cycle opens a single SSH connection and executes fast, standard read-only Linux commands (`/proc/stat`, `/proc/meminfo`, `/proc/loadavg`, `df`, etc.) with strict per-collector timeouts and output budgets — with zero background daemon, memory footprint, or idle CPU usage between polls.
+
+</details>
+
+<details>
+<summary>Why is Suar licensed under AGPLv3?</summary>
+
+AGPLv3 guarantees that Suar remains free to self-host, inspect, and modify for personal and team use, while ensuring that anyone who modifies Suar and offers it as a hosted service shares those improvements back with the community. Organizations that need proprietary distribution or SaaS exceptions can contact `admin@terminalterbuka.com` for commercial licensing.
+
+</details>
 
 ---
 
