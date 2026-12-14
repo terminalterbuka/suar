@@ -2,6 +2,8 @@
 
 **Observe. Access. Operate.**
 
+[![systemctl enable coffee.service](https://img.shields.io/badge/systemctl_enable-coffee.service-10b981?style=flat-square&logo=linux&logoColor=white&labelColor=0f172a)](https://saweria.co/terminalterbuka)
+
 **Suar** (`v1.3.0`) is an agentless, SSH-based Linux fleet operations and server management web console. It lets infrastructure teams inspect host health, open interactive terminals, edit files over SFTP, stream logs, run fleet runbooks, monitor power/energy usage, and track TLS certificates from a single lightweight Go + SvelteKit container backed by PostgreSQL — with zero agents or packages installed on managed servers.
 
 ---
@@ -213,6 +215,14 @@ Very lightweight. Each polling cycle opens a single SSH connection and executes 
 AGPLv3 guarantees that Suar remains free to self-host, inspect, and modify for personal and team use, while ensuring that anyone who modifies Suar and offers it as a hosted service shares those improvements back with the community. Organizations that need proprietary distribution or SaaS exceptions can contact `admin@terminalterbuka.com` for commercial licensing.
 
 </details>
+
+---
+
+## Support
+
+If Suar saves you time managing your servers, consider supporting ongoing development:
+
+[![systemctl enable coffee.service](https://img.shields.io/badge/systemctl_enable-coffee.service-10b981?style=flat-square&logo=linux&logoColor=white&labelColor=0f172a)](https://saweria.co/terminalterbuka)
 
 ---
 
