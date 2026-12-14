@@ -332,10 +332,10 @@ func (s *fakeSSHServer) handleSession(_ *cryptossh.ServerConn, ch cryptossh.Chan
 			s.mu.Unlock()
 			_ = req.Reply(false, nil)
 		case "shell":
-			_ = req.Reply(true, nil)
 			s.mu.Lock()
 			s.shellsStarted++
 			s.mu.Unlock()
+			_ = req.Reply(true, nil)
 			go s.runShell(ch)
 		default:
 			_ = req.Reply(false, nil)
