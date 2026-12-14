@@ -7,7 +7,7 @@ ARG GO_IMAGE=docker.io/library/golang:1.27-alpine
 ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian12:nonroot
 
 # --- Frontend build ---------------------------------------------------------
-FROM ${NODE_IMAGE} AS web
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS web
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund --maxsockets=4 --fetch-retries=5 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=20000
@@ -15,7 +15,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # --- Backend build ----------------------------------------------------------
-FROM ${GO_IMAGE} AS api
+FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS api
 WORKDIR /src/backend
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
@@ -23,8 +23,10 @@ COPY backend/ ./
 COPY VERSION /src/VERSION
 ARG COMMIT=unknown
 ARG BUILD_DATE=unknown
+ARG TARGETOS
+ARG TARGETARCH
 RUN VERSION="$(cat /src/VERSION)" && \
-    CGO_ENABLED=0 go build -trimpath \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
       -ldflags "-s -w \
         -X suar/internal/version.Version=${VERSION} \
         -X suar/internal/version.Commit=${COMMIT} \
