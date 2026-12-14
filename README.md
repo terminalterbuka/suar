@@ -67,10 +67,10 @@ podman compose up -d --build
 
 ```bash
 # Docker
-SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=v1.2.0 docker compose up -d
+SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=1.2.0 docker compose up -d
 
 # Podman
-SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=v1.2.0 podman compose up -d
+SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=1.2.0 podman compose up -d
 ```
 
 **Option C — Air-gapped / Offline bundle:**
