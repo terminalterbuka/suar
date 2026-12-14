@@ -44,6 +44,9 @@ type Server struct {
 	SSHKeyFingerprint string
 	JumpHostID        *int64
 	JumpHostName      string
+	PowerMode         string
+	IdleWatts         *float64
+	MaxWatts          *float64
 	HostKey           string // approved OpenSSH public key; empty when untrusted
 	HostKeyAdded      time.Time
 	OS                string

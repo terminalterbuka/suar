@@ -163,3 +163,52 @@ export function formatCollectorState(value: string | null | undefined): string {
 		timeout: 'Timeout'
 	});
 }
+
+
+export interface PowerSourceMeta {
+	label: string;
+	title: string;
+	estimated: boolean;
+}
+
+export function formatWatts(value: number | null | undefined): string | null {
+	if (!finite(value) || value < 0) return null;
+	const rounded = roundTenth(value);
+	return rounded === null ? null : `${decimal(rounded)} W`;
+}
+
+export function formatKWh(value: number | null | undefined): string | null {
+	if (!finite(value) || value < 0) return null;
+	if (value === 0) return '0 kWh';
+	if (value < 0.01) {
+		return `${Number(value.toFixed(4))} kWh`;
+	}
+	if (value < 10) {
+		return `${Number(value.toFixed(2))} kWh`;
+	}
+	return `${Number(value.toFixed(1))} kWh`;
+}
+
+export function powerSourceBadge(
+	source: string | null | undefined,
+	compact = false
+): PowerSourceMeta | null {
+	switch (source) {
+		case 'ipmi':
+			return { label: 'IPMI', title: 'IPMI / BMC hardware sensor', estimated: false };
+		case 'ups':
+			return { label: 'UPS', title: 'UPS daemon (NUT / apcupsd)', estimated: false };
+		case 'hwmon':
+			return { label: 'HWMON', title: 'Linux sysfs hwmon sensor', estimated: false };
+		case 'rapl':
+			return { label: 'RAPL', title: 'Intel/AMD RAPL powercap', estimated: false };
+		case 'estimated':
+			return {
+				label: compact ? 'Est.' : 'Estimated TDP',
+				title: 'Estimated from CPU utilization and configured TDP bounds',
+				estimated: true
+			};
+		default:
+			return null;
+	}
+}

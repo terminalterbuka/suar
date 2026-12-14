@@ -395,4 +395,33 @@ describe('TelemetryHistoryPanel', () => {
 			)
 		);
 	});
+
+	it('renders Power Draw chart when power samples exist and empty hint when absent', async () => {
+		vi.mocked(fetchServerTelemetryHistory).mockResolvedValueOnce(
+			makeHistory({
+				summary: {
+					totalSamples: 12,
+					uptimePercent: 100,
+					cpuPercent: { min: 10, avg: 20, max: 30, latest: 22 },
+					memoryPercent: { min: 40, avg: 45, max: 50, latest: 46 },
+					diskPercent: { min: 30, avg: 30, max: 30, latest: 30 },
+					load1: { min: 0.1, avg: 0.2, max: 0.4, latest: 0.2 },
+					latencyMs: { min: 10, avg: 12, max: 15, latest: 12 },
+					powerWatts: { min: 60, avg: 68, max: 75, latest: 70 }
+				},
+				points: [makePoint({ powerWattsAvg: 68, powerWattsMax: 75 })]
+			})
+		);
+
+		render(TelemetryHistoryPanel, { props: { serverId: 42 } });
+		await waitFor(() => expect(screen.getAllByTestId('metric-trend-chart')).toHaveLength(6));
+		expect(screen.getByText('Power Draw')).toBeTruthy();
+
+		vi.mocked(fetchServerTelemetryHistory).mockResolvedValueOnce(makeHistory({ points: [makePoint()] }));
+		await fireEvent.click(screen.getByRole('button', { name: '1H' }));
+		await waitFor(() => expect(screen.getByTestId('telemetry-power-empty')).toBeTruthy());
+		expect(screen.getByRole('link', { name: 'Configure power settings' }).getAttribute('href')).toBe(
+			'/servers/42/edit'
+		);
+	});
 });

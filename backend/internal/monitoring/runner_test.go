@@ -137,6 +137,12 @@ func happyScript() map[string][]scriptStep {
 		"cat /etc/os-release":           {{stdout: []byte("ID=ubuntu\nPRETTY_NAME=\"Ubuntu 24.04\"\nVERSION_ID=\"24.04\"\n")}},
 		"uname -s -r -m":                {{stdout: []byte("Linux 6.1.0 x86_64\n")}},
 		"cat /proc/sys/kernel/hostname": {{stdout: []byte("web-01.example.com\n")}},
+		"command -v ipmitool":           {{code: 1}},
+		"command -v upsc":               {{code: 1}},
+		"command -v apcaccess":          {{code: 1}},
+		"sh -c 'grep -H . /sys/class/hwmon/hwmon*/power*_input 2>/dev/null'":   {{code: 1}},
+		"sh -c 'grep -H . /sys/class/hwmon/hwmon*/power*_average 2>/dev/null'": {{code: 1}},
+		"cat /sys/class/powercap/intel-rapl:0/energy_uj":                       {{code: 1}},
 	}
 }
 
@@ -577,7 +583,14 @@ func TestRunnerAllCollectorsIncludesHostnameAndCapabilities(t *testing.T) {
 		t.Fatalf("AllCollectors result = %+v", res)
 	}
 	for _, name := range AllCollectors {
-		if res.CollectorStatus[string(name)].State != StateOK {
+		st := res.CollectorStatus[string(name)].State
+		if name == CollectorPower {
+			if st != StateOK && st != StateUnsupported {
+				t.Fatalf("collector %s = %+v, want ok or unsupported", name, res.CollectorStatus[string(name)])
+			}
+			continue
+		}
+		if st != StateOK {
 			t.Fatalf("collector %s = %+v, want ok", name, res.CollectorStatus[string(name)])
 		}
 	}

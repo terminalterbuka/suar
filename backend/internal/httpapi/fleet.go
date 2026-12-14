@@ -35,12 +35,16 @@ func toOrgRefs(refs []server.OrgRef) []orgRefDTO {
 }
 
 type fleetSummaryDTO struct {
-	Total    int64 `json:"total"`
-	Online   int64 `json:"online"`
-	Degraded int64 `json:"degraded"`
-	Offline  int64 `json:"offline"`
-	Unknown  int64 `json:"unknown"`
-	Stale    int64 `json:"stale"`
+	Total             int64    `json:"total"`
+	Online            int64    `json:"online"`
+	Degraded          int64    `json:"degraded"`
+	Offline           int64    `json:"offline"`
+	Unknown           int64    `json:"unknown"`
+	Stale             int64    `json:"stale"`
+	TotalPowerWatts   *float64 `json:"totalPowerWatts"`
+	TotalEnergyKWh24h *float64 `json:"totalEnergyKwh24h"`
+	TotalEnergyKWh7d  *float64 `json:"totalEnergyKwh7d"`
+	TotalEnergyKWh30d *float64 `json:"totalEnergyKwh30d"`
 }
 
 type fleetHeartbeatDTO struct {
@@ -88,6 +92,14 @@ type fleetRowDTO struct {
 	SecurityUpdates   *int                `json:"securityUpdates"`
 	RebootRequired    *bool               `json:"rebootRequired"`
 	PackageManager    *string             `json:"packageManager"`
+	PowerMode         string              `json:"powerMode"`
+	IdleWatts         *float64            `json:"idleWatts"`
+	MaxWatts          *float64            `json:"maxWatts"`
+	PowerWatts        *float64            `json:"powerWatts"`
+	PowerSource       *string             `json:"powerSource"`
+	EnergyKWh24h      *float64            `json:"energyKwh24h"`
+	EnergyKWh7d       *float64            `json:"energyKwh7d"`
+	EnergyKWh30d      *float64            `json:"energyKwh30d"`
 	ErrorCode         *string             `json:"errorCode"`
 	UptimePercent     *float64            `json:"uptimePercent"`
 	Heartbeats        []fleetHeartbeatDTO `json:"heartbeats"`
@@ -138,6 +150,14 @@ func toFleetRowDTO(row server.FleetRow) fleetRowDTO {
 		SecurityUpdates: row.SecurityUpdates,
 		RebootRequired:  row.RebootRequired,
 		PackageManager:  row.PackageManager,
+		PowerMode:       row.PowerMode,
+		IdleWatts:       row.IdleWatts,
+		MaxWatts:        row.MaxWatts,
+		PowerWatts:      row.PowerWatts,
+		PowerSource:     row.PowerSource,
+		EnergyKWh24h:    row.EnergyKWh24h,
+		EnergyKWh7d:     row.EnergyKWh7d,
+		EnergyKWh30d:    row.EnergyKWh30d,
 		ErrorCode:       row.ErrorCode,
 		UptimePercent:   row.UptimePercent,
 		Heartbeats:      toFleetHeartbeats(row.Heartbeats),
@@ -163,6 +183,10 @@ func toFleetResponse(page server.FleetPage, q server.FleetQuery) fleetResponse {
 			Total: page.Summary.Total, Online: page.Summary.Online,
 			Degraded: page.Summary.Degraded, Offline: page.Summary.Offline,
 			Unknown: page.Summary.Unknown, Stale: page.Summary.Stale,
+			TotalPowerWatts:   page.Summary.TotalPowerWatts,
+			TotalEnergyKWh24h: page.Summary.TotalEnergyKWh24h,
+			TotalEnergyKWh7d:  page.Summary.TotalEnergyKWh7d,
+			TotalEnergyKWh30d: page.Summary.TotalEnergyKWh30d,
 		},
 		Servers: rows,
 		Pagination: fleetPaginationDTO{
@@ -360,6 +384,14 @@ type serverOverviewDTO struct {
 	SecurityUpdates   *int        `json:"securityUpdates"`
 	RebootRequired    *bool       `json:"rebootRequired"`
 	PackageManager    *string     `json:"packageManager"`
+	PowerMode         string      `json:"powerMode"`
+	IdleWatts         *float64    `json:"idleWatts"`
+	MaxWatts          *float64    `json:"maxWatts"`
+	PowerWatts        *float64    `json:"powerWatts"`
+	PowerSource       *string     `json:"powerSource"`
+	EnergyKWh24h      *float64    `json:"energyKwh24h"`
+	EnergyKWh7d       *float64    `json:"energyKwh7d"`
+	EnergyKWh30d      *float64    `json:"energyKwh30d"`
 	ErrorCode         *string     `json:"errorCode"`
 	// StaleAfterSeconds is the truncated whole-second value kept for
 	// compatibility. Use StaleAfterMs for precise client calculations.
@@ -384,6 +416,14 @@ func toServerOverviewDTO(v server.ServerOverview) serverOverviewDTO {
 		SecurityUpdates:   v.SecurityUpdates,
 		RebootRequired:    v.RebootRequired,
 		PackageManager:    v.PackageManager,
+		PowerMode:         v.PowerMode,
+		IdleWatts:         v.IdleWatts,
+		MaxWatts:          v.MaxWatts,
+		PowerWatts:        v.PowerWatts,
+		PowerSource:       v.PowerSource,
+		EnergyKWh24h:      v.EnergyKWh24h,
+		EnergyKWh7d:       v.EnergyKWh7d,
+		EnergyKWh30d:      v.EnergyKWh30d,
 		ErrorCode:         v.ErrorCode,
 		StaleAfterSeconds: int64(v.StaleAfter / time.Second),
 		StaleAfterMs:      int64(v.StaleAfter / time.Millisecond),
@@ -417,6 +457,8 @@ type monitoringSnapshotDTO struct {
 	SecurityUpdates   *int                    `json:"securityUpdates"`
 	RebootRequired    *bool                   `json:"rebootRequired"`
 	PackageManager    *string                 `json:"packageManager"`
+	PowerWatts        *float64                `json:"powerWatts"`
+	PowerSource       *string                 `json:"powerSource"`
 	ErrorCode         *string                 `json:"errorCode"`
 }
 
@@ -480,6 +522,8 @@ func toMonitoringDTO(v server.MonitoringView) monitoringDTO {
 		SecurityUpdates: s.SecurityUpdates,
 		RebootRequired:  s.RebootRequired,
 		PackageManager:  s.PackageManager,
+		PowerWatts:      s.PowerWatts,
+		PowerSource:     s.PowerSource,
 		ErrorCode:       s.ErrorCode,
 	}
 	return out
@@ -511,6 +555,10 @@ type telemetrySummaryDTO struct {
 	DiskPercent   metricSummaryStatsDTO `json:"diskPercent"`
 	Load1         metricSummaryStatsDTO `json:"load1"`
 	LatencyMS     metricSummaryStatsDTO `json:"latencyMs"`
+	PowerWatts    metricSummaryStatsDTO `json:"powerWatts"`
+	EnergyKWh24h  *float64              `json:"energyKwh24h"`
+	EnergyKWh7d   *float64              `json:"energyKwh7d"`
+	EnergyKWh30d  *float64              `json:"energyKwh30d"`
 }
 
 type telemetryPointDTO struct {
@@ -527,6 +575,8 @@ type telemetryPointDTO struct {
 	Load1Max         *float64 `json:"load1Max"`
 	LatencyMSAvg     *float64 `json:"latencyMsAvg"`
 	LatencyMSMax     *float64 `json:"latencyMsMax"`
+	PowerWattsAvg    *float64 `json:"powerWattsAvg"`
+	PowerWattsMax    *float64 `json:"powerWattsMax"`
 }
 
 type telemetryAlertMarkerDTO struct {
@@ -565,6 +615,8 @@ func toTelemetryHistoryDTO(h server.TelemetryHistory) telemetryHistoryDTO {
 			Load1Max:         p.Load1Max,
 			LatencyMSAvg:     p.LatencyMSAvg,
 			LatencyMSMax:     p.LatencyMSMax,
+			PowerWattsAvg:    p.PowerWattsAvg,
+			PowerWattsMax:    p.PowerWattsMax,
 		})
 	}
 	alerts := make([]telemetryAlertMarkerDTO, 0, len(h.Alerts))
@@ -593,6 +645,10 @@ func toTelemetryHistoryDTO(h server.TelemetryHistory) telemetryHistoryDTO {
 			DiskPercent:   toMetricSummaryStatsDTO(h.Summary.DiskPercent),
 			Load1:         toMetricSummaryStatsDTO(h.Summary.Load1),
 			LatencyMS:     toMetricSummaryStatsDTO(h.Summary.LatencyMS),
+			PowerWatts:    toMetricSummaryStatsDTO(h.Summary.PowerWatts),
+			EnergyKWh24h:  h.Summary.EnergyKWh24h,
+			EnergyKWh7d:   h.Summary.EnergyKWh7d,
+			EnergyKWh30d:  h.Summary.EnergyKWh30d,
 		},
 		Points: points,
 		Alerts: alerts,

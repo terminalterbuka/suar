@@ -76,6 +76,12 @@ func BuildSnapshotPatch(serverID int64, res monitoring.EvaluationResult) (server
 		updatesBoolPatch = patchOrClearPointer[bool]
 		updatesStringPatch = patchOrClearPointer[string]
 	}
+	powerWattsPatch := patchPointer[float64]
+	powerSourcePatch := patchPointer[string]
+	if st, ok := res.CollectorStatus[string(monitoring.CollectorPower)]; ok && (st.State == monitoring.StateOK || st.State == monitoring.StateUnsupported) {
+		powerWattsPatch = patchOrClearPointer[float64]
+		powerSourcePatch = patchOrClearPointer[string]
+	}
 
 	patch := server.MonitoringSnapshotPatch{
 		ServerID:             serverID,
@@ -104,6 +110,8 @@ func BuildSnapshotPatch(serverID int64, res monitoring.EvaluationResult) (server
 		SecurityUpdates:      updatesPatch(res.SecurityUpdates),
 		RebootRequired:       updatesBoolPatch(res.RebootRequired),
 		PackageManager:       updatesStringPatch(res.PackageManager),
+		PowerWatts:           powerWattsPatch(res.PowerWatts),
+		PowerSource:          powerSourcePatch(res.PowerSource),
 		ErrorCode:            errorPatch,
 		ErrorCodeStage:       res.ErrorStage,
 	}

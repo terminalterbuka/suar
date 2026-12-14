@@ -12,8 +12,14 @@
 		listServers,
 		type AuthMethod,
 		type CreateServerInput,
+		type PowerMode,
 		type ServerResponse
 	} from '$lib/api/client';
+	import {
+		POWER_MODE_OPTIONS,
+		parseOptionalWatts,
+		validatePowerForm
+	} from '$lib/servers/power-form';
 	import { hasPermission } from '$lib/auth/permissions';
 	import {
 		formatSSHKeyApiError,
@@ -34,6 +40,9 @@
 	let passphrase = $state('');
 	let selectedSSHKeyId = $state('');
 	let selectedJumpHostId = $state('');
+	let powerMode = $state<PowerMode>('auto');
+	let idleWattsInput = $state('');
+	let maxWattsInput = $state('');
 
 	let availableServers = $state<ServerResponse[]>([]);
 	const jumpHostOptions = $derived([
@@ -149,8 +158,8 @@
 			}
 		}
 
-		fieldErrors = errors;
-		return Object.keys(errors).length === 0;
+		fieldErrors = { ...errors, ...validatePowerForm(idleWattsInput, maxWattsInput) };
+		return Object.keys(fieldErrors).length === 0;
 	}
 
 	async function handleSubmit(event: SubmitEvent) {
@@ -163,13 +172,18 @@
 
 		submitting = true;
 
+		const parsedIdle = parseOptionalWatts(idleWattsInput);
+		const parsedMax = parseOptionalWatts(maxWattsInput);
 		const payload: CreateServerInput = {
 			name: name.trim(),
 			hostname: hostname.trim(),
 			port,
 			username: username.trim(),
 			authMethod,
-			jumpHostId: selectedJumpHostId ? Number(selectedJumpHostId) : null
+			jumpHostId: selectedJumpHostId ? Number(selectedJumpHostId) : null,
+			powerMode,
+			idleWatts: parsedIdle.value,
+			maxWatts: parsedMax.value
 		};
 
 		if (authMethod === 'password' && password) {
@@ -329,6 +343,75 @@
 						Route SSH, SFTP, and monitoring through an existing trusted server in Suar.
 					</p>
 				</div>
+			</Card.Content>
+		</Card.Root>
+
+		<Card.Root>
+			<Card.Header>
+				<Card.Title>Power Monitoring</Card.Title>
+				<Card.Description>
+					Optional read-only wattage measurement and TDP estimation bounds
+				</Card.Description>
+			</Card.Header>
+			<Card.Content class="space-y-4">
+				<div class="space-y-2">
+					<label for="power-mode" class="text-sm font-medium leading-none">
+						Power Source Mode
+					</label>
+					<Select
+						id="power-mode"
+						size="md"
+						wrapperClass="w-full"
+						options={POWER_MODE_OPTIONS}
+						bind:value={powerMode}
+						disabled={submitting}
+					/>
+				</div>
+
+				<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+					<div class="space-y-2">
+						<label for="idle-watts" class="text-sm font-medium leading-none">
+							Idle Watts <span class="text-xs font-normal text-muted-foreground">(optional)</span>
+						</label>
+						<input
+							id="idle-watts"
+							type="number"
+							min="0"
+							step="any"
+							bind:value={idleWattsInput}
+							placeholder="e.g. 35"
+							disabled={submitting}
+							class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+							aria-invalid={fieldErrors.idleWatts ? 'true' : undefined}
+						/>
+						{#if fieldErrors.idleWatts}
+							<p class="text-xs text-destructive">{fieldErrors.idleWatts}</p>
+						{/if}
+					</div>
+
+					<div class="space-y-2">
+						<label for="max-watts" class="text-sm font-medium leading-none">
+							Max / Rated TDP Watts <span class="text-xs font-normal text-muted-foreground">(optional)</span>
+						</label>
+						<input
+							id="max-watts"
+							type="number"
+							min="0"
+							step="any"
+							bind:value={maxWattsInput}
+							placeholder="e.g. 180"
+							disabled={submitting}
+							class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+							aria-invalid={fieldErrors.maxWatts ? 'true' : undefined}
+						/>
+						{#if fieldErrors.maxWatts}
+							<p class="text-xs text-destructive">{fieldErrors.maxWatts}</p>
+						{/if}
+					</div>
+				</div>
+				<p class="text-xs text-muted-foreground">
+					Idle and Max TDP values are used as a CPU-utilization fallback when no hardware power sensor (IPMI, UPS, hwmon, or RAPL) is available.
+				</p>
 			</Card.Content>
 		</Card.Root>
 

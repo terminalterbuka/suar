@@ -1,5 +1,19 @@
 # Changelog
 
+## [v1.3.0] — 2026-12-14 — Agentless Power (Watt) & Energy (kWh) Monitoring
+
+Minor release adding strictly read-only multi-source power telemetry (Watt) and accumulated energy consumption tracking (kWh) across Fleet Overview, Server Detail, and Historical Telemetry.
+
+### Added
+- **Agentless Power & Energy Monitoring (`v1.3.0`):**
+  - Added database migration `0016_server_power_telemetry.sql` (`power_watts` and `power_source` on `server_metric_samples` and `server_monitoring_snapshots`; `power_mode`, `idle_watts`, and `max_watts` with range/non-negative `CHECK` constraints on `servers`).
+  - Implemented strictly read-only SSH multi-source power collector (`CollectorPower`) with deterministic priority: `IPMI` (`ipmitool dcmi power reading` / `sdr`), `UPS` (NUT `upsc` / `apcaccess`), Linux `sysfs` `hwmon`, Intel/AMD `RAPL` (`energy_uj` delta), and `estimated` TDP fallback (`idle_watts + (cpu_percent / 100) * (max_watts - idle_watts)`), plus `auto`, `manual_estimate`, and `disabled` modes.
+  - Added 15-minute gap-capped energy accumulation (`energyKwh24h`, `energyKwh7d`, `energyKwh30d`) and Scoped RBAC fleet totals (`totalPowerWatts`, `totalEnergyKwh24h`, `totalEnergyKwh7d`, `totalEnergyKwh30d`).
+  - Updated Fleet Overview summary & table (`Metrics` power reading + source badge `IPMI`/`UPS`/`HWMON`/`RAPL`/`Est.`), Server Detail **Power & Energy Usage** card, `Power Draw` trend chart in `TelemetryHistoryPanel`, and **Power Monitoring** configuration in Create/Edit Server forms.
+
+### Fixed
+- **SSH Jump Host Test Determinism:** Synchronized connection-counter assertions in `TestJumpHostConnectionsAndCleanup` (`internal/ssh/ssh_test.go`) and added `t.Cleanup` handlers so `go test -race` passes deterministically on CI runners.
+
 ## [v1.2.0] — 2026-12-14 — SSH Jump Host (Bastion) Support
 
 Minor release adding 1-hop SSH Jump Host (ProxyJump / Bastion) connectivity across all Suar SSH & SFTP subsystems.

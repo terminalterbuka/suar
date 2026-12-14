@@ -57,6 +57,9 @@ type EvaluationResult struct {
 	RebootRequired  *bool
 	PackageManager  *string
 
+	PowerWatts  *float64
+	PowerSource *string
+
 	ErrorCode  *string
 	ErrorStage server.ErrorCodeStage
 }

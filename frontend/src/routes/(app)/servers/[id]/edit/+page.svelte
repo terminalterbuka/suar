@@ -12,9 +12,15 @@
 		listServers,
 		updateServer,
 		type AuthMethod,
+		type PowerMode,
 		type ServerResponse,
 		type UpdateServerInput
 	} from '$lib/api/client';
+	import {
+		POWER_MODE_OPTIONS,
+		parseOptionalWatts,
+		validatePowerForm
+	} from '$lib/servers/power-form';
 	import { hasPermission } from '$lib/auth/permissions';
 	import {
 		formatSSHKeyApiError,
@@ -49,6 +55,12 @@
 	let originalSSHKeyId = $state<number | null>(null);
 	let selectedJumpHostId = $state('');
 	let originalJumpHostId = $state<number | null>(null);
+	let powerMode = $state<PowerMode>('auto');
+	let originalPowerMode = $state<PowerMode>('auto');
+	let idleWattsInput = $state('');
+	let originalIdleWatts = $state<number | null>(null);
+	let maxWattsInput = $state('');
+	let originalMaxWatts = $state<number | null>(null);
 	let availableServers = $state<ServerResponse[]>([]);
 
 	const isUsedAsJumpHost = $derived(availableServers.some((s) => s.jumpHostId === serverId));
@@ -132,6 +144,12 @@
 			originalSSHKeyId = s.sshKeyId ?? null;
 			selectedJumpHostId = s.jumpHostId ? String(s.jumpHostId) : '';
 			originalJumpHostId = s.jumpHostId ?? null;
+			powerMode = s.powerMode ?? 'auto';
+			originalPowerMode = s.powerMode ?? 'auto';
+			idleWattsInput = s.idleWatts != null ? String(s.idleWatts) : '';
+			originalIdleWatts = s.idleWatts ?? null;
+			maxWattsInput = s.maxWatts != null ? String(s.maxWatts) : '';
+			originalMaxWatts = s.maxWatts ?? null;
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 401) {
 				await goto('/login?reason=expired');
@@ -185,8 +203,8 @@
 			}
 		}
 
-		fieldErrors = errors;
-		return Object.keys(errors).length === 0;
+		fieldErrors = { ...errors, ...validatePowerForm(idleWattsInput, maxWattsInput) };
+		return Object.keys(fieldErrors).length === 0;
 	}
 
 	async function handleSubmit(event: SubmitEvent) {
@@ -200,13 +218,18 @@
 		submitting = true;
 
 		const nextJumpHostId = selectedJumpHostId ? Number(selectedJumpHostId) : null;
+		const nextIdleWatts = parseOptionalWatts(idleWattsInput).value;
+		const nextMaxWatts = parseOptionalWatts(maxWattsInput).value;
 		const patch: UpdateServerInput = {
 			name: name.trim() !== server?.name ? name.trim() : undefined,
 			hostname: hostname.trim() !== server?.hostname ? hostname.trim() : undefined,
 			port: port !== server?.port ? port : undefined,
 			username: username.trim() !== server?.username ? username.trim() : undefined,
 			authMethod: authMethod !== server?.authMethod ? authMethod : undefined,
-			jumpHostId: nextJumpHostId !== originalJumpHostId ? nextJumpHostId : undefined
+			jumpHostId: nextJumpHostId !== originalJumpHostId ? nextJumpHostId : undefined,
+			powerMode: powerMode !== originalPowerMode ? powerMode : undefined,
+			idleWatts: nextIdleWatts !== originalIdleWatts ? nextIdleWatts : undefined,
+			maxWatts: nextMaxWatts !== originalMaxWatts ? nextMaxWatts : undefined
 		};
 
 		if (authMethod === 'password' && password) {
@@ -382,6 +405,75 @@
 							</p>
 						{/if}
 					</div>
+				</Card.Content>
+			</Card.Root>
+
+			<Card.Root>
+				<Card.Header>
+					<Card.Title>Power Monitoring</Card.Title>
+					<Card.Description>
+						Optional read-only wattage measurement and TDP estimation bounds
+					</Card.Description>
+				</Card.Header>
+				<Card.Content class="space-y-4">
+					<div class="space-y-2">
+						<label for="edit-power-mode" class="text-sm font-medium leading-none">
+							Power Source Mode
+						</label>
+						<Select
+							id="edit-power-mode"
+							size="md"
+							wrapperClass="w-full"
+							options={POWER_MODE_OPTIONS}
+							bind:value={powerMode}
+							disabled={submitting}
+						/>
+					</div>
+
+					<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+						<div class="space-y-2">
+							<label for="edit-idle-watts" class="text-sm font-medium leading-none">
+								Idle Watts <span class="text-xs font-normal text-muted-foreground">(optional)</span>
+							</label>
+							<input
+								id="edit-idle-watts"
+								type="number"
+								min="0"
+								step="any"
+								bind:value={idleWattsInput}
+								placeholder="e.g. 35"
+								disabled={submitting}
+								class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+								aria-invalid={fieldErrors.idleWatts ? 'true' : undefined}
+							/>
+							{#if fieldErrors.idleWatts}
+								<p class="text-xs text-destructive">{fieldErrors.idleWatts}</p>
+							{/if}
+						</div>
+
+						<div class="space-y-2">
+							<label for="edit-max-watts" class="text-sm font-medium leading-none">
+								Max / Rated TDP Watts <span class="text-xs font-normal text-muted-foreground">(optional)</span>
+							</label>
+							<input
+								id="edit-max-watts"
+								type="number"
+								min="0"
+								step="any"
+								bind:value={maxWattsInput}
+								placeholder="e.g. 180"
+								disabled={submitting}
+								class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+								aria-invalid={fieldErrors.maxWatts ? 'true' : undefined}
+							/>
+							{#if fieldErrors.maxWatts}
+								<p class="text-xs text-destructive">{fieldErrors.maxWatts}</p>
+							{/if}
+						</div>
+					</div>
+					<p class="text-xs text-muted-foreground">
+						Idle and Max TDP values are used as a CPU-utilization fallback when no hardware power sensor (IPMI, UPS, hwmon, or RAPL) is available.
+					</p>
 				</Card.Content>
 			</Card.Root>
 

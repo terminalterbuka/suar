@@ -1,6 +1,6 @@
 # Suar Roadmap
 
-## Shipped Milestones (`v0.1.x` – `v1.2.0`)
+## Shipped Milestones (`v0.1.x` – `v1.3.0`)
 
 - **`v0.1.x` – `v0.2.x` — Foundation, Auth & RBAC:** Go backend + SvelteKit SPA, container-first Docker/Podman deployment, Argon2id authentication, HttpOnly sessions, and deny-by-default RBAC (`requirePermission`).
 - **`v0.3.x` — Server Management Core:** Server inventory CRUD, AES-256-GCM credential vault (`SUAR_CREDENTIAL_KEY[_FILE]`), strict host-key trust flow (scan → verify → trust/revoke), and SSH capability detection.
@@ -15,6 +15,7 @@
   - Strictly read-only OS Package Updates & Reboot-Required detection (`apt`, `dnf`/`yum`, `apk`) (`V110-04`)
   - Primary bootstrap administrator delete/demote protection (`v1.1.3`)
 - **`v1.2.0` — SSH Jump Host (Bastion):** 1-hop `ProxyJump` connectivity across all SSH/SFTP subsystems, `ON DELETE RESTRICT` dependency protection, `server.jump_host_updated` audit events, and anti-leak `jumpSSHConn` lifecycle.
+- **`v1.3.0` — Agentless Power (Watt) & Energy (kWh) Monitoring:** Strictly read-only multi-source power collector (`IPMI`, `UPS`, `hwmon`, `RAPL`, and TDP estimation fallback), 24h/7d/30d `kWh` accumulation, Fleet & Server Detail power telemetry UI, and per-server power configuration (`auto` / `manual_estimate` / `disabled`).
 
 ---
 

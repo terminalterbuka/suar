@@ -19,19 +19,21 @@ const (
 	CollectorHostname     CollectorName = "hostname"
 	CollectorCapabilities CollectorName = "capabilities"
 	CollectorUpdates      CollectorName = "updates"
+	CollectorPower        CollectorName = "power"
 )
 
 // AllCollectors is the canonical execution order.
 var AllCollectors = []CollectorName{
 	CollectorUptime, CollectorCPU, CollectorMemory, CollectorLoad,
 	CollectorDisk, CollectorOSRelease, CollectorUname, CollectorHostname,
-	CollectorCapabilities, CollectorUpdates,
+	CollectorCapabilities, CollectorUpdates, CollectorPower,
 }
 
 // RoutineCollectors are all collectors except capabilities.
 var RoutineCollectors = []CollectorName{
 	CollectorUptime, CollectorCPU, CollectorMemory, CollectorLoad,
 	CollectorDisk, CollectorOSRelease, CollectorUname, CollectorHostname,
+	CollectorPower,
 }
 
 // RequiredCollectors are the collectors whose state drives the error summary.

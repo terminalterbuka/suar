@@ -7,6 +7,8 @@ export type FleetSort = 'name' | 'id' | 'health' | 'checkedAt';
 export type SortDirection = 'asc' | 'desc';
 export type HealthFilter = Health | 'all';
 export type FreshnessFilter = Freshness | 'all';
+export type PowerMode = 'auto' | 'manual_estimate' | 'disabled';
+export type PowerSource = 'ipmi' | 'ups' | 'hwmon' | 'rapl' | 'estimated';
 
 export interface FleetQueryParams {
 	q?: string;
@@ -32,6 +34,10 @@ export interface FleetSummary {
 	offline: number;
 	unknown: number;
 	stale: number;
+	totalPowerWatts?: number | null;
+	totalEnergyKwh24h?: number | null;
+	totalEnergyKwh7d?: number | null;
+	totalEnergyKwh30d?: number | null;
 }
 
 export interface FleetHeartbeat {
@@ -68,6 +74,14 @@ export interface FleetRow {
 	securityUpdates?: number | null;
 	rebootRequired?: boolean | null;
 	packageManager?: string | null;
+	powerMode?: PowerMode;
+	idleWatts?: number | null;
+	maxWatts?: number | null;
+	powerWatts?: number | null;
+	powerSource?: PowerSource | null;
+	energyKwh24h?: number | null;
+	energyKwh7d?: number | null;
+	energyKwh30d?: number | null;
 	errorCode: string | null;
 	uptimePercent?: number | null;
 	heartbeats?: FleetHeartbeat[];
@@ -130,6 +144,14 @@ export interface ServerOverviewResponse {
 	securityUpdates?: number | null;
 	rebootRequired?: boolean | null;
 	packageManager?: string | null;
+	powerMode?: PowerMode;
+	idleWatts?: number | null;
+	maxWatts?: number | null;
+	powerWatts?: number | null;
+	powerSource?: PowerSource | null;
+	energyKwh24h?: number | null;
+	energyKwh7d?: number | null;
+	energyKwh30d?: number | null;
 	errorCode: string | null;
 	staleAfterSeconds: number;
 	staleAfterMs: number;
@@ -234,6 +256,8 @@ export interface MonitoringSnapshot {
 	securityUpdates?: number | null;
 	rebootRequired?: boolean | null;
 	packageManager?: string | null;
+	powerWatts?: number | null;
+	powerSource?: PowerSource | null;
 	errorCode: string | null;
 }
 

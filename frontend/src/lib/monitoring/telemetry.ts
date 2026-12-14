@@ -18,6 +18,10 @@ export interface TelemetrySummary {
 	diskPercent: MetricSummaryStats;
 	load1: MetricSummaryStats;
 	latencyMs: MetricSummaryStats;
+	powerWatts?: MetricSummaryStats;
+	energyKwh24h?: number | null;
+	energyKwh7d?: number | null;
+	energyKwh30d?: number | null;
 }
 
 export interface TelemetryPoint {
@@ -34,6 +38,8 @@ export interface TelemetryPoint {
 	load1Max: number | null;
 	latencyMsAvg: number | null;
 	latencyMsMax: number | null;
+	powerWattsAvg?: number | null;
+	powerWattsMax?: number | null;
 }
 
 export interface TelemetryAlertMarker {

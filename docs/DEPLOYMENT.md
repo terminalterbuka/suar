@@ -19,9 +19,9 @@ podman compose up -d --build
 
 To run a published GHCR image instead of building locally:
 ```bash
-SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=1.2.0 docker compose up -d
+SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=1.3.0 docker compose up -d
 # or with Podman:
-SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=1.2.0 podman compose up -d
+SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=1.3.0 podman compose up -d
 ```
 
 For air-gapped or offline VPS installations, generate a self-contained `.tar.gz` bundle with `./scripts/pack-offline-release.sh`.

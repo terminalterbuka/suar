@@ -19,8 +19,10 @@
 		ShieldCheck,
 		Terminal,
 		Trash2,
-		XCircle
+		XCircle,
+		Zap
 	} from '@lucide/svelte';
+	import { formatKWh, formatWatts, powerSourceBadge } from '$lib/fleet/format';
 	import * as Card from '$lib/components/ui/card';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -186,6 +188,16 @@ import type {
 		nonEmpty(monitoringData?.monitoring.snapshot?.packageManager) ??
 			nonEmpty(monitoringData?.overview?.packageManager)
 	);
+	const displayPowerWatts = $derived(
+		monitoringData?.monitoring.snapshot?.powerWatts ?? monitoringData?.overview?.powerWatts ?? null
+	);
+	const displayPowerSource = $derived(
+		monitoringData?.monitoring.snapshot?.powerSource ?? monitoringData?.overview?.powerSource ?? null
+	);
+	const displayPowerBadge = $derived(powerSourceBadge(displayPowerSource, false));
+	const displayEnergy24h = $derived(monitoringData?.overview?.energyKwh24h ?? null);
+	const displayEnergy7d = $derived(monitoringData?.overview?.energyKwh7d ?? null);
+	const displayEnergy30d = $derived(monitoringData?.overview?.energyKwh30d ?? null);
 
 	function abortError(): ApiError {
 		return new ApiError(0, 'aborted', 'Request cancelled');
@@ -736,6 +748,74 @@ import type {
 							<dt class="text-muted-foreground">Registered</dt>
 							<dd class="text-xs text-muted-foreground">{new Date(server.createdAt).toLocaleString()}</dd>
 						</dl>
+					</Card.Content>
+				</Card.Root>
+
+				<!-- Power & Energy Usage Card -->
+				<Card.Root data-testid="server-power-card">
+					<Card.Header>
+						<div class="flex items-center justify-between gap-2">
+							<div class="flex items-center gap-2">
+								<Zap class="size-5 text-muted-foreground" aria-hidden="true" />
+								<Card.Title>Power &amp; Energy Usage</Card.Title>
+							</div>
+							{#if displayPowerBadge}
+								<Badge
+									variant="outline"
+									data-testid="server-power-source-badge"
+									title={displayPowerBadge.title}
+									class={displayPowerBadge.estimated
+										? 'border-amber-500/40 bg-amber-500/15 text-amber-800 dark:border-amber-400/40 dark:bg-amber-500/20 dark:text-amber-200'
+										: ''}
+								>
+									{displayPowerBadge.label}
+								</Badge>
+							{/if}
+						</div>
+						<Card.Description>
+							Instantaneous draw and accumulated consumption (kWh)
+						</Card.Description>
+					</Card.Header>
+					<Card.Content>
+						{#if displayPowerWatts === null && displayEnergy24h === null && displayEnergy7d === null && displayEnergy30d === null}
+							<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground" data-testid="server-power-empty">
+								<span>
+									{server.powerMode === 'disabled'
+										? 'Power monitoring is disabled for this server.'
+										: 'No power sensor detected yet.'}
+								</span>
+								<a href="/servers/{serverId}/edit" class="font-medium text-primary hover:underline">
+									Power settings
+								</a>
+							</div>
+						{:else}
+							<dl class="grid grid-cols-2 gap-4 sm:grid-cols-4">
+								<div>
+									<dt class="text-xs text-muted-foreground">Current Draw</dt>
+									<dd class="mt-0.5 text-lg font-semibold tabular-nums" data-testid="server-power-watts">
+										{formatWatts(displayPowerWatts) ?? '—'}
+									</dd>
+								</div>
+								<div>
+									<dt class="text-xs text-muted-foreground">24h Energy</dt>
+									<dd class="mt-0.5 text-lg font-semibold tabular-nums" data-testid="server-energy-24h">
+										{formatKWh(displayEnergy24h) ?? '—'}
+									</dd>
+								</div>
+								<div>
+									<dt class="text-xs text-muted-foreground">7d Energy</dt>
+									<dd class="mt-0.5 text-lg font-semibold tabular-nums" data-testid="server-energy-7d">
+										{formatKWh(displayEnergy7d) ?? '—'}
+									</dd>
+								</div>
+								<div>
+									<dt class="text-xs text-muted-foreground">30d Energy</dt>
+									<dd class="mt-0.5 text-lg font-semibold tabular-nums" data-testid="server-energy-30d">
+										{formatKWh(displayEnergy30d) ?? '—'}
+									</dd>
+								</div>
+							</dl>
+						{/if}
 					</Card.Content>
 				</Card.Root>
 			{/if}

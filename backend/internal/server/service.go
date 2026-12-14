@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -129,6 +130,9 @@ type TestRequest struct {
 	TrustedHostKey string
 	Credential     CredentialPayload // Type empty means scan-only
 	JumpHost       *JumpHostRequest
+	PowerMode      string
+	IdleWatts      *float64
+	MaxWatts       *float64
 }
 
 // ScanResult is the outcome of a capture-only host-key handshake.
@@ -231,6 +235,49 @@ func (c CredentialInput) payload() (CredentialPayload, error) {
 	}
 }
 
+// PowerMode values for server power telemetry configuration.
+const (
+	PowerModeAuto           = "auto"
+	PowerModeManualEstimate = "manual_estimate"
+	PowerModeDisabled       = "disabled"
+)
+
+// PowerSource values recorded for server power telemetry samples.
+const (
+	PowerSourceIPMI      = "ipmi"
+	PowerSourceUPS       = "ups"
+	PowerSourceHwmon     = "hwmon"
+	PowerSourceRAPL      = "rapl"
+	PowerSourceEstimated = "estimated"
+)
+
+// ValidatePowerConfig validates power_mode, idle_watts, and max_watts.
+// An empty mode defaults to PowerModeAuto.
+func ValidatePowerConfig(mode string, idleWatts, maxWatts *float64) (string, error) {
+	if mode == "" {
+		mode = PowerModeAuto
+	}
+	switch mode {
+	case PowerModeAuto, PowerModeManualEstimate, PowerModeDisabled:
+	default:
+		return "", fmt.Errorf("%w: powerMode must be one of auto, manual_estimate, disabled", ErrInvalid)
+	}
+	if idleWatts != nil {
+		if math.IsNaN(*idleWatts) || math.IsInf(*idleWatts, 0) || *idleWatts < 0 {
+			return "", fmt.Errorf("%w: idleWatts must be >= 0", ErrInvalid)
+		}
+	}
+	if maxWatts != nil {
+		if math.IsNaN(*maxWatts) || math.IsInf(*maxWatts, 0) || *maxWatts < 0 {
+			return "", fmt.Errorf("%w: maxWatts must be >= 0", ErrInvalid)
+		}
+	}
+	if idleWatts != nil && maxWatts != nil && *maxWatts < *idleWatts {
+		return "", fmt.Errorf("%w: maxWatts must be >= idleWatts", ErrInvalid)
+	}
+	return mode, nil
+}
+
 // CreateInput is the registration form.
 type CreateInput struct {
 	Name        string
@@ -239,6 +286,9 @@ type CreateInput struct {
 	Username    string
 	AuthMethod  string
 	JumpHostID  *int64
+	PowerMode   string
+	IdleWatts   *float64
+	MaxWatts    *float64
 	ActorUserID *int64
 	Credential  CredentialInput
 }
@@ -252,6 +302,11 @@ type UpdateInput struct {
 	AuthMethod    *string
 	JumpHostIDSet bool
 	JumpHostID    *int64
+	PowerMode     *string
+	IdleWattsSet  bool
+	IdleWatts     *float64
+	MaxWattsSet   bool
+	MaxWatts      *float64
 	ActorUserID   *int64
 	Credential    *CredentialInput
 }
@@ -342,6 +397,13 @@ func (svc *Service) Create(ctx context.Context, in CreateInput) (Server, error) 
 		return Server{}, err
 	}
 	base.JumpHostID = in.JumpHostID
+	powerMode, err := ValidatePowerConfig(in.PowerMode, in.IdleWatts, in.MaxWatts)
+	if err != nil {
+		return Server{}, err
+	}
+	base.PowerMode = powerMode
+	base.IdleWatts = in.IdleWatts
+	base.MaxWatts = in.MaxWatts
 
 	if !in.Credential.has() {
 		created, err := svc.store.Create(ctx, nil, base)
@@ -582,6 +644,34 @@ func (svc *Service) Update(ctx context.Context, id int64, in UpdateInput) (Serve
 			fields.JumpHostIDSet = true
 			fields.JumpHostID = in.JumpHostID
 		}
+	}
+
+	powerMode := current.PowerMode
+	if in.PowerMode != nil {
+		powerMode = *in.PowerMode
+	}
+	idleWatts := current.IdleWatts
+	if in.IdleWattsSet {
+		idleWatts = in.IdleWatts
+	}
+	maxWatts := current.MaxWatts
+	if in.MaxWattsSet {
+		maxWatts = in.MaxWatts
+	}
+	validatedPowerMode, err := ValidatePowerConfig(powerMode, idleWatts, maxWatts)
+	if err != nil {
+		return Server{}, err
+	}
+	if validatedPowerMode != current.PowerMode {
+		fields.PowerMode = &validatedPowerMode
+	}
+	if in.IdleWattsSet {
+		fields.IdleWattsSet = true
+		fields.IdleWatts = idleWatts
+	}
+	if in.MaxWattsSet {
+		fields.MaxWattsSet = true
+		fields.MaxWatts = maxWatts
 	}
 
 	if in.Credential != nil && in.Credential.has() {

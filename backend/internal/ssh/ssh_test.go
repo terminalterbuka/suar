@@ -1003,6 +1003,18 @@ func TestKeyboardInteractivePasswordFallback(t *testing.T) {
 	}
 }
 
+func waitForActiveConns(t *testing.T, timeout time.Duration, jump *fakeSSHServer, wantJump int, target *fakeSSHServer, wantTarget int, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if jump.activeConnCount() == wantJump && target.activeConnCount() == wantTarget {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("%s: jump=%d target=%d, want %d/%d", msg, jump.activeConnCount(), target.activeConnCount(), wantJump, wantTarget)
+}
+
 func TestJumpHostConnectionsAndCleanup(t *testing.T) {
 	jump := startFakeSSHServer(t, func(s *fakeSSHServer) {
 		s.passwordOK = "jump-secret"
@@ -1054,16 +1066,7 @@ func TestJumpHostConnectionsAndCleanup(t *testing.T) {
 			t.Fatalf("res = %+v, want connected", res)
 		}
 
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			if jump.activeConnCount() == 0 && target.activeConnCount() == 0 {
-				break
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		if jump.activeConnCount() != 0 || target.activeConnCount() != 0 {
-			t.Fatalf("leaked active connections: jump=%d target=%d", jump.activeConnCount(), target.activeConnCount())
-		}
+		waitForActiveConns(t, 2*time.Second, jump, 0, target, 0, "leaked active connections")
 	})
 
 	t.Run("DialSession and Monitor.Dial work via jump host and Close releases jump connection", func(t *testing.T) {
@@ -1074,34 +1077,26 @@ func TestJumpHostConnectionsAndCleanup(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DialSession via jump: %v", err)
 		}
-		if jump.activeConnCount() != 1 || target.activeConnCount() != 1 {
-			t.Fatalf("active during session: jump=%d target=%d, want 1/1", jump.activeConnCount(), target.activeConnCount())
-		}
+		t.Cleanup(func() { _ = client.Close() })
+		waitForActiveConns(t, 2*time.Second, jump, 1, target, 1, "active during session")
 		if err := client.Close(); err != nil {
 			t.Fatalf("client.Close: %v", err)
 		}
 
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			if jump.activeConnCount() == 0 && target.activeConnCount() == 0 {
-				break
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		if jump.activeConnCount() != 0 || target.activeConnCount() != 0 {
-			t.Fatalf("leaked active connections after Close: jump=%d target=%d", jump.activeConnCount(), target.activeConnCount())
-		}
+		waitForActiveConns(t, 2*time.Second, jump, 0, target, 0, "leaked active connections after Close")
 
 		mon := NewMonitor(5*time.Second, 2*time.Second)
 		sess, err := mon.Dial(context.Background(), req)
 		if err != nil {
 			t.Fatalf("Monitor.Dial via jump: %v", err)
 		}
+		t.Cleanup(func() { _ = sess.Close() })
 		res, err := sess.Exec(context.Background(), "echo", []string{"ok"}, server.NewOutputBudget(64<<10))
 		if err != nil || string(res.Stdout) != "ok\n" {
 			t.Fatalf("Monitor.Exec = %+v err=%v", res, err)
 		}
 		_ = sess.Close()
+		waitForActiveConns(t, 2*time.Second, jump, 0, target, 0, "leaked active connections after Monitor.Close")
 	})
 
 	t.Run("distinguishes jump host vs target errors and cleans up on mid-flight target failure", func(t *testing.T) {
@@ -1119,15 +1114,6 @@ func TestJumpHostConnectionsAndCleanup(t *testing.T) {
 			t.Fatalf("err = %v, want target via jump host prefix", err)
 		}
 
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			if jump.activeConnCount() == 0 && target.activeConnCount() == 0 {
-				break
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		if jump.activeConnCount() != 0 || target.activeConnCount() != 0 {
-			t.Fatalf("leaked active connections after target failure: jump=%d target=%d", jump.activeConnCount(), target.activeConnCount())
-		}
+		waitForActiveConns(t, 2*time.Second, jump, 0, target, 0, "leaked active connections after target failure")
 	})
 }

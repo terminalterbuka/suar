@@ -68,6 +68,10 @@ type TelemetrySummary struct {
 	DiskPercent   MetricSummaryStats `json:"diskPercent"`
 	Load1         MetricSummaryStats `json:"load1"`
 	LatencyMS     MetricSummaryStats `json:"latencyMs"`
+	PowerWatts    MetricSummaryStats `json:"powerWatts"`
+	EnergyKWh24h  *float64           `json:"energyKwh24h"`
+	EnergyKWh7d   *float64           `json:"energyKwh7d"`
+	EnergyKWh30d  *float64           `json:"energyKwh30d"`
 }
 
 // TelemetryPoint is one downsampled time bucket in a telemetry series.
@@ -85,6 +89,8 @@ type TelemetryPoint struct {
 	Load1Max         *float64
 	LatencyMSAvg     *float64
 	LatencyMSMax     *float64
+	PowerWattsAvg    *float64
+	PowerWattsMax    *float64
 }
 
 // TelemetryAlertMarker is a deduplicated alert firing/resolved event in the window.
@@ -146,6 +152,15 @@ func (s *Store) queryTelemetryHistoryExec(ctx context.Context, exec dbExecer, se
 	if err != nil {
 		return TelemetryHistory{}, err
 	}
+	energyMap, err := queryEnergySummariesExec(ctx, exec, []int64{serverID}, toUTC)
+	if err != nil {
+		return TelemetryHistory{}, err
+	}
+	if e, ok := energyMap[serverID]; ok {
+		summary.EnergyKWh24h = e.KWh24h
+		summary.EnergyKWh7d = e.KWh7d
+		summary.EnergyKWh30d = e.KWh30d
+	}
 	points, err := queryTelemetryPoints(ctx, exec, serverID, fromUTC, toUTC, tr.BucketSeconds)
 	if err != nil {
 		return TelemetryHistory{}, err
@@ -174,6 +189,7 @@ func queryTelemetrySummary(ctx context.Context, exec dbExecer, serverID int64, f
 	var diskMin, diskAvg, diskMax, diskLatest sql.NullFloat64
 	var loadMin, loadAvg, loadMax, loadLatest sql.NullFloat64
 	var latMin, latAvg, latMax, latLatest sql.NullFloat64
+	var pwrMin, pwrAvg, pwrMax, pwrLatest sql.NullFloat64
 
 	err := exec.QueryRowContext(ctx, `
 		SELECT
@@ -188,7 +204,9 @@ func queryTelemetrySummary(ctx context.Context, exec dbExecer, serverID int64, f
 			MIN(load_1), AVG(load_1), MAX(load_1),
 			(SELECT load_1 FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND load_1 IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1),
 			MIN(latency_ms), AVG(latency_ms), MAX(latency_ms),
-			(SELECT latency_ms FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND latency_ms IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1)
+			(SELECT latency_ms FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND latency_ms IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1),
+			MIN(power_watts), AVG(power_watts), MAX(power_watts),
+			(SELECT power_watts FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND power_watts IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1)
 		FROM server_metric_samples
 		WHERE server_id = $1
 		  AND sampled_at >= $2
@@ -201,6 +219,7 @@ func queryTelemetrySummary(ctx context.Context, exec dbExecer, serverID int64, f
 		&diskMin, &diskAvg, &diskMax, &diskLatest,
 		&loadMin, &loadAvg, &loadMax, &loadLatest,
 		&latMin, &latAvg, &latMax, &latLatest,
+		&pwrMin, &pwrAvg, &pwrMax, &pwrLatest,
 	)
 	if err != nil {
 		return TelemetrySummary{}, fmt.Errorf("query telemetry summary: %w", err)
@@ -230,6 +249,9 @@ func queryTelemetrySummary(ctx context.Context, exec dbExecer, serverID int64, f
 		LatencyMS: MetricSummaryStats{
 			Min: float64Ptr(latMin), Avg: float64Ptr(latAvg), Max: float64Ptr(latMax), Latest: float64Ptr(latLatest),
 		},
+		PowerWatts: MetricSummaryStats{
+			Min: float64Ptr(pwrMin), Avg: float64Ptr(pwrAvg), Max: float64Ptr(pwrMax), Latest: float64Ptr(pwrLatest),
+		},
 	}, nil
 }
 
@@ -248,7 +270,8 @@ func queryTelemetryPoints(ctx context.Context, exec dbExecer, serverID int64, fr
 			AVG(memory_percent), MAX(memory_percent),
 			AVG(disk_percent), MAX(disk_percent),
 			AVG(load_1), MAX(load_1),
-			AVG(latency_ms), MAX(latency_ms)
+			AVG(latency_ms), MAX(latency_ms),
+			AVG(power_watts), MAX(power_watts)
 		FROM server_metric_samples
 		WHERE server_id = $1
 		  AND sampled_at >= $2
@@ -271,6 +294,7 @@ func queryTelemetryPoints(ctx context.Context, exec dbExecer, serverID int64, fr
 		var diskAvg, diskMax sql.NullFloat64
 		var loadAvg, loadMax sql.NullFloat64
 		var latAvg, latMax sql.NullFloat64
+		var pwrAvg, pwrMax sql.NullFloat64
 
 		if err := rows.Scan(
 			&bucketTS, &pt.SampleCount, &pt.Status,
@@ -279,6 +303,7 @@ func queryTelemetryPoints(ctx context.Context, exec dbExecer, serverID int64, fr
 			&diskAvg, &diskMax,
 			&loadAvg, &loadMax,
 			&latAvg, &latMax,
+			&pwrAvg, &pwrMax,
 		); err != nil {
 			return nil, fmt.Errorf("scan telemetry point: %w", err)
 		}
@@ -293,6 +318,8 @@ func queryTelemetryPoints(ctx context.Context, exec dbExecer, serverID int64, fr
 		pt.Load1Max = float64Ptr(loadMax)
 		pt.LatencyMSAvg = float64Ptr(latAvg)
 		pt.LatencyMSMax = float64Ptr(latMax)
+		pt.PowerWattsAvg = float64Ptr(pwrAvg)
+		pt.PowerWattsMax = float64Ptr(pwrMax)
 		points = append(points, pt)
 	}
 	if err := rows.Err(); err != nil {
@@ -378,4 +405,131 @@ func (s *Store) PruneMetricSamples(ctx context.Context, olderThan time.Time, bat
 			return totalDeleted, nil
 		}
 	}
+}
+
+const maxEnergySampleGap = 15 * time.Minute
+
+// PowerSample is one chronological power reading used for kWh integration.
+type PowerSample struct {
+	SampledAt  time.Time
+	PowerWatts *float64
+}
+
+// EnergySummary holds accumulated energy consumption in kWh across standard windows.
+type EnergySummary struct {
+	KWh24h *float64
+	KWh7d  *float64
+	KWh30d *float64
+}
+
+// ComputeEnergyKWh integrates power_watts over time (SUM(Watts * dt_hours / 1000)),
+// capping each inter-sample interval at maxGap so downtime or polling gaps do not inflate totals.
+// Samples must be ordered chronologically (oldest -> newest). Returns nil if no sample has power_watts.
+func ComputeEnergyKWh(samples []PowerSample, maxGap time.Duration) *float64 {
+	if maxGap <= 0 {
+		maxGap = maxEnergySampleGap
+	}
+	var totalKWh float64
+	var hasPower bool
+	for i := range samples {
+		if samples[i].PowerWatts == nil || *samples[i].PowerWatts < 0 {
+			continue
+		}
+		hasPower = true
+		if i == 0 {
+			continue
+		}
+		dt := samples[i].SampledAt.Sub(samples[i-1].SampledAt)
+		if dt <= 0 {
+			continue
+		}
+		if dt > maxGap {
+			dt = maxGap
+		}
+		totalKWh += (*samples[i].PowerWatts) * dt.Hours() / 1000.0
+	}
+	if !hasPower {
+		return nil
+	}
+	rounded := math.Round(totalKWh*10000) / 10000
+	return &rounded
+}
+
+func roundKWhPtr(v float64, count int64) *float64 {
+	if count <= 0 {
+		return nil
+	}
+	rounded := math.Round(v*10000) / 10000
+	return &rounded
+}
+
+func queryEnergySummariesExec(ctx context.Context, exec dbExecer, serverIDs []int64, now time.Time) (map[int64]EnergySummary, error) {
+	out := make(map[int64]EnergySummary, len(serverIDs))
+	if len(serverIDs) == 0 {
+		return out, nil
+	}
+	nowUTC := now.UTC()
+	cutoff30d := nowUTC.Add(-30 * 24 * time.Hour)
+	cutoff7d := nowUTC.Add(-7 * 24 * time.Hour)
+	cutoff24h := nowUTC.Add(-24 * time.Hour)
+	maxGapSec := maxEnergySampleGap.Seconds()
+
+	rows, err := exec.QueryContext(ctx, `
+		WITH windowed AS (
+			SELECT
+				server_id,
+				sampled_at,
+				power_watts,
+				LAG(sampled_at) OVER (PARTITION BY server_id ORDER BY sampled_at ASC, id ASC) AS prev_at
+			FROM server_metric_samples
+			WHERE server_id = ANY($1)
+			  AND sampled_at >= $2
+			  AND sampled_at <= $3
+		)
+		SELECT
+			server_id,
+			COUNT(power_watts) FILTER (WHERE sampled_at >= $4 AND power_watts IS NOT NULL),
+			COALESCE(SUM(
+				CASE WHEN sampled_at >= $4 AND power_watts IS NOT NULL AND prev_at IS NOT NULL THEN
+					GREATEST(power_watts, 0) * LEAST(GREATEST(EXTRACT(EPOCH FROM (sampled_at - prev_at)), 0), $6) / 3600000.0
+				ELSE 0 END
+			), 0),
+			COUNT(power_watts) FILTER (WHERE sampled_at >= $5 AND power_watts IS NOT NULL),
+			COALESCE(SUM(
+				CASE WHEN sampled_at >= $5 AND power_watts IS NOT NULL AND prev_at IS NOT NULL THEN
+					GREATEST(power_watts, 0) * LEAST(GREATEST(EXTRACT(EPOCH FROM (sampled_at - prev_at)), 0), $6) / 3600000.0
+				ELSE 0 END
+			), 0),
+			COUNT(power_watts) FILTER (WHERE power_watts IS NOT NULL),
+			COALESCE(SUM(
+				CASE WHEN power_watts IS NOT NULL AND prev_at IS NOT NULL THEN
+					GREATEST(power_watts, 0) * LEAST(GREATEST(EXTRACT(EPOCH FROM (sampled_at - prev_at)), 0), $6) / 3600000.0
+				ELSE 0 END
+			), 0)
+		FROM windowed
+		GROUP BY server_id`,
+		serverIDs, cutoff30d, nowUTC, cutoff24h, cutoff7d, maxGapSec,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query energy summaries: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var serverID int64
+		var c24, c7, c30 int64
+		var k24, k7, k30 float64
+		if err := rows.Scan(&serverID, &c24, &k24, &c7, &k7, &c30, &k30); err != nil {
+			return nil, fmt.Errorf("scan energy summary: %w", err)
+		}
+		out[serverID] = EnergySummary{
+			KWh24h: roundKWhPtr(k24, c24),
+			KWh7d:  roundKWhPtr(k7, c7),
+			KWh30d: roundKWhPtr(k30, c30),
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate energy summaries: %w", err)
+	}
+	return out, nil
 }

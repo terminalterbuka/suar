@@ -200,6 +200,14 @@ type FleetRow struct {
 	SecurityUpdates   *int
 	RebootRequired    *bool
 	PackageManager    *string
+	PowerMode         string
+	IdleWatts         *float64
+	MaxWatts          *float64
+	PowerWatts        *float64
+	PowerSource       *string
+	EnergyKWh24h      *float64
+	EnergyKWh7d       *float64
+	EnergyKWh30d      *float64
 	ErrorCode         *string
 	UptimePercent     *float64
 	Heartbeats        []FleetHeartbeat
@@ -209,12 +217,16 @@ type FleetRow struct {
 }
 
 type FleetSummary struct {
-	Total    int64
-	Online   int64
-	Degraded int64
-	Offline  int64
-	Unknown  int64
-	Stale    int64
+	Total             int64
+	Online            int64
+	Degraded          int64
+	Offline           int64
+	Unknown           int64
+	Stale             int64
+	TotalPowerWatts   *float64
+	TotalEnergyKWh24h *float64
+	TotalEnergyKWh7d  *float64
+	TotalEnergyKWh30d *float64
 }
 
 type FleetPagination struct {
@@ -262,6 +274,14 @@ type ServerOverview struct {
 	SecurityUpdates   *int
 	RebootRequired    *bool
 	PackageManager    *string
+	PowerMode         string
+	IdleWatts         *float64
+	MaxWatts          *float64
+	PowerWatts        *float64
+	PowerSource       *string
+	EnergyKWh24h      *float64
+	EnergyKWh7d       *float64
+	EnergyKWh30d      *float64
 	ErrorCode         *string
 	StaleAfter        time.Duration
 }

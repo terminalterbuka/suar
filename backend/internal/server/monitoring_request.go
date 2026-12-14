@@ -48,5 +48,8 @@ func (svc *Service) MonitorRequest(ctx context.Context, id int64) (TestRequest, 
 		TrustedHostKey: s.HostKey,
 		Credential:     payload,
 		JumpHost:       jh,
+		PowerMode:      s.PowerMode,
+		IdleWatts:      s.IdleWatts,
+		MaxWatts:       s.MaxWatts,
 	}, nil
 }

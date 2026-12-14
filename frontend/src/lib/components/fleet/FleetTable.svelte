@@ -7,7 +7,9 @@
 		formatConnectivity,
 		formatDurationMs,
 		formatPercent,
-		formatRelativeTime
+		formatRelativeTime,
+		formatWatts,
+		powerSourceBadge
 	} from '$lib/fleet/format';
 	import { evaluateMetricStatus, type EvaluatedMetricStatus } from '$lib/fleet/metric-validity';
 	import type { FleetRow } from '$lib/fleet/types';
@@ -87,6 +89,8 @@
 					fleetMetric(row, 'load1', 'Load', row.load1, formatLoad)
 				]}
 				{@const latency = formatDurationMs(row.latencyMs)}
+				{@const powerText = formatWatts(row.powerWatts)}
+				{@const powerBadge = powerSourceBadge(row.powerSource, true)}
 				<tr class="transition-colors hover:bg-muted/20">
 					<td class="min-w-[10rem] max-w-[14rem] px-4 py-2.5 align-middle xl:max-w-[18rem]">
 						<div class="max-w-[11rem] space-y-0.5 leading-tight xl:max-w-[12.5rem] 2xl:max-w-[16rem]">
@@ -184,6 +188,24 @@
 							{/each}
 							<span class="truncate whitespace-nowrap" aria-label={latency ? `Latency: ${latency}` : 'Latency: unavailable'} title="Collection latency">
 								{latency ?? '— Latency'}
+							</span>
+							<span class="inline-flex items-center gap-1 truncate whitespace-nowrap" data-testid="fleet-power-reading" aria-label={powerText ? `Power: ${powerText}` : 'Power: unavailable'}>
+								{#if powerText}
+									<span>{powerText}</span>
+									{#if powerBadge}
+										<span
+											data-testid="fleet-power-source-badge"
+											title={powerBadge.title}
+											class={powerBadge.estimated
+												? 'inline-flex items-center rounded border border-amber-500/35 bg-amber-500/10 px-1 py-px text-[9px] font-medium leading-none text-amber-800 dark:border-amber-400/35 dark:bg-amber-500/15 dark:text-amber-200'
+												: 'inline-flex items-center rounded bg-muted px-1 py-px text-[9px] font-medium leading-none text-foreground/80'}
+										>
+											{powerBadge.label}
+										</span>
+									{/if}
+								{:else}
+									<span>—</span>
+								{/if}
 							</span>
 						</div>
 					</td>

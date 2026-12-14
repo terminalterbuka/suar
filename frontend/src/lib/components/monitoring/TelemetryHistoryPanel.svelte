@@ -105,6 +105,13 @@
 	const hasSamples = $derived(
 		Boolean(data && data.points.length > 0 && data.summary.totalSamples > 0)
 	);
+	const hasPowerSamples = $derived(
+		Boolean(
+			data &&
+				(data.points.some((p) => p.powerWattsAvg != null || p.powerWattsMax != null) ||
+					data.summary.powerWatts?.latest != null)
+		)
+	);
 	const firingAlertCount = $derived(
 		data ? data.alerts.filter((a) => a.eventType === 'firing').length : 0
 	);
@@ -291,6 +298,35 @@
 						decimals={0}
 						accent="cyan"
 					/>
+				</div>
+
+				<div class="lg:col-span-2">
+					{#if hasPowerSamples && data.summary.powerWatts}
+						<MetricTrendChart
+							title="Power Draw"
+							unit="W"
+							stats={data.summary.powerWatts}
+							points={data.points}
+							alerts={data.alerts}
+							from={data.from}
+							to={data.to}
+							getAvg={(p) => p.powerWattsAvg ?? null}
+							getMax={(p) => p.powerWattsMax ?? null}
+							fixedMin={0}
+							decimals={1}
+							accent="amber"
+						/>
+					{:else}
+						<div
+							class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-4 py-3 text-xs text-muted-foreground"
+							data-testid="telemetry-power-empty"
+						>
+							<span>No power sensor detected in this time range.</span>
+							<a href="/servers/{serverId}/edit" class="font-medium text-primary hover:underline">
+								Configure power settings
+							</a>
+						</div>
+					{/if}
 				</div>
 			</div>
 		{/if}

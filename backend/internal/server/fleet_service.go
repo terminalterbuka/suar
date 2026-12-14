@@ -95,6 +95,10 @@ func (s *FleetService) Overview(ctx context.Context, q FleetQuery) (FleetPage, e
 		if summary.Total != total {
 			return fmt.Errorf("fleet count/summary mismatch: %d vs %d", total, summary.Total)
 		}
+		summary.TotalEnergyKWh24h, summary.TotalEnergyKWh7d, summary.TotalEnergyKWh30d, err = s.store.SummarizeFleetEnergy(ctx, exec, q, cutoff, now)
+		if err != nil {
+			return err
+		}
 		rows, err := s.store.ListFleet(ctx, exec, q, cutoff, now, s.staleAfter)
 		if err != nil {
 			return err
@@ -103,6 +107,9 @@ func (s *FleetService) Overview(ctx context.Context, q FleetQuery) (FleetPage, e
 			return err
 		}
 		if err := s.store.LoadFleetHeartbeats(ctx, exec, rows); err != nil {
+			return err
+		}
+		if err := s.store.LoadFleetEnergy(ctx, exec, rows, now); err != nil {
 			return err
 		}
 		totalPages := 0
@@ -150,6 +157,7 @@ func (s *FleetService) ServerOverview(ctx context.Context, id int64) (ServerOver
 		out = ServerOverview{
 			ID: srv.ID, Name: srv.Name, Hostname: srv.Hostname, Port: srv.Port,
 			Username: srv.Username, AuthMethod: srv.AuthMethod,
+			PowerMode: srv.PowerMode, IdleWatts: srv.IdleWatts, MaxWatts: srv.MaxWatts,
 			HostKeyStatus: hostKeyStatus(srv), Status: srv.Status,
 			OS: stringOrNil(srv.OS), Kernel: stringOrNil(srv.Kernel),
 			Architecture: stringOrNil(srv.Architecture), RemoteHostname: stringOrNil(srv.RemoteHostname),
@@ -172,7 +180,18 @@ func (s *FleetService) ServerOverview(ctx context.Context, id int64) (ServerOver
 			out.SecurityUpdates = snapshot.SecurityUpdates
 			out.RebootRequired = snapshot.RebootRequired
 			out.PackageManager = snapshot.PackageManager
+			out.PowerWatts = snapshot.PowerWatts
+			out.PowerSource = snapshot.PowerSource
 			out.ErrorCode = snapshot.ErrorCode
+		}
+		energyMap, err := queryEnergySummariesExec(ctx, exec, []int64{id}, now)
+		if err != nil {
+			return err
+		}
+		if e, ok := energyMap[id]; ok {
+			out.EnergyKWh24h = e.KWh24h
+			out.EnergyKWh7d = e.KWh7d
+			out.EnergyKWh30d = e.KWh30d
 		}
 		return nil
 	})

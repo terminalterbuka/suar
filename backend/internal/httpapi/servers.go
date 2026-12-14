@@ -42,28 +42,31 @@ const maxServersBody = 96 << 10
 // ciphertext and host-key material are structurally absent: the fields
 // are never serialized, so a response cannot leak them.
 type serverResponse struct {
-	ID                int64   `json:"id"`
-	Name              string  `json:"name"`
-	Hostname          string  `json:"hostname"`
-	Port              int     `json:"port"`
-	Username          string  `json:"username"`
-	AuthMethod        string  `json:"authMethod"`
-	CredentialStatus  string  `json:"credentialStatus"`
-	SSHKeyID          *int64  `json:"sshKeyId,omitempty"`
-	SSHKeyName        string  `json:"sshKeyName,omitempty"`
-	SSHKeyFingerprint string  `json:"sshKeyFingerprint,omitempty"`
-	JumpHostID        *int64  `json:"jumpHostId"`
-	JumpHostName      string  `json:"jumpHostName,omitempty"`
-	HostKeyStatus     string  `json:"hostKeyStatus"`
-	HostKeyAddedAt    *string `json:"hostKeyAddedAt"`
-	OS                *string `json:"os"`
-	Kernel            *string `json:"kernel"`
-	Architecture      *string `json:"architecture"`
-	RemoteHostname    *string `json:"remoteHostname"`
-	Status            string  `json:"status"`
-	LastTestedAt      *string `json:"lastTestedAt"`
-	CreatedAt         string  `json:"createdAt"`
-	UpdatedAt         string  `json:"updatedAt"`
+	ID                int64    `json:"id"`
+	Name              string   `json:"name"`
+	Hostname          string   `json:"hostname"`
+	Port              int      `json:"port"`
+	Username          string   `json:"username"`
+	AuthMethod        string   `json:"authMethod"`
+	CredentialStatus  string   `json:"credentialStatus"`
+	SSHKeyID          *int64   `json:"sshKeyId,omitempty"`
+	SSHKeyName        string   `json:"sshKeyName,omitempty"`
+	SSHKeyFingerprint string   `json:"sshKeyFingerprint,omitempty"`
+	JumpHostID        *int64   `json:"jumpHostId"`
+	JumpHostName      string   `json:"jumpHostName,omitempty"`
+	PowerMode         string   `json:"powerMode"`
+	IdleWatts         *float64 `json:"idleWatts"`
+	MaxWatts          *float64 `json:"maxWatts"`
+	HostKeyStatus     string   `json:"hostKeyStatus"`
+	HostKeyAddedAt    *string  `json:"hostKeyAddedAt"`
+	OS                *string  `json:"os"`
+	Kernel            *string  `json:"kernel"`
+	Architecture      *string  `json:"architecture"`
+	RemoteHostname    *string  `json:"remoteHostname"`
+	Status            string   `json:"status"`
+	LastTestedAt      *string  `json:"lastTestedAt"`
+	CreatedAt         string   `json:"createdAt"`
+	UpdatedAt         string   `json:"updatedAt"`
 }
 
 func strOrNil(s string) *string {
@@ -98,6 +101,9 @@ func toServerResponse(s server.Server, credStatus string) serverResponse {
 		SSHKeyFingerprint: s.SSHKeyFingerprint,
 		JumpHostID:        s.JumpHostID,
 		JumpHostName:      s.JumpHostName,
+		PowerMode:         s.PowerMode,
+		IdleWatts:         s.IdleWatts,
+		MaxWatts:          s.MaxWatts,
 		HostKeyStatus:     hostKeyStatus,
 		HostKeyAddedAt:    timeOrNil(s.HostKeyAdded),
 		OS:                strOrNil(s.OS),
@@ -133,6 +139,9 @@ type createServerRequest struct {
 	Username   string             `json:"username"`
 	AuthMethod string             `json:"authMethod"`
 	JumpHostID *int64             `json:"jumpHostId"`
+	PowerMode  string             `json:"powerMode"`
+	IdleWatts  *float64           `json:"idleWatts"`
+	MaxWatts   *float64           `json:"maxWatts"`
 	Credential *credentialRequest `json:"credential"`
 }
 
@@ -143,6 +152,9 @@ type updateServerRequest struct {
 	Username   *string            `json:"username"`
 	AuthMethod *string            `json:"authMethod"`
 	JumpHostID optionalInt64      `json:"jumpHostId"`
+	PowerMode  *string            `json:"powerMode"`
+	IdleWatts  optionalFloat64    `json:"idleWatts"`
+	MaxWatts   optionalFloat64    `json:"maxWatts"`
 	Credential *credentialRequest `json:"credential"`
 }
 
@@ -276,6 +288,9 @@ func handleCreateServer(d Deps) http.HandlerFunc {
 			Name: req.Name, Hostname: req.Hostname, Port: req.Port,
 			Username: req.Username, AuthMethod: req.AuthMethod,
 			JumpHostID: req.JumpHostID,
+			PowerMode:  req.PowerMode,
+			IdleWatts:  req.IdleWatts,
+			MaxWatts:   req.MaxWatts,
 		}
 		if id, ok := IdentityFrom(r.Context()); ok {
 			uid := id.ID
@@ -316,6 +331,11 @@ func handleUpdateServer(d Deps) http.HandlerFunc {
 			Username: req.Username, AuthMethod: req.AuthMethod,
 			JumpHostIDSet: req.JumpHostID.Set,
 			JumpHostID:    req.JumpHostID.Value,
+			PowerMode:     req.PowerMode,
+			IdleWattsSet:  req.IdleWatts.Set,
+			IdleWatts:     req.IdleWatts.Value,
+			MaxWattsSet:   req.MaxWatts.Set,
+			MaxWatts:      req.MaxWatts.Value,
 		}
 		if identity, ok := IdentityFrom(r.Context()); ok {
 			uid := identity.ID

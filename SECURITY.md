@@ -20,8 +20,8 @@ We aim to acknowledge reports within 48 hours and coordinate a fix and advisory 
 
 | Version | Supported |
 |---|---|
-| `1.2.x` | Yes |
-| `< 1.2.0` | No (upgrade to `1.2.0+` recommended) |
+| `1.3.x` | Yes |
+| `< 1.3.0` | No (upgrade to `1.3.0+` recommended) |
 
 ## Core Security Boundaries
 

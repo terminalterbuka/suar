@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -25,6 +26,7 @@ const fleetColumns = `s.id, s.name, s.hostname, s.port, s.username, s.auth_metho
 	m.memory_total_bytes, m.memory_available_bytes, m.uptime_seconds,
 	m.load_5, m.load_15, m.disk_data, m.error_code,
 	m.pending_updates, m.security_updates, m.reboot_required, m.package_manager,
+	m.power_watts, m.power_source, s.power_mode, s.idle_watts, s.max_watts,
 	s.jump_host_id, jh.name`
 
 const fleetFrom = ` FROM servers s LEFT JOIN server_monitoring_snapshots m ON m.server_id = s.id LEFT JOIN servers jh ON jh.id = s.jump_host_id`
@@ -150,6 +152,8 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 	var pendingUpdates, securityUpdates sql.NullInt64
 	var rebootRequired sql.NullBool
 	var packageManager sql.NullString
+	var powerWatts, idleWatts, maxWatts sql.NullFloat64
+	var powerSource sql.NullString
 	var jumpHostID sql.NullInt64
 	var jumpHostName sql.NullString
 
@@ -160,6 +164,7 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 		&memoryTotal, &memoryAvailable, &uptime, &load5, &load15,
 		&disk, &errorCode,
 		&pendingUpdates, &securityUpdates, &rebootRequired, &packageManager,
+		&powerWatts, &powerSource, &r.PowerMode, &idleWatts, &maxWatts,
 		&jumpHostID, &jumpHostName)
 	if err != nil {
 		return FleetRow{}, err
@@ -183,6 +188,10 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 	r.SecurityUpdates = intPtrFromNullInt64(securityUpdates)
 	r.RebootRequired = boolPtrFromNullBool(rebootRequired)
 	r.PackageManager = stringPtr(packageManager)
+	r.PowerWatts = float64Ptr(powerWatts)
+	r.PowerSource = stringPtr(powerSource)
+	r.IdleWatts = float64Ptr(idleWatts)
+	r.MaxWatts = float64Ptr(maxWatts)
 	if jumpHostID.Valid {
 		id := jumpHostID.Int64
 		r.JumpHostID = &id
@@ -199,6 +208,7 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 			Load1: float64Ptr(load1), Load5: float64Ptr(load5), Load15: float64Ptr(load15),
 			PendingUpdates: r.PendingUpdates, SecurityUpdates: r.SecurityUpdates,
 			RebootRequired: r.RebootRequired, PackageManager: r.PackageManager,
+			PowerWatts: r.PowerWatts, PowerSource: r.PowerSource,
 		}
 	}
 	r.Freshness = FreshnessOf(r.Snapshot, now, staleAfter)
@@ -243,15 +253,104 @@ func (s *Store) SummarizeFleet(ctx context.Context, exec dbExecer, q FleetQuery,
 		COALESCE(SUM(CASE WHEN COALESCE(m.operational_status, 'unknown') = 'degraded' THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN COALESCE(m.operational_status, 'unknown') = 'offline' THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN COALESCE(m.operational_status, 'unknown') = 'unknown' THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN m.server_id IS NOT NULL AND m.checked_at IS NOT NULL AND m.checked_at <= $1 THEN 1 ELSE 0 END), 0)` + fleetFrom
+		COALESCE(SUM(CASE WHEN m.server_id IS NOT NULL AND m.checked_at IS NOT NULL AND m.checked_at <= $1 THEN 1 ELSE 0 END), 0),
+		COUNT(CASE WHEN COALESCE(m.operational_status, 'unknown') IN ('online', 'degraded') AND m.power_watts IS NOT NULL THEN 1 END),
+		COALESCE(SUM(CASE WHEN COALESCE(m.operational_status, 'unknown') IN ('online', 'degraded') AND m.power_watts IS NOT NULL THEN m.power_watts ELSE 0 END), 0)` + fleetFrom
 	if where != "" {
 		query += ` WHERE ` + where
 	}
 	values := append([]any{cutoff.UTC()}, args...)
 	var sum FleetSummary
+	var powerCount int64
+	var powerSum float64
 	err := exec.QueryRowContext(ctx, query, values...).Scan(
-		&sum.Total, &sum.Online, &sum.Degraded, &sum.Offline, &sum.Unknown, &sum.Stale)
-	return sum, err
+		&sum.Total, &sum.Online, &sum.Degraded, &sum.Offline, &sum.Unknown, &sum.Stale,
+		&powerCount, &powerSum)
+	if err != nil {
+		return sum, err
+	}
+	if powerCount > 0 {
+		rounded := math.Round(powerSum*10) / 10
+		sum.TotalPowerWatts = &rounded
+	}
+	return sum, nil
+}
+
+func (s *Store) SummarizeFleetEnergy(ctx context.Context, exec dbExecer, q FleetQuery, cutoff, now time.Time) (kwh24h, kwh7d, kwh30d *float64, err error) {
+	nowUTC := now.UTC()
+	cutoff30d := nowUTC.Add(-30 * 24 * time.Hour)
+	cutoff7d := nowUTC.Add(-7 * 24 * time.Hour)
+	cutoff24h := nowUTC.Add(-24 * time.Hour)
+	maxGapSec := maxEnergySampleGap.Seconds()
+
+	// Parameters $1..$5 are fixed time/gap args; fleetWhere starts at $6.
+	where, args := fleetWhere(ctx, q, cutoff, 6)
+	matchingSQL := `SELECT s.id` + fleetFrom
+	if where != "" {
+		matchingSQL += ` WHERE ` + where
+	}
+	query := `WITH matching AS (` + matchingSQL + `),
+		windowed AS (
+			SELECT
+				sm.server_id,
+				sm.sampled_at,
+				sm.power_watts,
+				LAG(sm.sampled_at) OVER (PARTITION BY sm.server_id ORDER BY sm.sampled_at ASC, sm.id ASC) AS prev_at
+			FROM server_metric_samples sm
+			JOIN matching ON matching.id = sm.server_id
+			WHERE sm.sampled_at >= $1
+			  AND sm.sampled_at <= $2
+		)
+		SELECT
+			COUNT(power_watts) FILTER (WHERE sampled_at >= $3 AND power_watts IS NOT NULL),
+			COALESCE(SUM(
+				CASE WHEN sampled_at >= $3 AND power_watts IS NOT NULL AND prev_at IS NOT NULL THEN
+					GREATEST(power_watts, 0) * LEAST(GREATEST(EXTRACT(EPOCH FROM (sampled_at - prev_at)), 0), $5) / 3600000.0
+				ELSE 0 END
+			), 0),
+			COUNT(power_watts) FILTER (WHERE sampled_at >= $4 AND power_watts IS NOT NULL),
+			COALESCE(SUM(
+				CASE WHEN sampled_at >= $4 AND power_watts IS NOT NULL AND prev_at IS NOT NULL THEN
+					GREATEST(power_watts, 0) * LEAST(GREATEST(EXTRACT(EPOCH FROM (sampled_at - prev_at)), 0), $5) / 3600000.0
+				ELSE 0 END
+			), 0),
+			COUNT(power_watts) FILTER (WHERE power_watts IS NOT NULL),
+			COALESCE(SUM(
+				CASE WHEN power_watts IS NOT NULL AND prev_at IS NOT NULL THEN
+					GREATEST(power_watts, 0) * LEAST(GREATEST(EXTRACT(EPOCH FROM (sampled_at - prev_at)), 0), $5) / 3600000.0
+				ELSE 0 END
+			), 0)
+		FROM windowed`
+
+	values := append([]any{cutoff30d, nowUTC, cutoff24h, cutoff7d, maxGapSec}, args...)
+	var c24, c7, c30 int64
+	var s24, s7, s30 float64
+	if err := exec.QueryRowContext(ctx, query, values...).Scan(&c24, &s24, &c7, &s7, &c30, &s30); err != nil {
+		return nil, nil, nil, fmt.Errorf("summarize fleet energy: %w", err)
+	}
+	return roundKWhPtr(s24, c24), roundKWhPtr(s7, c7), roundKWhPtr(s30, c30), nil
+}
+
+func (s *Store) LoadFleetEnergy(ctx context.Context, exec dbExecer, rows []FleetRow, now time.Time) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	ids := make([]int64, len(rows))
+	for i := range rows {
+		ids[i] = rows[i].ID
+	}
+	summaries, err := queryEnergySummariesExec(ctx, exec, ids, now)
+	if err != nil {
+		return err
+	}
+	for i := range rows {
+		if e, ok := summaries[rows[i].ID]; ok {
+			rows[i].EnergyKWh24h = e.KWh24h
+			rows[i].EnergyKWh7d = e.KWh7d
+			rows[i].EnergyKWh30d = e.KWh30d
+		}
+	}
+	return nil
 }
 
 func (s *Store) ListFleet(ctx context.Context, exec dbExecer, q FleetQuery, cutoff time.Time, now time.Time, staleAfter time.Duration) ([]FleetRow, error) {

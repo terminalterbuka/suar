@@ -79,7 +79,7 @@ func (r *Runner) Collect(ctx context.Context, id int64, selected []CollectorName
 			break // remaining collectors stay not_run
 		}
 		collectorCtx, stop := context.WithTimeout(root, r.limits.Collector)
-		duration, failure := r.runCollector(root, collectorCtx, name, session, &res)
+		duration, failure := r.runCollector(root, collectorCtx, name, session, req, &res)
 		stop()
 
 		switch failure.kind {
@@ -162,7 +162,7 @@ func durationOf(now func() time.Time, start time.Time) int64 {
 }
 
 func (r *Runner) runCollector(root, ctx context.Context, name CollectorName,
-	session server.MonitorSession, res *EvaluationResult) (int64, classifiedFailure) {
+	session server.MonitorSession, req server.TestRequest, res *EvaluationResult) (int64, classifiedFailure) {
 	start := r.now()
 	budget := server.NewOutputBudget(r.limits.Output)
 
@@ -175,6 +175,8 @@ func (r *Runner) runCollector(root, ctx context.Context, name CollectorName,
 		return r.collectCapabilities(root, ctx, session, res, budget, start)
 	case CollectorUpdates:
 		return r.collectUpdates(root, ctx, session, res, start)
+	case CollectorPower:
+		return r.collectPower(root, ctx, session, req, res, start)
 	}
 
 	cmd, ok := fixedCommands[name]

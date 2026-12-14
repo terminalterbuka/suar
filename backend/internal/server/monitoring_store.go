@@ -122,6 +122,7 @@ var collectorNames = map[string]struct{}{
 	"hostname":     {},
 	"capabilities": {},
 	"updates":      {},
+	"power":        {},
 }
 
 var collectorStates = map[string]struct{}{
@@ -250,6 +251,8 @@ type MonitoringSnapshot struct {
 	SecurityUpdates      *int
 	RebootRequired       *bool
 	PackageManager       *string
+	PowerWatts           *float64
+	PowerSource          *string
 	ErrorCode            *string
 	UpdatedAt            time.Time
 }
@@ -283,6 +286,8 @@ type MonitoringSnapshotPatch struct {
 	SecurityUpdates      Patch[int]
 	RebootRequired       Patch[bool]
 	PackageManager       Patch[string]
+	PowerWatts           Patch[float64]
+	PowerSource          Patch[string]
 	ErrorCode            Patch[string]
 	ErrorCodeStage       ErrorCodeStage
 }
@@ -316,6 +321,8 @@ func (p MonitoringSnapshotPatch) Validate() error {
 		{"securityUpdates", p.SecurityUpdates.Op},
 		{"rebootRequired", p.RebootRequired.Op},
 		{"packageManager", p.PackageManager.Op},
+		{"powerWatts", p.PowerWatts.Op},
+		{"powerSource", p.PowerSource.Op},
 		{"errorCode", p.ErrorCode.Op},
 	}
 	for _, item := range patches {
@@ -565,7 +572,8 @@ const monitoringSnapshotColumns = `server_id, operational_status, checked_at, la
 	architecture, uptime_seconds, load_1, load_5, load_15, cpu_percent,
 	memory_total_bytes, memory_available_bytes, memory_used_percent,
 	disk_data, capability_data, collector_status, error_code, updated_at,
-	pending_updates, security_updates, reboot_required, package_manager`
+	pending_updates, security_updates, reboot_required, package_manager,
+	power_watts, power_source`
 
 func scanMonitoringSnapshot(row interface{ Scan(...any) error }) (MonitoringSnapshot, error) {
 	var s MonitoringSnapshot
@@ -578,13 +586,16 @@ func scanMonitoringSnapshot(row interface{ Scan(...any) error }) (MonitoringSnap
 	var pendingUpdates, securityUpdates sql.NullInt64
 	var rebootRequired sql.NullBool
 	var packageManager sql.NullString
+	var powerWatts sql.NullFloat64
+	var powerSource sql.NullString
 
 	err := row.Scan(&s.ServerID, &s.OperationalStatus, &checked, &lastSuccess,
 		&latency, &detected, &osID, &osName, &osVersion, &kernel,
 		&architecture, &uptime, &load1, &load5, &load15, &cpu,
 		&memoryTotal, &memoryAvailable, &memoryUsed,
 		&diskData, &capabilityData, &collectorStatus, &errorCode, &updated,
-		&pendingUpdates, &securityUpdates, &rebootRequired, &packageManager)
+		&pendingUpdates, &securityUpdates, &rebootRequired, &packageManager,
+		&powerWatts, &powerSource)
 	if err != nil {
 		return MonitoringSnapshot{}, err
 	}
@@ -644,6 +655,11 @@ func scanMonitoringSnapshot(row interface{ Scan(...any) error }) (MonitoringSnap
 	s.SecurityUpdates = intPtrFromNullInt64(securityUpdates)
 	s.RebootRequired = boolPtrFromNullBool(rebootRequired)
 	s.PackageManager = decodeNullableString(packageManager)
+	if powerWatts.Valid {
+		v := powerWatts.Float64
+		s.PowerWatts = &v
+	}
+	s.PowerSource = decodeNullableString(powerSource)
 
 	if diskData.Valid {
 		value := DiskData{}
@@ -747,6 +763,8 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 		current.SecurityUpdates = applyPatch(current.SecurityUpdates, patch.SecurityUpdates)
 		current.RebootRequired = applyPatch(current.RebootRequired, patch.RebootRequired)
 		current.PackageManager = applyPatch(current.PackageManager, patch.PackageManager)
+		current.PowerWatts = applyPatch(current.PowerWatts, patch.PowerWatts)
+		current.PowerSource = applyPatch(current.PowerSource, patch.PowerSource)
 		current.ErrorCode = applyPatch(current.ErrorCode, patch.ErrorCode)
 		current.UpdatedAt = s.clock()
 
@@ -769,8 +787,9 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			architecture, uptime_seconds, load_1, load_5, load_15, cpu_percent,
 			memory_total_bytes, memory_available_bytes, memory_used_percent,
 			disk_data, capability_data, collector_status, error_code, updated_at,
-			pending_updates, security_updates, reboot_required, package_manager)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
+			pending_updates, security_updates, reboot_required, package_manager,
+			power_watts, power_source)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)
 			ON CONFLICT(server_id) DO UPDATE SET
 			operational_status = excluded.operational_status,
 			checked_at = excluded.checked_at,
@@ -798,7 +817,9 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			pending_updates = excluded.pending_updates,
 			security_updates = excluded.security_updates,
 			reboot_required = excluded.reboot_required,
-			package_manager = excluded.package_manager`,
+			package_manager = excluded.package_manager,
+			power_watts = excluded.power_watts,
+			power_source = excluded.power_source`,
 			current.ServerID, current.OperationalStatus, nullTime(*current.CheckedAt),
 			nullTimePtr(current.LastSuccessAt), nullIntPtr(current.LatencyMS),
 			nullStringPtr(current.DetectedHostname), nullStringPtr(current.OSID),
@@ -811,13 +832,15 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			diskJSON, capabilityJSON, statusJSON, nullStringPtr(current.ErrorCode),
 			current.UpdatedAt.UTC(),
 			nullIntValPtr(current.PendingUpdates), nullIntValPtr(current.SecurityUpdates),
-			nullBoolPtr(current.RebootRequired), nullStringPtr(current.PackageManager))
+			nullBoolPtr(current.RebootRequired), nullStringPtr(current.PackageManager),
+			nullFloatPtr(current.PowerWatts), nullStringPtr(current.PowerSource))
 		if err != nil {
 			return err
 		}
 
 		sampledAt := current.CheckedAt.UTC().Truncate(time.Second)
-		var cpuPercent, memoryPercent, diskPercent, load1, latencyMS *float64
+		var cpuPercent, memoryPercent, diskPercent, load1, latencyMS, powerWatts *float64
+		var powerSource *string
 		if current.OperationalStatus == "online" || current.OperationalStatus == "degraded" {
 			cpuPercent = current.CPUPercent
 			memoryPercent = current.MemoryUsedPercent
@@ -827,14 +850,18 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 				v := float64(*current.LatencyMS)
 				latencyMS = &v
 			}
+			powerWatts = current.PowerWatts
+			powerSource = current.PowerSource
 		}
 		_, err = exec.ExecContext(ctx, `INSERT INTO server_metric_samples (
 			server_id, sampled_at, status,
-			cpu_percent, memory_percent, disk_percent, load_1, latency_ms
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			cpu_percent, memory_percent, disk_percent, load_1, latency_ms,
+			power_watts, power_source
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
 			current.ServerID, sampledAt, current.OperationalStatus,
 			nullFloatPtr(cpuPercent), nullFloatPtr(memoryPercent),
-			nullFloatPtr(diskPercent), nullFloatPtr(load1), nullFloatPtr(latencyMS))
+			nullFloatPtr(diskPercent), nullFloatPtr(load1), nullFloatPtr(latencyMS),
+			nullFloatPtr(powerWatts), nullStringPtr(powerSource))
 		return err
 	})
 }

@@ -185,6 +185,8 @@ export type AuthMethod = 'password' | 'ssh_key' | 'vault_key';
 export type CredentialStatus = 'unset' | 'ok' | 'unavailable';
 export type HostKeyStatus = 'untrusted' | 'trusted' | 'changed';
 export type ServerStatus = 'unknown' | 'reachable' | 'unreachable';
+export type PowerMode = 'auto' | 'manual_estimate' | 'disabled';
+export type PowerSource = 'ipmi' | 'ups' | 'hwmon' | 'rapl' | 'estimated';
 
 export interface ServerResponse {
 	id: number;
@@ -199,6 +201,9 @@ export interface ServerResponse {
 	sshKeyFingerprint?: string | null;
 	jumpHostId?: number | null;
 	jumpHostName?: string | null;
+	powerMode?: PowerMode;
+	idleWatts?: number | null;
+	maxWatts?: number | null;
 	hostKeyStatus: HostKeyStatus;
 	hostKeyAddedAt: string | null;
 	os: string | null;
@@ -225,6 +230,9 @@ export interface CreateServerInput {
 	username: string;
 	authMethod: AuthMethod;
 	jumpHostId?: number | null;
+	powerMode?: PowerMode;
+	idleWatts?: number | null;
+	maxWatts?: number | null;
 	credential?: CredentialInput;
 }
 
@@ -235,6 +243,9 @@ export interface UpdateServerInput {
 	username?: string;
 	authMethod?: AuthMethod;
 	jumpHostId?: number | null;
+	powerMode?: PowerMode;
+	idleWatts?: number | null;
+	maxWatts?: number | null;
 	credential?: CredentialInput;
 }
 
