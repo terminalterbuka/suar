@@ -326,7 +326,7 @@ map \$http_upgrade \$connection_upgrade {
 ## Feedback & Laporan Bug
 Jika menemukan bug, kendala instalasi, atau masukan UX selama pengujian preview ini, silakan laporkan ke:
 - **Saluran Laporan:** \`<isi-link-issue-atau-grup-tester>\`
-- **Kontak PIC:** \`<isi-email-atau-handle-PIC>\`
+- **Kontak PIC:** \`admin@terminalterbuka.com\`
 - Sertakan output \`docker compose ps\` / \`docker compose logs --tail=50 suar\` (hapus nilai rahasia sebelum mengirim) serta versi OS/runtime host yang digunakan.
 EOF
 

@@ -1,9 +1,9 @@
-# Suar deployment. Works with both:
-#   podman compose up -d
+# Suar deployment. Compatible with both:
 #   docker compose up -d
+#   podman compose up -d
 #
 # By default the UI/API is bound to 127.0.0.1 only; put a TLS reverse proxy
-# (Caddy, Traefik, Nginx) in front for remote access. See docs/DEPLOYMENT.md.
+# (Caddy, Nginx, Traefik) in front for remote access. See README.md and docs/DEPLOYMENT.md.
 name: suar
 
 services:
@@ -12,14 +12,13 @@ services:
     environment:
       POSTGRES_DB: ${SUAR_POSTGRES_DB:-suar}
       POSTGRES_USER: ${SUAR_POSTGRES_USER:-suar}
-      # Change SUAR_POSTGRES_PASSWORD in .env before any non-local deployment.
-      POSTGRES_PASSWORD: ${SUAR_POSTGRES_PASSWORD:-suar-change-me}
+      POSTGRES_PASSWORD: ${SUAR_POSTGRES_PASSWORD:?SUAR_POSTGRES_PASSWORD must be set in .env}
     volumes:
       - suar-pgdata:/var/lib/postgresql/data
     networks:
       - suar-internal
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${SUAR_POSTGRES_USER:-suar} -d ${SUAR_POSTGRES_DB:-suar}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${SUAR_POSTGRES_USER:-suar} -d ${SUAR_POSTGRES_DB:-suar}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -27,7 +26,7 @@ services:
     restart: unless-stopped
 
   suar:
-    image: localhost/suar:${SUAR_IMAGE_TAG:-latest}
+    image: ${SUAR_IMAGE:-localhost/suar}:${SUAR_IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile
@@ -42,33 +41,14 @@ services:
     networks:
       - default
       - suar-internal
+    env_file:
+      - .env
     environment:
       - SUAR_ENV=${SUAR_ENV:-production}
       - SUAR_LOG_LEVEL=${SUAR_LOG_LEVEL:-info}
-      # Database connection string. Defaults to the bundled postgres service on
-      # suar-internal. To inject SUAR_DATABASE_URL_FILE via container secrets
-      # instead, use a compose override that removes SUAR_DATABASE_URL (setting
-      # both fails startup).
-      - SUAR_DATABASE_URL=${SUAR_DATABASE_URL:-postgres://${SUAR_POSTGRES_USER:-suar}:${SUAR_POSTGRES_PASSWORD:-suar-change-me}@postgres:5432/${SUAR_POSTGRES_DB:-suar}?sslmode=disable}
-      # Optional database pool tuning; passed only when defined.
-      - SUAR_DATABASE_MAX_OPEN_CONNS
-      - SUAR_DATABASE_MAX_IDLE_CONNS
-      - SUAR_DATABASE_CONN_MAX_LIFETIME
-      - SUAR_DATABASE_CONN_MAX_IDLE_TIME
-      # First-run administrator. Leave empty to be prompted by startup failure
-      # on an empty database; once users exist these are ignored.
-      - SUAR_BOOTSTRAP_ADMIN_USERNAME=${SUAR_BOOTSTRAP_ADMIN_USERNAME:-}
-      - SUAR_BOOTSTRAP_ADMIN_PASSWORD=${SUAR_BOOTSTRAP_ADMIN_PASSWORD:-}
-      # Session cookie Secure flag: auto = true in production, false in
-      # development. Set false only for plain-HTTP deployments.
-      - SUAR_COOKIE_SECURE=${SUAR_COOKIE_SECURE:-}
-      # Exact browser origin allowed to open terminal WebSockets (required in
-      # production; unset fails closed).
+      - SUAR_DATABASE_URL=${SUAR_DATABASE_URL:-postgres://${SUAR_POSTGRES_USER:-suar}:${SUAR_POSTGRES_PASSWORD:?SUAR_POSTGRES_PASSWORD must be set in .env}@postgres:5432/${SUAR_POSTGRES_DB:-suar}?sslmode=disable}
+      - SUAR_COOKIE_SECURE=${SUAR_COOKIE_SECURE:-auto}
       - SUAR_TRUSTED_ORIGIN=${SUAR_TRUSTED_ORIGIN:-}
-      # Credential vault key: set at most one. Passed without :- so unset
-      # variables stay absent (an empty string fails vault startup).
-      - SUAR_CREDENTIAL_KEY
-      - SUAR_CREDENTIAL_KEY_FILE
     read_only: true
     tmpfs:
       - /tmp

@@ -2,48 +2,183 @@
 
 **Observe. Access. Operate.**
 
-Suar is a web-first, agentless remote server operations platform for observing, accessing, and operating Linux servers through standard SSH/SFTP and related system interfaces.
-It runs with a single application container backed by PostgreSQL — no agent on
-managed servers and no packages on the host.
+**Suar** (`v1.2.0`) is an agentless, SSH-based Linux fleet operations and server management web console. It lets infrastructure teams inspect host health, open interactive terminals, edit files over SFTP, stream logs, run fleet runbooks, and monitor TLS certificates from a single lightweight Go + SvelteKit container backed by PostgreSQL — with zero agents or packages installed on managed servers.
 
-*Suar* is the Indonesian word for a lighthouse or beacon (see
-[ADR-007](docs/decisions/ADR-007-project-name.md)).
+---
 
-> Status: **v0.6.0.** Authentication and RBAC, server inventory with an
-> AES-256-GCM credential vault and explicit host-key trust, interactive WebSocket
-> PTY terminal, fleet overview with scheduled monitoring, structured read-only
-> log viewer, and SFTP file manager (see [CHANGELOG.md](CHANGELOG.md) and
-> [docs/ROADMAP.md](docs/ROADMAP.md)).
+## Key Features (`v1.2.0`)
 
-## Quick start
+- **1-Hop SSH Jump Host (Bastion):** Reach private-network servers transparently through any trusted bastion server in Suar across monitoring, WebSSH, SFTP, runtime control, logs, runbooks, and host-key scans (1-hop enforced, `ON DELETE RESTRICT` dependency protection, anti-leak connection lifecycle).
+- **Fleet Overview & Heartbeat History:** Real-time CPU, RAM, Disk, Load, latency metrics, 24-sample mini heartbeat bar with uptime percentage, group/tag organization, and URL-synced filters.
+- **Interactive WebSSH Terminal:** Multi-tab xterm.js PTY terminal over WebSocket with strict `Origin` enforcement, session limits, keepalives, and fail-closed audit open/close pairs.
+- **SFTP File Manager & Inline Editor:** Directory browser, upload/download, mkdir/rename/delete, and a built-in inline text/config editor (1 MiB cap, binary/UTF-8 guard, conflict check).
+- **Runtime Inspector & Logs:** Inspect and control `systemd` units and Docker/Podman containers, plus browse or live-tail journald/container logs.
+- **OS Package Updates & Reboot Badge:** Strictly read-only detection of pending updates, security updates, and reboot-required status across `apt`, `dnf`/`yum`, and `apk` without mutating remote package caches.
+- **Fleet Runbooks:** Parameterized multi-server script execution with live status and bounded output.
+- **SSL/TLS Certificate Monitoring:** Agentless `crypto/tls` expiry and chain health polling with Telegram and Webhook alerting.
+- **Security & Access Control:** Argon2id authentication, TOTP 2FA with recovery codes, Scoped RBAC (`AccessScopeFilter` by groups/tags), primary bootstrap admin delete/demote protection, AES-256-GCM SSH credential vault, explicit host-key trust, and searchable audit log.
+
+---
+
+## Screenshots
+
+Sanitized screenshots (`docs/screenshots/`) will be added here prior to public announcement:
+- Fleet Overview & 24-sample Heartbeat Strip
+- Interactive WebSSH Terminal & SFTP Inline Editor
+- SSL/TLS Certificate Monitoring
+
+<!--
+| Fleet Overview & Heartbeat | WebSSH Terminal & SFTP Editor | SSL/TLS Certificates |
+|---|---|---|
+| ![Fleet Overview](docs/screenshots/fleet-overview.png) | ![WebSSH and SFTP](docs/screenshots/server-terminal-sftp.png) | ![SSL Certificates](docs/screenshots/certificates-monitoring.png) |
+-->
+
+---
+
+## Quick Start (5 Minutes)
+
+Suar ships as a single application container (`linux/amd64`, compatible with **Docker** and **Podman**) paired with `postgres:16-alpine`.
+
+### 1. Prepare `.env`
 
 ```bash
-cp .env.example .env     # set SUAR_POSTGRES_PASSWORD and bootstrap/vault secrets
-podman compose up -d     # or: docker compose up -d
+cp .env.example .env
 ```
 
-Compose starts the `suar` container and a `postgres` (`postgres:16-alpine`)
-service on an isolated internal network. Open <http://127.0.0.1:8080>. By default
-the port binds to localhost only; put a TLS reverse proxy in front for remote
-access (see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).
+Edit `.env` and fill the **Required** variables:
+- `SUAR_POSTGRES_PASSWORD`: `openssl rand -hex 32`
+- `SUAR_CREDENTIAL_KEY`: `openssl rand -base64 32` *(32-byte base64 master key for SSH credential encryption)*
+- `SUAR_BOOTSTRAP_ADMIN_USERNAME` & `SUAR_BOOTSTRAP_ADMIN_PASSWORD`: initial admin account (`openssl rand -hex 16`)
+- `SUAR_TRUSTED_ORIGIN`: exact browser origin for WebSockets without a trailing slash (e.g. `https://suar.example.com`; for temporary local HTTP evaluation use `http://127.0.0.1:8080` and `SUAR_COOKIE_SECURE=false`).
 
-## Repository layout
+### 2. Start Suar + PostgreSQL
+
+**Option A — Build locally from source (default in `compose.yaml`):**
+
+```bash
+# Docker
+docker compose up -d --build
+
+# Podman
+podman compose up -d --build
+```
+
+**Option B — Use a prebuilt GHCR image (once release images are published):**
+
+```bash
+# Docker
+SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=v1.2.0 docker compose up -d
+
+# Podman
+SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=v1.2.0 podman compose up -d
+```
+
+**Option C — Air-gapped / Offline bundle:**
+
+Build a self-contained offline `.tar.gz` bundle (`compose.yml`, `.env.example`, `SHA256SUMS`, and exported image archive):
+
+```bash
+./scripts/pack-offline-release.sh
+```
+
+By default, Suar binds to `127.0.0.1:8080`. Open <http://127.0.0.1:8080> or configure a TLS reverse proxy in front. Database migrations run automatically on first boot.
+
+---
+
+## Reverse Proxy Examples (TLS + WebSocket)
+
+Put a TLS-terminating reverse proxy in front of `127.0.0.1:8080` so session cookies remain `Secure` and WebSSH / Live Logs WebSockets upgrade cleanly.
+
+### Caddy
+
+```caddyfile
+suar.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+### Nginx (`1.25.1+`)
+
+Add this `map` inside `http { ... }` in `/etc/nginx/nginx.conf`:
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+```
+
+Site server block:
+
+```nginx
+server {
+    listen 80;
+    server_name suar.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name suar.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/suar.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/suar.example.com/privkey.pem;
+
+    client_max_body_size 64m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        $connection_upgrade;
+        proxy_read_timeout 3600s;
+    }
+}
+```
+
+---
+
+## Security Architecture
+
+- **Minimal Non-Root Container:** Built on `gcr.io/distroless/static-debian12:nonroot` (`USER 65532:65532`, no shell) with `read_only: true`, `/tmp` tmpfs, `cap_drop: [ALL]`, and `no-new-privileges:true`.
+- **Network Isolation:** PostgreSQL runs on an internal-only bridge network (`suar-internal`) with no ports published to the host.
+- **Encrypted Vault & Strict Host Keys:** SSH credentials are encrypted with AES-256-GCM bound to server/key IDs; server host keys require explicit operator trust (no automatic TOFU).
+- **Strictly Read-Only Collectors:** Scheduled monitoring and OS update/reboot checks read local package caches only and never run `apt-get update`, `dnf makecache`, or `sudo`.
+- **Vulnerability Reporting:** See [SECURITY.md](SECURITY.md) — please report security issues via GitHub Private Vulnerability Reporting.
+
+---
+
+## Development & Repository Layout
 
 ```text
-backend/     Go service (cmd/suar, internal/…)
-frontend/    SvelteKit + TypeScript SPA (Tailwind CSS, shadcn-svelte)
-scripts/     check / build helpers (run tools in containers if not installed)
-docs/        product, architecture, security, API and ADRs
-Dockerfile   multi-stage image build
-compose.yaml Podman/Docker Compose deployment
-VERSION      canonical project version
+backend/      Go API, SSH/SFTP engine, monitoring, RBAC, and migrations
+frontend/     SvelteKit + TypeScript SPA (Tailwind CSS, shadcn-svelte)
+scripts/      Check, container build, and offline bundle helpers (Docker & Podman)
+docs/         Architecture, security, API, deployment, and ADRs
+Dockerfile    Multi-stage build -> distroless non-root image
+compose.yaml  Hardened Docker/Podman Compose deployment
+VERSION       Canonical project version
 ```
 
-## Development
+Run all checks (uses Podman or Docker automatically; override with `CONTAINER_RUNTIME=docker`):
 
 ```bash
-scripts/check.sh           # all backend + frontend checks
-scripts/check.sh --image   # …and build the container image
+./scripts/check.sh
 ```
 
-See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for local setup details.
+
+---
+
+## License
+
+Suar is free software licensed under the **GNU Affero General Public License v3.0 (AGPLv3)** — see [LICENSE](LICENSE).
+
+**Commercial Licensing & Feedback:** A commercial license is available for organizations that require an exception from AGPLv3 terms (such as proprietary integration, OEM distribution, or commercial SaaS deployments without source disclosure). For commercial/Pro licensing inquiries or general feedback, contact `admin@terminalterbuka.com` (or open a GitHub Issue for bugs and feature requests).

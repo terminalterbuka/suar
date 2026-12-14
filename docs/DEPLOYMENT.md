@@ -9,23 +9,24 @@ Internet -> Reverse Proxy/TLS -> Suar Container -> PostgreSQL Container (suar-pg
                                         +-> SSH -> Managed Servers
 ```
 
-## Podman
+## Quick deployment (Docker & Podman)
 ```bash
-podman compose up -d
+cp .env.example .env   # set SUAR_POSTGRES_PASSWORD, SUAR_CREDENTIAL_KEY, admin & origin
+docker compose up -d --build
+# or with Podman:
+podman compose up -d --build
 ```
 
-## Docker
+To run a published GHCR image instead of building locally:
 ```bash
-docker compose up -d
+SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=v1.2.0 docker compose up -d
+# or with Podman:
+SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=v1.2.0 podman compose up -d
 ```
 
-The compose file builds the `suar` image locally (`localhost/suar`), starts a
-`postgres` (`docker.io/library/postgres:16-alpine`) service on an isolated
-internal bridge network (`suar-internal`) with no published host ports and
-persistent volume `suar-pgdata` (mounted at `/var/lib/postgresql/data`), and
-publishes Suar's HTTP port on `127.0.0.1` only. Copy `.env.example` to `.env`
-to override defaults and **change `SUAR_POSTGRES_PASSWORD` before any non-local
-deployment**.
+For air-gapped or offline VPS installations, generate a self-contained `.tar.gz` bundle with `./scripts/pack-offline-release.sh`.
+
+`compose.yaml` defaults to building `localhost/suar:latest`, loads `.env` via `env_file`, fails fast if `SUAR_POSTGRES_PASSWORD` is unset, starts `postgres` (`docker.io/library/postgres:16-alpine`) on an isolated internal bridge network (`suar-internal`) with no published host ports and persistent volume `suar-pgdata`, and publishes Suar's HTTP port on `127.0.0.1` only. Copy `.env.example` to `.env` and generate strong secrets (`openssl rand -hex 32` for `SUAR_POSTGRES_PASSWORD`, `openssl rand -base64 32` for `SUAR_CREDENTIAL_KEY`) before any non-local deployment.
 
 ## Image
 - Multi-stage build: `node:24-alpine` (frontend) → `golang:1.27-alpine` (backend, `CGO_ENABLED=0`,
@@ -36,11 +37,10 @@ deployment**.
 - Podman builds OCI images by default, which drop `HEALTHCHECK`; `scripts/build-image.sh`
   uses `--format docker`. The compose file declares the health check for both runtimes.
 
-## Container build & CI workflow
-Continuous integration runs via [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (backend tests/race/vet, frontend checks/tests/build, and container image build). There is no automated GitHub tag-to-GHCR/Release publishing workflow for this private repository:
-
-- **Version consistency:** `VERSION`, `frontend/package.json`, and the top `CHANGELOG.md` entry (`## [vX.Y.Z]`) are validated with `scripts/check-version.sh`.
-- **Local / private container builds:** Build images locally or on your deployment host with `./scripts/build-image.sh` or `docker build -t localhost/suar:<version> .`, and deploy via `compose.yaml`.
+## Container build & CI/CD workflows
+- **Continuous integration ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)):** Runs on `main` pushes and pull requests (version check, Go `gofmt`/`go vet`/`go test -race`/`go build` against PostgreSQL 16, frontend `svelte-check`/Vitest/`vite build`, and container image build).
+- **Tag-triggered releases ([`.github/workflows/release.yml`](../.github/workflows/release.yml)):** Runs **only** on `v*` tags (`on: push: tags: ['v*']`). Verifies tag/version consistency (`scripts/check-version.sh`), extracts changelog notes (`scripts/extract-changelog.sh`), builds and publishes multi-arch images (`linux/amd64`, `linux/arm64`) to `ghcr.io/<owner>/suar` with `org.opencontainers.image.licenses=AGPL-3.0-only`, and creates the GitHub Release.
+- **Local container builds:** Build images locally with `./scripts/build-image.sh` or `docker build -t localhost/suar:<version> .`, and deploy via `compose.yaml`.
 
 ## Configuration
 All settings are environment variables:
