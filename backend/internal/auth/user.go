@@ -111,6 +111,11 @@ func (id Identity) ScopeFilter() AccessScopeFilter {
 	}
 }
 
+// ToIdentity projects a user without exposing the password hash.
+func (u User) ToIdentity() Identity {
+	return u.identity()
+}
+
 // identity projects a user without exposing the password hash.
 func (u User) identity() Identity {
 	return Identity{

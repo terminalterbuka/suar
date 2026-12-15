@@ -46,8 +46,8 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 16 || applied[0] != 1 || applied[15] != 16 {
-		t.Fatalf("applied = %v, want [1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16]", applied)
+	if len(applied) != 17 || applied[0] != 1 || applied[16] != 17 {
+		t.Fatalf("applied = %v, want [1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17]", applied)
 	}
 
 	var roleIdx int
@@ -79,7 +79,7 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 		t.Fatalf("second run applied %v, want none", again)
 	}
 
-	// Verify JSONB + GIN index exist on audit_events.
+	// Verify JSONB + GIN + source indexes exist on audit_events.
 	var idxCount int
 	if err := db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM pg_indexes
@@ -91,9 +91,35 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 			'audit_events_created_at_desc',
 			'audit_events_action_created_at_desc',
 			'audit_events_user_created_at_desc',
-			'audit_events_metadata_gin'
-		  )`).Scan(&idxCount); err != nil || idxCount != 6 {
-		t.Fatalf("audit_events index count = %d, err = %v, want 6", idxCount, err)
+			'audit_events_metadata_gin',
+			'audit_events_source_created_at_desc'
+		  )`).Scan(&idxCount); err != nil || idxCount != 7 {
+		t.Fatalf("audit_events index count = %d, err = %v, want 7", idxCount, err)
+	}
+
+	// Verify mcp_tokens table, indexes, and audit_events.source column exist.
+	var mcpTableCount int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.tables
+		WHERE table_schema = current_schema()
+		  AND table_name = 'mcp_tokens'`).Scan(&mcpTableCount); err != nil || mcpTableCount != 1 {
+		t.Fatalf("mcp_tokens table count = %d, err = %v, want 1", mcpTableCount, err)
+	}
+	var mcpIdxCount int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM pg_indexes
+		WHERE schemaname = current_schema()
+		  AND tablename = 'mcp_tokens'
+		  AND indexname IN ('mcp_tokens_user_id', 'mcp_tokens_active_hash')`).Scan(&mcpIdxCount); err != nil || mcpIdxCount != 2 {
+		t.Fatalf("mcp_tokens index count = %d, err = %v, want 2", mcpIdxCount, err)
+	}
+	var auditSourceCol int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.columns
+		WHERE table_schema = current_schema()
+		  AND table_name = 'audit_events'
+		  AND column_name = 'source'`).Scan(&auditSourceCol); err != nil || auditSourceCol != 1 {
+		t.Fatalf("audit_events.source column count = %d, err = %v, want 1", auditSourceCol, err)
 	}
 
 	// Verify alerting tables and indexes exist.
@@ -310,8 +336,8 @@ func TestMigrateConcurrentAdvisoryLock(t *testing.T) {
 	for n := range appliedCounts {
 		totalApplied += n
 	}
-	if totalApplied != 16 {
-		t.Fatalf("total applied across concurrent runners = %d, want 16", totalApplied)
+	if totalApplied != 17 {
+		t.Fatalf("total applied across concurrent runners = %d, want 17", totalApplied)
 	}
 }
 
@@ -331,8 +357,8 @@ func TestUpgradeFromV012Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 15 || applied[0] != 2 || applied[14] != 16 {
-		t.Fatalf("applied = %v, want [2..16]", applied)
+	if len(applied) != 16 || applied[0] != 2 || applied[15] != 17 {
+		t.Fatalf("applied = %v, want [2..17]", applied)
 	}
 
 	if _, err := db.Exec(`INSERT INTO users (username, password_hash, role, created_at, updated_at)
@@ -377,11 +403,11 @@ func TestUpgradeFromV021Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 14 || applied[0] != 3 || applied[13] != 16 {
-		t.Fatalf("applied = %v, want [3..16]", applied)
+	if len(applied) != 15 || applied[0] != 3 || applied[14] != 17 {
+		t.Fatalf("applied = %v, want [3..17]", applied)
 	}
-	if v, _ := CurrentVersion(ctx, db); v != 16 {
-		t.Fatalf("current version = %d, want 16", v)
+	if v, _ := CurrentVersion(ctx, db); v != 17 {
+		t.Fatalf("current version = %d, want 17", v)
 	}
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil || n != 1 {

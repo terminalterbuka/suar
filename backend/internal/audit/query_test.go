@@ -25,6 +25,7 @@ func TestNormalizeAndValidateQueryParams(t *testing.T) {
 		{Page: 1, PageSize: 25, UserID: -1},
 		{Page: 1, PageSize: 25, Q: strings.Repeat("a", MaxQueryRunes+1)},
 		{Page: 1, PageSize: 25, Action: strings.Repeat("b", MaxQueryRunes+1)},
+		{Page: 1, PageSize: 25, Source: "cli"},
 	}
 	for i, tc := range invalid {
 		if err := ValidateQueryParams(tc); !errors.Is(err, ErrInvalidQuery) {
@@ -100,6 +101,17 @@ func TestListEventsFiltersPaginationAndMetadata(t *testing.T) {
 			Metadata:      map[string]any{"server_id": 10},
 			CreatedAt:     now.Add(4 * time.Minute),
 		},
+		{
+			UserID:        &aliceID,
+			Action:        ActionMCPToolCall,
+			ResourceType:  ResourceTypeMCPTool,
+			ResourceID:    &rid1,
+			Outcome:       OutcomeSuccess,
+			CorrelationID: "corr-mcp",
+			Source:        SourceMCP,
+			Metadata:      map[string]any{"tool": "list_servers"},
+			CreatedAt:     now.Add(5 * time.Minute),
+		},
 	}
 	for _, ev := range events {
 		if err := store.Insert(ctx, ev); err != nil {
@@ -112,16 +124,16 @@ func TestListEventsFiltersPaginationAndMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListEvents: %v", err)
 	}
-	if res.Pagination.Total != 4 || res.Pagination.TotalPages != 2 || len(res.Items) != 2 {
+	if res.Pagination.Total != 5 || res.Pagination.TotalPages != 3 || len(res.Items) != 2 {
 		t.Fatalf("pagination/items = %+v, len=%d", res.Pagination, len(res.Items))
 	}
-	if res.Items[0].Action != ActionMonitoringRefreshCompleted || res.Items[0].Username != nil || res.Items[0].UserRole != nil {
+	if res.Items[0].Action != ActionMCPToolCall || res.Items[0].Source != SourceMCP {
 		t.Fatalf("first item = %+v", res.Items[0])
 	}
-	if res.Items[1].Action != ActionUserDisabled || res.Items[1].Metadata != nil {
+	if res.Items[1].Action != ActionMonitoringRefreshCompleted || res.Items[1].Username != nil || res.Items[1].UserRole != nil || res.Items[1].Source != SourceWeb {
 		t.Fatalf("second item = %+v", res.Items[1])
 	}
-	if len(res.Filters.Actions) != 4 || len(res.Filters.Users) != 2 {
+	if len(res.Filters.Actions) != 5 || len(res.Filters.Users) != 2 {
 		t.Fatalf("filters = %+v", res.Filters)
 	}
 	if res.Filters.Users[0].Username != "alice" || res.Filters.Users[1].Username != "Bob" {
@@ -133,8 +145,27 @@ func TestListEventsFiltersPaginationAndMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if page2.Items[0].Action != ActionFilesUpload || page2.Items[0].Metadata != nil {
-		t.Fatalf("empty metadata item = %+v", page2.Items[0])
+	if page2.Items[0].Action != ActionUserDisabled || page2.Items[0].Metadata != nil {
+		t.Fatalf("page2 first item = %+v", page2.Items[0])
+	}
+	if page2.Items[1].Action != ActionFilesUpload || page2.Items[1].Metadata != nil {
+		t.Fatalf("empty metadata item = %+v", page2.Items[1])
+	}
+
+	// Source filter ("mcp" vs "web").
+	mcpRes, err := store.ListEvents(ctx, QueryParams{Source: "mcp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mcpRes.Pagination.Total != 1 || mcpRes.Items[0].CorrelationID != "corr-mcp" {
+		t.Fatalf("mcp source filter = %+v", mcpRes)
+	}
+	webRes, err := store.ListEvents(ctx, QueryParams{Source: "web"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if webRes.Pagination.Total != 4 {
+		t.Fatalf("web source filter = %d, want 4", webRes.Pagination.Total)
 	}
 
 	// Category prefix action filter ("users" matches users.created and users.disabled).

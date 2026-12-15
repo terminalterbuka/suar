@@ -48,17 +48,17 @@ func TestInsertAndReadBack(t *testing.T) {
 		t.Fatalf("insert close: %v", err)
 	}
 
-	var action, outcome, correlation, metadata string
+	var action, outcome, correlation, source, metadata string
 	var userID, resourceID int64
-	err = store.db.QueryRowContext(ctx, `SELECT action, outcome, correlation_id, user_id,
+	err = store.db.QueryRowContext(ctx, `SELECT action, outcome, correlation_id, source, user_id,
 		resource_id, metadata FROM audit_events WHERE action = $1`, ActionSessionClose).
-		Scan(&action, &outcome, &correlation, &userID, &resourceID, &metadata)
+		Scan(&action, &outcome, &correlation, &source, &userID, &resourceID, &metadata)
 	if err != nil {
 		t.Fatalf("read close: %v", err)
 	}
 	if action != ActionSessionClose || outcome != "closed" || correlation != "abc123" ||
-		userID != 7 || resourceID != 3 {
-		t.Fatalf("close row = %q %q %q user=%d res=%d", action, outcome, correlation, userID, resourceID)
+		source != SourceWeb || userID != 7 || resourceID != 3 {
+		t.Fatalf("close row = %q %q %q source=%q user=%d res=%d", action, outcome, correlation, source, userID, resourceID)
 	}
 	var gotMeta map[string]any
 	if err := json.Unmarshal([]byte(metadata), &gotMeta); err != nil {
@@ -283,5 +283,36 @@ func TestMetadataOmitted(t *testing.T) {
 	}
 	if metadata.Valid {
 		t.Fatalf("metadata = %q, want NULL", metadata.String)
+	}
+}
+
+func TestInsertSourceValidationAndMCP(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+
+	if err := store.Insert(ctx, Event{
+		Action:        ActionMCPToolCall,
+		ResourceType:  ResourceTypeMCPTool,
+		Outcome:       OutcomeSuccess,
+		CorrelationID: "mcp-1",
+		Source:        SourceMCP,
+	}); err != nil {
+		t.Fatalf("insert mcp event: %v", err)
+	}
+	var gotSource string
+	if err := store.db.QueryRowContext(ctx, `SELECT source FROM audit_events WHERE correlation_id = 'mcp-1'`).Scan(&gotSource); err != nil {
+		t.Fatal(err)
+	}
+	if gotSource != SourceMCP {
+		t.Fatalf("source = %q, want %q", gotSource, SourceMCP)
+	}
+	if err := store.Insert(ctx, Event{
+		Action:        ActionMCPToolCall,
+		ResourceType:  ResourceTypeMCPTool,
+		Outcome:       OutcomeSuccess,
+		CorrelationID: "bad-src",
+		Source:        "cli",
+	}); err == nil {
+		t.Fatal("expected error for invalid source")
 	}
 }

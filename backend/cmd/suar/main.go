@@ -30,6 +30,7 @@ import (
 	"suar/internal/health"
 	"suar/internal/httpapi"
 	"suar/internal/logs"
+	"suar/internal/mcp"
 	"suar/internal/runbooks"
 	"suar/internal/runtime"
 	"suar/internal/server"
@@ -223,6 +224,14 @@ func serve() error {
 		CheckInterval: cfg.CertCheckInterval,
 	})
 	certSvc.Start()
+	mcpSvc := mcp.NewService(mcp.Options{
+		DB:            db,
+		AuthStore:     authStore,
+		Audit:         auditStore,
+		Enabled:       cfg.MCPEnabled,
+		RateLimitRPM:  cfg.MCPRateLimitRPM,
+		DisabledTools: cfg.MCPDisabledTools,
+	})
 	// Build the monitoring runtime and activate it before the HTTP server
 	// accepts requests. StartMonitoring starts workers first, then the
 	// scheduler, so scheduled jobs can never be enqueued before a worker is
@@ -251,6 +260,7 @@ func serve() error {
 		SSHKeys:      sshKeySvc,
 		Certificates: certSvc,
 		ScopeChecker: serverStore,
+		MCP:          mcpSvc,
 		SessionTTL:   cfg.SessionTTL,
 		CookieSecure: cfg.CookieSecure,
 		WebDir:       cfg.WebDir,

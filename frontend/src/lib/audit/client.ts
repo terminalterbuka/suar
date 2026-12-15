@@ -12,6 +12,7 @@ function buildAuditQuery(params: AuditQueryParams): string {
 	const entries: Array<[string, string | number | undefined]> = [
 		['q', params.q],
 		['action', params.action],
+		['source', params.source],
 		['userId', params.userId],
 		['from', params.from],
 		['to', params.to],

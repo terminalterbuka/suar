@@ -8,6 +8,7 @@ export interface AuditEventRecord {
 	resourceId: number | null;
 	outcome: string;
 	correlationId: string;
+	source?: 'web' | 'mcp' | string;
 	metadata: Record<string, unknown> | null;
 	createdAt: string;
 }
@@ -39,6 +40,7 @@ export interface AuditEventsResponse {
 export interface AuditQueryParams {
 	q?: string;
 	action?: string;
+	source?: 'web' | 'mcp' | '';
 	userId?: number;
 	from?: string;
 	to?: string;

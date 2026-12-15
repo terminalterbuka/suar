@@ -104,6 +104,12 @@ type Config struct {
 	TelemetryPruneInterval time.Duration
 	// CertCheckInterval controls how often SSL/TLS certificates are polled.
 	CertCheckInterval time.Duration
+	// MCPEnabled controls whether the read-only MCP endpoint and token creation are enabled.
+	MCPEnabled bool
+	// MCPRateLimitRPM caps requests per minute for each MCP token (clamped to 1..600).
+	MCPRateLimitRPM int
+	// MCPDisabledTools lists canonical MCP tool names disabled globally.
+	MCPDisabledTools []string
 }
 
 // Load reads configuration from the process environment.
@@ -487,6 +493,21 @@ func FromLookupWithReadFile(lookup func(string) (string, bool), readFile func(st
 	}
 	cfg.CertCheckInterval = certCheckInterval
 
+	mcpEnabled, err := strconv.ParseBool(get("SUAR_MCP_ENABLED", "false"))
+	if err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_MCP_ENABLED: %w", err))
+	}
+	cfg.MCPEnabled = mcpEnabled
+
+	mcpRPM, err := parseClampedInt(get("SUAR_MCP_RATE_LIMIT_RPM", "60"), 1, 600)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_MCP_RATE_LIMIT_RPM: %w", err))
+	} else {
+		cfg.MCPRateLimitRPM = mcpRPM
+	}
+
+	cfg.MCPDisabledTools = parseCommaList(get("SUAR_MCP_DISABLED_TOOLS", ""))
+
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
 	}
@@ -547,6 +568,45 @@ func parseBoundedInt(raw string, min, max int) (int, error) {
 		return 0, fmt.Errorf("must be between %d and %d", min, max)
 	}
 	return v, nil
+}
+
+// parseClampedInt parses a decimal integer and clamps it into [min, max].
+func parseClampedInt(raw string, min, max int) (int, error) {
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("not a number: %w", err)
+	}
+	if v < min {
+		return min, nil
+	}
+	if v > max {
+		return max, nil
+	}
+	return v, nil
+}
+
+func parseCommaList(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	seen := make(map[string]struct{}, len(parts))
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		item := strings.ToLower(strings.TrimSpace(part))
+		if item == "" {
+			continue
+		}
+		if _, ok := seen[item]; ok {
+			continue
+		}
+		seen[item] = struct{}{}
+		out = append(out, item)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // parseBoundedDuration parses a duration that must stay under max.
@@ -719,5 +779,8 @@ func (c Config) LogValue() slog.Value {
 		slog.Duration("telemetry_retention", c.TelemetryRetention),
 		slog.Duration("telemetry_prune_interval", c.TelemetryPruneInterval),
 		slog.Duration("cert_check_interval", c.CertCheckInterval),
+		slog.Bool("mcp_enabled", c.MCPEnabled),
+		slog.Int("mcp_rate_limit_rpm", c.MCPRateLimitRPM),
+		slog.String("mcp_disabled_tools", strings.Join(c.MCPDisabledTools, ",")),
 	)
 }

@@ -26,6 +26,7 @@ var ErrInvalidQuery = errors.New("invalid audit query")
 type QueryParams struct {
 	Q        string
 	Action   string
+	Source   string
 	UserID   int64
 	From     *time.Time
 	To       *time.Time
@@ -37,6 +38,7 @@ type QueryParams struct {
 func NormalizeQueryParams(q QueryParams) QueryParams {
 	q.Q = strings.TrimSpace(q.Q)
 	q.Action = strings.TrimSpace(q.Action)
+	q.Source = strings.ToLower(strings.TrimSpace(q.Source))
 	if q.Page == 0 {
 		q.Page = DefaultPage
 	}
@@ -53,6 +55,9 @@ func ValidateQueryParams(q QueryParams) error {
 	}
 	if utf8.RuneCountInString(q.Action) > MaxQueryRunes {
 		return fmt.Errorf("%w: action too long", ErrInvalidQuery)
+	}
+	if q.Source != "" && q.Source != SourceWeb && q.Source != SourceMCP {
+		return fmt.Errorf("%w: invalid source", ErrInvalidQuery)
 	}
 	if q.UserID < 0 {
 		return fmt.Errorf("%w: negative userId", ErrInvalidQuery)
@@ -77,6 +82,7 @@ type EventRecord struct {
 	ResourceID    *int64
 	Outcome       string
 	CorrelationID string
+	Source        string
 	Metadata      map[string]any
 	CreatedAt     time.Time
 }
@@ -151,6 +157,10 @@ func buildAuditWhere(q QueryParams) (string, []any) {
 		p := nextParam(q.UserID)
 		clauses = append(clauses, fmt.Sprintf(`ae.user_id = %s`, p))
 	}
+	if q.Source != "" {
+		p := nextParam(q.Source)
+		clauses = append(clauses, fmt.Sprintf(`ae.source = %s`, p))
+	}
 	if q.From != nil {
 		p := nextParam(q.From.UTC())
 		clauses = append(clauses, fmt.Sprintf(`ae.created_at >= %s`, p))
@@ -200,7 +210,7 @@ func (s *Store) ListEvents(ctx context.Context, q QueryParams) (QueryResult, err
 	listArgs = append(listArgs, q.PageSize, (q.Page-1)*q.PageSize)
 
 	listSQL := `SELECT ae.id, ae.user_id, u.username, u.role, ae.action, ae.resource_type,
-		ae.resource_id, ae.outcome, ae.correlation_id, ae.metadata, ae.created_at` + fromJoin
+		ae.resource_id, ae.outcome, ae.correlation_id, ae.source, ae.metadata, ae.created_at` + fromJoin
 	if where != "" {
 		listSQL += ` WHERE ` + where
 	}
@@ -221,7 +231,7 @@ func (s *Store) ListEvents(ctx context.Context, q QueryParams) (QueryResult, err
 
 		if err := rows.Scan(
 			&rec.ID, &userID, &username, &userRole, &rec.Action, &rec.ResourceType,
-			&resourceID, &rec.Outcome, &rec.CorrelationID, &rawMeta, &createdAt,
+			&resourceID, &rec.Outcome, &rec.CorrelationID, &rec.Source, &rawMeta, &createdAt,
 		); err != nil {
 			return QueryResult{}, fmt.Errorf("scan audit event: %w", err)
 		}

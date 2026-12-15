@@ -26,6 +26,7 @@ type auditEventDTO struct {
 	ResourceID    *int64         `json:"resourceId"`
 	Outcome       string         `json:"outcome"`
 	CorrelationID string         `json:"correlationId"`
+	Source        string         `json:"source"`
 	Metadata      map[string]any `json:"metadata"`
 	CreatedAt     string         `json:"createdAt"`
 }
@@ -55,7 +56,7 @@ type auditEventsResponse struct {
 }
 
 var auditParams = map[string]struct{}{
-	"q": {}, "action": {}, "userId": {}, "from": {}, "to": {}, "page": {}, "pageSize": {},
+	"q": {}, "action": {}, "source": {}, "userId": {}, "from": {}, "to": {}, "page": {}, "pageSize": {},
 }
 
 func parseAuditQuery(r *http.Request) (audit.QueryParams, error) {
@@ -69,6 +70,7 @@ func parseAuditQuery(r *http.Request) (audit.QueryParams, error) {
 	q := audit.QueryParams{
 		Q:      values.Get("q"),
 		Action: values.Get("action"),
+		Source: values.Get("source"),
 	}
 	if raw := values.Get("userId"); raw != "" {
 		id, err := strconv.ParseInt(raw, 10, 64)
@@ -128,6 +130,7 @@ func toAuditEventsResponse(res audit.QueryResult) auditEventsResponse {
 			ResourceID:    item.ResourceID,
 			Outcome:       item.Outcome,
 			CorrelationID: item.CorrelationID,
+			Source:        item.Source,
 			Metadata:      item.Metadata,
 			CreatedAt:     timeString(item.CreatedAt),
 		})

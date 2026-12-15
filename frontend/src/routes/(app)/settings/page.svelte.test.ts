@@ -16,6 +16,12 @@ import {
 	setupTwoFactor
 } from '$lib/auth/twofa';
 import { changeOwnPassword } from '$lib/users/client';
+import {
+	createMCPToken,
+	getMCPStatus,
+	listMCPTokens,
+	revokeMCPToken
+} from '$lib/mcp/client';
 import Settings from './+page.svelte';
 import { goto } from '$app/navigation';
 
@@ -50,6 +56,16 @@ vi.mock('$lib/users/client', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/users/client')>();
 	return { ...actual, changeOwnPassword: vi.fn() };
 });
+vi.mock('$lib/mcp/client', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/mcp/client')>();
+	return {
+		...actual,
+		getMCPStatus: vi.fn(),
+		listMCPTokens: vi.fn(),
+		createMCPToken: vi.fn(),
+		revokeMCPToken: vi.fn()
+	};
+});
 
 const version: VersionInfo = {
 	name: 'Suar', version: '9.9.9', commit: 'abc123', buildDate: '2026-11-20', goVersion: 'go1.27'
@@ -78,6 +94,14 @@ beforeEach(() => {
 		enrolledAt: null,
 		recoveryCodesRemaining: 0
 	});
+	vi.mocked(getMCPStatus).mockReset().mockResolvedValue({
+		enabled: false,
+		rate_limit_rpm: 60,
+		available_tools: ['list_servers', 'get_server_overview']
+	});
+	vi.mocked(listMCPTokens).mockReset().mockResolvedValue([]);
+	vi.mocked(createMCPToken).mockReset();
+	vi.mocked(revokeMCPToken).mockReset().mockResolvedValue(undefined);
 });
 
 describe('settings page', () => {
@@ -438,5 +462,88 @@ describe('settings page', () => {
 			.getAllByRole('heading', { level: 2 })
 			.map((h) => h.textContent?.trim());
 		expect(rightHeadings).toEqual(['Two-factor authentication', 'Service health', 'Application']);
+	});
+
+	it('shows MCP disabled guide while still allowing legacy token revocation', async () => {
+		vi.mocked(listMCPTokens).mockResolvedValue([
+			{
+				id: 9,
+				user_id: 1,
+				name: 'Legacy Claude',
+				token_prefix: 'suar_mcp_legacy1',
+				expires_at: '2027-01-01T00:00:00Z',
+				last_used_at: null,
+				created_at: '2026-12-01T00:00:00Z'
+			}
+		]);
+
+		render(Settings);
+		const card = screen.getByTestId('mcp-access-card');
+		await waitFor(() => {
+			expect(within(card).getByTestId('mcp-status-badge')).toHaveTextContent('Disabled');
+		});
+		expect(within(card).getByTestId('mcp-disabled-guide')).toHaveTextContent('SUAR_MCP_ENABLED=true');
+		expect(within(card).getByTestId('mcp-token-row-9')).toHaveTextContent('Legacy Claude');
+
+		await fireEvent.click(within(within(card).getByTestId('mcp-token-row-9')).getByRole('button', { name: 'Revoke' }));
+		await waitFor(() => expect(vi.mocked(revokeMCPToken)).toHaveBeenCalledWith(9));
+		expect(within(card).queryByTestId('mcp-token-row-9')).toBeNull();
+	});
+
+	it('creates an MCP token and renders Copy-Once Modal with Claude Code, Cursor, and Gemini CLI snippets', async () => {
+		vi.mocked(getMCPStatus).mockResolvedValue({
+			enabled: true,
+			rate_limit_rpm: 60,
+			available_tools: ['list_servers', 'get_power_telemetry']
+		});
+		vi.mocked(createMCPToken).mockResolvedValue({
+			token: 'suar_mcp_secret_token_value_1234567890',
+			token_info: {
+				id: 12,
+				user_id: 1,
+				name: 'Ops Assistant',
+				token_prefix: 'suar_mcp_secret_',
+				allowed_tools: ['list_servers'],
+				expires_at: '2027-01-14T00:00:00Z',
+				created_at: '2026-12-15T00:00:00Z'
+			}
+		});
+
+		render(Settings);
+		const card = screen.getByTestId('mcp-access-card');
+		await waitFor(() => {
+			expect(within(card).getByTestId('mcp-status-badge')).toHaveTextContent('Enabled');
+		});
+
+		await fireEvent.input(within(card).getByLabelText('Token name'), {
+			target: { value: 'Ops Assistant' }
+		});
+		await fireEvent.click(within(card).getByRole('button', { name: '90d' }));
+		await fireEvent.click(within(card).getByLabelText('list_servers'));
+		await fireEvent.click(within(card).getByRole('button', { name: 'Create MCP token' }));
+
+		await waitFor(() => {
+			expect(vi.mocked(createMCPToken)).toHaveBeenCalledWith({
+				name: 'Ops Assistant',
+				expires_in_days: 90,
+				allowed_tools: ['list_servers']
+			});
+		});
+
+		const modal = screen.getByTestId('mcp-copy-once-modal');
+		expect(within(modal).getByTestId('mcp-created-token-value')).toHaveTextContent(
+			'suar_mcp_secret_token_value_1234567890'
+		);
+		expect(within(modal).getByTestId('mcp-client-snippet')).toHaveTextContent('"type": "http"');
+
+		await fireEvent.click(within(modal).getByRole('tab', { name: 'Cursor' }));
+		expect(within(modal).getByTestId('mcp-client-snippet')).toHaveTextContent('/api/mcp');
+
+		await fireEvent.click(within(modal).getByRole('tab', { name: 'Gemini CLI' }));
+		expect(within(modal).getByTestId('mcp-client-snippet')).toHaveTextContent('"httpUrl"');
+
+		await fireEvent.click(within(modal).getByRole('button', { name: 'Done' }));
+		expect(screen.queryByTestId('mcp-copy-once-modal')).toBeNull();
+		expect(within(card).getByTestId('mcp-token-row-12')).toHaveTextContent('Ops Assistant');
 	});
 });

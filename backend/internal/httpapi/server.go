@@ -74,6 +74,8 @@ type Deps struct {
 	Certificates CertificatesService
 	// ScopeChecker, if non-nil, enforces per-server access scope for restricted users.
 	ScopeChecker ServerScopeChecker
+	// MCP, if non-nil (and Auth is set), enables MCP status and token management endpoints.
+	MCP MCPService
 }
 
 // NewHandler builds the root HTTP handler.
@@ -131,6 +133,12 @@ func NewHandler(d Deps) http.Handler {
 	}
 	if d.Certificates != nil && d.Auth != nil {
 		registerCertificateRoutes(mux, d)
+	}
+	if d.MCP != nil {
+		registerMCPEndpoint(mux, d)
+		if d.Auth != nil {
+			registerMCPTokenRoutes(mux, d)
+		}
 	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")

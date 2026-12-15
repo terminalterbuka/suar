@@ -54,8 +54,23 @@ const sampleItems: AuditEventRecord[] = [
 		resourceId: 42,
 		outcome: 'denied',
 		correlationId: 'corr-xyz-102',
+		source: 'web',
 		metadata: { path: '/etc/shadow', reason: 'permission_denied' },
 		createdAt: '2026-12-10T09:45:00Z'
+	},
+	{
+		id: 103,
+		userId: 1,
+		username: 'admin',
+		userRole: 'admin',
+		action: 'mcp.tool.call',
+		resourceType: 'mcp_tool',
+		resourceId: 42,
+		outcome: 'success',
+		correlationId: 'corr-mcp-103',
+		source: 'mcp',
+		metadata: { mcp_token_prefix: 'suar_mcp_abc', tool: 'get_power_telemetry', server_id: 42 },
+		createdAt: '2026-12-10T09:30:00Z'
 	}
 ];
 
@@ -112,6 +127,8 @@ describe('audit events page', () => {
 		expect(screen.getByText('Page 1 of 2')).toBeTruthy();
 		expect(screen.getByTestId('audit-row-101')).toHaveTextContent('User created');
 		expect(screen.getByTestId('audit-row-102')).toHaveTextContent('File uploaded');
+		expect(within(screen.getByTestId('audit-row-103')).getByTestId('audit-source-mcp')).toHaveTextContent('MCP');
+		expect(within(screen.getByTestId('audit-row-101')).queryByTestId('audit-source-mcp')).toBeNull();
 	});
 
 	it('applies search, action/category, actor, and time range filters and clears them', async () => {
@@ -160,12 +177,23 @@ describe('audit events page', () => {
 			);
 		});
 
+		await fireEvent.click(screen.getByRole('combobox', { name: 'Filter by source' }));
+		await fireEvent.click(screen.getByRole('option', { name: 'MCP' }));
+		await waitFor(() => {
+			expect(vi.mocked(listAuditEvents)).toHaveBeenLastCalledWith(
+				expect.objectContaining({ source: 'mcp', page: 1 }),
+				undefined,
+				expect.any(Object)
+			);
+		});
+
 		await fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
 		await waitFor(() => {
 			expect(vi.mocked(listAuditEvents)).toHaveBeenLastCalledWith(
 				{
 					q: undefined,
 					action: undefined,
+					source: undefined,
 					userId: undefined,
 					from: undefined,
 					page: 1,

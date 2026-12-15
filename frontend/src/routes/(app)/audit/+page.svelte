@@ -32,7 +32,14 @@
 		{ value: 'alerts', label: formatAuditCategory('alerts') },
 		{ value: 'server_group', label: formatAuditCategory('server_group') },
 		{ value: 'server_tag', label: formatAuditCategory('server_tag') },
-		{ value: 'ssh_keys', label: formatAuditCategory('ssh_keys') }
+		{ value: 'ssh_keys', label: formatAuditCategory('ssh_keys') },
+		{ value: 'mcp', label: formatAuditCategory('mcp') }
+	];
+
+	const SOURCE_OPTIONS: Array<{ value: '' | 'web' | 'mcp'; label: string }> = [
+		{ value: '', label: 'All sources' },
+		{ value: 'web', label: 'Web' },
+		{ value: 'mcp', label: 'MCP' }
 	];
 
 	const TIME_RANGE_OPTIONS: Array<{ value: TimeRangeOption; label: string }> = [
@@ -65,6 +72,7 @@
 	let searchValue = $state('');
 	let qFilter = $state('');
 	let actionFilter = $state('');
+	let sourceFilter = $state<'' | 'web' | 'mcp'>('');
 	let userIdFilter = $state('');
 	let timeRangeFilter = $state<TimeRangeOption>('all');
 	let currentPage = $state(1);
@@ -78,6 +86,7 @@
 	const hasFilters = $derived(
 		qFilter !== '' ||
 			actionFilter !== '' ||
+			sourceFilter !== '' ||
 			userIdFilter !== '' ||
 			timeRangeFilter !== 'all'
 	);
@@ -138,6 +147,7 @@
 				{
 					q: qFilter || undefined,
 					action: actionFilter || undefined,
+					source: sourceFilter || undefined,
 					userId: userIdFilter ? Number(userIdFilter) : undefined,
 					from: fromIsoForRange(timeRangeFilter),
 					page: currentPage,
@@ -193,6 +203,7 @@
 		searchValue = '';
 		qFilter = '';
 		actionFilter = '';
+		sourceFilter = '';
 		userIdFilter = '';
 		timeRangeFilter = 'all';
 		currentPage = 1;
@@ -307,6 +318,19 @@
 					value={actionFilter}
 					onchange={(val) => {
 						actionFilter = val;
+						currentPage = 1;
+						void loadAuditEvents();
+					}}
+				/>
+
+				<label class="sr-only" for="audit-source-filter">Source</label>
+				<Select
+					id="audit-source-filter"
+					aria-label="Filter by source"
+					options={SOURCE_OPTIONS}
+					value={sourceFilter}
+					onchange={(val) => {
+						sourceFilter = val as '' | 'web' | 'mcp';
 						currentPage = 1;
 						void loadAuditEvents();
 					}}
@@ -445,17 +469,28 @@
 											</div>
 										</td>
 										<td class="px-3 py-2.5 align-middle whitespace-nowrap">
-											<button
-												type="button"
-												title={row.action}
-												class="text-left text-xs font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-												onclick={(e) => {
-													e.stopPropagation();
-													toggleRowSelection(row);
-												}}
-											>
-												{formatAuditAction(row.action)}
-											</button>
+											<div class="flex items-center gap-1.5">
+												<button
+													type="button"
+													title={row.action}
+													class="text-left text-xs font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+													onclick={(e) => {
+														e.stopPropagation();
+														toggleRowSelection(row);
+													}}
+												>
+													{formatAuditAction(row.action)}
+												</button>
+												{#if row.source === 'mcp'}
+													<Badge
+														variant="secondary"
+														data-testid="audit-source-mcp"
+														class="bg-sky-500/15 text-[10px] font-semibold uppercase tracking-wide text-sky-700 dark:text-sky-300"
+													>
+														MCP
+													</Badge>
+												{/if}
+											</div>
 										</td>
 										<td class="hidden px-3 py-2.5 align-middle font-mono text-xs text-muted-foreground whitespace-nowrap md:table-cell">
 											{row.resourceType}{row.resourceId !== null ? ` #${row.resourceId}` : ''}

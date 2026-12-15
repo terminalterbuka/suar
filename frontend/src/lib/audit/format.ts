@@ -59,7 +59,10 @@ const ACTION_LABELS: Record<string, string> = {
 	'ssh_keys.generated': 'SSH key generated',
 	'ssh_keys.updated': 'SSH key updated',
 	'ssh_keys.rotated': 'SSH key rotated',
-	'ssh_keys.deleted': 'SSH key deleted'
+	'ssh_keys.deleted': 'SSH key deleted',
+	'mcp.token.create': 'MCP token created',
+	'mcp.token.revoke': 'MCP token revoked',
+	'mcp.tool.call': 'MCP tool called'
 };
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -75,7 +78,8 @@ const CATEGORY_LABELS: Record<string, string> = {
 	alerts: 'Alerts',
 	runtime: 'Runtime',
 	runbooks: 'Runbooks',
-	ssh_keys: 'SSH Keys'
+	ssh_keys: 'SSH Keys',
+	mcp: 'MCP'
 };
 
 export function formatAuditAction(action: string): string {
@@ -104,7 +108,8 @@ const METADATA_ACRONYMS: Record<string, string> = {
 	'2fa': '2FA',
 	http: 'HTTP',
 	url: 'URL',
-	ip: 'IP'
+	ip: 'IP',
+	mcp: 'MCP'
 };
 
 function formatMetadataKeyLabel(key: string): string {

@@ -49,6 +49,9 @@ services:
       - SUAR_DATABASE_URL=${SUAR_DATABASE_URL:-postgres://${SUAR_POSTGRES_USER:-suar}:${SUAR_POSTGRES_PASSWORD:?SUAR_POSTGRES_PASSWORD must be set in .env}@postgres:5432/${SUAR_POSTGRES_DB:-suar}?sslmode=disable}
       - SUAR_COOKIE_SECURE=${SUAR_COOKIE_SECURE:-auto}
       - SUAR_TRUSTED_ORIGIN=${SUAR_TRUSTED_ORIGIN:-}
+      - SUAR_MCP_ENABLED=${SUAR_MCP_ENABLED:-false}
+      - SUAR_MCP_RATE_LIMIT_RPM=${SUAR_MCP_RATE_LIMIT_RPM:-60}
+      - SUAR_MCP_DISABLED_TOOLS=${SUAR_MCP_DISABLED_TOOLS:-}
     read_only: true
     tmpfs:
       - /tmp

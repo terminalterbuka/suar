@@ -87,3 +87,15 @@ If operators need **WebSSH**, **SFTP config editing**, or **systemd/container ru
 
 1. Keep `suar-mon` (`restrict,no-pty`) for read-only monitoring servers.
 2. For managed application hosts, create a dedicated operations account (e.g., `suar-ops`) belonging only to the specific service groups it manages (such as `docker` or a web-config group owning `/etc/nginx/conf.d`), or use Suar's **Scoped RBAC** so only authorized operators can access terminal, SFTP, or runtime controls.
+
+---
+
+## Read-Only MCP Server (Optional)
+
+Suar provides an optional stateless Streamable HTTP MCP endpoint (`POST /api/mcp`, **disabled by default** via `SUAR_MCP_ENABLED=false`) for read-only AI client integrations:
+
+- **Zero SSH & Zero Vault Exposure:** MCP tools query PostgreSQL read-only transactions exclusively (`list_servers`, `get_server_overview`, `get_server_metrics_history`, `get_power_telemetry` in Watt/kWh only, `get_os_updates`, `list_tls_certificates`, `list_audit_events`).
+- **Two-Way Token Isolation:** Dedicated `suar_mcp_` bearer tokens (stored as SHA-256 hashes with optional per-tool allowlists and per-token RPM rate limits) are rejected by all dashboard/REST/WebSSH/SFTP routes, and dashboard session cookies are rejected by `/api/mcp`.
+- **Real-Time RBAC & Fail-Closed Audit:** Every call reloads the owner's active status, role, and `AccessScopeFilter`, and records a fail-closed `audit_events` entry with `source = 'mcp'`.
+
+For setup, client configuration, and the full list of excluded capabilities, see [docs/MCP.md](MCP.md).

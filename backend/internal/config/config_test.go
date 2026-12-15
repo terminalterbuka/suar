@@ -357,3 +357,56 @@ func TestTelemetryRetentionConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPConfigDefaultsClampAndOverrides(t *testing.T) {
+	cfg, err := FromLookup(withValidDSN(nil))
+	if err != nil {
+		t.Fatalf("unexpected defaults error: %v", err)
+	}
+	if cfg.MCPEnabled {
+		t.Error("MCPEnabled default = true, want false")
+	}
+	if cfg.MCPRateLimitRPM != 60 {
+		t.Errorf("MCPRateLimitRPM default = %d, want 60", cfg.MCPRateLimitRPM)
+	}
+	if len(cfg.MCPDisabledTools) != 0 {
+		t.Errorf("MCPDisabledTools default = %v, want empty", cfg.MCPDisabledTools)
+	}
+
+	cfg, err = FromLookup(withValidDSN(map[string]string{
+		"SUAR_MCP_ENABLED":        "true",
+		"SUAR_MCP_RATE_LIMIT_RPM": "0",
+		"SUAR_MCP_DISABLED_TOOLS": " list_audit_events, , GET_OS_UPDATES , list_audit_events ",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected override error: %v", err)
+	}
+	if !cfg.MCPEnabled || cfg.MCPRateLimitRPM != 1 {
+		t.Errorf("unexpected clamped/override values: enabled=%v rpm=%d", cfg.MCPEnabled, cfg.MCPRateLimitRPM)
+	}
+	if len(cfg.MCPDisabledTools) != 2 || cfg.MCPDisabledTools[0] != "list_audit_events" || cfg.MCPDisabledTools[1] != "get_os_updates" {
+		t.Errorf("MCPDisabledTools = %v, want [list_audit_events get_os_updates]", cfg.MCPDisabledTools)
+	}
+
+	cfg, err = FromLookup(withValidDSN(map[string]string{
+		"SUAR_MCP_RATE_LIMIT_RPM": "999",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected high clamp error: %v", err)
+	}
+	if cfg.MCPRateLimitRPM != 600 {
+		t.Errorf("MCPRateLimitRPM = %d, want 600", cfg.MCPRateLimitRPM)
+	}
+
+	for _, tc := range []struct {
+		key string
+		val string
+	}{
+		{"SUAR_MCP_ENABLED", "maybe"},
+		{"SUAR_MCP_RATE_LIMIT_RPM", "abc"},
+	} {
+		if _, err := FromLookup(withValidDSN(map[string]string{tc.key: tc.val})); err == nil || !strings.Contains(err.Error(), tc.key) {
+			t.Errorf("%s=%q expected validation error, got %v", tc.key, tc.val, err)
+		}
+	}
+}

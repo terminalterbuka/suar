@@ -92,11 +92,19 @@ const (
 	ActionCertDeleted = "certificates.deleted"
 	ActionCertChecked = "certificates.checked"
 
+	ActionMCPTokenCreate = "mcp.token.create"
+	ActionMCPTokenRevoke = "mcp.token.revoke"
+	ActionMCPToolCall    = "mcp.tool.call"
+
+	SourceWeb = "web"
+	SourceMCP = "mcp"
+
 	// OutcomeInterrupted marks a synthetic close for a session whose
 	// backend died before it could close it normally.
 	OutcomeInterrupted = "interrupted"
 	OutcomeSuccess     = "success"
 	OutcomeFailed      = "failed"
+	OutcomeDenied      = "denied"
 
 	ResourceTypeServer       = "server"
 	ResourceTypeServerGroup  = "server_group"
@@ -108,6 +116,8 @@ const (
 	ResourceTypeRunbookRun   = "runbook_run"
 	ResourceTypeSSHKey       = "ssh_key"
 	ResourceTypeCertificate  = "ssl_certificate"
+	ResourceTypeMCPToken     = "mcp_token"
+	ResourceTypeMCPTool      = "mcp_tool"
 
 	// CloseReasonServerRestart is the close reason written by startup
 	// recovery.
@@ -123,6 +133,7 @@ type Event struct {
 	ResourceID    *int64
 	Outcome       string
 	CorrelationID string
+	Source        string
 	Metadata      map[string]any
 	CreatedAt     time.Time
 }
@@ -162,11 +173,18 @@ func (s *Store) InsertTx(ctx context.Context, tx *sql.Tx, e Event) error {
 	if e.CreatedAt.IsZero() {
 		e.CreatedAt = time.Now().UTC()
 	}
+	source := e.Source
+	if source == "" {
+		source = SourceWeb
+	}
+	if source != SourceWeb && source != SourceMCP {
+		return fmt.Errorf("invalid audit source %q", e.Source)
+	}
 	_, err := exec.ExecContext(ctx, `INSERT INTO audit_events
-		(user_id, action, resource_type, resource_id, outcome, correlation_id, metadata, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		(user_id, action, resource_type, resource_id, outcome, correlation_id, source, metadata, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
 		e.UserID, e.Action, e.ResourceType, e.ResourceID, e.Outcome,
-		e.CorrelationID, metadata, e.CreatedAt.UTC())
+		e.CorrelationID, source, metadata, e.CreatedAt.UTC())
 	if err != nil {
 		return fmt.Errorf("insert audit event: %w", err)
 	}

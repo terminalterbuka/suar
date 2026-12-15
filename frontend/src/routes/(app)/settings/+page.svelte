@@ -14,6 +14,7 @@
 		Tag
 	} from '@lucide/svelte';
 	import TwoFactorCard from '$lib/components/settings/TwoFactorCard.svelte';
+	import McpAccessCard from '$lib/components/settings/McpAccessCard.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import {
@@ -446,6 +447,12 @@
 				</div>
 			</div>
 		</section>
+
+			<!-- MCP Access -->
+			<McpAccessCard
+				reloadSignal={twoFactorReloadSignal}
+				onUnauthorized={() => goto('/login?reason=expired')}
+			/>
 		</div>
 
 		<div class="min-w-0 space-y-5 lg:col-span-5" data-testid="settings-secondary-column">

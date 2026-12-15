@@ -152,6 +152,7 @@ server {
 - **Network Isolation:** PostgreSQL runs on an internal-only bridge network (`suar-internal`) with no ports published to the host.
 - **Encrypted Vault & Strict Host Keys:** SSH credentials are encrypted with AES-256-GCM bound to server/key IDs; server host keys require explicit operator trust (no automatic TOFU).
 - **Strictly Read-Only Collectors:** Scheduled monitoring and OS update/reboot checks read local package caches only and never run `apt-get update`, `dnf makecache`, or `sudo`.
+- **Optional Read-Only MCP Server:** Off by default (`SUAR_MCP_ENABLED=false`). When enabled, exposes 7 strictly read-only PostgreSQL tools (`Watt` / `kWh` power telemetry, metrics, inventory, OS updates, TLS metadata, and audit events) with two-way `suar_mcp_` token isolation, Scoped RBAC, per-token rate limiting, and fail-closed `source='mcp'` audit logging — see [docs/MCP.md](docs/MCP.md).
 - **SSH Security Model & Least-Privilege User:** See [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) for the agentless threat model and `suar-mon` setup (`restrict,no-pty`, granular IPMI/RAPL access, and operational profile separation).
 - **Vulnerability Reporting:** See [SECURITY.md](SECURITY.md) — please report security issues via GitHub Private Vulnerability Reporting.
 

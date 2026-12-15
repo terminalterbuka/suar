@@ -132,6 +132,20 @@
 			<dt class="text-muted-foreground">Outcome</dt>
 			<dd class="text-foreground">{event.outcome}</dd>
 
+			<dt class="text-muted-foreground">Source</dt>
+			<dd class="text-foreground">
+				{#if event.source === 'mcp'}
+					<Badge
+						variant="secondary"
+						class="bg-sky-500/15 text-[10px] font-semibold uppercase tracking-wide text-sky-700 dark:text-sky-300"
+					>
+						MCP
+					</Badge>
+				{:else}
+					<span class="capitalize">{event.source ?? 'web'}</span>
+				{/if}
+			</dd>
+
 			<dt class="text-muted-foreground">Correlation ID</dt>
 			<dd class="font-mono break-all text-foreground">{event.correlationId || '—'}</dd>
 		</dl>

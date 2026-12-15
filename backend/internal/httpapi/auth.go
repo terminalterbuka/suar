@@ -115,10 +115,18 @@ func twoFactorSvc(d Deps) TwoFactorService {
 // requireAuth resolves the session cookie and attaches the identity to the
 // request context, rejecting unauthenticated or expired sessions. It is the
 // single gate for protected endpoints; handlers stay thin.
+//
+// Requests carrying a suar_mcp_ token (in Authorization Bearer or cookie) are
+// strictly rejected: MCP tokens are never valid for dashboard REST, WebSSH, or
+// SFTP endpoints.
 func requireAuth(svc AuthService, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if hasMCPBearerToken(r) {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "dashboard session required")
+			return
+		}
 		c, err := r.Cookie(auth.SessionCookieName)
-		if err != nil || c.Value == "" {
+		if err != nil || c.Value == "" || strings.HasPrefix(c.Value, "suar_mcp_") {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 			return
 		}
@@ -131,6 +139,18 @@ func requireAuth(svc AuthService, next http.HandlerFunc) http.HandlerFunc {
 		ctx = auth.WithScopeFilter(ctx, id.ScopeFilter())
 		next(w, r.WithContext(ctx))
 	}
+}
+
+func hasMCPBearerToken(r *http.Request) bool {
+	authzHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(authzHeader) < len("Bearer ") {
+		return false
+	}
+	if !strings.EqualFold(authzHeader[:len("Bearer ")], "Bearer ") {
+		return false
+	}
+	token := strings.TrimSpace(authzHeader[len("Bearer "):])
+	return strings.HasPrefix(token, "suar_mcp_")
 }
 
 // checkOrigin blocks cross-site state-changing requests when the browser
