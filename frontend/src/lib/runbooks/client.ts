@@ -1,4 +1,4 @@
-import { ApiError, fetchApi, type RequestOptions } from '$lib/api/client';
+import { ApiError, fetchApi, initForOptions, type RequestOptions } from '$lib/api/client';
 import type {
 	ExecuteRunbookInput,
 	RunDetail,
@@ -15,7 +15,7 @@ import type {
 type Fetch = typeof fetch;
 
 function signalInit(options?: RequestOptions): RequestInit | undefined {
-	return options?.signal ? { signal: options.signal } : undefined;
+	return initForOptions(options);
 }
 
 function buildRunsQuery(params: RunbookRunsQueryParams): string {

@@ -97,7 +97,10 @@
 		}
 
 		try {
-			const res = await getRunbookRun(targetRunId, undefined, { signal: controller.signal });
+			const res = await getRunbookRun(targetRunId, undefined, {
+				signal: controller.signal,
+				background: isPoll
+			});
 			if (destroyed || seq !== activeSeq) return;
 			detail = res;
 			errorMsg = null;

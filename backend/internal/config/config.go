@@ -57,6 +57,9 @@ type Config struct {
 	ShutdownTimeout time.Duration
 	// SessionTTL is the absolute lifetime of login sessions and their cookie.
 	SessionTTL time.Duration
+	// SessionIdleTimeout caps how long an interactive session may remain idle
+	// before expiring (0 disables idle expiration).
+	SessionIdleTimeout time.Duration
 	// CookieSecure sets the Secure flag on the session cookie. Production
 	// defaults to true; development (plain HTTP) defaults to false.
 	CookieSecure bool
@@ -205,6 +208,33 @@ func FromLookupWithReadFile(lookup func(string) (string, bool), readFile func(st
 		errs = append(errs, errors.New("SUAR_SESSION_TTL: must not exceed 720h (30 days)"))
 	}
 	cfg.SessionTTL = ttl
+
+	const minSessionIdleTimeout = 5 * time.Minute
+	rawIdleTimeout, idleTimeoutSet := lookup("SUAR_SESSION_IDLE_TIMEOUT")
+	rawIdleTimeout = strings.TrimSpace(rawIdleTimeout)
+	if !idleTimeoutSet || rawIdleTimeout == "" {
+		cfg.SessionIdleTimeout = 60 * time.Minute
+		if cfg.SessionTTL > 0 && cfg.SessionTTL < cfg.SessionIdleTimeout {
+			if cfg.SessionTTL >= minSessionIdleTimeout {
+				cfg.SessionIdleTimeout = cfg.SessionTTL
+			} else {
+				cfg.SessionIdleTimeout = 0
+			}
+		}
+	} else {
+		idleTimeout, err := time.ParseDuration(rawIdleTimeout)
+		switch {
+		case err != nil:
+			errs = append(errs, fmt.Errorf("SUAR_SESSION_IDLE_TIMEOUT: %w", err))
+		case idleTimeout < 0:
+			errs = append(errs, errors.New("SUAR_SESSION_IDLE_TIMEOUT: must not be negative"))
+		case idleTimeout > 0 && idleTimeout < minSessionIdleTimeout:
+			errs = append(errs, errors.New("SUAR_SESSION_IDLE_TIMEOUT: must be 0 or at least 5m"))
+		case idleTimeout > 0 && cfg.SessionTTL > 0 && idleTimeout > cfg.SessionTTL:
+			errs = append(errs, errors.New("SUAR_SESSION_IDLE_TIMEOUT: must not exceed SUAR_SESSION_TTL"))
+		}
+		cfg.SessionIdleTimeout = idleTimeout
+	}
 
 	secureMode := get("SUAR_COOKIE_SECURE", CookieSecureAuto)
 	switch secureMode {
@@ -754,6 +784,8 @@ func (c Config) LogValue() slog.Value {
 		slog.Duration("database_conn_max_idle_time", c.DatabaseConnMaxIdleTime),
 		slog.String("web_dir", c.WebDir),
 		slog.String("log_level", c.LogLevel.String()),
+		slog.Duration("session_ttl", c.SessionTTL),
+		slog.Duration("session_idle_timeout", c.SessionIdleTimeout),
 		slog.Duration("ssh_connect_timeout", c.SSHConnectTimeout),
 		slog.Duration("ssh_command_timeout", c.SSHCommandTimeout),
 		slog.String("trusted_origin", c.TrustedOrigin),

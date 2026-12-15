@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Store persists users and sessions in PostgreSQL with TIMESTAMPTZ UTC
@@ -199,17 +201,50 @@ func (s *Store) CountUsers(ctx context.Context) (int, error) {
 // Session is a server-side session row. token_hash is the SHA-256 hex of the
 // session token; the raw token never touches the database.
 type Session struct {
-	TokenHash string
-	UserID    int64
-	CreatedAt time.Time
-	ExpiresAt time.Time
+	ID             int64
+	TokenHash      string
+	UserID         int64
+	CreatedAt      time.Time
+	ExpiresAt      time.Time
+	LastActivityAt time.Time
+	IPAddress      string
+	UserAgent      string
+}
+
+func sanitizeSessionText(raw string, maxBytes int) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(raw))
+	if maxBytes <= 0 || len(cleaned) <= maxBytes {
+		return cleaned
+	}
+	cut := 0
+	for i, r := range cleaned {
+		next := i + utf8.RuneLen(r)
+		if next > maxBytes {
+			break
+		}
+		cut = next
+	}
+	return strings.TrimSpace(cleaned[:cut])
 }
 
 // CreateSession records a new session. Caller validates the inputs.
 func (s *Store) CreateSession(ctx context.Context, sess Session) error {
+	createdAt := sess.CreatedAt.UTC()
+	lastActivity := sess.LastActivityAt.UTC()
+	if lastActivity.IsZero() {
+		lastActivity = createdAt
+	}
+	ip := sanitizeSessionText(sess.IPAddress, 128)
+	ua := sanitizeSessionText(sess.UserAgent, 512)
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ($1, $2, $3, $4)`,
-		sess.TokenHash, sess.UserID, sess.CreatedAt.UTC(), sess.ExpiresAt.UTC(),
+		`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_activity_at, ip_address, user_agent)
+		VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), NULLIF($7, ''))`,
+		sess.TokenHash, sess.UserID, createdAt, sess.ExpiresAt.UTC(), lastActivity, ip, ua,
 	)
 	return err
 }
@@ -218,9 +253,10 @@ func (s *Store) CreateSession(ctx context.Context, sess Session) error {
 func (s *Store) SessionByTokenHash(ctx context.Context, tokenHash string) (Session, error) {
 	var sess Session
 	err := s.db.QueryRowContext(ctx,
-		`SELECT token_hash, user_id, created_at, expires_at FROM sessions WHERE token_hash = $1`,
+		`SELECT id, token_hash, user_id, created_at, expires_at, last_activity_at, COALESCE(ip_address, ''), COALESCE(user_agent, '')
+		FROM sessions WHERE token_hash = $1`,
 		tokenHash,
-	).Scan(&sess.TokenHash, &sess.UserID, &sess.CreatedAt, &sess.ExpiresAt)
+	).Scan(&sess.ID, &sess.TokenHash, &sess.UserID, &sess.CreatedAt, &sess.ExpiresAt, &sess.LastActivityAt, &sess.IPAddress, &sess.UserAgent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrNoSession
 	}
@@ -229,7 +265,78 @@ func (s *Store) SessionByTokenHash(ctx context.Context, tokenHash string) (Sessi
 	}
 	sess.CreatedAt = sess.CreatedAt.UTC()
 	sess.ExpiresAt = sess.ExpiresAt.UTC()
+	sess.LastActivityAt = sess.LastActivityAt.UTC()
 	return sess, nil
+}
+
+// TouchSessionActivity advances last_activity_at monotonically when now is newer.
+func (s *Store) TouchSessionActivity(ctx context.Context, tokenHash string, now time.Time) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE sessions SET last_activity_at = $2 WHERE token_hash = $1 AND last_activity_at < $2`,
+		tokenHash, now.UTC(),
+	)
+	return err
+}
+
+// TouchActiveSessionActivity updates last_activity_at in one statement when the
+// session is active (neither absolute-expired nor idle-expired) and throttle has
+// elapsed since the stored activity timestamp.
+func (s *Store) TouchActiveSessionActivity(ctx context.Context, tokenHash string, now time.Time, idleTimeout, throttle time.Duration) error {
+	utcNow := now.UTC()
+	args := []any{tokenHash, utcNow}
+	query := `UPDATE sessions SET last_activity_at = $2 WHERE token_hash = $1 AND expires_at > $2`
+	if idleTimeout > 0 {
+		args = append(args, utcNow.Add(-idleTimeout))
+		query += fmt.Sprintf(" AND last_activity_at >= $%d", len(args))
+	}
+	if throttle > 0 {
+		args = append(args, utcNow.Add(-throttle))
+		query += fmt.Sprintf(" AND last_activity_at <= $%d", len(args))
+	} else {
+		query += ` AND last_activity_at < $2`
+	}
+	_, err := s.db.ExecContext(ctx, query, args...)
+	return err
+}
+
+// ListActiveSessionsByUser returns active sessions for userID ordered by most
+// recent activity first.
+func (s *Store) ListActiveSessionsByUser(ctx context.Context, userID int64, now time.Time, idleCutoff *time.Time) ([]Session, error) {
+	utcNow := now.UTC()
+	args := []any{userID, utcNow}
+	query := `SELECT id, token_hash, user_id, created_at, expires_at, last_activity_at, COALESCE(ip_address, ''), COALESCE(user_agent, '')
+		FROM sessions
+		WHERE user_id = $1 AND expires_at > $2`
+	if idleCutoff != nil {
+		args = append(args, idleCutoff.UTC())
+		query += ` AND last_activity_at >= $3`
+	}
+	query += ` ORDER BY last_activity_at DESC, id DESC`
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]Session, 0)
+	for rows.Next() {
+		var sess Session
+		if err := rows.Scan(
+			&sess.ID, &sess.TokenHash, &sess.UserID, &sess.CreatedAt, &sess.ExpiresAt,
+			&sess.LastActivityAt, &sess.IPAddress, &sess.UserAgent,
+		); err != nil {
+			return nil, err
+		}
+		sess.CreatedAt = sess.CreatedAt.UTC()
+		sess.ExpiresAt = sess.ExpiresAt.UTC()
+		sess.LastActivityAt = sess.LastActivityAt.UTC()
+		out = append(out, sess)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // DeleteSession removes a single session (logout).
@@ -247,6 +354,16 @@ func (s *Store) DeleteExpiredSessions(ctx context.Context, now time.Time) (int64
 	}
 	n, err := res.RowsAffected()
 	return n, err
+}
+
+// DeleteIdleExpiredSessions removes every session whose last_activity_at is
+// older than idleCutoff.
+func (s *Store) DeleteIdleExpiredSessions(ctx context.Context, idleCutoff time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE last_activity_at < $1`, idleCutoff.UTC())
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // DeleteExpiredChallenges removes every expired login 2FA challenge.

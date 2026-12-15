@@ -3,6 +3,7 @@ import { createRawSnippet } from 'svelte';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import {
 	ApiError,
+	fetchApi,
 	getCurrentUser,
 	getVersion,
 	logout,
@@ -384,5 +385,25 @@ describe('bootstrap recovery card', () => {
 		expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
 		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 		expect(vi.mocked(invalidateAll)).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('global 401 session expiry handling', () => {
+	it('clears session marker and redirects to /login?reason=expired when an API call returns 401 unauthorized', async () => {
+		markAuthenticatedSession();
+		renderShell('/');
+
+		const fetch401 = vi.fn(async () =>
+			new Response(
+				JSON.stringify({ error: { code: 'unauthorized', message: 'authentication required' } }),
+				{ status: 401, headers: { 'Content-Type': 'application/json' } }
+			)
+		);
+		await expect(fetchApi('/servers', fetch401)).rejects.toMatchObject({ status: 401 });
+
+		await waitFor(() => {
+			expect(vi.mocked(goto)).toHaveBeenCalledWith('/login?reason=expired', { replaceState: true });
+		});
+		expect(sessionStorage.getItem('suar:had-session')).toBeNull();
 	});
 });

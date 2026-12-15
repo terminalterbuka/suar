@@ -13,6 +13,7 @@ import (
 type Options struct {
 	Limits           Limits
 	IdentityResolver IdentityResolver
+	ActivityRecorder SessionActivityRecorder
 	Audit            AuditStore
 	Revalidator      Revalidator
 	// Now is injectable for tests; defaults to time.Now.
@@ -29,12 +30,13 @@ type Options struct {
 // never slip a reservation past a concurrent KillUser; it is a single
 // indexed row read.
 type Registry struct {
-	limits      Limits
-	resolver    IdentityResolver
-	audit       AuditStore
-	revalidator Revalidator
-	now         func() time.Time
-	log         *slog.Logger
+	limits           Limits
+	resolver         IdentityResolver
+	activityRecorder SessionActivityRecorder
+	audit            AuditStore
+	revalidator      Revalidator
+	now              func() time.Time
+	log              *slog.Logger
 
 	mu          sync.Mutex
 	byUser      map[int64]map[*Session]struct{}
@@ -53,14 +55,15 @@ func NewRegistry(opts Options) *Registry {
 		log = slog.Default()
 	}
 	return &Registry{
-		limits:      opts.Limits,
-		resolver:    opts.IdentityResolver,
-		audit:       opts.Audit,
-		revalidator: opts.Revalidator,
-		now:         now,
-		log:         log,
-		byUser:      map[int64]map[*Session]struct{}{},
-		serverCount: map[int64]int{},
+		limits:           opts.Limits,
+		resolver:         opts.IdentityResolver,
+		activityRecorder: opts.ActivityRecorder,
+		audit:            opts.Audit,
+		revalidator:      opts.Revalidator,
+		now:              now,
+		log:              log,
+		byUser:           map[int64]map[*Session]struct{}{},
+		serverCount:      map[int64]int{},
 	}
 }
 
@@ -160,6 +163,37 @@ func (r *Registry) allSessions() []*Session {
 // the lifecycle lock is held only across the fast upgrade section.
 func (r *Registry) KillUser(userID int64) {
 	r.killAndReap(r.userSessions(userID), CloseRevoked, ReasonLogout)
+}
+
+// KillSession kills and reaps every terminal session belonging to one auth
+// session token hash.
+func (r *Registry) KillSession(userID int64, tokenHash string) {
+	if tokenHash == "" {
+		return
+	}
+	var matched []*Session
+	for _, s := range r.userSessions(userID) {
+		if s.tokenHash == tokenHash {
+			matched = append(matched, s)
+		}
+	}
+	if len(matched) > 0 {
+		r.killAndReap(matched, CloseRevoked, ReasonRevoked)
+	}
+}
+
+// KillOtherSessions kills and reaps every terminal session of userID except
+// those attached to keepTokenHash.
+func (r *Registry) KillOtherSessions(userID int64, keepTokenHash string) {
+	var matched []*Session
+	for _, s := range r.userSessions(userID) {
+		if keepTokenHash == "" || s.tokenHash != keepTokenHash {
+			matched = append(matched, s)
+		}
+	}
+	if len(matched) > 0 {
+		r.killAndReap(matched, CloseRevoked, ReasonRevoked)
+	}
 }
 
 // KillAll kills and reaps every session (server shutdown): close code

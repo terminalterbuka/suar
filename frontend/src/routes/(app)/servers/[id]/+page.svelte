@@ -207,7 +207,10 @@ import type {
 		return e instanceof ApiError ? e : new ApiError(0, 'internal_error', 'Monitoring request failed.');
 	}
 
-	async function loadMonitoring(reason: MonitoringReason): Promise<MonitoringLoadResult> {
+	async function loadMonitoring(
+		reason: MonitoringReason,
+		options?: { background?: boolean }
+	): Promise<MonitoringLoadResult> {
 		const token = ++monitoringEpoch;
 		monitoringController?.abort();
 		const controller = new AbortController();
@@ -215,9 +218,10 @@ import type {
 		monitoringAttempt = { status: 'loading', reason, error: null };
 		if (reason === 'initial') monitoringData = null;
 		try {
+			const reqOpts = { signal: controller.signal, background: options?.background };
 			const [overview, monitoring] = await Promise.all([
-				getServerOverview(serverId, undefined, { signal: controller.signal }),
-				getMonitoring(serverId, undefined, { signal: controller.signal })
+				getServerOverview(serverId, undefined, reqOpts),
+				getMonitoring(serverId, undefined, reqOpts)
 			]);
 			if (token !== monitoringEpoch) return { ok: false, error: abortError() };
 			const next = monitoringStateAfterSuccess(monitoringData, overview, monitoring, reason);
@@ -240,13 +244,13 @@ import type {
 		return loadMonitoring('retry');
 	}
 
-	function onReloadMonitoring(): Promise<MonitoringLoadResult> {
-		return loadMonitoring('scheduled');
+	function onReloadMonitoring(options?: { background?: boolean }): Promise<MonitoringLoadResult> {
+		return loadMonitoring('scheduled', options);
 	}
 
-	async function onRefresh(): Promise<RefreshResult> {
+	async function onRefresh(options?: { background?: boolean }): Promise<RefreshResult> {
 		try {
-			const result = await refreshMonitoring(serverId);
+			const result = await refreshMonitoring(serverId, undefined, options);
 			telemetryRefreshKey += 1;
 			return { ok: true, joinedExisting: result.joinedExisting, error: null };
 		} catch (e) {

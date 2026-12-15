@@ -6,6 +6,8 @@ const ACTION_LABELS: Record<string, string> = {
 	'auth.2fa.disabled': 'Two-factor disabled',
 	'auth.2fa.recovery_regenerated': 'Recovery codes regenerated',
 	'auth.2fa.recovery_used': 'Recovery code used',
+	'auth.session.revoke': 'Session revoked',
+	'auth.session.revoke_others': 'Other sessions signed out',
 	'users.created': 'User created',
 	'users.create': 'User created',
 	'users.role_updated': 'Role updated',

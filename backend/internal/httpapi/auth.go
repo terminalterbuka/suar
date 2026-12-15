@@ -22,6 +22,17 @@ type AuthService interface {
 	Identity(ctx context.Context, token string) (auth.Identity, error)
 }
 
+// SessionService is the optional application service consumed by idle-timeout
+// enforcement and active session management endpoints.
+type SessionService interface {
+	AuthenticateSession(ctx context.Context, token string, touchActivity bool) (auth.Identity, auth.SessionInfo, error)
+	KeepaliveSession(ctx context.Context, token string) (auth.SessionInfo, error)
+	ListActiveSessions(ctx context.Context, userID int64, currentTokenHash string) ([]auth.SessionInfo, error)
+	RevokeOwnSession(ctx context.Context, userID, sessionID int64, currentTokenHash string) (string, error)
+	RevokeOtherSessions(ctx context.Context, userID int64, currentTokenHash string) (int64, error)
+	IdleTimeout() time.Duration
+}
+
 // TwoFactorService is the optional application service consumed by the
 // two-factor authentication login and self-service enrollment endpoints.
 type TwoFactorService interface {
@@ -38,12 +49,20 @@ type TwoFactorService interface {
 const maxAuthBody = 4 << 10
 
 type identityKey struct{}
+type sessionInfoKey struct{}
 
 // IdentityFrom returns the authenticated identity attached by requireAuth.
 // It returns ok=false for unauthenticated requests.
 func IdentityFrom(ctx context.Context) (auth.Identity, bool) {
 	id, ok := ctx.Value(identityKey{}).(auth.Identity)
 	return id, ok
+}
+
+// SessionInfoFrom returns the authenticated session metadata attached by
+// requireAuth when the auth service implements SessionService.
+func SessionInfoFrom(ctx context.Context) (auth.SessionInfo, bool) {
+	info, ok := ctx.Value(sessionInfoKey{}).(auth.SessionInfo)
+	return info, ok
 }
 
 type loginRequest struct {
@@ -112,6 +131,13 @@ func twoFactorSvc(d Deps) TwoFactorService {
 	return nil
 }
 
+func sessionSvc(d Deps) SessionService {
+	if svc, ok := d.Auth.(SessionService); ok {
+		return svc
+	}
+	return nil
+}
+
 // requireAuth resolves the session cookie and attaches the identity to the
 // request context, rejecting unauthenticated or expired sessions. It is the
 // single gate for protected endpoints; handlers stay thin.
@@ -130,12 +156,25 @@ func requireAuth(svc AuthService, next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 			return
 		}
-		id, err := svc.Identity(r.Context(), c.Value)
-		if err != nil {
-			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
-			return
+		ctx := r.Context()
+		var id auth.Identity
+		if ss, ok := svc.(SessionService); ok {
+			touchActivity := strings.TrimSpace(r.Header.Get("X-Suar-Background")) != "1"
+			var info auth.SessionInfo
+			id, info, err = ss.AuthenticateSession(ctx, c.Value, touchActivity)
+			if err != nil {
+				writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+				return
+			}
+			ctx = context.WithValue(ctx, sessionInfoKey{}, info)
+		} else {
+			id, err = svc.Identity(ctx, c.Value)
+			if err != nil {
+				writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+				return
+			}
 		}
-		ctx := context.WithValue(r.Context(), identityKey{}, id)
+		ctx = context.WithValue(ctx, identityKey{}, id)
 		ctx = auth.WithScopeFilter(ctx, id.ScopeFilter())
 		next(w, r.WithContext(ctx))
 	}
@@ -199,8 +238,12 @@ func handleLogin(d Deps) http.HandlerFunc {
 			return
 		}
 
+		loginCtx := auth.WithSessionMeta(r.Context(), auth.SessionMeta{
+			IPAddress: clientKey(r),
+			UserAgent: r.UserAgent(),
+		})
 		if tf := twoFactorSvc(d); tf != nil {
-			res, err := tf.LoginStep1(r.Context(), clientKey(r), req.Username, req.Password)
+			res, err := tf.LoginStep1(loginCtx, clientKey(r), req.Username, req.Password)
 			switch {
 			case errors.Is(err, auth.ErrRateLimited):
 				writeError(w, http.StatusTooManyRequests, "rate_limited", "too many login attempts, try again later")
@@ -230,7 +273,7 @@ func handleLogin(d Deps) http.HandlerFunc {
 			return
 		}
 
-		user, token, err := d.Auth.Login(r.Context(), clientKey(r), req.Username, req.Password)
+		user, token, err := d.Auth.Login(loginCtx, clientKey(r), req.Username, req.Password)
 		switch {
 		case errors.Is(err, auth.ErrRateLimited):
 			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many login attempts, try again later")
@@ -305,7 +348,11 @@ func handleLoginTwoFactor(d Deps) http.HandlerFunc {
 			return
 		}
 
-		user, token, err := tf.VerifyLoginTwoFactor(r.Context(), clientKey(r), req.ChallengeToken, req.Code)
+		loginCtx := auth.WithSessionMeta(r.Context(), auth.SessionMeta{
+			IPAddress: clientKey(r),
+			UserAgent: r.UserAgent(),
+		})
+		user, token, err := tf.VerifyLoginTwoFactor(loginCtx, clientKey(r), req.ChallengeToken, req.Code)
 		if writeTwoFactorError(w, d.Log, err) {
 			return
 		}
@@ -526,7 +573,11 @@ func requirePermission(perm authz.Permission, svc AuthService, next http.Handler
 // server-side on every request and cannot be influenced by the client.
 type meResponse struct {
 	auth.Identity
-	Permissions []authz.Permission `json:"permissions"`
+	Permissions        []authz.Permission `json:"permissions"`
+	SessionID          int64              `json:"session_id,omitempty"`
+	SessionExpiresAt   string             `json:"session_expires_at,omitempty"`
+	LastActivityAt     string             `json:"last_activity_at,omitempty"`
+	IdleTimeoutSeconds *int64             `json:"idle_timeout_seconds,omitempty"`
 }
 
 func normalizeIdentityForJSON(id auth.Identity) auth.Identity {
@@ -543,15 +594,208 @@ func normalizeIdentityForJSON(id auth.Identity) auth.Identity {
 }
 
 // handleMe returns the authenticated identity (never the password hash)
-// plus its effective permissions.
-func handleMe() http.HandlerFunc {
+// plus its effective permissions and current session metadata when available.
+func handleMe(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := IdentityFrom(r.Context())
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 			return
 		}
-		writeJSON(w, http.StatusOK, meResponse{Identity: normalizeIdentityForJSON(id), Permissions: authz.PermissionsForRole(id.Role)})
+		resp := meResponse{
+			Identity:    normalizeIdentityForJSON(id),
+			Permissions: authz.PermissionsForRole(id.Role),
+		}
+		if info, hasInfo := SessionInfoFrom(r.Context()); hasInfo {
+			resp.SessionID = info.ID
+			resp.SessionExpiresAt = timeString(info.ExpiresAt)
+			resp.LastActivityAt = timeString(info.LastActivityAt)
+			if ss := sessionSvc(d); ss != nil {
+				secs := int64(ss.IdleTimeout() / time.Second)
+				resp.IdleTimeoutSeconds = &secs
+			}
+		}
+		writeJSON(w, http.StatusOK, resp)
+	}
+}
+
+type sessionKeepaliveResponse struct {
+	SessionID          int64  `json:"session_id"`
+	LastActivityAt     string `json:"last_activity_at"`
+	SessionExpiresAt   string `json:"session_expires_at"`
+	IdleTimeoutSeconds int64  `json:"idle_timeout_seconds"`
+}
+
+type activeSessionDTO struct {
+	ID             int64  `json:"id"`
+	IsCurrent      bool   `json:"is_current"`
+	IPAddress      string `json:"ip_address"`
+	UserAgent      string `json:"user_agent"`
+	CreatedAt      string `json:"created_at"`
+	LastActivityAt string `json:"last_activity_at"`
+	ExpiresAt      string `json:"expires_at"`
+}
+
+type activeSessionsListResponse struct {
+	Sessions           []activeSessionDTO `json:"sessions"`
+	IdleTimeoutSeconds int64              `json:"idle_timeout_seconds"`
+}
+
+func handleSessionKeepalive(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ss := sessionSvc(d)
+		if ss == nil {
+			writeError(w, http.StatusServiceUnavailable, "session_management_unavailable", "session management unavailable")
+			return
+		}
+		c, err := r.Cookie(auth.SessionCookieName)
+		if err != nil || c.Value == "" {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+			return
+		}
+		info, err := ss.KeepaliveSession(r.Context(), c.Value)
+		if errors.Is(err, auth.ErrUnauthenticated) {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+			return
+		}
+		if err != nil {
+			if d.Log != nil {
+				d.Log.Error("session keepalive failed", "error", err)
+			}
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		writeJSON(w, http.StatusOK, sessionKeepaliveResponse{
+			SessionID:          info.ID,
+			LastActivityAt:     timeString(info.LastActivityAt),
+			SessionExpiresAt:   timeString(info.ExpiresAt),
+			IdleTimeoutSeconds: int64(ss.IdleTimeout() / time.Second),
+		})
+	}
+}
+
+func handleListSessions(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ss := sessionSvc(d)
+		if ss == nil {
+			writeError(w, http.StatusServiceUnavailable, "session_management_unavailable", "session management unavailable")
+			return
+		}
+		id, ok := IdentityFrom(r.Context())
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+			return
+		}
+		sessions, err := ss.ListActiveSessions(r.Context(), id.ID, currentSessionTokenHash(r))
+		if err != nil {
+			if d.Log != nil {
+				d.Log.Error("list active sessions failed", "error", err)
+			}
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		out := make([]activeSessionDTO, 0, len(sessions))
+		for _, s := range sessions {
+			out = append(out, activeSessionDTO{
+				ID:             s.ID,
+				IsCurrent:      s.IsCurrent,
+				IPAddress:      s.IPAddress,
+				UserAgent:      s.UserAgent,
+				CreatedAt:      timeString(s.CreatedAt),
+				LastActivityAt: timeString(s.LastActivityAt),
+				ExpiresAt:      timeString(s.ExpiresAt),
+			})
+		}
+		writeJSON(w, http.StatusOK, activeSessionsListResponse{
+			Sessions:           out,
+			IdleTimeoutSeconds: int64(ss.IdleTimeout() / time.Second),
+		})
+	}
+}
+
+func handleRevokeSession(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ss := sessionSvc(d)
+		if ss == nil {
+			writeError(w, http.StatusServiceUnavailable, "session_management_unavailable", "session management unavailable")
+			return
+		}
+		id, ok := IdentityFrom(r.Context())
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+			return
+		}
+		sessionID, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		currentHash := currentSessionTokenHash(r)
+		revokedHash, err := ss.RevokeOwnSession(r.Context(), id.ID, sessionID, currentHash)
+		switch {
+		case errors.Is(err, auth.ErrNoSession):
+			writeError(w, http.StatusNotFound, "not_found", "session not found")
+			return
+		case errors.Is(err, auth.ErrAuditUnavailable):
+			writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable")
+			return
+		case err != nil:
+			if d.Log != nil {
+				d.Log.Error("revoke session failed", "session_id", sessionID, "error", err)
+			}
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		if d.Terminal != nil && d.Terminal.Registry != nil {
+			d.Terminal.Registry.KillSession(id.ID, revokedHash)
+		}
+		if currentHash != "" && revokedHash == currentHash {
+			if d.Logs != nil && d.Logs.Registry != nil {
+				d.Logs.Registry.KillUser(id.ID)
+			}
+			clearSessionCookie(w)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                 true,
+			"revoked_session_id": sessionID,
+		})
+	}
+}
+
+func handleRevokeOtherSessions(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ss := sessionSvc(d)
+		if ss == nil {
+			writeError(w, http.StatusServiceUnavailable, "session_management_unavailable", "session management unavailable")
+			return
+		}
+		id, ok := IdentityFrom(r.Context())
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+			return
+		}
+		currentHash := currentSessionTokenHash(r)
+		revokedCount, err := ss.RevokeOtherSessions(r.Context(), id.ID, currentHash)
+		switch {
+		case errors.Is(err, auth.ErrAuditUnavailable):
+			writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable")
+			return
+		case errors.Is(err, auth.ErrUnauthenticated):
+			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+			return
+		case err != nil:
+			if d.Log != nil {
+				d.Log.Error("revoke other sessions failed", "user_id", id.ID, "error", err)
+			}
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		if d.Terminal != nil && d.Terminal.Registry != nil {
+			d.Terminal.Registry.KillOtherSessions(id.ID, currentHash)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":            true,
+			"revoked_count": revokedCount,
+		})
 	}
 }
 

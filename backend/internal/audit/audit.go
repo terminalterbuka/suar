@@ -62,6 +62,8 @@ const (
 	ActionAuth2FADisabled            = "auth.2fa.disabled"
 	ActionAuth2FARecoveryRegenerated = "auth.2fa.recovery_regenerated"
 	ActionAuth2FARecoveryUsed        = "auth.2fa.recovery_used"
+	ActionAuthSessionRevoke          = "auth.session.revoke"
+	ActionAuthSessionRevokeOthers    = "auth.session.revoke_others"
 
 	ActionAlertChannelCreated    = "alerts.channel.created"
 	ActionAlertChannelUpdated    = "alerts.channel.updated"
@@ -110,6 +112,7 @@ const (
 	ResourceTypeServerGroup  = "server_group"
 	ResourceTypeServerTag    = "server_tag"
 	ResourceTypeUser         = "user"
+	ResourceTypeSession      = "session"
 	ResourceTypeAlertChannel = "alert_channel"
 	ResourceTypeAlertRule    = "alert_rule"
 	ResourceTypeRunbook      = "runbook"

@@ -86,16 +86,24 @@ func (s *Service) loginStep1(ctx context.Context, clientKey, username, password 
 	}
 
 	now := s.now().UTC()
+	meta := sessionMetaFromContext(ctx)
+	ip := meta.IPAddress
+	if ip == "" {
+		ip = clientKey
+	}
 	if !user.TOTPEnabled {
 		token, hash, err := generateToken()
 		if err != nil {
 			return LoginResult{}, err
 		}
 		if err := s.store.CreateSession(ctx, Session{
-			TokenHash: hash,
-			UserID:    user.ID,
-			CreatedAt: now,
-			ExpiresAt: now.Add(s.ttl),
+			TokenHash:      hash,
+			UserID:         user.ID,
+			CreatedAt:      now,
+			ExpiresAt:      now.Add(s.ttl),
+			LastActivityAt: now,
+			IPAddress:      ip,
+			UserAgent:      meta.UserAgent,
 		}); err != nil {
 			return LoginResult{}, err
 		}
@@ -288,9 +296,15 @@ func (s *Service) VerifyLoginTwoFactor(ctx context.Context, clientKey, challenge
 		if err != nil {
 			return err
 		}
+		meta := sessionMetaFromContext(ctx)
+		ip := meta.IPAddress
+		if ip == "" {
+			ip = clientKey
+		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES ($1, $2, $3, $4)`,
-			sessHash, u.ID, now, now.Add(s.ttl),
+			`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_activity_at, ip_address, user_agent)
+			VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), NULLIF($7, ''))`,
+			sessHash, u.ID, now, now.Add(s.ttl), now, sanitizeSessionText(ip, 128), sanitizeSessionText(meta.UserAgent, 512),
 		); err != nil {
 			return err
 		}

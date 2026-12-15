@@ -136,7 +136,7 @@ describe('login page', () => {
 	it('announces an expired session when redirected back', () => {
 		testUrl.searchParams.set('reason', 'expired');
 		render(LoginPage);
-		expect(screen.getByRole('status')).toHaveTextContent('Your session has ended.');
+		expect(screen.getByRole('status')).toHaveTextContent('Your session has expired. Please sign in again.');
 	});
 
 	it('transitions to two-factor verification and completes login with TOTP code', async () => {
@@ -246,7 +246,7 @@ describe('login bootstrap error classification', () => {
 		await expect(load()).resolves.toEqual({ bootstrapIssue: 'network' });
 		const view = render(LoginPage, { data: { bootstrapIssue: 'network' } });
 		expect(screen.getByTestId('bootstrap-error').textContent).toContain('Connection unavailable');
-		expect(screen.queryByText(/session has ended/)).toBeNull();
+		expect(screen.queryByText(/session has expired/)).toBeNull();
 		expect((screen.getByRole('button', { name: 'Sign in' }) as HTMLButtonElement).disabled).toBe(false);
 		view.unmount();
 	});

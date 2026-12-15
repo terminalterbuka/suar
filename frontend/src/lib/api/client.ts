@@ -71,6 +71,10 @@ export type LoginResponse =
  */
 export interface CurrentUserWithPermissions extends CurrentUser {
 	permissions: string[];
+	session_id?: number;
+	session_expires_at?: string;
+	last_activity_at?: string;
+	idle_timeout_seconds?: number;
 }
 
 /** Error raised for non-2xx responses, carrying the backend's stable error code. */
@@ -97,10 +101,51 @@ function parseRetryAfter(value: unknown): number | undefined {
 
 export interface RequestOptions {
 	signal?: AbortSignal;
+	background?: boolean;
 }
 
-function initForOptions(options?: RequestOptions): RequestInit | undefined {
-	return options?.signal ? { signal: options.signal } : undefined;
+export function initForOptions(options?: RequestOptions): RequestInit | undefined {
+	if (!options?.signal && !options?.background) return undefined;
+	const init: RequestInit = {};
+	if (options.signal) init.signal = options.signal;
+	if (options.background) init.headers = { 'X-Suar-Background': '1' };
+	return init;
+}
+
+let unauthorizedHandler: (() => void) | null = null;
+let activityHandler: (() => void) | null = null;
+
+/** Registers the shell handler called when an authenticated API request returns 401 unauthorized. */
+export function registerUnauthorizedHandler(handler: (() => void) | null): () => void {
+	unauthorizedHandler = handler;
+	return () => {
+		if (unauthorizedHandler === handler) unauthorizedHandler = null;
+	};
+}
+
+/** Registers a callback invoked whenever an interactive (non-background) API request succeeds. */
+export function registerActivityHandler(handler: (() => void) | null): () => void {
+	activityHandler = handler;
+	return () => {
+		if (activityHandler === handler) activityHandler = null;
+	};
+}
+
+export function notifyUnauthorizedIfSessionExpired(path: string, status: number, code: string): void {
+	if (status !== 401 || code !== 'unauthorized') return;
+	if (path.startsWith('/auth/login') || path === '/auth/logout') return;
+	unauthorizedHandler?.();
+}
+
+function hasBackgroundHeader(headers?: HeadersInit): boolean {
+	if (!headers) return false;
+	if (headers instanceof Headers) return headers.get('X-Suar-Background') === '1';
+	if (Array.isArray(headers)) {
+		return headers.some(([k, v]) => k.toLowerCase() === 'x-suar-background' && v === '1');
+	}
+	return Object.entries(headers).some(
+		([k, v]) => k.toLowerCase() === 'x-suar-background' && v === '1'
+	);
 }
 
 function wasAborted(error: unknown): boolean {
@@ -113,6 +158,7 @@ export async function fetchApi<T>(
 	opts: { init?: RequestInit; acceptStatus?: number[] } = {}
 ): Promise<T> {
 	const { init, acceptStatus = [] } = opts;
+	const isBackground = hasBackgroundHeader(init?.headers);
 	let res: Response;
 	try {
 		res = await fetchFn(API_BASE + path, {
@@ -135,7 +181,11 @@ export async function fetchApi<T>(
 			err && 'message' in err && typeof err.message === 'string' ? err.message : `HTTP ${res.status}`;
 		const retry =
 			err && 'retryAfterSeconds' in err ? parseRetryAfter(err.retryAfterSeconds) : undefined;
+		notifyUnauthorizedIfSessionExpired(path, res.status, code);
 		throw new ApiError(res.status, code, message, retry);
+	}
+	if (res.ok && !isBackground && !path.startsWith('/auth/login')) {
+		activityHandler?.();
 	}
 	return body as T;
 }
@@ -552,11 +602,17 @@ export async function replaceServerTags(
 	return res.tagIds ?? [];
 }
 
-export async function refreshMonitoring(id: number, fetchFn: Fetch = fetch): Promise<RefreshAccepted> {
+export async function refreshMonitoring(
+	id: number,
+	fetchFn: Fetch = fetch,
+	options?: RequestOptions
+): Promise<RefreshAccepted> {
+	const extraHeaders = options?.background ? { 'X-Suar-Background': '1' } : undefined;
 	return request<RefreshAccepted>(`/servers/${encodeURIComponent(id)}/monitoring/refresh`, fetchFn, {
 		init: {
 			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
+			...(options?.signal ? { signal: options.signal } : {}),
+			headers: { 'Content-Type': 'application/json', ...extraHeaders },
 			body: '{}'
 		}
 	});

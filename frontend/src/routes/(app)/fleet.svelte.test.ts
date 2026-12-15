@@ -818,6 +818,11 @@ describe('fleet tab-aware auto-refresh', () => {
 		expect(searchInput.value).toBe('draft');
 		expect(listGroups).toHaveBeenCalledTimes(1);
 		expect(listTags).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(getFleetOverview)).toHaveBeenLastCalledWith(
+			expect.anything(),
+			undefined,
+			expect.objectContaining({ background: true })
+		);
 	});
 
 	it('pauses when tab is hidden or Auto toggle is turned off', async () => {

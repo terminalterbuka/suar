@@ -154,7 +154,10 @@
 			response = null;
 		}
 		try {
-			const result = await getFleetOverview(params, undefined, { signal: controller.signal });
+			const result = await getFleetOverview(params, undefined, {
+				signal: controller.signal,
+				background
+			});
 			if (seq !== requestSeq) return;
 			response = result;
 			error = null;

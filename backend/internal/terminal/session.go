@@ -77,8 +77,9 @@ type Session struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	createdAt time.Time
-	lastInput atomic.Int64 // unix nanos of last meaningful operator input
+	createdAt        time.Time
+	lastInput        atomic.Int64 // unix nanos of last meaningful operator input
+	lastSessionTouch atomic.Int64 // unix nanos of last auth session touch
 
 	// audit open/close coordination (FINAL-4 §1)
 	auditMu      sync.Mutex
@@ -431,6 +432,25 @@ func (s *Session) inputLoop(conn Conn, pty PTY) {
 	}
 }
 
+const sessionActivityTouchInterval = time.Minute
+
+func (s *Session) recordAuthActivity() {
+	if s.registry == nil || s.registry.activityRecorder == nil || s.tokenHash == "" {
+		return
+	}
+	nowUnix := s.registry.now().UnixNano()
+	prev := s.lastSessionTouch.Load()
+	if prev != 0 && nowUnix-prev < int64(sessionActivityTouchInterval) {
+		return
+	}
+	if !s.lastSessionTouch.CompareAndSwap(prev, nowUnix) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
+	defer cancel()
+	s.registry.activityRecorder.TouchSessionActivityByHash(ctx, s.tokenHash)
+}
+
 // handleClientMessage dispatches one control frame. It reports true
 // when the session aborted.
 func (s *Session) handleClientMessage(conn Conn, pty PTY, data []byte) bool {
@@ -451,9 +471,12 @@ func (s *Session) handleClientMessage(conn Conn, pty PTY, data []byte) bool {
 			return true
 		}
 		s.lastInput.Store(s.registry.now().UnixNano())
+		s.recordAuthActivity()
 	case "resize":
-		// Best-effort; resize must never reset the idle timer.
+		// Best-effort; resize must never reset the terminal idle timer,
+		// though an active resize indicates operator presence in the dashboard.
 		_ = pty.Resize(msg.Cols, msg.Rows)
+		s.recordAuthActivity()
 	case "ping":
 		reply, _ := json.Marshal(pongFrame{Type: "pong"})
 		_ = s.queue.enqueue(frame{data: reply})
