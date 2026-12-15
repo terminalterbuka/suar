@@ -21,6 +21,8 @@ import {
 	login,
 	logout,
 	refreshMonitoring,
+	registerActivityHandler,
+	registerUnauthorizedHandler,
 	replaceServerGroups,
 	replaceServerTags,
 	revokeHostKey,
@@ -508,5 +510,55 @@ describe('abort handling', () => {
 		const init = (fetchFn.mock.calls.at(0) as unknown as [string, RequestInit] | undefined)?.[1];
 		if (!init) throw new Error('fetch was not called');
 		expect(init.signal).toBeUndefined();
+	});
+});
+
+describe('background polling header and session expiry hooks', () => {
+	it('sends X-Suar-Background: 1 when background option is enabled', async () => {
+		const fetchFn = vi.fn(async () =>
+			jsonResponse(200, {
+				servers: [],
+				summary: { total: 0, online: 0, offline: 0, unknown: 0, stale: 0 },
+				pagination: { page: 1, pageSize: 25, total: 0, totalPages: 1 },
+				filters: { q: '', groupId: null, tagId: null, health: 'all', freshness: 'all', sort: 'name', dir: 'asc' },
+				groups: [],
+				tags: []
+			})
+		);
+		await getFleetOverview({}, fetchFn, { background: true });
+		const init = (fetchFn.mock.calls.at(0) as unknown as [string, RequestInit] | undefined)?.[1];
+		expect(init?.headers).toMatchObject({ 'X-Suar-Background': '1' });
+	});
+
+	it('fires unauthorized handler only for 401 unauthorized on protected paths, and tracks interactive activity', async () => {
+		const onUnauth = vi.fn();
+		const onActivity = vi.fn();
+		const unsubUnauth = registerUnauthorizedHandler(onUnauth);
+		const unsubActivity = registerActivityHandler(onActivity);
+		try {
+			// Login invalid_credentials must NOT fire unauthorized handler.
+			const badLoginFetch = vi.fn(async () =>
+				jsonResponse(401, { error: { code: 'invalid_credentials', message: 'invalid username or password' } })
+			);
+			await expect(login('admin', 'wrong', badLoginFetch as unknown as Fetch)).rejects.toMatchObject({ status: 401 });
+			expect(onUnauth).not.toHaveBeenCalled();
+
+			// Protected route 401 unauthorized MUST fire unauthorized handler.
+			const expiredFetch = vi.fn(async () =>
+				jsonResponse(401, { error: { code: 'unauthorized', message: 'authentication required' } })
+			);
+			await expect(getServer(1, expiredFetch)).rejects.toMatchObject({ status: 401 });
+			expect(onUnauth).toHaveBeenCalledTimes(1);
+
+			// Background 200 OK does NOT bump interactive activity, normal 200 OK DOES.
+			const okFetch = vi.fn(async () => jsonResponse(200, { id: 1 }));
+			await getServer(1, okFetch, { background: true });
+			expect(onActivity).not.toHaveBeenCalled();
+			await getServer(1, okFetch);
+			expect(onActivity).toHaveBeenCalledTimes(1);
+		} finally {
+			unsubUnauth();
+			unsubActivity();
+		}
 	});
 });

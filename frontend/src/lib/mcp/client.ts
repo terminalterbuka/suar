@@ -1,4 +1,4 @@
-import { ApiError, type RequestOptions } from '$lib/api/client';
+import { ApiError, notifyUnauthorizedIfSessionExpired, type RequestOptions } from '$lib/api/client';
 import type {
 	CreateMCPTokenInput,
 	CreateMCPTokenResponse,
@@ -40,6 +40,7 @@ async function fetchMCP<T>(
 			err && 'message' in err && typeof err.message === 'string'
 				? err.message
 				: `HTTP ${res.status}`;
+		notifyUnauthorizedIfSessionExpired(path, res.status, code);
 		throw new ApiError(res.status, code, message);
 	}
 	return body as T;

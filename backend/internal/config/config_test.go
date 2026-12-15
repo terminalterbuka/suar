@@ -247,6 +247,53 @@ func TestSessionTTL(t *testing.T) {
 	}
 }
 
+func TestSessionIdleTimeout(t *testing.T) {
+	cfg, err := FromLookup(withValidDSN(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SessionIdleTimeout != 60*time.Minute {
+		t.Errorf("default SessionIdleTimeout = %v, want 60m", cfg.SessionIdleTimeout)
+	}
+
+	// Zero disables idle expiration.
+	for _, zeroVal := range []string{"0", "0s"} {
+		cfg, err = FromLookup(withValidDSN(map[string]string{"SUAR_SESSION_IDLE_TIMEOUT": zeroVal}))
+		if err != nil || cfg.SessionIdleTimeout != 0 {
+			t.Fatalf("SessionIdleTimeout(%q) = %v, %v", zeroVal, cfg.SessionIdleTimeout, err)
+		}
+	}
+
+	// Custom valid timeout.
+	cfg, err = FromLookup(withValidDSN(map[string]string{
+		"SUAR_SESSION_TTL":          "24h",
+		"SUAR_SESSION_IDLE_TIMEOUT": "15m",
+	}))
+	if err != nil || cfg.SessionIdleTimeout != 15*time.Minute {
+		t.Fatalf("SessionIdleTimeout = %v, %v", cfg.SessionIdleTimeout, err)
+	}
+
+	// Short SUAR_SESSION_TTL clamps default idle timeout automatically.
+	cfg, err = FromLookup(withValidDSN(map[string]string{"SUAR_SESSION_TTL": "30m"}))
+	if err != nil || cfg.SessionIdleTimeout != 30*time.Minute {
+		t.Fatalf("clamped default SessionIdleTimeout = %v, %v", cfg.SessionIdleTimeout, err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+	}{
+		{"negative", map[string]string{"SUAR_SESSION_IDLE_TIMEOUT": "-5m"}},
+		{"below minimum", map[string]string{"SUAR_SESSION_IDLE_TIMEOUT": "4m"}},
+		{"garbage", map[string]string{"SUAR_SESSION_IDLE_TIMEOUT": "soon"}},
+		{"exceeds session ttl", map[string]string{"SUAR_SESSION_TTL": "1h", "SUAR_SESSION_IDLE_TIMEOUT": "2h"}},
+	} {
+		if _, err := FromLookup(withValidDSN(tc.env)); err == nil {
+			t.Errorf("%s: expected error", tc.name)
+		}
+	}
+}
+
 func TestCookieSecure(t *testing.T) {
 	cases := []struct {
 		env   string

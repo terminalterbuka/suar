@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"log/slog"
 	"time"
 
+	"suar/internal/audit"
 	"suar/internal/vault"
 )
 
@@ -32,8 +34,55 @@ var (
 // SessionCookieName is the HTTP cookie carrying the session token.
 const SessionCookieName = "suar_session"
 
+// DefaultActivityThrottle is the minimum elapsed gap between non-keepalive
+// database writes to sessions.last_activity_at.
+const DefaultActivityThrottle = time.Minute
+
 // tokenBytes is the entropy of a session token: 256 bits from crypto/rand.
 const tokenBytes = 32
+
+// SessionMeta carries optional client request metadata captured when creating a session.
+type SessionMeta struct {
+	IPAddress string
+	UserAgent string
+}
+
+type sessionMetaKey struct{}
+
+// WithSessionMeta attaches client IP and User-Agent metadata to ctx for login handlers.
+func WithSessionMeta(ctx context.Context, meta SessionMeta) context.Context {
+	return context.WithValue(ctx, sessionMetaKey{}, meta)
+}
+
+func sessionMetaFromContext(ctx context.Context) SessionMeta {
+	meta, _ := ctx.Value(sessionMetaKey{}).(SessionMeta)
+	return meta
+}
+
+// SessionInfo is the API-safe view of a server-side session (never contains token hashes).
+type SessionInfo struct {
+	ID             int64
+	UserID         int64
+	CreatedAt      time.Time
+	ExpiresAt      time.Time
+	LastActivityAt time.Time
+	IPAddress      string
+	UserAgent      string
+	IsCurrent      bool
+}
+
+func (s Session) toInfo(isCurrent bool) SessionInfo {
+	return SessionInfo{
+		ID:             s.ID,
+		UserID:         s.UserID,
+		CreatedAt:      s.CreatedAt,
+		ExpiresAt:      s.ExpiresAt,
+		LastActivityAt: s.LastActivityAt,
+		IPAddress:      s.IPAddress,
+		UserAgent:      s.UserAgent,
+		IsCurrent:      isCurrent,
+	}
+}
 
 // generateToken returns a fresh URL-safe session token and its SHA-256 hex
 // hash. Only the hash is persisted; a database leak therefore cannot yield
@@ -55,9 +104,11 @@ func HashToken(token string) string {
 
 // Service is the authentication application service.
 type Service struct {
-	store *Store
-	ttl   time.Duration
-	log   *slog.Logger
+	store            *Store
+	ttl              time.Duration
+	idleTimeout      time.Duration
+	activityThrottle time.Duration
+	log              *slog.Logger
 	// now is injectable for tests.
 	now func() time.Time
 	// limiter throttles repeated failed logins per client.
@@ -73,15 +124,44 @@ func (s *Service) ConfigureTwoFactor(v *vault.Vault, auditStore auditWriter) {
 	s.audit = auditStore
 }
 
+// SetAuditWriter sets the transactional audit writer used by session revocation
+// and authentication security events.
+func (s *Service) SetAuditWriter(auditStore auditWriter) {
+	s.audit = auditStore
+}
+
 // NewService builds the auth service. ttl is the absolute session lifetime.
 func NewService(store *Store, ttl time.Duration, log *slog.Logger) *Service {
 	return &Service{
-		store:   store,
-		ttl:     ttl,
-		log:     log,
-		now:     time.Now,
-		limiter: NewLimiter(DefaultLoginLimit, DefaultLoginWindow, time.Now),
+		store:            store,
+		ttl:              ttl,
+		activityThrottle: DefaultActivityThrottle,
+		log:              log,
+		now:              time.Now,
+		limiter:          NewLimiter(DefaultLoginLimit, DefaultLoginWindow, time.Now),
 	}
+}
+
+// SetIdleTimeout configures the inactivity timeout (0 disables idle expiry).
+func (s *Service) SetIdleTimeout(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	s.idleTimeout = d
+}
+
+// IdleTimeout returns the configured inactivity timeout (0 when disabled).
+func (s *Service) IdleTimeout() time.Duration {
+	return s.idleTimeout
+}
+
+// SetActivityThrottle overrides the minimum interval between throttled
+// last_activity_at updates (intended for tests).
+func (s *Service) SetActivityThrottle(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	s.activityThrottle = d
 }
 
 // SetClock replaces the time source (tests only).
@@ -115,57 +195,277 @@ func (s *Service) Logout(ctx context.Context, token string) error {
 }
 
 // Identity resolves the user behind token, rejecting expired and unknown
-// sessions.
+// sessions, and advances last_activity_at when the throttle window has elapsed.
 func (s *Service) Identity(ctx context.Context, token string) (Identity, error) {
+	id, _, err := s.AuthenticateSession(ctx, token, true)
+	return id, err
+}
+
+// AuthenticateSession resolves the user and session metadata behind token.
+// When touchActivity is true, last_activity_at is updated monotonically subject
+// to the activity throttle; background polling callers pass false.
+func (s *Service) AuthenticateSession(ctx context.Context, token string, touchActivity bool) (Identity, SessionInfo, error) {
 	if token == "" {
-		return Identity{}, ErrUnauthenticated
+		return Identity{}, SessionInfo{}, ErrUnauthenticated
 	}
-	return s.identityBySessionHash(ctx, HashToken(token))
+	return s.authenticateBySessionHash(ctx, HashToken(token), touchActivity)
 }
 
 // IdentityBySessionHash resolves the user behind a session-token hash.
 // The raw token never passes through this path: callers (the terminal
-// registry) hold hashes only.
+// registry) hold hashes only. Periodic revalidation must not reset idle timers.
 func (s *Service) IdentityBySessionHash(ctx context.Context, tokenHash string) (Identity, error) {
 	if tokenHash == "" {
 		return Identity{}, ErrUnauthenticated
 	}
-	return s.identityBySessionHash(ctx, tokenHash)
+	id, _, err := s.authenticateBySessionHash(ctx, tokenHash, false)
+	return id, err
 }
 
-// identityBySessionHash is the shared resolver for raw tokens and
-// token hashes.
-func (s *Service) identityBySessionHash(ctx context.Context, tokenHash string) (Identity, error) {
+// authenticateBySessionHash is the shared resolver for raw tokens and token hashes.
+func (s *Service) authenticateBySessionHash(ctx context.Context, tokenHash string, touchActivity bool) (Identity, SessionInfo, error) {
 	sess, err := s.store.SessionByTokenHash(ctx, tokenHash)
 	if errors.Is(err, ErrNoSession) {
-		return Identity{}, ErrUnauthenticated
+		return Identity{}, SessionInfo{}, ErrUnauthenticated
 	}
 	if err != nil {
-		return Identity{}, err
+		return Identity{}, SessionInfo{}, err
 	}
-	if !s.now().Before(sess.ExpiresAt) {
-		return Identity{}, ErrUnauthenticated
+	now := s.now().UTC()
+	if !now.Before(sess.ExpiresAt) {
+		return Identity{}, SessionInfo{}, ErrUnauthenticated
+	}
+	if s.idleTimeout > 0 && now.Sub(sess.LastActivityAt) > s.idleTimeout {
+		if delErr := s.store.DeleteSession(ctx, tokenHash); delErr != nil && s.log != nil {
+			s.log.WarnContext(ctx, "delete idle expired session failed", "error", delErr)
+		}
+		return Identity{}, SessionInfo{}, ErrUnauthenticated
 	}
 	user, err := s.store.UserByID(ctx, sess.UserID)
 	if errors.Is(err, ErrNoUser) {
-		return Identity{}, ErrUnauthenticated
+		return Identity{}, SessionInfo{}, ErrUnauthenticated
 	}
 	if err != nil {
-		return Identity{}, err
+		return Identity{}, SessionInfo{}, err
 	}
 	if user.Disabled() {
-		return Identity{}, ErrUnauthenticated
+		return Identity{}, SessionInfo{}, ErrUnauthenticated
 	}
-	return user.identity(), nil
+	if touchActivity && (s.activityThrottle <= 0 || now.Sub(sess.LastActivityAt) >= s.activityThrottle) {
+		if touchErr := s.store.TouchSessionActivity(ctx, tokenHash, now); touchErr != nil {
+			if s.log != nil {
+				s.log.WarnContext(ctx, "touch session activity failed", "error", touchErr)
+			}
+		} else if now.After(sess.LastActivityAt) {
+			sess.LastActivityAt = now
+		}
+	}
+	return user.identity(), sess.toInfo(true), nil
 }
 
-// CleanupExpired deletes expired sessions and login challenges. It runs on a timer in serve().
-func (s *Service) CleanupExpired(ctx context.Context) (int64, error) {
-	sessDeleted, err := s.store.DeleteExpiredSessions(ctx, s.now())
+// TouchSessionActivityByHash updates last_activity_at for an active WebSSH session
+// in a single throttled statement.
+func (s *Service) TouchSessionActivityByHash(ctx context.Context, tokenHash string) {
+	if tokenHash == "" {
+		return
+	}
+	if err := s.store.TouchActiveSessionActivity(ctx, tokenHash, s.now().UTC(), s.idleTimeout, s.activityThrottle); err != nil && s.log != nil {
+		s.log.WarnContext(ctx, "touch terminal session activity failed", "error", err)
+	}
+}
+
+// KeepaliveSession refreshes last_activity_at unconditionally for a valid
+// session without extending its absolute expires_at deadline.
+func (s *Service) KeepaliveSession(ctx context.Context, token string) (SessionInfo, error) {
+	if token == "" {
+		return SessionInfo{}, ErrUnauthenticated
+	}
+	tokenHash := HashToken(token)
+	sess, err := s.store.SessionByTokenHash(ctx, tokenHash)
+	if errors.Is(err, ErrNoSession) {
+		return SessionInfo{}, ErrUnauthenticated
+	}
+	if err != nil {
+		return SessionInfo{}, err
+	}
+	now := s.now().UTC()
+	if !now.Before(sess.ExpiresAt) {
+		return SessionInfo{}, ErrUnauthenticated
+	}
+	if s.idleTimeout > 0 && now.Sub(sess.LastActivityAt) > s.idleTimeout {
+		_ = s.store.DeleteSession(ctx, tokenHash)
+		return SessionInfo{}, ErrUnauthenticated
+	}
+	user, err := s.store.UserByID(ctx, sess.UserID)
+	if errors.Is(err, ErrNoUser) {
+		return SessionInfo{}, ErrUnauthenticated
+	}
+	if err != nil {
+		return SessionInfo{}, err
+	}
+	if user.Disabled() {
+		return SessionInfo{}, ErrUnauthenticated
+	}
+	if err := s.store.TouchSessionActivity(ctx, tokenHash, now); err != nil {
+		return SessionInfo{}, err
+	}
+	if now.After(sess.LastActivityAt) {
+		sess.LastActivityAt = now
+	}
+	return sess.toInfo(true), nil
+}
+
+// ListActiveSessions lists every non-expired active session owned by userID.
+func (s *Service) ListActiveSessions(ctx context.Context, userID int64, currentTokenHash string) ([]SessionInfo, error) {
+	if userID <= 0 {
+		return nil, ErrNoUser
+	}
+	now := s.now().UTC()
+	var idleCutoff *time.Time
+	if s.idleTimeout > 0 {
+		c := now.Add(-s.idleTimeout)
+		idleCutoff = &c
+	}
+	rows, err := s.store.ListActiveSessionsByUser(ctx, userID, now, idleCutoff)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SessionInfo, 0, len(rows))
+	for _, sess := range rows {
+		out = append(out, sess.toInfo(currentTokenHash != "" && sess.TokenHash == currentTokenHash))
+	}
+	return out, nil
+}
+
+// RevokeOwnSession deletes a single active session owned by userID and records a
+// fail-closed audit event in the same transaction.
+func (s *Service) RevokeOwnSession(ctx context.Context, userID, sessionID int64, currentTokenHash string) (string, error) {
+	if userID <= 0 || sessionID <= 0 {
+		return "", ErrNoSession
+	}
+	if s.audit == nil {
+		return "", ErrAuditUnavailable
+	}
+	now := s.now().UTC()
+	var revokedTokenHash string
+	err := runDBTx(ctx, s.store.db, func(tx *sql.Tx) error {
+		var tokenHash string
+		err := tx.QueryRowContext(ctx,
+			`SELECT token_hash FROM sessions WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+			sessionID, userID,
+		).Scan(&tokenHash)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNoSession
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM sessions WHERE id = $1 AND user_id = $2`,
+			sessionID, userID,
+		); err != nil {
+			return err
+		}
+		corr, err := newCorrelationID()
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrAuditUnavailable, err)
+		}
+		uid := userID
+		rid := sessionID
+		if err := s.audit.InsertTx(ctx, tx, audit.Event{
+			UserID:        &uid,
+			Action:        audit.ActionAuthSessionRevoke,
+			ResourceType:  audit.ResourceTypeSession,
+			ResourceID:    &rid,
+			Outcome:       audit.OutcomeSuccess,
+			CorrelationID: corr,
+			Source:        audit.SourceWeb,
+			Metadata: map[string]any{
+				"session_id": sessionID,
+				"is_current": currentTokenHash != "" && tokenHash == currentTokenHash,
+			},
+			CreatedAt: now,
+		}); err != nil {
+			return fmt.Errorf("%w: %v", ErrAuditUnavailable, err)
+		}
+		revokedTokenHash = tokenHash
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return revokedTokenHash, nil
+}
+
+// RevokeOtherSessions deletes every session of userID except currentTokenHash
+// and records a fail-closed audit event in the same transaction.
+func (s *Service) RevokeOtherSessions(ctx context.Context, userID int64, currentTokenHash string) (int64, error) {
+	if userID <= 0 || currentTokenHash == "" {
+		return 0, ErrUnauthenticated
+	}
+	if s.audit == nil {
+		return 0, ErrAuditUnavailable
+	}
+	now := s.now().UTC()
+	var revokedCount int64
+	err := runDBTx(ctx, s.store.db, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx,
+			`DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2`,
+			userID, currentTokenHash,
+		)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		corr, err := newCorrelationID()
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrAuditUnavailable, err)
+		}
+		uid := userID
+		rid := userID
+		if err := s.audit.InsertTx(ctx, tx, audit.Event{
+			UserID:        &uid,
+			Action:        audit.ActionAuthSessionRevokeOthers,
+			ResourceType:  audit.ResourceTypeUser,
+			ResourceID:    &rid,
+			Outcome:       audit.OutcomeSuccess,
+			CorrelationID: corr,
+			Source:        audit.SourceWeb,
+			Metadata: map[string]any{
+				"revoked_sessions": n,
+			},
+			CreatedAt: now,
+		}); err != nil {
+			return fmt.Errorf("%w: %v", ErrAuditUnavailable, err)
+		}
+		revokedCount = n
+		return nil
+	})
 	if err != nil {
 		return 0, err
 	}
-	chalDeleted, err := s.store.DeleteExpiredChallenges(ctx, s.now())
+	return revokedCount, nil
+}
+
+// CleanupExpired deletes expired sessions (both absolute and idle) and login
+// challenges. It runs on a timer in serve().
+func (s *Service) CleanupExpired(ctx context.Context) (int64, error) {
+	now := s.now().UTC()
+	sessDeleted, err := s.store.DeleteExpiredSessions(ctx, now)
+	if err != nil {
+		return 0, err
+	}
+	if s.idleTimeout > 0 {
+		idleDeleted, err := s.store.DeleteIdleExpiredSessions(ctx, now.Add(-s.idleTimeout))
+		if err != nil {
+			return sessDeleted, err
+		}
+		sessDeleted += idleDeleted
+	}
+	chalDeleted, err := s.store.DeleteExpiredChallenges(ctx, now)
 	if err != nil {
 		return sessDeleted, err
 	}

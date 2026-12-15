@@ -20,9 +20,15 @@
 		Users,
 		X
 	} from '@lucide/svelte';
-	import { getVersion, logout } from '$lib/api/client';
+	import {
+		getVersion,
+		logout,
+		registerActivityHandler,
+		registerUnauthorizedHandler
+	} from '$lib/api/client';
 	import { hasPermission } from '$lib/auth/permissions';
 	import { clearAuthenticatedSession } from '$lib/auth/session-marker';
+	import SessionIdleWarningModal from '$lib/components/auth/SessionIdleWarningModal.svelte';
 	import ThemeSwitcher from '$lib/components/ThemeSwitcher.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -96,6 +102,8 @@
 	let retrying = $state(false);
 	let sidebarCollapsed = $state(false);
 	let mobileMenuOpen = $state(false);
+	let apiActivityVersion = $state(0);
+	let expiringRedirecting = false;
 
 	// A path is active only on an exact match or a child segment, so
 	// /server-tools cannot light up the /servers link.
@@ -105,6 +113,16 @@
 	}
 
 	const active = (href: string) => isActive(href, page.url.pathname);
+
+	function handleSessionExpired() {
+		if (expiringRedirecting) return;
+		expiringRedirecting = true;
+		clearAuthenticatedSession();
+		if (typeof window !== 'undefined') {
+			window.dispatchEvent(new CustomEvent('suar:session-expired'));
+		}
+		void goto('/login?reason=expired', { replaceState: true });
+	}
 
 	onMount(() => {
 		try {
@@ -116,6 +134,16 @@
 		getVersion()
 			.then((v) => (version = v.version))
 			.catch(() => (version = null));
+
+		const unregisterUnauth = registerUnauthorizedHandler(handleSessionExpired);
+		const unregisterActivity = registerActivityHandler(() => {
+			apiActivityVersion += 1;
+		});
+
+		return () => {
+			unregisterUnauth();
+			unregisterActivity();
+		};
 	});
 
 	function toggleSidebar() {
@@ -338,4 +366,14 @@
 			</main>
 		</div>
 	</div>
+	{#if (data.user.idle_timeout_seconds ?? 0) > 0}
+		<SessionIdleWarningModal
+			idleTimeoutSeconds={data.user.idle_timeout_seconds ?? 0}
+			initialLastActivityAt={data.user.last_activity_at}
+			sessionExpiresAt={data.user.session_expires_at}
+			activityVersion={apiActivityVersion}
+			onSignOut={signOut}
+			onExpired={handleSessionExpired}
+		/>
+	{/if}
 {/if}

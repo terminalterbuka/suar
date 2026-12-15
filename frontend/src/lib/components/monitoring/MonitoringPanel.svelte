@@ -38,8 +38,8 @@
 		canManageRuntime?: boolean;
 		canReadLogs?: boolean;
 		telemetryRefreshKey?: number;
-		onRefresh: () => Promise<RefreshResult>;
-		onReloadMonitoring: () => Promise<MonitoringLoadResult>;
+		onRefresh: (options?: { background?: boolean }) => Promise<RefreshResult>;
+		onReloadMonitoring: (options?: { background?: boolean }) => Promise<MonitoringLoadResult>;
 		onRetryMonitoring: () => Promise<MonitoringLoadResult>;
 		onDeactivate: () => void;
 	} = $props();
@@ -102,7 +102,7 @@
 			}
 			liveInFlight = true;
 			try {
-				await handleRefresh();
+				await handleRefresh(true);
 			} finally {
 				liveInFlight = false;
 			}
@@ -184,7 +184,7 @@
 		reloadTimer = setTimeout(async () => {
 			reloadTimer = null;
 			if (deactivated || startedFor !== serverId || seq !== reloadSeq) return;
-			const res = await onReloadMonitoring();
+			const res = await onReloadMonitoring({ background: true });
 			if (deactivated || startedFor !== serverId || seq !== reloadSeq) return;
 			if (!res.ok || checkedAt !== baselineCheckedAt || attemptNum >= MAX_POLL_ATTEMPTS) {
 				if (interaction === 'accepted') interaction = 'idle';
@@ -201,12 +201,12 @@
 		return onRetryMonitoring();
 	}
 
-	async function handleRefresh() {
+	async function handleRefresh(background = false) {
 		if (deactivated || interaction === 'submitting' || !canRefresh) return;
 		const startedFor = serverId;
 		interaction = 'submitting';
 		feedback = null;
-		const result = await onRefresh();
+		const result = await onRefresh(background ? { background: true } : undefined);
 		if (deactivated || startedFor !== serverId) return;
 		if (result.ok) {
 			if (activeTab === 'runtime') {
@@ -307,7 +307,7 @@
 				{attempt.status === 'error' ? 'Retry' : 'Reload'}
 			</Button>
 			{#if canRefresh}
-				<Button type="button" size="sm" onclick={handleRefresh} disabled={interaction === 'submitting'}>
+				<Button type="button" size="sm" onclick={() => void handleRefresh(false)} disabled={interaction === 'submitting'}>
 					{#if interaction === 'submitting'}
 						<Loader2 class="size-4 animate-spin" aria-hidden="true" />
 					{:else}

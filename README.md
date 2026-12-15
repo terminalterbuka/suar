@@ -2,8 +2,6 @@
 
 **Observe. Access. Operate.**
 
-[![systemctl enable coffee.service](https://img.shields.io/badge/systemctl_enable-coffee.service-10b981?style=flat-square&logo=linux&logoColor=white&labelColor=0f172a)](https://saweria.co/terminalterbuka)
-
 **Suar** (`v1.4.0`) is an agentless, SSH-based Linux fleet operations and server management web console. It lets infrastructure teams inspect host health, open interactive terminals, edit files over SFTP, stream logs, run fleet runbooks, monitor power/energy usage, and track TLS certificates from a single lightweight Go + SvelteKit container backed by PostgreSQL — with zero agents or packages installed on managed servers.
 
 ---
@@ -20,7 +18,7 @@
 - **OS Package Updates & Reboot Badge:** Strictly read-only detection of pending updates, security updates, and reboot-required status across `apt`, `dnf`/`yum`, and `apk` without mutating remote package caches.
 - **Fleet Runbooks:** Parameterized multi-server script execution with live status and bounded output.
 - **SSL/TLS Certificate Monitoring:** Agentless `crypto/tls` expiry and chain health polling with Telegram and Webhook alerting.
-- **Security & Access Control:** Argon2id authentication, TOTP 2FA with recovery codes, Scoped RBAC (`AccessScopeFilter` by groups/tags), primary bootstrap admin delete/demote protection, AES-256-GCM SSH credential vault, explicit host-key trust, and searchable audit log.
+- **Security & Access Control:** Argon2id authentication, TOTP 2FA with recovery codes, configurable session idle timeout (`SUAR_SESSION_IDLE_TIMEOUT`) with self-service Active Session Management, Scoped RBAC (`AccessScopeFilter` by groups/tags), primary bootstrap admin delete/demote protection, AES-256-GCM SSH credential vault, explicit host-key trust, and searchable audit log.
 
 ---
 
@@ -153,7 +151,7 @@ server {
 - **Encrypted Vault & Strict Host Keys:** SSH credentials are encrypted with AES-256-GCM bound to server/key IDs; server host keys require explicit operator trust (no automatic TOFU).
 - **Strictly Read-Only Collectors:** Scheduled monitoring and OS update/reboot checks read local package caches only and never run `apt-get update`, `dnf makecache`, or `sudo`.
 - **Optional Read-Only MCP Server:** Off by default (`SUAR_MCP_ENABLED=false`). When enabled, exposes 7 strictly read-only PostgreSQL tools (`Watt` / `kWh` power telemetry, metrics, inventory, OS updates, TLS metadata, and audit events) with two-way `suar_mcp_` token isolation, Scoped RBAC, per-token rate limiting, and fail-closed `source='mcp'` audit logging — see [docs/MCP.md](docs/MCP.md).
-- **SSH Security Model & Least-Privilege User:** See [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) for the agentless threat model and `suar-mon` setup (`restrict,no-pty`, granular IPMI/RAPL access, and operational profile separation).
+- **SSH Security Model & Least-Privilege User:** See [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) for the agentless threat model, `suar-mon` setup (`restrict,no-pty`, granular IPMI/RAPL access, and operational profile separation), and session idle timeout (`SUAR_SESSION_TTL` / `SUAR_SESSION_IDLE_TIMEOUT`) & active session controls.
 - **Vulnerability Reporting:** See [SECURITY.md](SECURITY.md) — please report security issues via GitHub Private Vulnerability Reporting.
 
 ---
@@ -223,7 +221,7 @@ AGPLv3 guarantees that Suar remains free to self-host, inspect, and modify for p
 
 If Suar saves you time managing your servers, consider supporting ongoing development:
 
-[![systemctl enable coffee.service](https://img.shields.io/badge/systemctl_enable-coffee.service-10b981?style=flat-square&logo=linux&logoColor=white&labelColor=0f172a)](https://saweria.co/terminalterbuka)
+[![☕ Support on Saweria](https://img.shields.io/badge/☕_Support_on_Saweria-10b981?style=flat-square&labelColor=0f172a)](https://saweria.co/terminalterbuka)
 
 ---
 

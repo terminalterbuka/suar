@@ -116,6 +116,7 @@ func serve() error {
 
 	authStore := auth.NewStore(db)
 	authSvc := auth.NewService(authStore, cfg.SessionTTL, log)
+	authSvc.SetIdleTimeout(cfg.SessionIdleTimeout)
 	// Bootstrap credentials come straight from the environment; they are
 	// never logged, and repeated startups against an initialized database
 	// are a no-op.
@@ -168,6 +169,7 @@ func serve() error {
 	registry := terminal.NewRegistry(terminal.Options{
 		Limits:           cfg.TerminalLimits,
 		IdentityResolver: authIdentityResolver{authSvc},
+		ActivityRecorder: authSvc,
 		Audit:            auditStore,
 		Revalidator:      &terminalRevalidator{auth: authSvc, servers: serverSvc},
 		Log:              log,

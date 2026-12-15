@@ -16,6 +16,7 @@
 		Shield,
 		Tag
 	} from '@lucide/svelte';
+	import ActiveSessionsCard from '$lib/components/settings/ActiveSessionsCard.svelte';
 	import TwoFactorCard from '$lib/components/settings/TwoFactorCard.svelte';
 	import McpAccessCard from '$lib/components/settings/McpAccessCard.svelte';
 	import { hasPermission } from '$lib/auth/permissions';
@@ -187,6 +188,7 @@
 	let error = $state<string | null>(null);
 	let loading = $state(false);
 	let twoFactorReloadSignal = $state(0);
+	let sessionsReloadSignal = $state(0);
 
 	let currentPassword = $state('');
 	let newPassword = $state('');
@@ -239,6 +241,7 @@
 			newPassword = '';
 			confirmPassword = '';
 			passwordSuccess = 'Password updated. Other sessions have been signed out.';
+			sessionsReloadSignal += 1;
 		} catch (e) {
 			passwordError = e instanceof ApiError ? e.message : 'Unable to update password.';
 		} finally {
@@ -570,6 +573,10 @@
 						</div>
 					</div>
 				</section>
+
+				{#if currentUser}
+					<ActiveSessionsCard reloadSignal={sessionsReloadSignal} />
+				{/if}
 			{:else if activeSectionId === 'two-factor'}
 				<TwoFactorCard
 					reloadSignal={twoFactorReloadSignal}

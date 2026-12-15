@@ -247,7 +247,7 @@
 					status: statusFilter || undefined
 				},
 				undefined,
-				{ signal: controller.signal }
+				{ signal: controller.signal, background: isPoll }
 			);
 			if (seq !== runsSeq || destroyed) return;
 			runs = res.items ?? [];

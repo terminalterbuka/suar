@@ -99,3 +99,16 @@ Suar provides an optional stateless Streamable HTTP MCP endpoint (`POST /api/mcp
 - **Real-Time RBAC & Fail-Closed Audit:** Every call reloads the owner's active status, role, and `AccessScopeFilter`, and records a fail-closed `audit_events` entry with `source = 'mcp'`.
 
 For setup, client configuration, and the full list of excluded capabilities, see [docs/MCP.md](MCP.md).
+
+---
+
+## Session Lifecycle & Active Session Management
+
+Web dashboard sessions combine an absolute ceiling with configurable inactivity expiration and self-service session revocation:
+
+- **Absolute Lifetime (`SUAR_SESSION_TTL`, default `24h`):** Server-side session rows and `HttpOnly` / `SameSite=Lax` cookies never extend beyond their initial `expires_at` ceiling (`1s..720h`). Even explicit keepalives only update `last_activity_at` and cannot prolong `expires_at`.
+- **Inactivity Idle Timeout (`SUAR_SESSION_IDLE_TIMEOUT`, default `60m`):** Sessions expire automatically if `NOW() - last_activity_at` exceeds the configured idle timeout (minimum `5m`, must not exceed `SUAR_SESSION_TTL`, or `0` to disable idle expiration). Non-background API calls update `last_activity_at` monotonically (DB-throttled to at most once every 60 seconds).
+- **Background Polling Separation (`X-Suar-Background: 1`):** Automated frontend refresh loops (such as Fleet `Auto 30s`, live monitoring panels, and runbook execution polls) send `X-Suar-Background: 1`. Backend session validation skips updating `last_activity_at` on these requests so unattended open tabs still lock out after inactivity.
+- **WebSSH Input vs. Idle Terminals:** Interactive WebSSH frames carrying real operator input (`input` or `resize`) extend `last_activity_at` (throttled to once per minute), whereas WebSocket `ping` frames and idle periodic revalidation checks (`IdentityBySessionHash`) never extend the browser session's idle deadline.
+- **Active Session Inspection & Revocation (`Settings → Account & Security`):** Users can view their active sessions (device/browser summary derived from `User-Agent`, client IP, sign-in time, and last activity — never exposing `token_hash`), revoke individual sessions (`DELETE /api/v1/auth/sessions/{id}`), or sign out all other sessions (`DELETE /api/v1/auth/sessions`), recording fail-closed audit events (`auth.session.revoke`, `auth.session.revoke_others`) and closing any WebSSH connections bound to revoked sessions.
+- **MCP Token Isolation Unchanged:** Dedicated `suar_mcp_` bearer tokens are independent of web session idle timeouts and remain strictly scoped to `/api/mcp` (`POST`).

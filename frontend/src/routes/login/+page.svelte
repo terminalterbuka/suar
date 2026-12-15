@@ -192,8 +192,8 @@
 					</div>
 				{/if}
 				{#if sessionExpired}
-					<p role="status" class="mb-5 rounded-md border px-3 py-2.5 text-sm text-muted-foreground">
-						Your session has ended. Sign in again to continue.
+					<p role="status" class="mb-5 rounded-md border border-sky-500/30 bg-sky-500/10 px-3 py-2.5 text-sm text-sky-900 dark:text-sky-200">
+						Your session has expired. Please sign in again.
 					</p>
 				{/if}
 

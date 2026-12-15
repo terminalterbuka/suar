@@ -141,6 +141,12 @@ type IdentityResolver interface {
 	BySessionHash(ctx context.Context, tokenHash string) (Identity, error)
 }
 
+// SessionActivityRecorder updates server-side auth session activity when a
+// live terminal receives real operator input or resize events.
+type SessionActivityRecorder interface {
+	TouchSessionActivityByHash(ctx context.Context, tokenHash string)
+}
+
 // AuditStore persists audit events. *audit.Store implements it; the
 // interface keeps concurrency tests injectable.
 type AuditStore interface {

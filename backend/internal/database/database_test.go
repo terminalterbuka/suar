@@ -46,8 +46,8 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 17 || applied[0] != 1 || applied[16] != 17 {
-		t.Fatalf("applied = %v, want [1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17]", applied)
+	if len(applied) != 18 || applied[0] != 1 || applied[17] != 18 {
+		t.Fatalf("applied = %v, want [1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18]", applied)
 	}
 
 	var roleIdx int
@@ -336,8 +336,8 @@ func TestMigrateConcurrentAdvisoryLock(t *testing.T) {
 	for n := range appliedCounts {
 		totalApplied += n
 	}
-	if totalApplied != 17 {
-		t.Fatalf("total applied across concurrent runners = %d, want 17", totalApplied)
+	if totalApplied != 18 {
+		t.Fatalf("total applied across concurrent runners = %d, want 18", totalApplied)
 	}
 }
 
@@ -357,8 +357,8 @@ func TestUpgradeFromV012Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 16 || applied[0] != 2 || applied[15] != 17 {
-		t.Fatalf("applied = %v, want [2..17]", applied)
+	if len(applied) != 17 || applied[0] != 2 || applied[16] != 18 {
+		t.Fatalf("applied = %v, want [2..18]", applied)
 	}
 
 	if _, err := db.Exec(`INSERT INTO users (username, password_hash, role, created_at, updated_at)
@@ -393,6 +393,14 @@ func TestUpgradeFromV021Database(t *testing.T) {
 			updated_at TIMESTAMPTZ NOT NULL
 		);
 		CREATE UNIQUE INDEX users_username_lower ON users (LOWER(username));
+		CREATE TABLE sessions (
+			token_hash TEXT PRIMARY KEY,
+			user_id BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			expires_at TIMESTAMPTZ NOT NULL
+		);
+		CREATE INDEX sessions_user_id ON sessions (user_id);
+		CREATE INDEX sessions_expires_at ON sessions (expires_at);
 		INSERT INTO users (username, password_hash, role, created_at, updated_at)
 			VALUES ('admin', 'x', 'admin', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z');
 	`); err != nil {
@@ -403,11 +411,11 @@ func TestUpgradeFromV021Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 15 || applied[0] != 3 || applied[14] != 17 {
-		t.Fatalf("applied = %v, want [3..17]", applied)
+	if len(applied) != 16 || applied[0] != 3 || applied[15] != 18 {
+		t.Fatalf("applied = %v, want [3..18]", applied)
 	}
-	if v, _ := CurrentVersion(ctx, db); v != 17 {
-		t.Fatalf("current version = %d, want 17", v)
+	if v, _ := CurrentVersion(ctx, db); v != 18 {
+		t.Fatalf("current version = %d, want 18", v)
 	}
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil || n != 1 {

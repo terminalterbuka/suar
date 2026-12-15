@@ -22,6 +22,11 @@ import {
 	listMCPTokens,
 	revokeMCPToken
 } from '$lib/mcp/client';
+import {
+	listActiveSessions,
+	revokeOtherSessions,
+	revokeSession
+} from '$lib/auth/sessions';
 import Settings from './+page.svelte';
 import { goto } from '$app/navigation';
 
@@ -70,6 +75,15 @@ vi.mock('$lib/mcp/client', async (importOriginal) => {
 		revokeMCPToken: vi.fn()
 	};
 });
+vi.mock('$lib/auth/sessions', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/auth/sessions')>();
+	return {
+		...actual,
+		listActiveSessions: vi.fn(),
+		revokeSession: vi.fn(),
+		revokeOtherSessions: vi.fn()
+	};
+});
 
 const version: VersionInfo = {
 	name: 'Suar', version: '9.9.9', commit: 'abc123', buildDate: '2026-11-20', goVersion: 'go1.27'
@@ -107,6 +121,12 @@ beforeEach(() => {
 	vi.mocked(listMCPTokens).mockReset().mockResolvedValue([]);
 	vi.mocked(createMCPToken).mockReset();
 	vi.mocked(revokeMCPToken).mockReset().mockResolvedValue(undefined);
+	vi.mocked(listActiveSessions).mockReset().mockResolvedValue({
+		sessions: [],
+		idle_timeout_seconds: 3600
+	});
+	vi.mocked(revokeSession).mockReset().mockResolvedValue(undefined);
+	vi.mocked(revokeOtherSessions).mockReset().mockResolvedValue({ ok: true, revoked_count: 0 });
 });
 
 describe('settings page', () => {
@@ -599,5 +619,73 @@ describe('settings page', () => {
 		expect(screen.queryByTestId('mcp-copy-once-modal')).toBeNull();
 		expect(within(card).getByTestId('mcp-token-row-12')).toHaveTextContent('Ops Assistant');
 		expect(within(card).getByTestId('mcp-token-tools-12')).toHaveTextContent('List Servers');
+	});
+
+	it('renders Active Sessions in Account & Security, allows revoking one or all other sessions', async () => {
+		mocks.user = {
+			id: 1,
+			username: 'admin',
+			role: 'admin',
+			createdAt: '2026-01-01T00:00:00Z',
+			permissions: ['servers.read', 'settings.manage']
+		};
+		vi.mocked(listActiveSessions).mockResolvedValue({
+			idle_timeout_seconds: 3600,
+			sessions: [
+				{
+					id: 101,
+					is_current: true,
+					ip_address: '203.0.113.10',
+					user_agent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/130.0.0.0 Safari/537.36',
+					created_at: '2026-12-15T08:00:00Z',
+					last_activity_at: '2026-12-15T09:59:00Z',
+					expires_at: '2026-12-16T08:00:00Z'
+				},
+				{
+					id: 102,
+					is_current: false,
+					ip_address: '198.51.100.22',
+					user_agent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15) Firefox/132.0',
+					created_at: '2026-12-15T07:00:00Z',
+					last_activity_at: '2026-12-15T09:30:00Z',
+					expires_at: '2026-12-16T07:00:00Z'
+				},
+				{
+					id: 103,
+					is_current: false,
+					ip_address: '192.0.2.88',
+					user_agent: 'curl/8.7.1',
+					created_at: '2026-12-15T06:00:00Z',
+					last_activity_at: '2026-12-15T09:00:00Z',
+					expires_at: '2026-12-16T06:00:00Z'
+				}
+			]
+		});
+		vi.mocked(revokeOtherSessions).mockResolvedValue({ ok: true, revoked_count: 1 });
+
+		render(Settings);
+		const card = screen.getByTestId('active-sessions-card');
+		await waitFor(() => {
+			expect(within(card).getAllByTestId('active-session-row')).toHaveLength(3);
+		});
+		expect(within(card).getByTestId('active-sessions-policy')).toHaveTextContent('Idle timeout: 1h');
+		expect(within(card).getByTestId('current-session-badge')).toHaveTextContent('Current');
+		expect(within(card).getByText('Chrome on Linux')).toBeTruthy();
+		expect(within(card).getByText('Firefox on macOS')).toBeTruthy();
+		expect(within(card).getByText('curl')).toBeTruthy();
+		expect(within(card).queryByTestId('revoke-session-btn-101')).toBeNull();
+
+		await fireEvent.click(within(card).getByTestId('revoke-session-btn-102'));
+		await waitFor(() => {
+			expect(vi.mocked(revokeSession)).toHaveBeenCalledWith(102);
+		});
+		expect(within(card).getAllByTestId('active-session-row')).toHaveLength(2);
+
+		await fireEvent.click(within(card).getByTestId('revoke-other-sessions-btn'));
+		await waitFor(() => {
+			expect(vi.mocked(revokeOtherSessions)).toHaveBeenCalledTimes(1);
+		});
+		expect(within(card).getAllByTestId('active-session-row')).toHaveLength(1);
+		expect(within(card).getByTestId('active-sessions-success')).toHaveTextContent('Signed out 1 other session.');
 	});
 });

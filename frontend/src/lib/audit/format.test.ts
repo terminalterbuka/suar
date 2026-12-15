@@ -8,6 +8,8 @@ describe('audit action formatter', () => {
 		expect(formatAuditAction('auth.2fa.disabled')).toBe('Two-factor disabled');
 		expect(formatAuditAction('auth.2fa.recovery_regenerated')).toBe('Recovery codes regenerated');
 		expect(formatAuditAction('auth.2fa.recovery_used')).toBe('Recovery code used');
+		expect(formatAuditAction('auth.session.revoke')).toBe('Session revoked');
+		expect(formatAuditAction('auth.session.revoke_others')).toBe('Other sessions signed out');
 		expect(formatAuditAction('users.created')).toBe('User created');
 		expect(formatAuditAction('users.role_updated')).toBe('Role updated');
 		expect(formatAuditAction('users.disabled')).toBe('User disabled');
