@@ -1,5 +1,16 @@
 # Changelog
 
+## [v1.4.1] — 2026-12-15 — Session Idle Timeout & Active Session Management
+
+### Added
+- **Session Idle Timeout (`SUAR_SESSION_IDLE_TIMEOUT`):** Configurable inactivity expiration (default `60m`, `0` disables) with throttled `last_activity_at` tracking (migration `0018_session_activity.sql`) bounded by `SUAR_SESSION_TTL`.
+- **Background Polling Guard (`X-Suar-Background: 1`):** Automated polling requests (Fleet `Auto 30s`, live monitoring, runbook execution polls) carry `X-Suar-Background: 1` so unattended tabs still expire on schedule.
+- **Session Management API & Active Sessions UI:** Enriched `GET /api/v1/auth/me` with session metadata, added `POST /api/v1/auth/session/keepalive`, `GET /api/v1/auth/sessions`, `DELETE /api/v1/auth/sessions/{id}`, and `DELETE /api/v1/auth/sessions` with fail-closed audit events (`auth.session.revoke`, `auth.session.revoke_others`) and WebSSH connection termination on revoke, plus the `Active Sessions` card in `Settings → Account & Security`.
+- **Idle Warning Modal & Global `401` Expiry Redirect:** Interactive countdown modal (`<= 2m` remaining) with **Stay signed in** (keepalive) and **Sign out**, plus automatic redirect to `/login?reason=expired` on `401 unauthorized`.
+
+### Changed
+- **README Support Badge:** Moved the Saweria donation badge exclusively to the `Support` section and replaced the Linux penguin icon with a coffee cup (`☕`).
+
 ## [v1.4.0] — 2026-12-15 — Read-Only MCP Server & Fleet/Settings Polish
 
 Minor release adding an optional, strictly read-only Model Context Protocol (MCP) server (`POST /api/mcp`), dedicated token management UI, Settings sub-sidebar navigation, and Fleet connectivity/freshness refinements.
