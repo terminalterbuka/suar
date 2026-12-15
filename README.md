@@ -4,11 +4,11 @@
 
 [![systemctl enable coffee.service](https://img.shields.io/badge/systemctl_enable-coffee.service-10b981?style=flat-square&logo=linux&logoColor=white&labelColor=0f172a)](https://saweria.co/terminalterbuka)
 
-**Suar** (`v1.3.0`) is an agentless, SSH-based Linux fleet operations and server management web console. It lets infrastructure teams inspect host health, open interactive terminals, edit files over SFTP, stream logs, run fleet runbooks, monitor power/energy usage, and track TLS certificates from a single lightweight Go + SvelteKit container backed by PostgreSQL — with zero agents or packages installed on managed servers.
+**Suar** (`v1.4.0`) is an agentless, SSH-based Linux fleet operations and server management web console. It lets infrastructure teams inspect host health, open interactive terminals, edit files over SFTP, stream logs, run fleet runbooks, monitor power/energy usage, and track TLS certificates from a single lightweight Go + SvelteKit container backed by PostgreSQL — with zero agents or packages installed on managed servers.
 
 ---
 
-## Key Features (`v1.3.0`)
+## Key Features (`v1.4.0`)
 
 - **Agentless Power (Watt) & Energy (kWh) Monitoring:** Strictly read-only multi-source power measurement (`IPMI` DCMI/SDR, `UPS` NUT/`apcaccess`, Linux `hwmon`, Intel/AMD `RAPL`, or `estimated` TDP fallback from `Idle Watts` / `Max TDP Watts`), 24h/7d/30d `kWh` energy accumulation, Fleet active power & energy totals, and `Power Draw` trend charts.
 
@@ -68,10 +68,10 @@ podman compose up -d --build
 
 ```bash
 # Docker
-SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=1.3.0 docker compose up -d
+SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=1.4.0 docker compose up -d
 
 # Podman
-SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=1.3.0 podman compose up -d
+SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=1.4.0 podman compose up -d
 ```
 
 **Option C — Air-gapped / Offline bundle:**

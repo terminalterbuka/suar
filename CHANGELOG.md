@@ -1,5 +1,23 @@
 # Changelog
 
+## [v1.4.0] — 2026-12-15 — Read-Only MCP Server & Fleet/Settings Polish
+
+Minor release adding an optional, strictly read-only Model Context Protocol (MCP) server (`POST /api/mcp`), dedicated token management UI, Settings sub-sidebar navigation, and Fleet connectivity/freshness refinements.
+
+### Added
+- **Read-Only MCP Server (`v1.4.0`):**
+  - Added stateless Streamable HTTP endpoint `POST /api/mcp` (**disabled by default** via `SUAR_MCP_ENABLED=false`), per-token rate limiting (`SUAR_MCP_RATE_LIMIT_RPM`, clamped `1..600`), and global tool disablement (`SUAR_MCP_DISABLED_TOOLS`).
+  - Added 7 strictly read-only, PostgreSQL-only tools (`list_servers`, `get_server_overview`, `get_server_metrics_history` capped at ≤120 points, `get_power_telemetry` reporting **Watt & kWh only**, `get_os_updates`, `list_tls_certificates`, and `list_audit_events`) with zero SSH or Credential Vault access.
+  - Added database migration `0017_mcp_tokens.sql` (`mcp_tokens` with SHA-256 hex storage, `allowed_tools` subset, revocation, and `audit_events.source` `'web' | 'mcp'`) plus two-way token isolation (`suar_mcp_` Bearer tokens rejected on all dashboard/REST/WebSSH/SFTP routes).
+  - Added fail-closed `source = 'mcp'` audit logging for every `tools/call`, **Settings → MCP Access** with Copy-Once Modal (Claude Code, Cursor, Gemini CLI snippets), `MCP` badge & source filter in Audit Events, and [docs/MCP.md](docs/MCP.md).
+
+### Changed
+- **Settings Sub-Sidebar & Clean MCP Tool Labels:** Refactored `/settings` into a responsive 2-column NetBird-style sub-sidebar layout (`?section=` query sync, admin-only `Service & Health` gating) and added human-readable labels/subtexts for all 7 MCP tools.
+- **Fleet `Last check` & Freshness:** Merged the standalone `Freshness` column into `Last check` (relative time only when fresh; amber `Stale` badge when stale) and neutralized `Fresh` badge styling so green remains exclusive to healthy/`Online` states.
+
+### Fixed
+- **Fleet Connectivity vs Health Sync:** Synchronized `servers.status` (`reachable` / `unreachable`) inside `UpsertMonitoringSnapshot` whenever background monitoring polls persist `online`, `degraded`, or `offline` outcomes.
+
 ## [v1.3.0] — 2026-12-14 — Agentless Power (Watt) & Energy (kWh) Monitoring
 
 Minor release adding strictly read-only multi-source power telemetry (Watt) and accumulated energy consumption tracking (kWh) across Fleet Overview, Server Detail, and Historical Telemetry.
