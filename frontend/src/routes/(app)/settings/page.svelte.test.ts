@@ -26,7 +26,8 @@ import Settings from './+page.svelte';
 import { goto } from '$app/navigation';
 
 const mocks = vi.hoisted(() => ({
-	user: null as CurrentUserWithPermissions | null
+	user: null as CurrentUserWithPermissions | null,
+	url: new URL('http://localhost/settings')
 }));
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
@@ -34,6 +35,9 @@ vi.mock('$app/state', () => ({
 	page: {
 		get data() {
 			return { user: mocks.user };
+		},
+		get url() {
+			return mocks.url;
 		}
 	}
 }));
@@ -78,6 +82,7 @@ const report: HealthReport = {
 
 beforeEach(() => {
 	mocks.user = null;
+	mocks.url = new URL('http://localhost/settings');
 	vi.mocked(goto).mockReset();
 	vi.mocked(getHealth).mockReset();
 	vi.mocked(getVersion).mockReset();
@@ -106,12 +111,15 @@ beforeEach(() => {
 
 describe('settings page', () => {
 	it('shows service health, simplified application information, and omits Appearance section', async () => {
+		mocks.url = new URL('http://localhost/settings?section=system');
 		render(Settings);
 		expect(screen.getByRole('heading', { name: 'Settings' })).toBeTruthy();
 		expect(screen.queryByRole('region', { name: 'Appearance' })).toBeNull();
 		expect(screen.queryByRole('heading', { name: 'Appearance' })).toBeNull();
 		expect(
-			screen.getByText('Account security, two-factor authentication, and service diagnostics.')
+			screen.getByText(
+				'Account security, two-factor authentication, MCP access, and service diagnostics.'
+			)
 		).toBeTruthy();
 		await waitFor(() => expect(screen.getByText('database')).toBeTruthy());
 		await waitFor(() => expect(screen.getByText('v9.9.9')).toBeTruthy());
@@ -190,7 +198,7 @@ describe('settings page', () => {
 			new ApiError(401, 'invalid_credentials', 'Current password is incorrect.')
 		);
 		render(Settings);
-		await waitFor(() => expect(screen.getByText('database')).toBeTruthy());
+		await waitFor(() => expect(vi.mocked(getHealth)).toHaveBeenCalled());
 		const accountSection = screen.getByRole('region', { name: 'Account & Security' });
 
 		await fireEvent.input(within(accountSection).getByLabelText('Current password'), {
@@ -210,11 +218,13 @@ describe('settings page', () => {
 			);
 		});
 		expect(vi.mocked(goto)).not.toHaveBeenCalled();
+		await fireEvent.click(screen.getByTestId('settings-nav-system'));
 		expect(screen.getByText('database')).toBeTruthy();
 		expect(screen.getByText('v9.9.9')).toBeTruthy();
 	});
 
 	it('enrolls two-factor authentication and displays QR code, secret, and one-time recovery codes', async () => {
+		mocks.url = new URL('http://localhost/settings?section=two-factor');
 		const recoveryCodes = [
 			'AAAA-BBBB-CCCC-DDDD',
 			'EEEE-FFFF-GGGG-HHHH',
@@ -269,6 +279,7 @@ describe('settings page', () => {
 	});
 
 	it('regenerates recovery codes and disables 2FA when already enabled', async () => {
+		mocks.url = new URL('http://localhost/settings?section=two-factor');
 		vi.mocked(getTwoFactorStatus).mockResolvedValue({
 			enabled: true,
 			enrolledAt: '2026-12-10T12:00:00Z',
@@ -339,7 +350,7 @@ describe('settings page', () => {
 			allowedTags: [{ id: 20, name: 'linux' }]
 		};
 		const first = render(Settings);
-		await waitFor(() => expect(screen.getByText('database')).toBeTruthy());
+		await waitFor(() => expect(vi.mocked(getHealth)).toHaveBeenCalled());
 		const scopeEl = screen.getByTestId('settings-access-scope');
 		expect(scopeEl).toHaveTextContent('Server access scope');
 		expect(within(scopeEl).getByText('prod')).toBeTruthy();
@@ -357,7 +368,7 @@ describe('settings page', () => {
 			allowedTags: []
 		};
 		const second = render(Settings);
-		await waitFor(() => expect(screen.getByText('database')).toBeTruthy());
+		await waitFor(() => expect(vi.mocked(getHealth)).toHaveBeenCalled());
 		expect(screen.getByTestId('settings-access-scope')).toHaveTextContent('No servers assigned');
 		second.unmount();
 
@@ -370,7 +381,7 @@ describe('settings page', () => {
 			accessScope: 'all'
 		};
 		render(Settings);
-		await waitFor(() => expect(screen.getByText('database')).toBeTruthy());
+		await waitFor(() => expect(vi.mocked(getHealth)).toHaveBeenCalled());
 		expect(screen.queryByTestId('settings-access-scope')).toBeNull();
 	});
 
@@ -392,7 +403,7 @@ describe('settings page', () => {
 			accessScope: 'all'
 		};
 		const adminRender = render(Settings);
-		await waitFor(() => expect(screen.getByText('database')).toBeTruthy());
+		await waitFor(() => expect(vi.mocked(getHealth)).toHaveBeenCalled());
 
 		const summary = screen.getByTestId('settings-permissions-summary');
 		expect(summary).toHaveTextContent('Servers & Fleet');
@@ -436,7 +447,7 @@ describe('settings page', () => {
 			accessScope: 'all'
 		};
 		render(Settings);
-		await waitFor(() => expect(screen.getByText('database')).toBeTruthy());
+		await waitFor(() => expect(vi.mocked(getHealth)).toHaveBeenCalled());
 
 		const viewerSummary = screen.getByTestId('settings-permissions-summary');
 		expect(viewerSummary).toHaveTextContent('Servers & Fleet');
@@ -445,26 +456,59 @@ describe('settings page', () => {
 		expect(viewerSummary).not.toHaveTextContent('System & Administration');
 	});
 
-	it('uses independent 7/5 desktop columns stacking 2FA, Service health, and Application in the right column', async () => {
+	it('renders 2-column sub-sidebar layout, syncs section query param, and hides admin-only system tab for non-admins', async () => {
+		mocks.user = {
+			id: 1,
+			username: 'admin',
+			role: 'admin',
+			createdAt: '2026-01-01T00:00:00Z',
+			permissions: ['servers.read', 'settings.manage'],
+			accessScope: 'all'
+		};
+		mocks.url = new URL('http://localhost/settings?section=invalid_tab');
+
+		const adminView = render(Settings);
+		const layout = screen.getByTestId('settings-layout');
+		expect(layout.className).toContain('lg:flex-row');
+
+		const subnav = screen.getByTestId('settings-subnav');
+		expect(subnav.className).toContain('lg:w-60');
+		expect(within(subnav).getByTestId('settings-nav-account')).toBeTruthy();
+		expect(within(subnav).getByTestId('settings-nav-two-factor')).toBeTruthy();
+		expect(within(subnav).getByTestId('settings-nav-mcp')).toBeTruthy();
+		expect(within(subnav).getByTestId('settings-nav-system')).toBeTruthy();
+
+		// Invalid ?section falls back safely to Account & Security
+		expect(screen.getByTestId('settings-section-title')).toHaveTextContent('Account & Security');
+		expect(screen.queryByTestId('mcp-access-card')).toBeNull();
+
+		await fireEvent.click(within(subnav).getByTestId('settings-nav-mcp'));
+		expect(screen.getByTestId('settings-section-title')).toHaveTextContent('MCP Access');
+		expect(screen.getByTestId('mcp-access-card')).toBeTruthy();
+		expect(vi.mocked(goto)).toHaveBeenCalledWith('/settings?section=mcp', {
+			replaceState: true,
+			noScroll: true,
+			keepFocus: true
+		});
+		adminView.unmount();
+
+		// Non-admin user does not see Service & Health admin section
+		mocks.user = {
+			id: 5,
+			username: 'op',
+			role: 'operator',
+			createdAt: '2026-01-01T00:00:00Z',
+			permissions: ['servers.read'],
+			accessScope: 'all'
+		};
+		mocks.url = new URL('http://localhost/settings?section=system');
 		render(Settings);
-		await waitFor(() => expect(screen.getByText('database')).toBeTruthy());
-
-		const grid = screen.getByTestId('settings-layout-grid');
-		expect(grid.className).toContain('lg:grid-cols-12');
-
-		const primaryCol = screen.getByTestId('settings-primary-column');
-		expect(primaryCol.className).toContain('lg:col-span-7');
-		expect(within(primaryCol).getByRole('region', { name: 'Account & Security' })).toBeTruthy();
-
-		const secondaryCol = screen.getByTestId('settings-secondary-column');
-		expect(secondaryCol.className).toContain('lg:col-span-5');
-		const rightHeadings = within(secondaryCol)
-			.getAllByRole('heading', { level: 2 })
-			.map((h) => h.textContent?.trim());
-		expect(rightHeadings).toEqual(['Two-factor authentication', 'Service health', 'Application']);
+		expect(screen.queryByTestId('settings-nav-system')).toBeNull();
+		expect(screen.getByTestId('settings-section-title')).toHaveTextContent('Account & Security');
 	});
 
 	it('shows MCP disabled guide while still allowing legacy token revocation', async () => {
+		mocks.url = new URL('http://localhost/settings?section=mcp');
 		vi.mocked(listMCPTokens).mockResolvedValue([
 			{
 				id: 9,
@@ -490,7 +534,8 @@ describe('settings page', () => {
 		expect(within(card).queryByTestId('mcp-token-row-9')).toBeNull();
 	});
 
-	it('creates an MCP token and renders Copy-Once Modal with Claude Code, Cursor, and Gemini CLI snippets', async () => {
+	it('creates an MCP token with clean human-readable tool labels and renders Copy-Once Modal', async () => {
+		mocks.url = new URL('http://localhost/settings?section=mcp');
 		vi.mocked(getMCPStatus).mockResolvedValue({
 			enabled: true,
 			rate_limit_rpm: 60,
@@ -515,11 +560,18 @@ describe('settings page', () => {
 			expect(within(card).getByTestId('mcp-status-badge')).toHaveTextContent('Enabled');
 		});
 
+		const checkboxes = within(card).getByTestId('mcp-tool-checkboxes');
+		expect(within(checkboxes).getByText('List Servers')).toBeTruthy();
+		expect(within(checkboxes).getByText('Fleet status & inventory')).toBeTruthy();
+		expect(within(checkboxes).getByText('Power Telemetry')).toBeTruthy();
+		expect(within(checkboxes).getByText('Power (Watt) & energy (kWh)')).toBeTruthy();
+		expect(within(checkboxes).queryByText('list_servers')).toBeNull();
+
 		await fireEvent.input(within(card).getByLabelText('Token name'), {
 			target: { value: 'Ops Assistant' }
 		});
 		await fireEvent.click(within(card).getByRole('button', { name: '90d' }));
-		await fireEvent.click(within(card).getByLabelText('list_servers'));
+		await fireEvent.click(within(checkboxes).getByLabelText(/List Servers/));
 		await fireEvent.click(within(card).getByRole('button', { name: 'Create MCP token' }));
 
 		await waitFor(() => {
@@ -534,6 +586,7 @@ describe('settings page', () => {
 		expect(within(modal).getByTestId('mcp-created-token-value')).toHaveTextContent(
 			'suar_mcp_secret_token_value_1234567890'
 		);
+		expect(within(modal).getByTestId('mcp-created-token-tools')).toHaveTextContent('List Servers');
 		expect(within(modal).getByTestId('mcp-client-snippet')).toHaveTextContent('"type": "http"');
 
 		await fireEvent.click(within(modal).getByRole('tab', { name: 'Cursor' }));
@@ -545,5 +598,6 @@ describe('settings page', () => {
 		await fireEvent.click(within(modal).getByRole('button', { name: 'Done' }));
 		expect(screen.queryByTestId('mcp-copy-once-modal')).toBeNull();
 		expect(within(card).getByTestId('mcp-token-row-12')).toHaveTextContent('Ops Assistant');
+		expect(within(card).getByTestId('mcp-token-tools-12')).toHaveTextContent('List Servers');
 	});
 });

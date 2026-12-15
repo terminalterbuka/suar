@@ -2,6 +2,7 @@
 	import { page } from '$app/state';
 	import { FolderOpen, ScrollText, Terminal } from '@lucide/svelte';
 	import { hasPermission } from '$lib/auth/permissions';
+	import { Badge } from '$lib/components/ui/badge';
 	import {
 		formatAbsoluteTime,
 		formatConnectivity,
@@ -70,7 +71,6 @@
 				<th scope="col" class="px-4 py-2.5 align-middle font-medium">Server</th>
 				<th scope="col" class="hidden px-4 py-2.5 align-middle font-medium 2xl:table-cell">Connectivity</th>
 				<th scope="col" class="px-4 py-2.5 align-middle font-medium whitespace-nowrap">Health</th>
-				<th scope="col" class="px-4 py-2.5 align-middle font-medium whitespace-nowrap">Freshness</th>
 				<th scope="col" class="px-4 py-2.5 pr-6 align-middle font-medium whitespace-nowrap">Uptime</th>
 				<th scope="col" class="px-4 py-2.5 align-middle font-medium">Metrics</th>
 				<th scope="col" class="hidden px-4 py-2.5 align-middle font-medium xl:table-cell">Context</th>
@@ -121,6 +121,17 @@
 									<time datetime={row.checkedAt ?? undefined} title={formatAbsoluteTime(row.checkedAt) ?? ''}>
 										{formatRelativeTime(row.checkedAt, now) ?? '—'}
 									</time>
+									{#if row.freshness === 'stale'}
+										<Badge
+											variant="outline"
+											class="ml-1 border-amber-500/30 bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-800 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300"
+											title={formatAbsoluteTime(row.checkedAt)
+												? `Snapshot stale (last checked ${formatAbsoluteTime(row.checkedAt)})`
+												: 'Snapshot is stale'}
+										>
+											Stale
+										</Badge>
+									{/if}
 								</span>
 							</div>
 							{#if row.os}
@@ -172,9 +183,6 @@
 					</td>
 					<td class="px-4 py-2.5 align-middle whitespace-nowrap">
 						<StatusIndicators kind="health" value={row.health} />
-					</td>
-					<td class="px-4 py-2.5 align-middle whitespace-nowrap">
-						<StatusIndicators kind="freshness" value={row.freshness} checkedAt={row.checkedAt} />
 					</td>
 					<td class="px-4 py-2.5 pr-6 align-middle whitespace-nowrap">
 						<HeartbeatStrip heartbeats={row.heartbeats} uptimePercent={row.uptimePercent} />
@@ -244,9 +252,23 @@
 						{/if}
 					</td>
 					<td class="hidden w-px px-4 py-2.5 align-middle text-xs text-muted-foreground whitespace-nowrap lg:table-cell">
-						<time datetime={row.checkedAt ?? undefined} title={formatAbsoluteTime(row.checkedAt) ?? ''}>
-							{formatRelativeTime(row.checkedAt, now) ?? '—'}
-						</time>
+						<div class="inline-flex items-center gap-1.5">
+							<time datetime={row.checkedAt ?? undefined} title={formatAbsoluteTime(row.checkedAt) ?? ''}>
+								{formatRelativeTime(row.checkedAt, now) ?? '—'}
+							</time>
+							{#if row.freshness === 'stale'}
+								<Badge
+									variant="outline"
+									data-testid="fleet-stale-badge"
+									class="border-amber-500/30 bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-800 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300"
+									title={formatAbsoluteTime(row.checkedAt)
+										? `Snapshot stale (last checked ${formatAbsoluteTime(row.checkedAt)})`
+										: 'Snapshot is stale'}
+								>
+									Stale
+								</Badge>
+							{/if}
+						</div>
 					</td>
 					{#if hasRowActions}
 						<td class="w-px px-4 py-2.5 text-right align-middle whitespace-nowrap">

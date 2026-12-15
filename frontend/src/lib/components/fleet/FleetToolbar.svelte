@@ -56,7 +56,7 @@
 	];
 	const FRESHNESS_OPTIONS = [
 		{ value: 'all', label: 'All freshness' },
-		{ value: 'fresh', label: 'Fresh' },
+		{ value: 'fresh', label: 'Current' },
 		{ value: 'stale', label: 'Stale' },
 		{ value: 'unknown', label: 'No data' }
 	];

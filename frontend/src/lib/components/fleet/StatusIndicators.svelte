@@ -34,11 +34,9 @@
 	);
 
 	const freshnessClass = $derived(
-		value === 'fresh'
-			? 'border-emerald-500/25 bg-emerald-500/5 text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-500/10 dark:text-emerald-300'
-			: value === 'stale'
-				? 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300'
-				: 'border-border bg-muted/40 text-muted-foreground'
+		value === 'stale'
+			? 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300'
+			: 'border-border bg-muted/40 text-muted-foreground'
 	);
 </script>
 

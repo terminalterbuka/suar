@@ -18,6 +18,7 @@
 		listMCPTokens,
 		revokeMCPToken
 	} from '$lib/mcp/client';
+	import { formatMcpToolLabel, getMcpToolMetadata } from '$lib/mcp/tools';
 	import type {
 		CreateMCPTokenResponse,
 		MCPStatusResponse,
@@ -402,17 +403,26 @@
 									: `${selectedTools.length} selected`}
 							</span>
 						</div>
-						<div class="grid grid-cols-1 gap-1.5 sm:grid-cols-2" data-testid="mcp-tool-checkboxes">
+						<div class="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="mcp-tool-checkboxes">
 							{#each status.available_tools as tool (tool)}
-								<label class="flex cursor-pointer items-center gap-2 rounded border border-border/70 bg-background px-2.5 py-1.5 text-xs hover:bg-muted/30">
+								{@const toolMeta = getMcpToolMetadata(tool)}
+								<label
+									title={tool}
+									class="flex cursor-pointer items-start gap-2.5 rounded-md border border-border/70 bg-background px-3 py-2 text-xs transition-colors hover:bg-muted/30"
+								>
 									<input
 										type="checkbox"
 										checked={selectedTools.includes(tool)}
 										onchange={() => toggleToolSelection(tool)}
 										disabled={creating}
-										class="size-3.5 accent-primary"
+										class="mt-0.5 size-3.5 shrink-0 accent-primary"
 									/>
-									<span class="font-mono text-[11px] text-foreground">{tool}</span>
+									<span class="min-w-0">
+										<span class="block font-medium text-foreground">{toolMeta.label}</span>
+										<span class="block text-[11px] text-muted-foreground">
+											{toolMeta.description}
+										</span>
+									</span>
 								</label>
 							{/each}
 						</div>
@@ -463,8 +473,16 @@
 									<td class="px-3 py-2 font-medium text-foreground">
 										<div>{tok.name}</div>
 										{#if tok.allowed_tools && tok.allowed_tools.length > 0}
+											<div class="mt-1 flex flex-wrap gap-1" data-testid={`mcp-token-tools-${tok.id}`}>
+												{#each tok.allowed_tools as tool (tool)}
+													<Badge variant="outline" class="text-[10px] font-normal" title={tool}>
+														{formatMcpToolLabel(tool)}
+													</Badge>
+												{/each}
+											</div>
+										{:else}
 											<div class="mt-0.5 text-[11px] text-muted-foreground">
-												{tok.allowed_tools.length} tool{tok.allowed_tools.length === 1 ? '' : 's'}
+												All permitted tools
 											</div>
 										{/if}
 									</td>
@@ -564,6 +582,19 @@
 						</Button>
 					</div>
 				</div>
+
+				{#if createdSecret.token_info.allowed_tools && createdSecret.token_info.allowed_tools.length > 0}
+					<div class="space-y-1.5" data-testid="mcp-created-token-tools">
+						<span class="block font-medium text-foreground">Allowed Tools</span>
+						<div class="flex flex-wrap gap-1.5">
+							{#each createdSecret.token_info.allowed_tools as tool (tool)}
+								<Badge variant="secondary" class="text-[11px] font-normal" title={tool}>
+									{formatMcpToolLabel(tool)}
+								</Badge>
+							{/each}
+						</div>
+					</div>
+				{/if}
 
 				<div class="space-y-2 border-t border-border pt-3">
 					<div class="flex items-center justify-between gap-2">

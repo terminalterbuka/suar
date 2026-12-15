@@ -146,7 +146,7 @@ describe('fleet loading states', () => {
 		await waitFor(() => expect(screen.getByText('web-01')).toBeTruthy());
 		expect(screen.getByLabelText('Fleet summary')).toHaveTextContent('Online');
 		expect(screen.getByLabelText('Health: Online')).toBeTruthy();
-		expect(screen.getByLabelText('Freshness: Fresh')).toBeTruthy();
+		expect(screen.queryByTestId('fleet-stale-badge')).toBeNull();
 		expect(screen.getAllByRole('link', { name: 'web-01' })[0]).toHaveAttribute('href', '/servers/7');
 	});
 
@@ -692,16 +692,22 @@ describe('fleet metricValidity null contract', () => {
 });
 
 describe('fleet table metrics column & terminal quick action', () => {
-	it('separates Metrics from Freshness and renders Load and Latency', async () => {
+	it('merges Freshness into Last check (showing Stale badge only when stale) and renders Load and Latency', async () => {
+		const staleResponse = makeResponse();
+		staleResponse.servers[0].freshness = 'stale';
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(staleResponse);
 		render(Fleet);
 		await navigateTo();
 		await waitFor(() => expect(screen.getByText('web-01')).toBeTruthy());
 
-		expect(screen.getByRole('columnheader', { name: 'Freshness' })).toBeTruthy();
+		expect(screen.queryByRole('columnheader', { name: 'Freshness' })).toBeNull();
+		expect(screen.getByRole('columnheader', { name: 'Last check' })).toBeTruthy();
 		expect(screen.getByRole('columnheader', { name: 'Metrics' })).toBeTruthy();
 
-		const freshnessCell = screen.getByLabelText('Freshness: Fresh').closest('td');
-		expect(freshnessCell?.textContent).not.toContain('CPU');
+		const staleBadge = screen.getByTestId('fleet-stale-badge');
+		expect(staleBadge).toHaveTextContent('Stale');
+		const lastCheckCell = staleBadge.closest('td');
+		expect(lastCheckCell?.textContent).not.toContain('CPU');
 		expect(screen.getByText('0.4 Load')).toBeTruthy();
 		expect(screen.getByText('42 ms')).toBeTruthy();
 	});
