@@ -713,3 +713,48 @@ func TestCollectorInvalidDurationRejectedBeforeSQL(t *testing.T) {
 		t.Fatalf("invalid duration wrote rows: %d, %v", n, err)
 	}
 }
+
+func TestUpsertMonitoringSnapshotSyncsServerConnectivityStatus(t *testing.T) {
+	ctx := context.Background()
+	_, store := testDB(t)
+	srv, err := store.Create(ctx, nil, sampleServer("conn-sync"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := store.SetConnectivityResult(ctx, srv.ID, StatusReachable, "Debian", "6.1", "amd64", "conn-sync"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Failed monitoring poll marks health=offline and must sync servers.status=unreachable.
+	offlinePatch := MonitoringSnapshotPatch{
+		ServerID:          srv.ID,
+		OperationalStatus: HealthOffline,
+		CheckedAt:         now,
+		ErrorCode:         SetValue("connection_refused"),
+		ErrorCodeStage:    ErrorStageSSHFailure,
+	}
+	if err := store.UpsertMonitoringSnapshot(ctx, nil, offlinePatch); err != nil {
+		t.Fatalf("upsert offline: %v", err)
+	}
+	got, err := store.GetByID(ctx, srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != StatusUnreachable {
+		t.Fatalf("server status after offline poll = %q, want %q", got.Status, StatusUnreachable)
+	}
+
+	// Subsequent successful poll restores servers.status=reachable.
+	if err := store.UpsertMonitoringSnapshot(ctx, nil, successPatch(srv.ID, now.Add(time.Minute))); err != nil {
+		t.Fatalf("upsert online: %v", err)
+	}
+	got, err = store.GetByID(ctx, srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != StatusReachable {
+		t.Fatalf("server status after online poll = %q, want %q", got.Status, StatusReachable)
+	}
+}

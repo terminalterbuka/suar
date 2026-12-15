@@ -838,6 +838,15 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			return err
 		}
 
+		if nextConnStatus, ok := connectivityStatusForHealth(current.OperationalStatus); ok {
+			if _, err := exec.ExecContext(ctx,
+				`UPDATE servers SET status = $2, updated_at = $3 WHERE id = $1`,
+				current.ServerID, nextConnStatus, current.UpdatedAt.UTC(),
+			); err != nil {
+				return err
+			}
+		}
+
 		sampledAt := current.CheckedAt.UTC().Truncate(time.Second)
 		var cpuPercent, memoryPercent, diskPercent, load1, latencyMS, powerWatts *float64
 		var powerSource *string
@@ -946,4 +955,15 @@ func extractDiskPercent(d *DiskData) *float64 {
 		}
 	}
 	return &maxUsed
+}
+
+func connectivityStatusForHealth(operationalStatus string) (string, bool) {
+	switch operationalStatus {
+	case HealthOnline, HealthDegraded:
+		return StatusReachable, true
+	case HealthOffline:
+		return StatusUnreachable, true
+	default:
+		return "", false
+	}
 }
