@@ -86,7 +86,7 @@ describe('HeartbeatStrip', () => {
 		r1.unmount();
 
 		const r2 = render(HeartbeatStrip, { props: { heartbeats: [], uptimePercent: 80 } });
-		expect(screen.getByTestId('heartbeat-uptime').className).toContain('text-amber-800');
+		expect(screen.getByTestId('heartbeat-uptime').className).toContain('text-orange-600');
 		r2.unmount();
 
 		const r3 = render(HeartbeatStrip, { props: { heartbeats: [], uptimePercent: 79.9 } });

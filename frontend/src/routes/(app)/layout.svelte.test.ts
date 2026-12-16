@@ -221,6 +221,14 @@ describe('authenticated application shell', () => {
 		expect(document.documentElement.classList.contains('dark')).toBe(false);
 		expect(localStorage.getItem('suar-theme')).toBe('light');
 	});
+
+	it('renders the help menu trigger button in the topbar', () => {
+		renderShell();
+		const helpButton = screen.getByRole('button', { name: 'Help and support' });
+		expect(helpButton).toBeTruthy();
+		expect(helpButton).toHaveAttribute('aria-haspopup', 'menu');
+		expect(helpButton).toHaveAttribute('aria-expanded', 'false');
+	});
 });
 
 describe('active navigation state', () => {

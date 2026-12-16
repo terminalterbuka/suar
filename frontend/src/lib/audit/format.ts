@@ -20,6 +20,7 @@ const ACTION_LABELS: Record<string, string> = {
 	'terminal.session.open': 'Terminal opened',
 	'terminal.session.close': 'Terminal closed',
 	'logs.snapshot.read': 'Logs viewed',
+	'logs.archives.list': 'Log archives listed',
 	'logs.stream.open': 'Log stream opened',
 	'logs.stream.close': 'Log stream closed',
 	'files.list': 'Directory listed',

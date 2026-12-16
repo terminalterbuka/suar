@@ -273,15 +273,15 @@
 				<Badge variant={health === 'offline' ? 'destructive' : 'secondary'} aria-label="Health: {formatHealth(health)}">
 					{formatHealth(health)}
 				</Badge>
-				<Badge
-					variant="outline"
-					class={freshness === 'stale'
-						? 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300'
-						: 'border-border bg-muted/40 text-muted-foreground'}
-					aria-label="Freshness: {formatFreshness(freshness)}"
-				>
-					{formatFreshness(freshness)}
-				</Badge>
+				{#if freshness === 'stale'}
+					<Badge
+						variant="outline"
+						class="border-amber-500/30 bg-amber-500/10 text-amber-800 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300"
+						aria-label="Freshness: {formatFreshness(freshness)}"
+					>
+						{formatFreshness(freshness)}
+					</Badge>
+				{/if}
 			{/if}
 		</div>
 		<div class="flex flex-wrap items-center gap-2">
@@ -428,7 +428,12 @@
 				<div class="mt-4 space-y-5">
 					{#if activeTab === 'trends'}
 						{#if snapshot}
-							<TelemetryHistoryPanel {serverId} refreshSignal={telemetryRefreshKey} embedded />
+							<TelemetryHistoryPanel
+								{serverId}
+								refreshSignal={telemetryRefreshKey}
+								cpuCores={snapshot?.system.logicalCpus ?? null}
+								embedded
+							/>
 
 							{#if snapshot.disk?.filesystems && snapshot.disk.filesystems.length > 0}
 								{@const primaryDisk = snapshot.disk.primary}

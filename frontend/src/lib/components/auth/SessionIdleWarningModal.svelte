@@ -152,7 +152,7 @@
 			class="w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-lg"
 		>
 			<div class="flex items-start gap-3">
-				<div class="flex size-9 shrink-0 items-center justify-center rounded-full border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400">
+				<div class="flex size-9 shrink-0 items-center justify-center rounded-full border border-amber-300 bg-amber-100 text-orange-600 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-400">
 					<Clock class="size-4" aria-hidden="true" />
 				</div>
 				<div class="space-y-1.5">

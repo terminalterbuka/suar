@@ -239,7 +239,7 @@
 						data-testid="container-logs-truncated-banner"
 						class="flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:border-amber-400/40 dark:bg-amber-500/15 dark:text-amber-200"
 					>
-						<AlertTriangle class="size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+						<AlertTriangle class="size-4 shrink-0 text-orange-600 dark:text-amber-400" aria-hidden="true" />
 						<span>
 							Log output was truncated to the tail limit ({logs.tail} lines) or server byte cap.
 						</span>

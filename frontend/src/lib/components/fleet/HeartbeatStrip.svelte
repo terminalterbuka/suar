@@ -28,7 +28,7 @@
 			: uptimePercent >= 99
 				? 'text-emerald-700 dark:text-emerald-300'
 				: uptimePercent >= 80
-					? 'text-amber-800 dark:text-amber-300'
+					? 'text-orange-600 dark:text-amber-300'
 					: 'text-destructive'
 	);
 

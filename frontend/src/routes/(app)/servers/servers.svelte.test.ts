@@ -603,4 +603,41 @@ describe('edit server page', () => {
 			expect(screen.getByText(/used as a jump host by other servers/i)).toBeTruthy();
 		});
 	});
+
+	it('filters by status and toggles between List and Grid views with localStorage persistence', async () => {
+		window.localStorage.removeItem('suar:servers:view-mode');
+		vi.mocked(listServers).mockResolvedValue([
+			sampleServer,
+			{
+				...sampleServer,
+				id: 43,
+				name: 'db-standby-02',
+				hostname: '10.0.0.22',
+				status: 'unreachable'
+			}
+		]);
+
+		render(ServersList);
+		await waitFor(() => expect(screen.getByText('web-prod-01')).toBeTruthy());
+		expect(screen.getByText('db-standby-02')).toBeTruthy();
+		expect(screen.queryByTestId('servers-grid')).toBeNull();
+
+		// Switch to Grid view and verify localStorage persistence
+		const gridBtn = screen.getByRole('button', { name: 'Grid view' });
+		await fireEvent.click(gridBtn);
+		expect(screen.getByTestId('servers-grid')).toBeTruthy();
+		expect(window.localStorage.getItem('suar:servers:view-mode')).toBe('grid');
+
+		// Filter by Status = Reachable
+		const statusSelect = screen.getByRole('combobox', { name: 'Status' });
+		await fireEvent.click(statusSelect);
+		await fireEvent.click(screen.getByRole('option', { name: 'Reachable' }));
+		expect(screen.getByText('web-prod-01')).toBeTruthy();
+		expect(screen.queryByText('db-standby-02')).toBeNull();
+
+		// Switch back to List view
+		await fireEvent.click(screen.getByRole('button', { name: 'List view' }));
+		expect(screen.queryByTestId('servers-grid')).toBeNull();
+		expect(window.localStorage.getItem('suar:servers:view-mode')).toBe('list');
+	});
 });

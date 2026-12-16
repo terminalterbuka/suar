@@ -3,7 +3,11 @@
 	import { ApiError } from '$lib/api/client';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
+	import ChartExpandModal from '$lib/components/monitoring/ChartExpandModal.svelte';
+	import CpuBreakdownChart from '$lib/components/monitoring/CpuBreakdownChart.svelte';
+	import LoadAverageCard from '$lib/components/monitoring/LoadAverageCard.svelte';
 	import MetricTrendChart from '$lib/components/monitoring/MetricTrendChart.svelte';
+	import NetworkThroughputCard from '$lib/components/monitoring/NetworkThroughputCard.svelte';
 	import {
 		fetchServerTelemetryHistory,
 		formatMetricValue,
@@ -15,11 +19,13 @@
 	let {
 		serverId,
 		refreshSignal = 0,
-		embedded = false
+		embedded = false,
+		cpuCores = null
 	}: {
 		serverId: number;
 		refreshSignal?: number;
 		embedded?: boolean;
+		cpuCores?: number | null;
 	} = $props();
 
 	const RANGE_OPTIONS: Array<{ value: TelemetryRange; label: string }> = [
@@ -38,11 +44,27 @@
 		return `${Math.round(seconds / 3600)}-hour`;
 	}
 
+	type ExpandableChartKey = 'cpu' | 'memory' | 'load' | 'network' | 'disk' | 'latency' | 'power';
+
+	const INITIAL_HIDDEN_SERIES: Record<ExpandableChartKey, ReadonlySet<string>> = {
+		cpu: new Set(),
+		memory: new Set(),
+		load: new Set(),
+		network: new Set(),
+		disk: new Set(),
+		latency: new Set(),
+		power: new Set()
+	};
+
 	let selectedRange = $state<TelemetryRange>('24h');
 	let manualReloadTick = $state(0);
 	let data = $state<TelemetryHistoryResponse | null>(null);
 	let loading = $state(true);
 	let error = $state<string | null>(null);
+	let expandedChartKey = $state<ExpandableChartKey | null>(null);
+	let hiddenSeriesByChart = $state<Record<ExpandableChartKey, ReadonlySet<string>>>({
+		...INITIAL_HIDDEN_SERIES
+	});
 
 	let lastServerId: number | null = null;
 	let requestSeq = 0;
@@ -57,6 +79,7 @@
 			lastServerId = currentServerId;
 			data = null;
 			error = null;
+			expandedChartKey = null;
 		}
 
 		if (!Number.isFinite(currentServerId) || currentServerId <= 0) {
@@ -102,8 +125,44 @@
 		manualReloadTick += 1;
 	}
 
+	function toggleSeries(chartKey: ExpandableChartKey, seriesKey: string) {
+		const current = hiddenSeriesByChart[chartKey];
+		const next = new Set(current);
+		if (next.has(seriesKey)) {
+			next.delete(seriesKey);
+		} else {
+			next.add(seriesKey);
+		}
+		hiddenSeriesByChart = {
+			...hiddenSeriesByChart,
+			[chartKey]: next
+		};
+	}
+
 	const hasSamples = $derived(
 		Boolean(data && data.points.length > 0 && data.summary.totalSamples > 0)
+	);
+	const effectiveCpuCores = $derived(
+		cpuCores ??
+			data?.summary.cpuCores ??
+			data?.points.find((p) => p.cpuCores != null)?.cpuCores ??
+			null
+	);
+	const effectiveNetInterface = $derived(data?.summary.netInterface ?? null);
+	const hasCpuBreakdown = $derived(
+		Boolean(
+			data &&
+				data.points.some(
+					(p) =>
+						p.status !== 'offline' &&
+						p.status !== 'unknown' &&
+						(p.cpuUserPctAvg != null ||
+							p.cpuSystemPctAvg != null ||
+							p.cpuIowaitPctAvg != null ||
+							p.cpuIrqPctAvg != null ||
+							p.cpuOtherPctAvg != null)
+				)
+		)
 	);
 	const hasPowerSamples = $derived(
 		Boolean(
@@ -118,6 +177,97 @@
 	const resolvedAlertCount = $derived(
 		data ? data.alerts.filter((a) => a.eventType === 'resolved').length : 0
 	);
+
+	interface ExpandModalMeta {
+		title: string;
+		subtitle: string;
+		series: Array<{ key: string; label: string; colorClass: string; visible: boolean }>;
+	}
+
+	const expandedModalMeta = $derived.by((): ExpandModalMeta => {
+		if (!expandedChartKey || !data) {
+			return { title: '', subtitle: '', series: [] };
+		}
+		const hidden = hiddenSeriesByChart[expandedChartKey];
+		const baseSubtitle = `${formatBucketWindow(data.bucketSeconds)} buckets · ${data.summary.totalSamples} ${data.summary.totalSamples === 1 ? 'sample' : 'samples'}`;
+
+		switch (expandedChartKey) {
+			case 'cpu':
+				return {
+					title: 'CPU Usage',
+					subtitle: baseSubtitle,
+					series: hasCpuBreakdown
+						? [
+								{ key: 'user', label: 'User', colorClass: 'bg-sky-500', visible: !hidden.has('user') },
+								{ key: 'system', label: 'System', colorClass: 'bg-violet-500', visible: !hidden.has('system') },
+								{ key: 'iowait', label: 'Iowait', colorClass: 'bg-orange-500 dark:bg-amber-500', visible: !hidden.has('iowait') },
+								{ key: 'irq', label: 'IRQ', colorClass: 'bg-emerald-500', visible: !hidden.has('irq') },
+								{ key: 'other', label: 'Other', colorClass: 'bg-slate-500', visible: !hidden.has('other') }
+							]
+						: [
+								{ key: 'avg', label: 'Average', colorClass: 'bg-sky-500', visible: !hidden.has('avg') },
+								{ key: 'max', label: 'Peak', colorClass: 'bg-sky-400/70', visible: !hidden.has('max') }
+							]
+				};
+			case 'memory':
+				return {
+					title: 'Memory Usage',
+					subtitle: baseSubtitle,
+					series: [
+						{ key: 'avg', label: 'Average', colorClass: 'bg-emerald-500', visible: !hidden.has('avg') },
+						{ key: 'max', label: 'Peak', colorClass: 'bg-emerald-400/70', visible: !hidden.has('max') }
+					]
+				};
+			case 'load':
+				return {
+					title: 'Load Average',
+					subtitle: effectiveCpuCores ? `${effectiveCpuCores} vCPU · ${baseSubtitle}` : baseSubtitle,
+					series: [
+						{ key: 'load1', label: '1m', colorClass: 'bg-violet-500', visible: !hidden.has('load1') },
+						{ key: 'load5', label: '5m', colorClass: 'bg-sky-500', visible: !hidden.has('load5') },
+						{ key: 'load15', label: '15m', colorClass: 'bg-orange-500 dark:bg-amber-500', visible: !hidden.has('load15') }
+					]
+				};
+			case 'network':
+				return {
+					title: 'Network Throughput',
+					subtitle: effectiveNetInterface
+						? `Interface ${effectiveNetInterface} · ${baseSubtitle}`
+						: baseSubtitle,
+					series: [
+						{ key: 'rx', label: 'RX', colorClass: 'bg-sky-500', visible: !hidden.has('rx') },
+						{ key: 'tx', label: 'TX', colorClass: 'bg-emerald-500', visible: !hidden.has('tx') }
+					]
+				};
+			case 'disk':
+				return {
+					title: 'Disk Usage',
+					subtitle: baseSubtitle,
+					series: [
+						{ key: 'avg', label: 'Average', colorClass: 'bg-orange-500 dark:bg-amber-500', visible: !hidden.has('avg') },
+						{ key: 'max', label: 'Peak', colorClass: 'bg-orange-400/80 dark:bg-amber-400/70', visible: !hidden.has('max') }
+					]
+				};
+			case 'latency':
+				return {
+					title: 'SSH Latency',
+					subtitle: baseSubtitle,
+					series: [
+						{ key: 'avg', label: 'Average', colorClass: 'bg-cyan-500', visible: !hidden.has('avg') },
+						{ key: 'max', label: 'Peak', colorClass: 'bg-cyan-400/70', visible: !hidden.has('max') }
+					]
+				};
+			case 'power':
+				return {
+					title: 'Power Draw',
+					subtitle: baseSubtitle,
+					series: [
+						{ key: 'avg', label: 'Average', colorClass: 'bg-orange-500 dark:bg-amber-500', visible: !hidden.has('avg') },
+						{ key: 'max', label: 'Peak', colorClass: 'bg-orange-400/80 dark:bg-amber-400/70', visible: !hidden.has('max') }
+					]
+				};
+		}
+	});
 </script>
 
 {#snippet telemetryBody()}
@@ -220,20 +370,14 @@
 			{/if}
 
 			<div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
-				<MetricTrendChart
-					title="CPU Usage"
-					unit="%"
+				<CpuBreakdownChart
 					stats={data.summary.cpuPercent}
 					points={data.points}
 					alerts={data.alerts}
 					from={data.from}
 					to={data.to}
-					getAvg={(p) => p.cpuPercentAvg}
-					getMax={(p) => p.cpuPercentMax}
-					fixedMin={0}
-					fixedMax={100}
-					decimals={1}
-					accent="sky"
+					hiddenSeries={hiddenSeriesByChart.cpu}
+					onExpand={() => (expandedChartKey = 'cpu')}
 				/>
 
 				<MetricTrendChart
@@ -250,6 +394,31 @@
 					fixedMax={100}
 					decimals={1}
 					accent="emerald"
+					hiddenSeries={hiddenSeriesByChart.memory}
+					onExpand={() => (expandedChartKey = 'memory')}
+				/>
+
+				<LoadAverageCard
+					stats={data.summary.load1}
+					points={data.points}
+					alerts={data.alerts}
+					from={data.from}
+					to={data.to}
+					cpuCores={effectiveCpuCores}
+					hiddenSeries={hiddenSeriesByChart.load}
+					onExpand={() => (expandedChartKey = 'load')}
+				/>
+
+				<NetworkThroughputCard
+					points={data.points}
+					rxStats={data.summary.netRxBps}
+					txStats={data.summary.netTxBps}
+					netInterface={effectiveNetInterface}
+					alerts={data.alerts}
+					from={data.from}
+					to={data.to}
+					hiddenSeries={hiddenSeriesByChart.network}
+					onExpand={() => (expandedChartKey = 'network')}
 				/>
 
 				<MetricTrendChart
@@ -266,39 +435,27 @@
 					fixedMax={100}
 					decimals={1}
 					accent="amber"
+					hiddenSeries={hiddenSeriesByChart.disk}
+					onExpand={() => (expandedChartKey = 'disk')}
 				/>
 
 				<MetricTrendChart
-					title="Load Average (1m)"
-					unit=""
-					stats={data.summary.load1}
+					title="SSH Latency"
+					unit="ms"
+					stats={data.summary.latencyMs}
 					points={data.points}
 					alerts={data.alerts}
 					from={data.from}
 					to={data.to}
-					getAvg={(p) => p.load1Avg}
-					getMax={(p) => p.load1Max}
+					getAvg={(p) => p.latencyMsAvg}
+					getMax={(p) => p.latencyMsMax}
 					fixedMin={0}
-					decimals={2}
-					accent="violet"
+					decimals={0}
+					accent="cyan"
+					includeOfflineValues={true}
+					hiddenSeries={hiddenSeriesByChart.latency}
+					onExpand={() => (expandedChartKey = 'latency')}
 				/>
-
-				<div class="lg:col-span-2">
-					<MetricTrendChart
-						title="SSH Latency"
-						unit="ms"
-						stats={data.summary.latencyMs}
-						points={data.points}
-						alerts={data.alerts}
-						from={data.from}
-						to={data.to}
-						getAvg={(p) => p.latencyMsAvg}
-						getMax={(p) => p.latencyMsMax}
-						fixedMin={0}
-						decimals={0}
-						accent="cyan"
-					/>
-				</div>
 
 				<div class="lg:col-span-2">
 					{#if hasPowerSamples && data.summary.powerWatts}
@@ -315,6 +472,9 @@
 							fixedMin={0}
 							decimals={1}
 							accent="amber"
+							wide={true}
+							hiddenSeries={hiddenSeriesByChart.power}
+							onExpand={() => (expandedChartKey = 'power')}
 						/>
 					{:else}
 						<div
@@ -329,6 +489,126 @@
 					{/if}
 				</div>
 			</div>
+
+			<ChartExpandModal
+				open={expandedChartKey !== null}
+				title={expandedModalMeta.title}
+				subtitle={expandedModalMeta.subtitle}
+				onClose={() => (expandedChartKey = null)}
+				ranges={RANGE_OPTIONS}
+				selectedRange={selectedRange}
+				onSelectRange={(next) => selectRange(next as TelemetryRange)}
+				series={expandedModalMeta.series}
+				onToggleSeries={(key) => {
+					if (expandedChartKey) toggleSeries(expandedChartKey, key);
+				}}
+			>
+				{#if expandedChartKey === 'cpu'}
+					<CpuBreakdownChart
+						stats={data.summary.cpuPercent}
+						points={data.points}
+						alerts={data.alerts}
+						from={data.from}
+						to={data.to}
+						expanded={true}
+						hiddenSeries={hiddenSeriesByChart.cpu}
+					/>
+				{:else if expandedChartKey === 'memory'}
+					<MetricTrendChart
+						title="Memory Usage"
+						unit="%"
+						stats={data.summary.memoryPercent}
+						points={data.points}
+						alerts={data.alerts}
+						from={data.from}
+						to={data.to}
+						getAvg={(p) => p.memoryPercentAvg}
+						getMax={(p) => p.memoryPercentMax}
+						fixedMin={0}
+						fixedMax={100}
+						decimals={1}
+						accent="emerald"
+						expanded={true}
+						hiddenSeries={hiddenSeriesByChart.memory}
+					/>
+				{:else if expandedChartKey === 'load'}
+					<LoadAverageCard
+						stats={data.summary.load1}
+						points={data.points}
+						alerts={data.alerts}
+						from={data.from}
+						to={data.to}
+						cpuCores={effectiveCpuCores}
+						expanded={true}
+						hiddenSeries={hiddenSeriesByChart.load}
+					/>
+				{:else if expandedChartKey === 'network'}
+					<NetworkThroughputCard
+						points={data.points}
+						rxStats={data.summary.netRxBps}
+						txStats={data.summary.netTxBps}
+						netInterface={effectiveNetInterface}
+						alerts={data.alerts}
+						from={data.from}
+						to={data.to}
+						expanded={true}
+						hiddenSeries={hiddenSeriesByChart.network}
+					/>
+				{:else if expandedChartKey === 'disk'}
+					<MetricTrendChart
+						title="Disk Usage"
+						unit="%"
+						stats={data.summary.diskPercent}
+						points={data.points}
+						alerts={data.alerts}
+						from={data.from}
+						to={data.to}
+						getAvg={(p) => p.diskPercentAvg}
+						getMax={(p) => p.diskPercentMax}
+						fixedMin={0}
+						fixedMax={100}
+						decimals={1}
+						accent="amber"
+						expanded={true}
+						hiddenSeries={hiddenSeriesByChart.disk}
+					/>
+				{:else if expandedChartKey === 'latency'}
+					<MetricTrendChart
+						title="SSH Latency"
+						unit="ms"
+						stats={data.summary.latencyMs}
+						points={data.points}
+						alerts={data.alerts}
+						from={data.from}
+						to={data.to}
+						getAvg={(p) => p.latencyMsAvg}
+						getMax={(p) => p.latencyMsMax}
+						fixedMin={0}
+						decimals={0}
+						accent="cyan"
+						includeOfflineValues={true}
+						expanded={true}
+						hiddenSeries={hiddenSeriesByChart.latency}
+					/>
+				{:else if expandedChartKey === 'power' && hasPowerSamples && data.summary.powerWatts}
+					<MetricTrendChart
+						title="Power Draw"
+						unit="W"
+						stats={data.summary.powerWatts}
+						points={data.points}
+						alerts={data.alerts}
+						from={data.from}
+						to={data.to}
+						getAvg={(p) => p.powerWattsAvg ?? null}
+						getMax={(p) => p.powerWattsMax ?? null}
+						fixedMin={0}
+						decimals={1}
+						accent="amber"
+						expanded={true}
+						hiddenSeries={hiddenSeriesByChart.power}
+					/>
+				{/if}
+			</ChartExpandModal>
 		{/if}
 {/snippet}
 
@@ -351,9 +631,6 @@
 							? formatMetricValue(data.summary.uptimePercent, '%', 1)
 							: '—'}
 					</Badge>
-					<span class="text-muted-foreground" data-testid="telemetry-sample-count">
-						{`${data.summary.totalSamples} ${data.summary.totalSamples === 1 ? 'sample' : 'samples'}`}
-					</span>
 				</div>
 			{/if}
 		</div>

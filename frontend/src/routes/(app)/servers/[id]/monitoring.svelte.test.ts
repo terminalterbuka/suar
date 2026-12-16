@@ -233,7 +233,7 @@ describe('independent data lifecycles', () => {
 	it('initial success publishes overview and snapshot together', async () => {
 		await renderDetail();
 		expect(screen.getByLabelText('Health: Online')).toBeTruthy();
-		expect(screen.getByLabelText('Freshness: Fresh')).toBeTruthy();
+		expect(screen.queryByLabelText('Freshness: Fresh')).toBeNull();
 		expect(screen.getByText('12.5%')).toBeTruthy();
 	});
 

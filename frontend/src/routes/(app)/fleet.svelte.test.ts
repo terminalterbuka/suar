@@ -266,9 +266,9 @@ describe('fleet URL contract', () => {
 		}));
 		render(Fleet);
 		await navigateTo('?page=3');
-		await chooseSelectOption('Freshness', 'Stale');
+		await chooseSelectOption('Health', 'Degraded');
 		const url = lastGotoUrl();
-		expect(url.searchParams.get('freshness')).toBe('stale');
+		expect(url.searchParams.get('health')).toBe('degraded');
 		expect(url.searchParams.has('page')).toBe(false);
 	});
 

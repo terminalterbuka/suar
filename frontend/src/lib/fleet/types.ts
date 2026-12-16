@@ -230,6 +230,27 @@ export interface MonitoringLoad {
 	load1: number | null;
 	load5: number | null;
 	load15: number | null;
+	runqSize?: number | null;
+	procsTotal?: number | null;
+	procsBlocked?: number | null;
+}
+
+export interface MonitoringCpuBreakdown {
+	userPct: number | null;
+	systemPct: number | null;
+	iowaitPct: number | null;
+	irqPct: number | null;
+	otherPct: number | null;
+	idlePct: number | null;
+}
+
+export interface MonitoringNetwork {
+	interface: string | null;
+	rxBps: number | null;
+	txBps: number | null;
+	rxErrors: number | null;
+	txErrors: number | null;
+	sampledAt: string | null;
 }
 
 export interface MonitoringMemory {
@@ -248,8 +269,10 @@ export interface MonitoringSnapshot {
 	uptimeSeconds: number | null;
 	load: MonitoringLoad;
 	cpuPercent: number | null;
+	cpuBreakdown?: MonitoringCpuBreakdown | null;
 	memory: MonitoringMemory;
 	disk: MonitoringDisk | null;
+	network?: MonitoringNetwork | null;
 	capabilityData: MonitoringCapabilityData | null;
 	collectors: CollectorStatus | null;
 	pendingUpdates?: number | null;
