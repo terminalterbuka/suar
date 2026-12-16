@@ -342,6 +342,8 @@ type evalSnapshot struct {
 	CPUPercent        *float64
 	MemoryUsedPercent *float64
 	DiskData          *server.DiskData
+	NetRXBps          *float64
+	NetTXBps          *float64
 	ErrorCode         *string
 }
 
@@ -796,7 +798,7 @@ func (s *Service) loadEnabledRulesForEval(ctx context.Context) ([]evalRule, erro
 
 func (s *Service) loadServersForEval(ctx context.Context, targetServerIDs []int64) ([]evalServer, error) {
 	query := `
-		SELECT s.id, s.name, m.operational_status, m.cpu_percent, m.memory_used_percent, m.disk_data, m.error_code
+		SELECT s.id, s.name, m.operational_status, m.cpu_percent, m.memory_used_percent, m.disk_data, m.net_rx_bps, m.net_tx_bps, m.error_code
 		FROM servers s
 		LEFT JOIN server_monitoring_snapshots m ON m.server_id = s.id`
 	var args []any
@@ -820,8 +822,8 @@ func (s *Service) loadServersForEval(ctx context.Context, targetServerIDs []int6
 	for rows.Next() {
 		var srv evalServer
 		var opStatus, diskRaw, errCode sql.NullString
-		var cpu, mem sql.NullFloat64
-		if err := rows.Scan(&srv.ID, &srv.Name, &opStatus, &cpu, &mem, &diskRaw, &errCode); err != nil {
+		var cpu, mem, netRXBps, netTXBps sql.NullFloat64
+		if err := rows.Scan(&srv.ID, &srv.Name, &opStatus, &cpu, &mem, &diskRaw, &netRXBps, &netTXBps, &errCode); err != nil {
 			return nil, classifyDBError(err)
 		}
 		srv.Groups = make(map[int64]struct{})
@@ -837,6 +839,14 @@ func (s *Service) loadServersForEval(ctx context.Context, targetServerIDs []int6
 			if mem.Valid {
 				v := mem.Float64
 				snap.MemoryUsedPercent = &v
+			}
+			if netRXBps.Valid {
+				v := netRXBps.Float64
+				snap.NetRXBps = &v
+			}
+			if netTXBps.Valid {
+				v := netTXBps.Float64
+				snap.NetTXBps = &v
 			}
 			if errCode.Valid && errCode.String != "" {
 				v := errCode.String
@@ -1022,6 +1032,26 @@ func evaluateCondition(rule Rule, serverName string, snap *evalSnapshot) (breach
 			return true, &v, fmt.Sprintf("Disk usage %.1f%% >= %.1f%%", v, *rule.Threshold)
 		}
 		return false, &v, fmt.Sprintf("Disk usage recovered (%.1f%% < %.1f%%)", v, *rule.Threshold)
+
+	case ConditionNetRXHigh:
+		if snap == nil || snap.OperationalStatus == "offline" || snap.NetRXBps == nil || !isFinite(*snap.NetRXBps) || rule.Threshold == nil {
+			return false, nil, fmt.Sprintf("Network RX unavailable (status: %s)", statusLabel(snap))
+		}
+		v := *snap.NetRXBps / 1_000_000.0
+		if v >= *rule.Threshold {
+			return true, &v, fmt.Sprintf("Network RX %.2f MB/s >= %.2f MB/s", v, *rule.Threshold)
+		}
+		return false, &v, fmt.Sprintf("Network RX recovered (%.2f MB/s < %.2f MB/s)", v, *rule.Threshold)
+
+	case ConditionNetTXHigh:
+		if snap == nil || snap.OperationalStatus == "offline" || snap.NetTXBps == nil || !isFinite(*snap.NetTXBps) || rule.Threshold == nil {
+			return false, nil, fmt.Sprintf("Network TX unavailable (status: %s)", statusLabel(snap))
+		}
+		v := *snap.NetTXBps / 1_000_000.0
+		if v >= *rule.Threshold {
+			return true, &v, fmt.Sprintf("Network TX %.2f MB/s >= %.2f MB/s", v, *rule.Threshold)
+		}
+		return false, &v, fmt.Sprintf("Network TX recovered (%.2f MB/s < %.2f MB/s)", v, *rule.Threshold)
 
 	default:
 		return false, nil, "unknown condition"

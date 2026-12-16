@@ -183,7 +183,17 @@ export async function deleteAlertRule(id: number, fetchFn: Fetch = fetch): Promi
 }
 
 export function conditionUsesThreshold(condition: AlertCondition): boolean {
-	return condition === 'cpu_high' || condition === 'memory_high' || condition === 'disk_high';
+	return (
+		condition === 'cpu_high' ||
+		condition === 'memory_high' ||
+		condition === 'disk_high' ||
+		condition === 'net_rx_high' ||
+		condition === 'net_tx_high'
+	);
+}
+
+export function conditionIsNetwork(condition: AlertCondition): boolean {
+	return condition === 'net_rx_high' || condition === 'net_tx_high';
 }
 
 export function formatAlertCondition(
@@ -202,6 +212,10 @@ export function formatAlertCondition(
 			return hasThreshold ? `Memory usage >= ${threshold}%` : 'High memory usage';
 		case 'disk_high':
 			return hasThreshold ? `Disk usage >= ${threshold}%` : 'High disk usage';
+		case 'net_rx_high':
+			return hasThreshold ? `Network RX >= ${threshold} MB/s` : 'High network RX';
+		case 'net_tx_high':
+			return hasThreshold ? `Network TX >= ${threshold} MB/s` : 'High network TX';
 	}
 }
 

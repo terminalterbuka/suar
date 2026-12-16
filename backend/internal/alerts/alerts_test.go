@@ -266,6 +266,33 @@ func TestTargetHintsAndConditionHelpers(t *testing.T) {
 	if breach {
 		t.Fatal("offline server must not breach cpu_high")
 	}
+
+	netRuleRX := Rule{Condition: ConditionNetRXHigh, Threshold: &th}
+	rxBps := 125_000_000.0 // 125 MB/s >= 90 MB/s
+	breach, val, summary := evaluateCondition(netRuleRX, "srv1", &evalSnapshot{
+		OperationalStatus: "online",
+		NetRXBps:          &rxBps,
+	})
+	if !breach || val == nil || *val != 125.0 || !strings.Contains(summary, "125.00 MB/s >= 80.00 MB/s") {
+		t.Fatalf("net_rx_high breach = (%v, %v, %q)", breach, val, summary)
+	}
+	breach, val, _ = evaluateCondition(netRuleRX, "srv1", &evalSnapshot{
+		OperationalStatus: "online",
+		NetRXBps:          nil,
+	})
+	if breach || val != nil {
+		t.Fatalf("nil NetRXBps must not breach: (%v, %v)", breach, val)
+	}
+
+	netRuleTX := Rule{Condition: ConditionNetTXHigh, Threshold: &th}
+	txBps := 50_000_000.0 // 50 MB/s < 80 MB/s
+	breach, val, summary = evaluateCondition(netRuleTX, "srv1", &evalSnapshot{
+		OperationalStatus: "online",
+		NetTXBps:          &txBps,
+	})
+	if breach || val == nil || *val != 50.0 || !strings.Contains(summary, "50.00 MB/s < 80.00 MB/s") {
+		t.Fatalf("net_tx_high below threshold = (%v, %v, %q)", breach, val, summary)
+	}
 }
 
 func TestRuleValidationFields(t *testing.T) {
@@ -285,6 +312,9 @@ func TestRuleValidationFields(t *testing.T) {
 		wantErr   bool
 	}{
 		{"valid cpu", ConditionCPUHigh, &th50, 2, 15, ScopeAll, nil, []int64{1, 2}, false},
+		{"valid net rx", ConditionNetRXHigh, &thBad, 1, 15, ScopeAll, nil, []int64{1}, false},
+		{"valid net tx", ConditionNetTXHigh, &th50, 1, 15, ScopeAll, nil, []int64{1}, false},
+		{"net rx missing threshold", ConditionNetRXHigh, nil, 1, 15, ScopeAll, nil, nil, true},
 		{"valid offline", ConditionServerOffline, nil, 1, 1, ScopeServer, &sid, nil, false},
 		{"cpu missing threshold", ConditionCPUHigh, nil, 1, 15, ScopeAll, nil, nil, true},
 		{"cpu threshold > 100", ConditionCPUHigh, &thBad, 1, 15, ScopeAll, nil, nil, true},

@@ -575,6 +575,10 @@ func validateRuleFields(
 		if threshold == nil || math.IsNaN(*threshold) || math.IsInf(*threshold, 0) || *threshold < 0 || *threshold > 100 {
 			return "", "", "", "", fmt.Errorf("%w: threshold must be between 0 and 100 for %s", ErrInvalidInput, condition)
 		}
+	case ConditionNetRXHigh, ConditionNetTXHigh:
+		if threshold == nil || math.IsNaN(*threshold) || math.IsInf(*threshold, 0) || *threshold <= 0 || *threshold > 100000 {
+			return "", "", "", "", fmt.Errorf("%w: threshold must be > 0 and <= 100000 MB/s for %s", ErrInvalidInput, condition)
+		}
 	default:
 		return "", "", "", "", fmt.Errorf("%w: invalid condition", ErrInvalidInput)
 	}
