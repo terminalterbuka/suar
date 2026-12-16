@@ -42,7 +42,16 @@ type EvaluationResult struct {
 	Load1         *float64
 	Load5         *float64
 	Load15        *float64
+	RunqSize      *int
+	ProcsTotal    *int
+	ProcsBlocked  *int
 	CPUPercent    *float64
+	CPUUserPct    *float64
+	CPUSystemPct  *float64
+	CPUIowaitPct  *float64
+	CPUIRQPct     *float64
+	CPUOtherPct   *float64
+	CPUIdlePct    *float64
 
 	MemoryTotalBytes     *int64
 	MemoryAvailableBytes *int64
@@ -59,6 +68,13 @@ type EvaluationResult struct {
 
 	PowerWatts  *float64
 	PowerSource *string
+
+	NetInterface   *string
+	NetRXBytesRaw  *int64
+	NetTXBytesRaw  *int64
+	NetRXErrorsRaw *int64
+	NetTXErrorsRaw *int64
+	NetSampledAt   *time.Time
 
 	ErrorCode  *string
 	ErrorStage server.ErrorCodeStage

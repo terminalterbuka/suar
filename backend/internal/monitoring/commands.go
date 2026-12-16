@@ -20,20 +20,21 @@ const (
 	CollectorCapabilities CollectorName = "capabilities"
 	CollectorUpdates      CollectorName = "updates"
 	CollectorPower        CollectorName = "power"
+	CollectorNetwork      CollectorName = "network"
 )
 
 // AllCollectors is the canonical execution order.
 var AllCollectors = []CollectorName{
 	CollectorUptime, CollectorCPU, CollectorMemory, CollectorLoad,
 	CollectorDisk, CollectorOSRelease, CollectorUname, CollectorHostname,
-	CollectorCapabilities, CollectorUpdates, CollectorPower,
+	CollectorCapabilities, CollectorUpdates, CollectorPower, CollectorNetwork,
 }
 
 // RoutineCollectors are all collectors except capabilities.
 var RoutineCollectors = []CollectorName{
 	CollectorUptime, CollectorCPU, CollectorMemory, CollectorLoad,
 	CollectorDisk, CollectorOSRelease, CollectorUname, CollectorHostname,
-	CollectorPower,
+	CollectorPower, CollectorNetwork,
 }
 
 // RequiredCollectors are the collectors whose state drives the error summary.
@@ -60,6 +61,11 @@ var fixedCommands = map[CollectorName]FixedCommand{
 	CollectorHostname:  {"cat", []string{"/proc/sys/kernel/hostname"}},
 }
 
+var (
+	networkRouteCommand = FixedCommand{Executable: "cat", Args: []string{"/proc/net/route"}}
+	networkDevCommand   = FixedCommand{Executable: "cat", Args: []string{"/proc/net/dev"}}
+)
+
 // Capability names mirror the agreed allowlist in internal/server.
 var capabilityNames = []string{"systemctl", "docker", "podman", "journalctl", "sftp", "rpm-ostree"}
 
@@ -69,6 +75,11 @@ func init() {
 	for name, cmd := range fixedCommands {
 		if err := validateCommand(cmd); err != nil {
 			panic(fmt.Sprintf("monitoring: invalid fixed command %q: %v", name, err))
+		}
+	}
+	for name, cmd := range map[string]FixedCommand{"network_route": networkRouteCommand, "network_dev": networkDevCommand} {
+		if err := validateCommand(cmd); err != nil {
+			panic(fmt.Sprintf("monitoring: invalid network command %q: %v", name, err))
 		}
 	}
 	for _, name := range capabilityNames {

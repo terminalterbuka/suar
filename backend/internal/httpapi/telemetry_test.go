@@ -183,6 +183,9 @@ func TestTelemetryHistoryValidationAndErrors(t *testing.T) {
 
 func TestTelemetryHistoryJSONContract(t *testing.T) {
 	f64 := func(v float64) *float64 { return &v }
+	iPtr := func(v int) *int { return &v }
+	i64Ptr := func(v int64) *int64 { return &v }
+	sPtr := func(v string) *string { return &v }
 	ruleID := int64(1)
 	fleet := &fakeFleetService{
 		historyFn: func(_ context.Context, id int64, rawRange string) (server.TelemetryHistory, error) {
@@ -198,11 +201,15 @@ func TestTelemetryHistoryJSONContract(t *testing.T) {
 				Summary: server.TelemetrySummary{
 					TotalSamples:  96,
 					UptimePercent: f64(98.96),
+					CPUCores:      iPtr(4),
+					NetInterface:  sPtr("eth0"),
 					CPUPercent:    server.MetricSummaryStats{Min: f64(4.2), Avg: f64(18.5), Max: f64(72.1), Latest: f64(12.4)},
 					MemoryPercent: server.MetricSummaryStats{Min: f64(41.0), Avg: f64(52.3), Max: f64(68.9), Latest: f64(51.2)},
 					DiskPercent:   server.MetricSummaryStats{Min: f64(38.0), Avg: f64(38.5), Max: f64(39.1), Latest: f64(39.0)},
 					Load1:         server.MetricSummaryStats{Min: f64(0.12), Avg: f64(0.48), Max: f64(2.10), Latest: f64(0.35)},
 					LatencyMS:     server.MetricSummaryStats{Min: f64(14.0), Avg: f64(22.5), Max: f64(85.0), Latest: f64(19.0)},
+					NetRXBps:      server.MetricSummaryStats{Min: f64(100), Avg: f64(250), Max: f64(500), Latest: f64(300)},
+					NetTXBps:      server.MetricSummaryStats{Min: f64(50), Avg: f64(125), Max: f64(250), Latest: f64(150)},
 				},
 				Points: []server.TelemetryPoint{
 					{
@@ -211,14 +218,34 @@ func TestTelemetryHistoryJSONContract(t *testing.T) {
 						Status:           "online",
 						CPUPercentAvg:    f64(18.2),
 						CPUPercentMax:    f64(24.0),
+						CPUUserPctAvg:    f64(12.0),
+						CPUSystemPctAvg:  f64(4.0),
+						CPUIowaitPctAvg:  f64(1.0),
+						CPUIRQPctAvg:     f64(0.2),
+						CPUOtherPctAvg:   f64(1.0),
+						CPUIdlePctAvg:    f64(81.8),
 						MemoryPercentAvg: f64(51.5),
 						MemoryPercentMax: f64(53.0),
 						DiskPercentAvg:   f64(39.0),
 						DiskPercentMax:   f64(39.0),
 						Load1Avg:         f64(0.42),
 						Load1Max:         f64(0.65),
+						Load5Avg:         f64(0.38),
+						Load15Avg:        f64(0.31),
+						RunqSizeAvg:      f64(1.5),
+						RunqSizeMax:      iPtr(3),
+						ProcsTotalAvg:    f64(120),
+						ProcsBlockedAvg:  f64(0.2),
+						ProcsBlockedMax:  iPtr(1),
+						CPUCores:         iPtr(4),
 						LatencyMSAvg:     f64(20.4),
 						LatencyMSMax:     f64(29.0),
+						NetRXBpsAvg:      f64(250),
+						NetRXBpsMax:      f64(500),
+						NetTXBpsAvg:      f64(125),
+						NetTXBpsMax:      f64(250),
+						NetRXErrorsSum:   i64Ptr(0),
+						NetTXErrorsSum:   i64Ptr(1),
 					},
 				},
 				Alerts: []server.TelemetryAlertMarker{
@@ -258,13 +285,22 @@ func TestTelemetryHistoryJSONContract(t *testing.T) {
 	for _, key := range []string{
 		"timestamp", "sampleCount", "status",
 		"cpuPercentAvg", "cpuPercentMax",
+		"cpuUserPctAvg", "cpuSystemPctAvg", "cpuIowaitPctAvg", "cpuIrqPctAvg", "cpuOtherPctAvg", "cpuIdlePctAvg",
 		"memoryPercentAvg", "memoryPercentMax",
 		"diskPercentAvg", "diskPercentMax",
-		"load1Avg", "load1Max",
+		"load1Avg", "load1Max", "load5Avg", "load15Avg",
+		"runqSizeAvg", "runqSizeMax", "procsTotalAvg", "procsBlockedAvg", "procsBlockedMax", "cpuCores",
 		"latencyMsAvg", "latencyMsMax",
+		"netRxBpsAvg", "netRxBpsMax", "netTxBpsAvg", "netTxBpsMax", "netRxErrorsSum", "netTxErrorsSum",
 	} {
 		if _, ok := pt[key]; !ok {
 			t.Fatalf("missing point key %q in %+v", key, pt)
+		}
+	}
+	summary := payload["summary"].(map[string]any)
+	for _, key := range []string{"cpuCores", "netInterface", "netRxBps", "netTxBps"} {
+		if _, ok := summary[key]; !ok {
+			t.Fatalf("missing summary key %q in %+v", key, summary)
 		}
 	}
 	alerts := payload["alerts"].([]any)
@@ -297,5 +333,43 @@ func TestTelemetryHistoryJSONContract(t *testing.T) {
 	body := rec.Body.String()
 	if !strings.Contains(body, `"points":[]`) || !strings.Contains(body, `"alerts":[]`) {
 		t.Fatalf("points/alerts must serialize as [], got %s", body)
+	}
+
+	// Monitoring DTO maps CPU breakdown, load/queue details, network, and logicalCpus fallback.
+	cores := 6
+	userPct, sysPct, idlePct := 22.5, 7.5, 70.0
+	rq, ptTotal, pb := 2, 140, 1
+	iface := "eth0"
+	rxBps, txBps := 1200.0, 600.0
+	rxErr, txErr := int64(0), int64(2)
+	sampledAt := time.Date(2026, 12, 10, 14, 59, 0, 0, time.UTC)
+	monOut := toMonitoringDTO(server.MonitoringView{
+		ServerID:   1,
+		Freshness:  "fresh",
+		StaleAfter: 2 * time.Minute,
+		Snapshot: &server.MonitoringSnapshot{
+			OperationalStatus: "online",
+			CPUCores:          &cores,
+			CPUUserPct:        &userPct,
+			CPUSystemPct:      &sysPct,
+			CPUIdlePct:        &idlePct,
+			RunqSize:          &rq,
+			ProcsTotal:        &ptTotal,
+			ProcsBlocked:      &pb,
+			NetInterface:      &iface,
+			NetRXBps:          &rxBps,
+			NetTXBps:          &txBps,
+			NetRXErrors:       &rxErr,
+			NetTXErrors:       &txErr,
+			NetSampledAt:      &sampledAt,
+		},
+	})
+	if monOut.Snapshot == nil || monOut.Snapshot.System.LogicalCPUs == nil || *monOut.Snapshot.System.LogicalCPUs != 6 {
+		t.Fatalf("logicalCpus fallback failed: %+v", monOut.Snapshot)
+	}
+	if monOut.Snapshot.CPUBreakdown == nil || *monOut.Snapshot.CPUBreakdown.UserPct != 22.5 ||
+		monOut.Snapshot.Load.RunqSize == nil || *monOut.Snapshot.Load.RunqSize != 2 ||
+		monOut.Snapshot.Network == nil || *monOut.Snapshot.Network.Interface != "eth0" || *monOut.Snapshot.Network.RXBps != 1200.0 {
+		t.Fatalf("monitoring DTO observability fields mismatch: %+v", monOut.Snapshot)
 	}
 }

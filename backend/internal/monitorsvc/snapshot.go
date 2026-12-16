@@ -82,6 +82,18 @@ func BuildSnapshotPatch(serverID int64, res monitoring.EvaluationResult) (server
 		powerWattsPatch = patchOrClearPointer[float64]
 		powerSourcePatch = patchOrClearPointer[string]
 	}
+	netStringPatch := patchPointer[string]
+	netInt64Patch := patchPointer[int64]
+	netTimePatch := patchPointer[time.Time]
+	netBpsClear := server.Keep[float64]()
+	if st, ok := res.CollectorStatus[string(monitoring.CollectorNetwork)]; ok && (st.State == monitoring.StateOK || st.State == monitoring.StateUnsupported) {
+		netStringPatch = patchOrClearPointer[string]
+		netInt64Patch = patchOrClearPointer[int64]
+		netTimePatch = patchOrClearPointer[time.Time]
+		if st.State == monitoring.StateUnsupported {
+			netBpsClear = server.Clear[float64]()
+		}
+	}
 
 	patch := server.MonitoringSnapshotPatch{
 		ServerID:             serverID,
@@ -99,7 +111,17 @@ func BuildSnapshotPatch(serverID int64, res monitoring.EvaluationResult) (server
 		Load1:                patchPointer(res.Load1),
 		Load5:                patchPointer(res.Load5),
 		Load15:               patchPointer(res.Load15),
+		RunqSize:             patchPointer(res.RunqSize),
+		ProcsTotal:           patchPointer(res.ProcsTotal),
+		ProcsBlocked:         patchPointer(res.ProcsBlocked),
 		CPUPercent:           patchPointer(res.CPUPercent),
+		CPUUserPct:           patchPointer(res.CPUUserPct),
+		CPUSystemPct:         patchPointer(res.CPUSystemPct),
+		CPUIowaitPct:         patchPointer(res.CPUIowaitPct),
+		CPUIRQPct:            patchPointer(res.CPUIRQPct),
+		CPUOtherPct:          patchPointer(res.CPUOtherPct),
+		CPUIdlePct:           patchPointer(res.CPUIdlePct),
+		CPUCores:             patchPointer(res.LogicalCPUCount),
 		MemoryTotalBytes:     patchPointer(res.MemoryTotalBytes),
 		MemoryAvailableBytes: patchPointer(res.MemoryAvailableBytes),
 		MemoryUsedPercent:    patchPointer(res.MemoryUsedPercent),
@@ -112,6 +134,14 @@ func BuildSnapshotPatch(serverID int64, res monitoring.EvaluationResult) (server
 		PackageManager:       updatesStringPatch(res.PackageManager),
 		PowerWatts:           powerWattsPatch(res.PowerWatts),
 		PowerSource:          powerSourcePatch(res.PowerSource),
+		NetInterface:         netStringPatch(res.NetInterface),
+		NetRXBps:             netBpsClear,
+		NetTXBps:             netBpsClear,
+		NetRXErrors:          netInt64Patch(res.NetRXErrorsRaw),
+		NetTXErrors:          netInt64Patch(res.NetTXErrorsRaw),
+		NetRXBytesRaw:        netInt64Patch(res.NetRXBytesRaw),
+		NetTXBytesRaw:        netInt64Patch(res.NetTXBytesRaw),
+		NetSampledAt:         netTimePatch(res.NetSampledAt),
 		ErrorCode:            errorPatch,
 		ErrorCodeStage:       res.ErrorStage,
 	}

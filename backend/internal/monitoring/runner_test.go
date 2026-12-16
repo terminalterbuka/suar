@@ -137,6 +137,8 @@ func happyScript() map[string][]scriptStep {
 		"cat /etc/os-release":           {{stdout: []byte("ID=ubuntu\nPRETTY_NAME=\"Ubuntu 24.04\"\nVERSION_ID=\"24.04\"\n")}},
 		"uname -s -r -m":                {{stdout: []byte("Linux 6.1.0 x86_64\n")}},
 		"cat /proc/sys/kernel/hostname": {{stdout: []byte("web-01.example.com\n")}},
+		"cat /proc/net/route":           {{stdout: []byte("Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\neth0\t00000000\t0100000A\t0003\t0\t0\t100\t00000000\t0\t0\t0\n")}},
+		"cat /proc/net/dev":             {{stdout: []byte("Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n    lo: 1000 10 0 0 0 0 0 0 1000 10 0 0 0 0 0 0\n  eth0: 500000 400 1 0 0 0 0 0 250000 200 0 2 0 0 0 0\n")}},
 		"command -v ipmitool":           {{code: 1}},
 		"command -v upsc":               {{code: 1}},
 		"command -v apcaccess":          {{code: 1}},
@@ -735,6 +737,68 @@ func TestRunnerDiskLegacyFallback(t *testing.T) {
 		}
 		if res.OperationalStatus != "online" || res.DiskData == nil || res.DiskData.Root == nil || res.DiskData.Root.UsedPercent != 50 {
 			t.Fatalf("partial df -PTk result = %+v", res)
+		}
+	})
+}
+
+func TestRunnerNetworkAndObservabilityFields(t *testing.T) {
+	t.Run("populates cpu breakdown, load detail, procs_blocked, and network", func(t *testing.T) {
+		script := happyScript()
+		script["cat /proc/stat"] = []scriptStep{
+			{stdout: []byte("cpu 10 0 5 85 0 0 0 0\ncpu0 5 0 2 42 0 0 0 0\ncpu1 5 0 3 43 0 0 0 0\nprocs_blocked 2\n")},
+			{stdout: []byte("cpu 20 0 10 170 0 0 0 0\ncpu0 10 0 5 85 0 0 0 0\ncpu1 10 0 5 85 0 0 0 0\nprocs_blocked 1\n")},
+		}
+		r := testRunner(newFakeSession(script))
+		res, err := r.Collect(context.Background(), 7, RoutineCollectors)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.OperationalStatus != "online" {
+			t.Fatalf("status = %s, want online", res.OperationalStatus)
+		}
+		if res.CPUUserPct == nil || *res.CPUUserPct != 10 || res.CPUSystemPct == nil || *res.CPUSystemPct != 5 || res.CPUIdlePct == nil || *res.CPUIdlePct != 85 {
+			t.Fatalf("cpu breakdown = user:%v sys:%v idle:%v", res.CPUUserPct, res.CPUSystemPct, res.CPUIdlePct)
+		}
+		if res.RunqSize == nil || *res.RunqSize != 1 || res.ProcsTotal == nil || *res.ProcsTotal != 100 || res.ProcsBlocked == nil || *res.ProcsBlocked != 1 {
+			t.Fatalf("queue/procs = runq:%v total:%v blocked:%v", res.RunqSize, res.ProcsTotal, res.ProcsBlocked)
+		}
+		if res.LogicalCPUCount == nil || *res.LogicalCPUCount != 2 {
+			t.Fatalf("LogicalCPUCount = %v, want 2", res.LogicalCPUCount)
+		}
+		if res.NetInterface == nil || *res.NetInterface != "eth0" ||
+			res.NetRXBytesRaw == nil || *res.NetRXBytesRaw != 500000 ||
+			res.NetTXBytesRaw == nil || *res.NetTXBytesRaw != 250000 ||
+			res.NetRXErrorsRaw == nil || *res.NetRXErrorsRaw != 1 ||
+			res.NetTXErrorsRaw == nil || *res.NetTXErrorsRaw != 2 ||
+			res.NetSampledAt == nil {
+			t.Fatalf("network fields = %+v", res)
+		}
+		if res.CollectorStatus[string(CollectorNetwork)].State != StateOK {
+			t.Fatalf("network collector = %+v", res.CollectorStatus[string(CollectorNetwork)])
+		}
+	})
+
+	t.Run("missing route falls back to active iface; missing dev marks unsupported without degrading", func(t *testing.T) {
+		script := happyScript()
+		script["cat /proc/net/route"] = []scriptStep{{code: 1}}
+		r := testRunner(newFakeSession(script))
+		res, err := r.Collect(context.Background(), 7, RoutineCollectors)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.OperationalStatus != "online" || res.NetInterface == nil || *res.NetInterface != "eth0" {
+			t.Fatalf("missing route fallback failed: status=%s iface=%v", res.OperationalStatus, res.NetInterface)
+		}
+
+		noDevScript := happyScript()
+		noDevScript["cat /proc/net/dev"] = []scriptStep{{code: 1}}
+		r2 := testRunner(newFakeSession(noDevScript))
+		res2, err := r2.Collect(context.Background(), 7, RoutineCollectors)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res2.OperationalStatus != "online" || res2.CollectorStatus[string(CollectorNetwork)].State != StateUnsupported {
+			t.Fatalf("missing /proc/net/dev degraded or wrong state: status=%s net=%+v", res2.OperationalStatus, res2.CollectorStatus[string(CollectorNetwork)])
 		}
 	})
 }

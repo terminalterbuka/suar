@@ -63,12 +63,16 @@ type MetricSummaryStats struct {
 type TelemetrySummary struct {
 	TotalSamples  int64              `json:"totalSamples"`
 	UptimePercent *float64           `json:"uptimePercent"`
+	CPUCores      *int               `json:"cpuCores,omitempty"`
+	NetInterface  *string            `json:"netInterface,omitempty"`
 	CPUPercent    MetricSummaryStats `json:"cpuPercent"`
 	MemoryPercent MetricSummaryStats `json:"memoryPercent"`
 	DiskPercent   MetricSummaryStats `json:"diskPercent"`
 	Load1         MetricSummaryStats `json:"load1"`
 	LatencyMS     MetricSummaryStats `json:"latencyMs"`
 	PowerWatts    MetricSummaryStats `json:"powerWatts"`
+	NetRXBps      MetricSummaryStats `json:"netRxBps"`
+	NetTXBps      MetricSummaryStats `json:"netTxBps"`
 	EnergyKWh24h  *float64           `json:"energyKwh24h"`
 	EnergyKWh7d   *float64           `json:"energyKwh7d"`
 	EnergyKWh30d  *float64           `json:"energyKwh30d"`
@@ -81,16 +85,36 @@ type TelemetryPoint struct {
 	Status           string
 	CPUPercentAvg    *float64
 	CPUPercentMax    *float64
+	CPUUserPctAvg    *float64
+	CPUSystemPctAvg  *float64
+	CPUIowaitPctAvg  *float64
+	CPUIRQPctAvg     *float64
+	CPUOtherPctAvg   *float64
+	CPUIdlePctAvg    *float64
 	MemoryPercentAvg *float64
 	MemoryPercentMax *float64
 	DiskPercentAvg   *float64
 	DiskPercentMax   *float64
 	Load1Avg         *float64
 	Load1Max         *float64
+	Load5Avg         *float64
+	Load15Avg        *float64
+	RunqSizeAvg      *float64
+	RunqSizeMax      *int
+	ProcsTotalAvg    *float64
+	ProcsBlockedAvg  *float64
+	ProcsBlockedMax  *int
+	CPUCores         *int
 	LatencyMSAvg     *float64
 	LatencyMSMax     *float64
 	PowerWattsAvg    *float64
 	PowerWattsMax    *float64
+	NetRXBpsAvg      *float64
+	NetRXBpsMax      *float64
+	NetTXBpsAvg      *float64
+	NetTXBpsMax      *float64
+	NetRXErrorsSum   *int64
+	NetTXErrorsSum   *int64
 }
 
 // TelemetryAlertMarker is a deduplicated alert firing/resolved event in the window.
@@ -184,17 +208,23 @@ func (s *Store) queryTelemetryHistoryExec(ctx context.Context, exec dbExecer, se
 
 func queryTelemetrySummary(ctx context.Context, exec dbExecer, serverID int64, from, to time.Time) (TelemetrySummary, error) {
 	var totalSamples, upSamples int64
+	var cpuCores sql.NullInt64
+	var netIface sql.NullString
 	var cpuMin, cpuAvg, cpuMax, cpuLatest sql.NullFloat64
 	var memMin, memAvg, memMax, memLatest sql.NullFloat64
 	var diskMin, diskAvg, diskMax, diskLatest sql.NullFloat64
 	var loadMin, loadAvg, loadMax, loadLatest sql.NullFloat64
 	var latMin, latAvg, latMax, latLatest sql.NullFloat64
 	var pwrMin, pwrAvg, pwrMax, pwrLatest sql.NullFloat64
+	var rxMin, rxAvg, rxMax, rxLatest sql.NullFloat64
+	var txMin, txAvg, txMax, txLatest sql.NullFloat64
 
 	err := exec.QueryRowContext(ctx, `
 		SELECT
 			COUNT(*),
 			COUNT(*) FILTER (WHERE status IN ('online', 'degraded')),
+			(SELECT cpu_cores FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND cpu_cores IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1),
+			(SELECT net_interface FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND net_interface IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1),
 			MIN(cpu_percent), AVG(cpu_percent), MAX(cpu_percent),
 			(SELECT cpu_percent FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND cpu_percent IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1),
 			MIN(memory_percent), AVG(memory_percent), MAX(memory_percent),
@@ -206,20 +236,26 @@ func queryTelemetrySummary(ctx context.Context, exec dbExecer, serverID int64, f
 			MIN(latency_ms), AVG(latency_ms), MAX(latency_ms),
 			(SELECT latency_ms FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND latency_ms IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1),
 			MIN(power_watts), AVG(power_watts), MAX(power_watts),
-			(SELECT power_watts FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND power_watts IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1)
+			(SELECT power_watts FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND power_watts IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1),
+			MIN(net_rx_bps), AVG(net_rx_bps), MAX(net_rx_bps),
+			(SELECT net_rx_bps FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND net_rx_bps IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1),
+			MIN(net_tx_bps), AVG(net_tx_bps), MAX(net_tx_bps),
+			(SELECT net_tx_bps FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND net_tx_bps IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1)
 		FROM server_metric_samples
 		WHERE server_id = $1
 		  AND sampled_at >= $2
 		  AND sampled_at <= $3`,
 		serverID, from, to,
 	).Scan(
-		&totalSamples, &upSamples,
+		&totalSamples, &upSamples, &cpuCores, &netIface,
 		&cpuMin, &cpuAvg, &cpuMax, &cpuLatest,
 		&memMin, &memAvg, &memMax, &memLatest,
 		&diskMin, &diskAvg, &diskMax, &diskLatest,
 		&loadMin, &loadAvg, &loadMax, &loadLatest,
 		&latMin, &latAvg, &latMax, &latLatest,
 		&pwrMin, &pwrAvg, &pwrMax, &pwrLatest,
+		&rxMin, &rxAvg, &rxMax, &rxLatest,
+		&txMin, &txAvg, &txMax, &txLatest,
 	)
 	if err != nil {
 		return TelemetrySummary{}, fmt.Errorf("query telemetry summary: %w", err)
@@ -230,10 +266,17 @@ func queryTelemetrySummary(ctx context.Context, exec dbExecer, serverID int64, f
 		pct := math.Round((float64(upSamples)/float64(totalSamples))*10000) / 100
 		uptimePct = &pct
 	}
+	var netIfacePtr *string
+	if netIface.Valid {
+		v := netIface.String
+		netIfacePtr = &v
+	}
 
 	return TelemetrySummary{
 		TotalSamples:  totalSamples,
 		UptimePercent: uptimePct,
+		CPUCores:      intPtrFromNullInt64(cpuCores),
+		NetInterface:  netIfacePtr,
 		CPUPercent: MetricSummaryStats{
 			Min: float64Ptr(cpuMin), Avg: float64Ptr(cpuAvg), Max: float64Ptr(cpuMax), Latest: float64Ptr(cpuLatest),
 		},
@@ -252,6 +295,12 @@ func queryTelemetrySummary(ctx context.Context, exec dbExecer, serverID int64, f
 		PowerWatts: MetricSummaryStats{
 			Min: float64Ptr(pwrMin), Avg: float64Ptr(pwrAvg), Max: float64Ptr(pwrMax), Latest: float64Ptr(pwrLatest),
 		},
+		NetRXBps: MetricSummaryStats{
+			Min: float64Ptr(rxMin), Avg: float64Ptr(rxAvg), Max: float64Ptr(rxMax), Latest: float64Ptr(rxLatest),
+		},
+		NetTXBps: MetricSummaryStats{
+			Min: float64Ptr(txMin), Avg: float64Ptr(txAvg), Max: float64Ptr(txMax), Latest: float64Ptr(txLatest),
+		},
 	}, nil
 }
 
@@ -267,11 +316,21 @@ func queryTelemetryPoints(ctx context.Context, exec dbExecer, serverID int64, fr
 				ELSE 'unknown'
 			END AS status,
 			AVG(cpu_percent), MAX(cpu_percent),
+			AVG(cpu_user_pct), AVG(cpu_system_pct), AVG(cpu_iowait_pct),
+			AVG(cpu_irq_pct), AVG(cpu_other_pct), AVG(cpu_idle_pct),
 			AVG(memory_percent), MAX(memory_percent),
 			AVG(disk_percent), MAX(disk_percent),
 			AVG(load_1), MAX(load_1),
+			AVG(load_5), AVG(load_15),
+			AVG(runq_size)::double precision, MAX(runq_size),
+			AVG(procs_total)::double precision,
+			AVG(procs_blocked)::double precision, MAX(procs_blocked),
+			MAX(cpu_cores),
 			AVG(latency_ms), MAX(latency_ms),
-			AVG(power_watts), MAX(power_watts)
+			AVG(power_watts), MAX(power_watts),
+			AVG(net_rx_bps), MAX(net_rx_bps),
+			AVG(net_tx_bps), MAX(net_tx_bps),
+			SUM(net_rx_errors)::bigint, SUM(net_tx_errors)::bigint
 		FROM server_metric_samples
 		WHERE server_id = $1
 		  AND sampled_at >= $2
@@ -290,36 +349,69 @@ func queryTelemetryPoints(ctx context.Context, exec dbExecer, serverID int64, fr
 		var bucketTS time.Time
 		var pt TelemetryPoint
 		var cpuAvg, cpuMax sql.NullFloat64
+		var cpuUserAvg, cpuSysAvg, cpuIOAvg, cpuIRQAvg, cpuOtherAvg, cpuIdleAvg sql.NullFloat64
 		var memAvg, memMax sql.NullFloat64
 		var diskAvg, diskMax sql.NullFloat64
-		var loadAvg, loadMax sql.NullFloat64
+		var loadAvg, loadMax, load5Avg, load15Avg sql.NullFloat64
+		var runqAvg, procsTotalAvg, procsBlockedAvg sql.NullFloat64
+		var runqMax, procsBlockedMax, cpuCores sql.NullInt64
 		var latAvg, latMax sql.NullFloat64
 		var pwrAvg, pwrMax sql.NullFloat64
+		var rxBpsAvg, rxBpsMax, txBpsAvg, txBpsMax sql.NullFloat64
+		var rxErrSum, txErrSum sql.NullInt64
 
 		if err := rows.Scan(
 			&bucketTS, &pt.SampleCount, &pt.Status,
 			&cpuAvg, &cpuMax,
+			&cpuUserAvg, &cpuSysAvg, &cpuIOAvg, &cpuIRQAvg, &cpuOtherAvg, &cpuIdleAvg,
 			&memAvg, &memMax,
 			&diskAvg, &diskMax,
 			&loadAvg, &loadMax,
+			&load5Avg, &load15Avg,
+			&runqAvg, &runqMax,
+			&procsTotalAvg,
+			&procsBlockedAvg, &procsBlockedMax,
+			&cpuCores,
 			&latAvg, &latMax,
 			&pwrAvg, &pwrMax,
+			&rxBpsAvg, &rxBpsMax, &txBpsAvg, &txBpsMax,
+			&rxErrSum, &txErrSum,
 		); err != nil {
 			return nil, fmt.Errorf("scan telemetry point: %w", err)
 		}
 		pt.Timestamp = bucketTS.UTC()
 		pt.CPUPercentAvg = float64Ptr(cpuAvg)
 		pt.CPUPercentMax = float64Ptr(cpuMax)
+		pt.CPUUserPctAvg = float64Ptr(cpuUserAvg)
+		pt.CPUSystemPctAvg = float64Ptr(cpuSysAvg)
+		pt.CPUIowaitPctAvg = float64Ptr(cpuIOAvg)
+		pt.CPUIRQPctAvg = float64Ptr(cpuIRQAvg)
+		pt.CPUOtherPctAvg = float64Ptr(cpuOtherAvg)
+		pt.CPUIdlePctAvg = float64Ptr(cpuIdleAvg)
 		pt.MemoryPercentAvg = float64Ptr(memAvg)
 		pt.MemoryPercentMax = float64Ptr(memMax)
 		pt.DiskPercentAvg = float64Ptr(diskAvg)
 		pt.DiskPercentMax = float64Ptr(diskMax)
 		pt.Load1Avg = float64Ptr(loadAvg)
 		pt.Load1Max = float64Ptr(loadMax)
+		pt.Load5Avg = float64Ptr(load5Avg)
+		pt.Load15Avg = float64Ptr(load15Avg)
+		pt.RunqSizeAvg = float64Ptr(runqAvg)
+		pt.RunqSizeMax = intPtrFromNullInt64(runqMax)
+		pt.ProcsTotalAvg = float64Ptr(procsTotalAvg)
+		pt.ProcsBlockedAvg = float64Ptr(procsBlockedAvg)
+		pt.ProcsBlockedMax = intPtrFromNullInt64(procsBlockedMax)
+		pt.CPUCores = intPtrFromNullInt64(cpuCores)
 		pt.LatencyMSAvg = float64Ptr(latAvg)
 		pt.LatencyMSMax = float64Ptr(latMax)
 		pt.PowerWattsAvg = float64Ptr(pwrAvg)
 		pt.PowerWattsMax = float64Ptr(pwrMax)
+		pt.NetRXBpsAvg = float64Ptr(rxBpsAvg)
+		pt.NetRXBpsMax = float64Ptr(rxBpsMax)
+		pt.NetTXBpsAvg = float64Ptr(txBpsAvg)
+		pt.NetTXBpsMax = float64Ptr(txBpsMax)
+		pt.NetRXErrorsSum = int64PtrFromNullInt64(rxErrSum)
+		pt.NetTXErrorsSum = int64PtrFromNullInt64(txErrSum)
 		points = append(points, pt)
 	}
 	if err := rows.Err(); err != nil {

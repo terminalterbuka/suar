@@ -2,6 +2,7 @@ package monitoring
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"testing"
 )
@@ -294,5 +295,79 @@ func TestParseDiskDebian8AndLegacyFormats(t *testing.T) {
 	d3, err := parseDisk(rootfsOnly)
 	if err != nil || d3.Root == nil || d3.Root.Filesystem != "rootfs" || d3.Root.UsedPercent != 30 {
 		t.Fatalf("rootfsOnly = %+v (%v)", d3, err)
+	}
+}
+
+func TestParseLoadDetailAndCPUBreakdown(t *testing.T) {
+	l1, l5, l15, rq, pt, err := parseLoadDetail([]byte("0.42 0.35 0.28 2/184 9912\n"))
+	if err != nil || l1 != 0.42 || l5 != 0.35 || l15 != 0.28 {
+		t.Fatalf("parseLoadDetail = (%v,%v,%v) err=%v", l1, l5, l15, err)
+	}
+	if rq == nil || *rq != 2 || pt == nil || *pt != 184 {
+		t.Fatalf("runq/procs = %v/%v, want 2/184", rq, pt)
+	}
+
+	// 3-column minimal loadavg keeps pointers nil without failing.
+	_, _, _, rqNil, ptNil, err := parseLoadDetail([]byte("0.10 0.20 0.30\n"))
+	if err != nil || rqNil != nil || ptNil != nil {
+		t.Fatalf("minimal loadavg = (%v,%v) err=%v", rqNil, ptNil, err)
+	}
+
+	// Standard /proc/stat with nice, iowait, irq, softirq, steal, and procs_blocked.
+	s1, err := parseStat([]byte("cpu 100 10 20 800 30 5 5 30 0 0\ncpu0 50 5 10 400 15 2 3 15 0 0\nprocs_blocked 1\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := parseStat([]byte("cpu 150 20 40 1600 50 10 10 80 0 0\ncpu0 75 10 20 800 25 5 5 40 0 0\nprocs_blocked 3\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s2.procsBlocked == nil || *s2.procsBlocked != 3 {
+		t.Fatalf("procsBlocked = %v, want 3", s2.procsBlocked)
+	}
+	bd, err := cpuBreakdown(s1, s2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Deltas: user=50+10=60, sys=20, idle=800, iowait=20, irq=5+5=10, other=50 (steal), total=960? Wait:
+	// s1 total = 1000, s2 total = 1960? Wait: 150+20+40+1600+50+10+10+80 = 1960, delta = 960? No: 150+20=170, +40=210, +1600=1810, +50=1860, +10=1870, +10=1880, +80=1960.
+	// Wait: let's check exact percentages: user 60/960=6.25, sys 20/960=2.0833, idle 800/960=83.3333, iowait 20/960=2.0833, irq 10/960=1.0417, other 50/960=5.2083.
+	sum := bd.UserPct + bd.SystemPct + bd.IowaitPct + bd.IRQPct + bd.OtherPct + bd.IdlePct
+	if math.Abs(sum-100.0) > 0.01 {
+		t.Fatalf("breakdown sum = %v, bd = %+v", sum, bd)
+	}
+	if math.Abs(bd.UserPct-6.25) > 0.01 || math.Abs(bd.OtherPct-(50.0/960.0*100)) > 0.01 {
+		t.Fatalf("unexpected breakdown: %+v", bd)
+	}
+
+	// Legacy kernel /proc/stat with only 5 columns (user, nice, system, idle)
+	// and 7 columns (through irq, no softirq).
+	old1, err := parseStat([]byte("cpu 100 0 20 80\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old2, err := parseStat([]byte("cpu 120 0 30 150\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldBD, err := cpuBreakdown(old1, old2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oldBD.UserPct != 20 || oldBD.SystemPct != 10 || oldBD.IdlePct != 70 || oldBD.IowaitPct != 0 || oldBD.IRQPct != 0 || oldBD.OtherPct != 0 {
+		t.Fatalf("old kernel breakdown = %+v", oldBD)
+	}
+
+	seven1, err := parseStat([]byte("cpu 100 0 20 70 5 5\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seven2, err := parseStat([]byte("cpu 120 0 30 130 10 10\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sevenBD, err := cpuBreakdown(seven1, seven2)
+	if err != nil || sevenBD.IRQPct != 5 || sevenBD.IowaitPct != 5 {
+		t.Fatalf("7-col breakdown = %+v, err=%v", sevenBD, err)
 	}
 }
