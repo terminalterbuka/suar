@@ -1,5 +1,24 @@
 # Changelog
 
+## [v1.5.0] — 2026-12-16 — Deep Observability, Rotated Logs, Network Alerts & UI Polish
+
+Minor release adding `/proc`-only deep Linux observability, rotated host log archive inspection (`.gz`/plain) with >7-day `journalctl` date ranges, primary-interface Network RX/TX alert rules, expandable telemetry charts, `Servers` inventory filtering & `List | Grid` view, and a topbar Help & Support menu.
+
+### Added
+- **Deep `/proc` Observability & `sar -q` Load View:**
+  - Added migration `0019_observability_metrics.sql` for CPU breakdown (`user`, `system`, `iowait`, `irq`, `other`, `idle`), load averages (`1m`, `5m`, `15m`), process queue metrics (`runq_size`, `procs_total`, `procs_blocked`, `cpu_cores`), and primary-interface network throughput & errors (`net_interface`, `net_rx_bps`, `net_tx_bps`, `net_rx_errors`, `net_tx_errors`) with safe counter-reset delta guards.
+  - Added `/proc/stat`, `/proc/loadavg`, `/proc/net/route` (lowest-metric default route), and `/proc/net/dev` collectors (`CollectorNetwork`) requiring zero `root`, `sysstat`, or `iproute2`.
+  - Added stacked **CPU Usage** breakdown chart (`CpuBreakdownChart.svelte`), **Load Average** card (`Chart` with vCPU reference line | `Table (sar -q)` with `Average:` summary row), **Network Throughput** card (`RX`/`TX` auto-scaled units + error badge), and reusable **Expand (`⤢`)** full-screen chart modal (`ChartExpandModal.svelte`).
+- **Rotated Log Archives (`.gz`) & `journalctl` > 7 Days:**
+  - Added `source=file` backed by a compile-time 30-path allowlist (`DefaultAllowedLogFiles`, including system, web, database, and mail logs: `mail.log`, `mail.err`, `maillog`, `exim4/mainlog`, `exim/mainlog`, `exim_mainlog`).
+  - Added `GET /api/v1/servers/{id}/logs/archives` and archive streaming in `LogViewer` with canonical symlink-escape guards, remote `gzip -dc`/`zcat` + `grep -F` + `tail`, truncation banner, and `logs.archives.list` audit events, plus `14d`/`30d` presets and custom `since`/`until` UTC bounds for `journalctl`.
+- **Network RX & TX Alert Rules:** Added migration `0020_alert_network_metrics.sql`, backend evaluator/validation (`net_rx_high`, `net_tx_high` in `MB/s`), and UI rule support in `AlertRuleModal`.
+- **MCP Enrichment & Topbar Help Menu:** Conditionally emitted observability fields (`omitempty`) in `get_server_overview` and `get_server_metrics_history` ([docs/MCP.md](docs/MCP.md)), plus topbar `?` **Help & Support** dropdown (`HelpMenu.svelte`).
+- **`Servers` Inventory Filters & `List | Grid` View:** Added Group, Tag, and connectivity status filters alongside a `localStorage`-persisted `List | Grid` view toggle on `/servers`.
+
+### Changed & Fixed
+- **Chart Scaling & UI Polish:** Included finite latency samples from mixed-status (`offline`) buckets in `SSH Latency` Y-axis calculation, added proportional `1200×180` `viewBox` scaling for wide `Power Draw`, unified 2-row chart headers with pinned `⤢` Expand buttons, removed `Fresh` badge text from server detail monitoring, removed the Fleet top `Power` summary strip and `{n} samples` count, cleaned up Fleet `All freshness` filter & `ID` sort, and improved light-mode orange/amber contrast across charts, summaries, badges, and warning modals.
+
 ## [v1.4.1] — 2026-12-15 — Session Idle Timeout & Active Session Management
 
 ### Added
