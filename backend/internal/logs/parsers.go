@@ -93,6 +93,10 @@ func ParseSnapshotLines(stdout []byte, _ bool) []LogLine {
 
 // ParseTargets parses target discovery output for source, capping at maxTargets.
 func ParseTargets(source Source, stdout []byte, truncatedBySize bool, maxTargets int) ([]Target, bool) {
+	if source == SourceFile {
+		targets, trunc := ParseFileTargets(stdout, maxTargets)
+		return targets, truncatedBySize || trunc
+	}
 	if maxTargets <= 0 {
 		maxTargets = 500
 	}
@@ -321,11 +325,17 @@ func ClassifyCommandFailure(source Source, hasTarget bool, exitCode int, exitMis
 	if hasTarget && (source == SourceDocker || source == SourcePodman) && isContainerNotFound(lower) {
 		return true, "", ""
 	}
+	if source == SourceFile && exitCode == 44 {
+		return false, ReasonPermissionDenied, SafeUnavailableMessage(ReasonPermissionDenied)
+	}
 	if exitCode == 127 || isNotInstalledStderr(source, lower) {
 		return false, ReasonNotInstalled, SafeUnavailableMessage(ReasonNotInstalled)
 	}
 	if isPermissionDeniedStderr(lower) {
 		return false, ReasonPermissionDenied, SafeUnavailableMessage(ReasonPermissionDenied)
+	}
+	if source == SourceFile && exitCode == 45 {
+		return true, "", ""
 	}
 	if isNotRunningStderr(lower) {
 		return false, ReasonNotRunning, SafeUnavailableMessage(ReasonNotRunning)

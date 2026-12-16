@@ -17,6 +17,8 @@ const (
 	ConditionCPUHigh        = "cpu_high"
 	ConditionMemoryHigh     = "memory_high"
 	ConditionDiskHigh       = "disk_high"
+	ConditionNetRXHigh      = "net_rx_high"
+	ConditionNetTXHigh      = "net_tx_high"
 
 	ScopeAll    = "all"
 	ScopeGroup  = "group"

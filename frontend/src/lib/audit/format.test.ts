@@ -21,6 +21,7 @@ describe('audit action formatter', () => {
 		expect(formatAuditAction('terminal.session.open')).toBe('Terminal opened');
 		expect(formatAuditAction('terminal.session.close')).toBe('Terminal closed');
 		expect(formatAuditAction('logs.snapshot.read')).toBe('Logs viewed');
+		expect(formatAuditAction('logs.archives.list')).toBe('Log archives listed');
 		expect(formatAuditAction('files.upload')).toBe('File uploaded');
 		expect(formatAuditAction('monitoring.refresh.completed')).toBe('Monitoring completed');
 		expect(formatAuditAction('alerts.channel.created')).toBe('Alert channel created');

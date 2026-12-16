@@ -372,9 +372,13 @@ func (s *Service) execGetServerOverview(ctx context.Context, rawArgs json.RawMes
 		var createdAt, updatedAt time.Time
 
 		var snapOpStatus, snapOS, snapKernel, snapArch, snapRemote, snapDisk, snapPkgMgr, snapPwrSrc, snapErrCode sql.NullString
-		var snapCheckedAt, snapLastSuccess sql.NullTime
+		var snapCheckedAt, snapLastSuccess, snapNetSampledAt sql.NullTime
 		var snapLatency, snapUptime, snapPending, snapSecurity sql.NullInt64
 		var snapCPU, snapMem, snapLoad1, snapPwrWatts sql.NullFloat64
+		var snapCPUUser, snapCPUSystem, snapCPUIowait, snapCPUIRQ, snapCPUOther, snapCPUIdle sql.NullFloat64
+		var snapLoad5, snapLoad15, snapNetRXBps, snapNetTXBps sql.NullFloat64
+		var snapRunq, snapProcsTotal, snapProcsBlocked, snapCPUCores, snapNetRXErr, snapNetTXErr sql.NullInt64
+		var snapNetIface sql.NullString
 		var snapReboot sql.NullBool
 
 		err := tx.QueryRowContext(ctx, `
@@ -386,7 +390,10 @@ func (s *Service) execGetServerOverview(ctx context.Context, rawArgs json.RawMes
 				m.cpu_percent, m.memory_used_percent, m.load_1, m.uptime_seconds, m.disk_data,
 				m.os_name, m.kernel_version, m.architecture, m.detected_hostname,
 				m.pending_updates, m.security_updates, m.reboot_required, m.package_manager,
-				m.power_watts, m.power_source, m.error_code
+				m.power_watts, m.power_source, m.error_code,
+				m.cpu_user_pct, m.cpu_system_pct, m.cpu_iowait_pct, m.cpu_irq_pct, m.cpu_other_pct, m.cpu_idle_pct,
+				m.load_5, m.load_15, m.runq_size, m.procs_total, m.procs_blocked, m.cpu_cores,
+				m.net_interface, m.net_rx_bps, m.net_tx_bps, m.net_rx_errors, m.net_tx_errors, m.net_sampled_at
 			FROM servers s
 			LEFT JOIN servers jh ON jh.id = s.jump_host_id
 			LEFT JOIN server_monitoring_snapshots m ON m.server_id = s.id
@@ -399,6 +406,9 @@ func (s *Service) execGetServerOverview(ctx context.Context, rawArgs json.RawMes
 			&snapOS, &snapKernel, &snapArch, &snapRemote,
 			&snapPending, &snapSecurity, &snapReboot, &snapPkgMgr,
 			&snapPwrWatts, &snapPwrSrc, &snapErrCode,
+			&snapCPUUser, &snapCPUSystem, &snapCPUIowait, &snapCPUIRQ, &snapCPUOther, &snapCPUIdle,
+			&snapLoad5, &snapLoad15, &snapRunq, &snapProcsTotal, &snapProcsBlocked, &snapCPUCores,
+			&snapNetIface, &snapNetRXBps, &snapNetTXBps, &snapNetRXErr, &snapNetTXErr, &snapNetSampledAt,
 		)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -488,6 +498,68 @@ func (s *Service) execGetServerOverview(ctx context.Context, rawArgs json.RawMes
 			"created_at":          createdAt.UTC().Format(time.RFC3339),
 			"updated_at":          updatedAt.UTC().Format(time.RFC3339),
 		}
+		if snapLoad5.Valid {
+			payload["load_5"] = snapLoad5.Float64
+		}
+		if snapLoad15.Valid {
+			payload["load_15"] = snapLoad15.Float64
+		}
+		if snapRunq.Valid {
+			payload["runq_size"] = int(snapRunq.Int64)
+		}
+		if snapProcsTotal.Valid {
+			payload["procs_total"] = int(snapProcsTotal.Int64)
+		}
+		if snapProcsBlocked.Valid {
+			payload["procs_blocked"] = int(snapProcsBlocked.Int64)
+		}
+		if snapCPUCores.Valid {
+			payload["cpu_cores"] = int(snapCPUCores.Int64)
+		}
+		if snapCPUUser.Valid || snapCPUSystem.Valid || snapCPUIowait.Valid || snapCPUIRQ.Valid || snapCPUOther.Valid || snapCPUIdle.Valid {
+			bd := map[string]any{}
+			if snapCPUUser.Valid {
+				bd["user_pct"] = snapCPUUser.Float64
+			}
+			if snapCPUSystem.Valid {
+				bd["system_pct"] = snapCPUSystem.Float64
+			}
+			if snapCPUIowait.Valid {
+				bd["iowait_pct"] = snapCPUIowait.Float64
+			}
+			if snapCPUIRQ.Valid {
+				bd["irq_pct"] = snapCPUIRQ.Float64
+			}
+			if snapCPUOther.Valid {
+				bd["other_pct"] = snapCPUOther.Float64
+			}
+			if snapCPUIdle.Valid {
+				bd["idle_pct"] = snapCPUIdle.Float64
+			}
+			payload["cpu_breakdown"] = bd
+		}
+		if snapNetIface.Valid || snapNetRXBps.Valid || snapNetTXBps.Valid || snapNetRXErr.Valid || snapNetTXErr.Valid || snapNetSampledAt.Valid {
+			netMap := map[string]any{}
+			if snapNetIface.Valid {
+				netMap["interface"] = snapNetIface.String
+			}
+			if snapNetRXBps.Valid {
+				netMap["rx_bps"] = snapNetRXBps.Float64
+			}
+			if snapNetTXBps.Valid {
+				netMap["tx_bps"] = snapNetTXBps.Float64
+			}
+			if snapNetRXErr.Valid {
+				netMap["rx_errors"] = snapNetRXErr.Int64
+			}
+			if snapNetTXErr.Valid {
+				netMap["tx_errors"] = snapNetTXErr.Int64
+			}
+			if snapNetSampledAt.Valid {
+				netMap["sampled_at"] = snapNetSampledAt.Time.UTC().Format(time.RFC3339)
+			}
+			payload["network"] = netMap
+		}
 		return nil
 	})
 	if err != nil {
@@ -509,16 +581,36 @@ type metricsPointDTO struct {
 	Status           string   `json:"status"`
 	CPUPercentAvg    *float64 `json:"cpu_percent_avg"`
 	CPUPercentMax    *float64 `json:"cpu_percent_max"`
+	CPUUserPctAvg    *float64 `json:"cpu_user_pct_avg,omitempty"`
+	CPUSystemPctAvg  *float64 `json:"cpu_system_pct_avg,omitempty"`
+	CPUIowaitPctAvg  *float64 `json:"cpu_iowait_pct_avg,omitempty"`
+	CPUIRQPctAvg     *float64 `json:"cpu_irq_pct_avg,omitempty"`
+	CPUOtherPctAvg   *float64 `json:"cpu_other_pct_avg,omitempty"`
+	CPUIdlePctAvg    *float64 `json:"cpu_idle_pct_avg,omitempty"`
 	MemoryPercentAvg *float64 `json:"memory_percent_avg"`
 	MemoryPercentMax *float64 `json:"memory_percent_max"`
 	DiskPercentAvg   *float64 `json:"disk_percent_avg"`
 	DiskPercentMax   *float64 `json:"disk_percent_max"`
 	Load1Avg         *float64 `json:"load_1_avg"`
 	Load1Max         *float64 `json:"load_1_max"`
+	Load5Avg         *float64 `json:"load_5_avg,omitempty"`
+	Load15Avg        *float64 `json:"load_15_avg,omitempty"`
+	RunqSizeAvg      *float64 `json:"runq_size_avg,omitempty"`
+	RunqSizeMax      *int     `json:"runq_size_max,omitempty"`
+	ProcsTotalAvg    *float64 `json:"procs_total_avg,omitempty"`
+	ProcsBlockedAvg  *float64 `json:"procs_blocked_avg,omitempty"`
+	ProcsBlockedMax  *int     `json:"procs_blocked_max,omitempty"`
+	CPUCores         *int     `json:"cpu_cores,omitempty"`
 	LatencyMSAvg     *float64 `json:"latency_ms_avg"`
 	LatencyMSMax     *float64 `json:"latency_ms_max"`
 	PowerWattsAvg    *float64 `json:"power_watts_avg"`
 	PowerWattsMax    *float64 `json:"power_watts_max"`
+	NetRXBpsAvg      *float64 `json:"net_rx_bps_avg,omitempty"`
+	NetRXBpsMax      *float64 `json:"net_rx_bps_max,omitempty"`
+	NetTXBpsAvg      *float64 `json:"net_tx_bps_avg,omitempty"`
+	NetTXBpsMax      *float64 `json:"net_tx_bps_max,omitempty"`
+	NetRXErrorsSum   *int64   `json:"net_rx_errors_sum,omitempty"`
+	NetTXErrorsSum   *int64   `json:"net_tx_errors_sum,omitempty"`
 }
 
 func (s *Service) execGetServerMetricsHistory(ctx context.Context, rawArgs json.RawMessage) (any, *int64, error) {
@@ -560,23 +652,32 @@ func (s *Service) execGetServerMetricsHistory(ctx context.Context, rawArgs json.
 
 	var points []metricsPointDTO
 	var totalSamples, upSamples int64
+	var latestCPUCores sql.NullInt64
+	var latestNetIface sql.NullString
 	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
 		if err := checkServerAccessTx(ctx, tx, filter, serverID); err != nil {
 			return err
 		}
 		if err := tx.QueryRowContext(ctx, `
-			SELECT COUNT(*), COUNT(*) FILTER (WHERE status IN ('online', 'degraded'))
+			SELECT COUNT(*), COUNT(*) FILTER (WHERE status IN ('online', 'degraded')),
+				(SELECT cpu_cores FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND cpu_cores IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1),
+				(SELECT net_interface FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND net_interface IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1)
 			FROM server_metric_samples
 			WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3`,
 			serverID, from, to,
-		).Scan(&totalSamples, &upSamples); err != nil {
+		).Scan(&totalSamples, &upSamples, &latestCPUCores, &latestNetIface); err != nil {
 			return fmt.Errorf("count metrics samples: %w", err)
 		}
 
 		rows, err := tx.QueryContext(ctx, `
 			SELECT bucket_ts, sample_count, status,
-				cpu_avg, cpu_max, mem_avg, mem_max, disk_avg, disk_max,
-				load_avg, load_max, lat_avg, lat_max, pwr_avg, pwr_max
+				cpu_avg, cpu_max,
+				cpu_user_avg, cpu_sys_avg, cpu_io_avg, cpu_irq_avg, cpu_other_avg, cpu_idle_avg,
+				mem_avg, mem_max, disk_avg, disk_max,
+				load_avg, load_max, load5_avg, load15_avg,
+				runq_avg, runq_max, procs_total_avg, procs_blocked_avg, procs_blocked_max, cpu_cores_max,
+				lat_avg, lat_max, pwr_avg, pwr_max,
+				rx_bps_avg, rx_bps_max, tx_bps_avg, tx_bps_max, rx_err_sum, tx_err_sum
 			FROM (
 				SELECT
 					to_timestamp((floor(extract(epoch from sampled_at)::numeric / $4::numeric) * $4::numeric)::double precision) AS bucket_ts,
@@ -588,11 +689,22 @@ func (s *Service) execGetServerMetricsHistory(ctx context.Context, rawArgs json.
 						ELSE 'unknown'
 					END AS status,
 					AVG(cpu_percent) AS cpu_avg, MAX(cpu_percent) AS cpu_max,
+					AVG(cpu_user_pct) AS cpu_user_avg, AVG(cpu_system_pct) AS cpu_sys_avg,
+					AVG(cpu_iowait_pct) AS cpu_io_avg, AVG(cpu_irq_pct) AS cpu_irq_avg,
+					AVG(cpu_other_pct) AS cpu_other_avg, AVG(cpu_idle_pct) AS cpu_idle_avg,
 					AVG(memory_percent) AS mem_avg, MAX(memory_percent) AS mem_max,
 					AVG(disk_percent) AS disk_avg, MAX(disk_percent) AS disk_max,
 					AVG(load_1) AS load_avg, MAX(load_1) AS load_max,
+					AVG(load_5) AS load5_avg, AVG(load_15) AS load15_avg,
+					AVG(runq_size)::double precision AS runq_avg, MAX(runq_size) AS runq_max,
+					AVG(procs_total)::double precision AS procs_total_avg,
+					AVG(procs_blocked)::double precision AS procs_blocked_avg, MAX(procs_blocked) AS procs_blocked_max,
+					MAX(cpu_cores) AS cpu_cores_max,
 					AVG(latency_ms) AS lat_avg, MAX(latency_ms) AS lat_max,
-					AVG(power_watts) AS pwr_avg, MAX(power_watts) AS pwr_max
+					AVG(power_watts) AS pwr_avg, MAX(power_watts) AS pwr_max,
+					AVG(net_rx_bps) AS rx_bps_avg, MAX(net_rx_bps) AS rx_bps_max,
+					AVG(net_tx_bps) AS tx_bps_avg, MAX(net_tx_bps) AS tx_bps_max,
+					SUM(net_rx_errors)::bigint AS rx_err_sum, SUM(net_tx_errors)::bigint AS tx_err_sum
 				FROM server_metric_samples
 				WHERE server_id = $1
 				  AND sampled_at >= $2
@@ -614,26 +726,56 @@ func (s *Service) execGetServerMetricsHistory(ctx context.Context, rawArgs json.
 			var ts time.Time
 			var pt metricsPointDTO
 			var cpuAvg, cpuMax, memAvg, memMax, diskAvg, diskMax, loadAvg, loadMax, latAvg, latMax, pwrAvg, pwrMax sql.NullFloat64
+			var cpuUserAvg, cpuSysAvg, cpuIOAvg, cpuIRQAvg, cpuOtherAvg, cpuIdleAvg sql.NullFloat64
+			var load5Avg, load15Avg, runqAvg, procsTotalAvg, procsBlockedAvg sql.NullFloat64
+			var runqMax, procsBlockedMax, cpuCoresMax sql.NullInt64
+			var rxBpsAvg, rxBpsMax, txBpsAvg, txBpsMax sql.NullFloat64
+			var rxErrSum, txErrSum sql.NullInt64
 			if err := rows.Scan(
 				&ts, &pt.SampleCount, &pt.Status,
-				&cpuAvg, &cpuMax, &memAvg, &memMax, &diskAvg, &diskMax,
-				&loadAvg, &loadMax, &latAvg, &latMax, &pwrAvg, &pwrMax,
+				&cpuAvg, &cpuMax,
+				&cpuUserAvg, &cpuSysAvg, &cpuIOAvg, &cpuIRQAvg, &cpuOtherAvg, &cpuIdleAvg,
+				&memAvg, &memMax, &diskAvg, &diskMax,
+				&loadAvg, &loadMax, &load5Avg, &load15Avg,
+				&runqAvg, &runqMax, &procsTotalAvg, &procsBlockedAvg, &procsBlockedMax, &cpuCoresMax,
+				&latAvg, &latMax, &pwrAvg, &pwrMax,
+				&rxBpsAvg, &rxBpsMax, &txBpsAvg, &txBpsMax, &rxErrSum, &txErrSum,
 			); err != nil {
 				return err
 			}
 			pt.Timestamp = ts.UTC().Format(time.RFC3339)
 			pt.CPUPercentAvg = nullFloat64Ptr(cpuAvg)
 			pt.CPUPercentMax = nullFloat64Ptr(cpuMax)
+			pt.CPUUserPctAvg = nullFloat64Ptr(cpuUserAvg)
+			pt.CPUSystemPctAvg = nullFloat64Ptr(cpuSysAvg)
+			pt.CPUIowaitPctAvg = nullFloat64Ptr(cpuIOAvg)
+			pt.CPUIRQPctAvg = nullFloat64Ptr(cpuIRQAvg)
+			pt.CPUOtherPctAvg = nullFloat64Ptr(cpuOtherAvg)
+			pt.CPUIdlePctAvg = nullFloat64Ptr(cpuIdleAvg)
 			pt.MemoryPercentAvg = nullFloat64Ptr(memAvg)
 			pt.MemoryPercentMax = nullFloat64Ptr(memMax)
 			pt.DiskPercentAvg = nullFloat64Ptr(diskAvg)
 			pt.DiskPercentMax = nullFloat64Ptr(diskMax)
 			pt.Load1Avg = nullFloat64Ptr(loadAvg)
 			pt.Load1Max = nullFloat64Ptr(loadMax)
+			pt.Load5Avg = nullFloat64Ptr(load5Avg)
+			pt.Load15Avg = nullFloat64Ptr(load15Avg)
+			pt.RunqSizeAvg = nullFloat64Ptr(runqAvg)
+			pt.RunqSizeMax = nullIntPtr(runqMax)
+			pt.ProcsTotalAvg = nullFloat64Ptr(procsTotalAvg)
+			pt.ProcsBlockedAvg = nullFloat64Ptr(procsBlockedAvg)
+			pt.ProcsBlockedMax = nullIntPtr(procsBlockedMax)
+			pt.CPUCores = nullIntPtr(cpuCoresMax)
 			pt.LatencyMSAvg = nullFloat64Ptr(latAvg)
 			pt.LatencyMSMax = nullFloat64Ptr(latMax)
 			pt.PowerWattsAvg = nullFloat64Ptr(pwrAvg)
 			pt.PowerWattsMax = nullFloat64Ptr(pwrMax)
+			pt.NetRXBpsAvg = nullFloat64Ptr(rxBpsAvg)
+			pt.NetRXBpsMax = nullFloat64Ptr(rxBpsMax)
+			pt.NetTXBpsAvg = nullFloat64Ptr(txBpsAvg)
+			pt.NetTXBpsMax = nullFloat64Ptr(txBpsMax)
+			pt.NetRXErrorsSum = nullInt64Ptr(rxErrSum)
+			pt.NetTXErrorsSum = nullInt64Ptr(txErrSum)
 			points = append(points, pt)
 		}
 		return rows.Err()
@@ -647,7 +789,7 @@ func (s *Service) execGetServerMetricsHistory(ctx context.Context, rawArgs json.
 		pct := math.Round((float64(upSamples)/float64(totalSamples))*10000) / 100
 		uptimePct = &pct
 	}
-	return map[string]any{
+	resMap := map[string]any{
 		"server_id":      serverID,
 		"range":          rangeName,
 		"bucket_seconds": bucketSec,
@@ -656,7 +798,14 @@ func (s *Service) execGetServerMetricsHistory(ctx context.Context, rawArgs json.
 		"total_samples":  totalSamples,
 		"uptime_percent": uptimePct,
 		"points":         points,
-	}, &serverID, nil
+	}
+	if latestCPUCores.Valid {
+		resMap["cpu_cores"] = int(latestCPUCores.Int64)
+	}
+	if latestNetIface.Valid {
+		resMap["net_interface"] = latestNetIface.String
+	}
+	return resMap, &serverID, nil
 }
 
 // --- 4. get_power_telemetry ---

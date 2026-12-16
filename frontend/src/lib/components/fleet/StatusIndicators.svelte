@@ -17,7 +17,7 @@
 		value === 'online'
 			? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-500/15 dark:text-emerald-300'
 			: value === 'degraded'
-				? 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300'
+				? 'border-amber-300 bg-amber-100 text-amber-900 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300'
 				: value === 'offline'
 					? 'border-destructive/30'
 					: 'border-border bg-muted/60 text-muted-foreground'
@@ -35,7 +35,7 @@
 
 	const freshnessClass = $derived(
 		value === 'stale'
-			? 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300'
+			? 'border-amber-300 bg-amber-100 text-amber-900 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300'
 			: 'border-border bg-muted/40 text-muted-foreground'
 	);
 </script>

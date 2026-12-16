@@ -322,7 +322,7 @@
 						class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-foreground"
 					>
 						<div class="flex items-center gap-2">
-							<AlertTriangle class="size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+							<AlertTriangle class="size-4 shrink-0 text-orange-600 dark:text-amber-400" aria-hidden="true" />
 							<span>You have unsaved changes. Discard them and close?</span>
 						</div>
 						<div class="flex items-center gap-2">

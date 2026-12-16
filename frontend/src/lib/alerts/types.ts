@@ -5,7 +5,9 @@ export type AlertCondition =
 	| 'server_degraded'
 	| 'cpu_high'
 	| 'memory_high'
-	| 'disk_high';
+	| 'disk_high'
+	| 'net_rx_high'
+	| 'net_tx_high';
 
 export type AlertScopeType = 'all' | 'group' | 'tag' | 'server';
 

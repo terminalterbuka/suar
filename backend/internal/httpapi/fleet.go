@@ -440,26 +440,28 @@ type monitoringDTO struct {
 }
 
 type monitoringSnapshotDTO struct {
-	OperationalStatus string                  `json:"operationalStatus"`
-	MetricValidity    metricValidityDTO       `json:"metricValidity"`
-	CheckedAt         *string                 `json:"checkedAt"`
-	LastSuccessAt     *string                 `json:"lastSuccessAt"`
-	LatencyMS         *int64                  `json:"latencyMs"`
-	System            monitoringSystemDTO     `json:"system"`
-	UptimeSeconds     *int64                  `json:"uptimeSeconds"`
-	Load              monitoringLoadDTO       `json:"load"`
-	CPUPercent        *float64                `json:"cpuPercent"`
-	Memory            monitoringMemoryDTO     `json:"memory"`
-	Disk              *server.DiskData        `json:"disk"`
-	CapabilityData    *server.CapabilityData  `json:"capabilityData"`
-	Collectors        *server.CollectorStatus `json:"collectors"`
-	PendingUpdates    *int                    `json:"pendingUpdates"`
-	SecurityUpdates   *int                    `json:"securityUpdates"`
-	RebootRequired    *bool                   `json:"rebootRequired"`
-	PackageManager    *string                 `json:"packageManager"`
-	PowerWatts        *float64                `json:"powerWatts"`
-	PowerSource       *string                 `json:"powerSource"`
-	ErrorCode         *string                 `json:"errorCode"`
+	OperationalStatus string                     `json:"operationalStatus"`
+	MetricValidity    metricValidityDTO          `json:"metricValidity"`
+	CheckedAt         *string                    `json:"checkedAt"`
+	LastSuccessAt     *string                    `json:"lastSuccessAt"`
+	LatencyMS         *int64                     `json:"latencyMs"`
+	System            monitoringSystemDTO        `json:"system"`
+	UptimeSeconds     *int64                     `json:"uptimeSeconds"`
+	Load              monitoringLoadDTO          `json:"load"`
+	CPUPercent        *float64                   `json:"cpuPercent"`
+	CPUBreakdown      *monitoringCPUBreakdownDTO `json:"cpuBreakdown,omitempty"`
+	Memory            monitoringMemoryDTO        `json:"memory"`
+	Disk              *server.DiskData           `json:"disk"`
+	Network           *monitoringNetworkDTO      `json:"network,omitempty"`
+	CapabilityData    *server.CapabilityData     `json:"capabilityData"`
+	Collectors        *server.CollectorStatus    `json:"collectors"`
+	PendingUpdates    *int                       `json:"pendingUpdates"`
+	SecurityUpdates   *int                       `json:"securityUpdates"`
+	RebootRequired    *bool                      `json:"rebootRequired"`
+	PackageManager    *string                    `json:"packageManager"`
+	PowerWatts        *float64                   `json:"powerWatts"`
+	PowerSource       *string                    `json:"powerSource"`
+	ErrorCode         *string                    `json:"errorCode"`
 }
 
 type monitoringSystemDTO struct {
@@ -473,9 +475,30 @@ type monitoringSystemDTO struct {
 }
 
 type monitoringLoadDTO struct {
-	Load1  *float64 `json:"load1"`
-	Load5  *float64 `json:"load5"`
-	Load15 *float64 `json:"load15"`
+	Load1        *float64 `json:"load1"`
+	Load5        *float64 `json:"load5"`
+	Load15       *float64 `json:"load15"`
+	RunqSize     *int     `json:"runqSize,omitempty"`
+	ProcsTotal   *int     `json:"procsTotal,omitempty"`
+	ProcsBlocked *int     `json:"procsBlocked,omitempty"`
+}
+
+type monitoringCPUBreakdownDTO struct {
+	UserPct   *float64 `json:"userPct"`
+	SystemPct *float64 `json:"systemPct"`
+	IowaitPct *float64 `json:"iowaitPct"`
+	IRQPct    *float64 `json:"irqPct"`
+	OtherPct  *float64 `json:"otherPct"`
+	IdlePct   *float64 `json:"idlePct"`
+}
+
+type monitoringNetworkDTO struct {
+	Interface *string  `json:"interface"`
+	RXBps     *float64 `json:"rxBps"`
+	TXBps     *float64 `json:"txBps"`
+	RXErrors  *int64   `json:"rxErrors"`
+	TXErrors  *int64   `json:"txErrors"`
+	SampledAt *string  `json:"sampledAt"`
 }
 
 type monitoringMemoryDTO struct {
@@ -498,6 +521,33 @@ func toMonitoringDTO(v server.MonitoringView) monitoringDTO {
 	if s.CapabilityData != nil && s.CapabilityData.CPUCount != nil {
 		v := *s.CapabilityData.CPUCount
 		logicalCPUs = &v
+	} else if s.CPUCores != nil {
+		v := *s.CPUCores
+		logicalCPUs = &v
+	}
+	var cpuBreakdown *monitoringCPUBreakdownDTO
+	if s.CPUUserPct != nil || s.CPUSystemPct != nil || s.CPUIowaitPct != nil ||
+		s.CPUIRQPct != nil || s.CPUOtherPct != nil || s.CPUIdlePct != nil {
+		cpuBreakdown = &monitoringCPUBreakdownDTO{
+			UserPct:   s.CPUUserPct,
+			SystemPct: s.CPUSystemPct,
+			IowaitPct: s.CPUIowaitPct,
+			IRQPct:    s.CPUIRQPct,
+			OtherPct:  s.CPUOtherPct,
+			IdlePct:   s.CPUIdlePct,
+		}
+	}
+	var network *monitoringNetworkDTO
+	if s.NetInterface != nil || s.NetRXBps != nil || s.NetTXBps != nil ||
+		s.NetRXErrors != nil || s.NetTXErrors != nil || s.NetSampledAt != nil {
+		network = &monitoringNetworkDTO{
+			Interface: s.NetInterface,
+			RXBps:     s.NetRXBps,
+			TXBps:     s.NetTXBps,
+			RXErrors:  s.NetRXErrors,
+			TXErrors:  s.NetTXErrors,
+			SampledAt: timeOrNilTime(s.NetSampledAt),
+		}
 	}
 	out.Snapshot = &monitoringSnapshotDTO{
 		OperationalStatus: s.OperationalStatus,
@@ -510,13 +560,21 @@ func toMonitoringDTO(v server.MonitoringView) monitoringDTO {
 			OSVersion: s.OSVersion, KernelVersion: s.KernelVersion, Architecture: s.Architecture,
 		},
 		UptimeSeconds: s.UptimeSeconds,
-		Load:          monitoringLoadDTO{Load1: s.Load1, Load5: s.Load5, Load15: s.Load15},
-		CPUPercent:    s.CPUPercent,
+		Load: monitoringLoadDTO{
+			Load1:        s.Load1,
+			Load5:        s.Load5,
+			Load15:       s.Load15,
+			RunqSize:     s.RunqSize,
+			ProcsTotal:   s.ProcsTotal,
+			ProcsBlocked: s.ProcsBlocked,
+		},
+		CPUPercent:   s.CPUPercent,
+		CPUBreakdown: cpuBreakdown,
 		Memory: monitoringMemoryDTO{
 			TotalBytes: s.MemoryTotalBytes, AvailableBytes: s.MemoryAvailableBytes,
 			UsedPercent: s.MemoryUsedPercent,
 		},
-		Disk: s.DiskData, CapabilityData: s.CapabilityData,
+		Disk: s.DiskData, Network: network, CapabilityData: s.CapabilityData,
 		Collectors:      s.CollectorStatus,
 		PendingUpdates:  s.PendingUpdates,
 		SecurityUpdates: s.SecurityUpdates,
@@ -550,12 +608,16 @@ type metricSummaryStatsDTO struct {
 type telemetrySummaryDTO struct {
 	TotalSamples  int64                 `json:"totalSamples"`
 	UptimePercent *float64              `json:"uptimePercent"`
+	CPUCores      *int                  `json:"cpuCores,omitempty"`
+	NetInterface  *string               `json:"netInterface,omitempty"`
 	CPUPercent    metricSummaryStatsDTO `json:"cpuPercent"`
 	MemoryPercent metricSummaryStatsDTO `json:"memoryPercent"`
 	DiskPercent   metricSummaryStatsDTO `json:"diskPercent"`
 	Load1         metricSummaryStatsDTO `json:"load1"`
 	LatencyMS     metricSummaryStatsDTO `json:"latencyMs"`
 	PowerWatts    metricSummaryStatsDTO `json:"powerWatts"`
+	NetRXBps      metricSummaryStatsDTO `json:"netRxBps"`
+	NetTXBps      metricSummaryStatsDTO `json:"netTxBps"`
 	EnergyKWh24h  *float64              `json:"energyKwh24h"`
 	EnergyKWh7d   *float64              `json:"energyKwh7d"`
 	EnergyKWh30d  *float64              `json:"energyKwh30d"`
@@ -567,16 +629,36 @@ type telemetryPointDTO struct {
 	Status           string   `json:"status"`
 	CPUPercentAvg    *float64 `json:"cpuPercentAvg"`
 	CPUPercentMax    *float64 `json:"cpuPercentMax"`
+	CPUUserPctAvg    *float64 `json:"cpuUserPctAvg,omitempty"`
+	CPUSystemPctAvg  *float64 `json:"cpuSystemPctAvg,omitempty"`
+	CPUIowaitPctAvg  *float64 `json:"cpuIowaitPctAvg,omitempty"`
+	CPUIRQPctAvg     *float64 `json:"cpuIrqPctAvg,omitempty"`
+	CPUOtherPctAvg   *float64 `json:"cpuOtherPctAvg,omitempty"`
+	CPUIdlePctAvg    *float64 `json:"cpuIdlePctAvg,omitempty"`
 	MemoryPercentAvg *float64 `json:"memoryPercentAvg"`
 	MemoryPercentMax *float64 `json:"memoryPercentMax"`
 	DiskPercentAvg   *float64 `json:"diskPercentAvg"`
 	DiskPercentMax   *float64 `json:"diskPercentMax"`
 	Load1Avg         *float64 `json:"load1Avg"`
 	Load1Max         *float64 `json:"load1Max"`
+	Load5Avg         *float64 `json:"load5Avg,omitempty"`
+	Load15Avg        *float64 `json:"load15Avg,omitempty"`
+	RunqSizeAvg      *float64 `json:"runqSizeAvg,omitempty"`
+	RunqSizeMax      *int     `json:"runqSizeMax,omitempty"`
+	ProcsTotalAvg    *float64 `json:"procsTotalAvg,omitempty"`
+	ProcsBlockedAvg  *float64 `json:"procsBlockedAvg,omitempty"`
+	ProcsBlockedMax  *int     `json:"procsBlockedMax,omitempty"`
+	CPUCores         *int     `json:"cpuCores,omitempty"`
 	LatencyMSAvg     *float64 `json:"latencyMsAvg"`
 	LatencyMSMax     *float64 `json:"latencyMsMax"`
 	PowerWattsAvg    *float64 `json:"powerWattsAvg"`
 	PowerWattsMax    *float64 `json:"powerWattsMax"`
+	NetRXBpsAvg      *float64 `json:"netRxBpsAvg,omitempty"`
+	NetRXBpsMax      *float64 `json:"netRxBpsMax,omitempty"`
+	NetTXBpsAvg      *float64 `json:"netTxBpsAvg,omitempty"`
+	NetTXBpsMax      *float64 `json:"netTxBpsMax,omitempty"`
+	NetRXErrorsSum   *int64   `json:"netRxErrorsSum,omitempty"`
+	NetTXErrorsSum   *int64   `json:"netTxErrorsSum,omitempty"`
 }
 
 type telemetryAlertMarkerDTO struct {
@@ -607,16 +689,36 @@ func toTelemetryHistoryDTO(h server.TelemetryHistory) telemetryHistoryDTO {
 			Status:           p.Status,
 			CPUPercentAvg:    p.CPUPercentAvg,
 			CPUPercentMax:    p.CPUPercentMax,
+			CPUUserPctAvg:    p.CPUUserPctAvg,
+			CPUSystemPctAvg:  p.CPUSystemPctAvg,
+			CPUIowaitPctAvg:  p.CPUIowaitPctAvg,
+			CPUIRQPctAvg:     p.CPUIRQPctAvg,
+			CPUOtherPctAvg:   p.CPUOtherPctAvg,
+			CPUIdlePctAvg:    p.CPUIdlePctAvg,
 			MemoryPercentAvg: p.MemoryPercentAvg,
 			MemoryPercentMax: p.MemoryPercentMax,
 			DiskPercentAvg:   p.DiskPercentAvg,
 			DiskPercentMax:   p.DiskPercentMax,
 			Load1Avg:         p.Load1Avg,
 			Load1Max:         p.Load1Max,
+			Load5Avg:         p.Load5Avg,
+			Load15Avg:        p.Load15Avg,
+			RunqSizeAvg:      p.RunqSizeAvg,
+			RunqSizeMax:      p.RunqSizeMax,
+			ProcsTotalAvg:    p.ProcsTotalAvg,
+			ProcsBlockedAvg:  p.ProcsBlockedAvg,
+			ProcsBlockedMax:  p.ProcsBlockedMax,
+			CPUCores:         p.CPUCores,
 			LatencyMSAvg:     p.LatencyMSAvg,
 			LatencyMSMax:     p.LatencyMSMax,
 			PowerWattsAvg:    p.PowerWattsAvg,
 			PowerWattsMax:    p.PowerWattsMax,
+			NetRXBpsAvg:      p.NetRXBpsAvg,
+			NetRXBpsMax:      p.NetRXBpsMax,
+			NetTXBpsAvg:      p.NetTXBpsAvg,
+			NetTXBpsMax:      p.NetTXBpsMax,
+			NetRXErrorsSum:   p.NetRXErrorsSum,
+			NetTXErrorsSum:   p.NetTXErrorsSum,
 		})
 	}
 	alerts := make([]telemetryAlertMarkerDTO, 0, len(h.Alerts))
@@ -640,12 +742,16 @@ func toTelemetryHistoryDTO(h server.TelemetryHistory) telemetryHistoryDTO {
 		Summary: telemetrySummaryDTO{
 			TotalSamples:  h.Summary.TotalSamples,
 			UptimePercent: h.Summary.UptimePercent,
+			CPUCores:      h.Summary.CPUCores,
+			NetInterface:  h.Summary.NetInterface,
 			CPUPercent:    toMetricSummaryStatsDTO(h.Summary.CPUPercent),
 			MemoryPercent: toMetricSummaryStatsDTO(h.Summary.MemoryPercent),
 			DiskPercent:   toMetricSummaryStatsDTO(h.Summary.DiskPercent),
 			Load1:         toMetricSummaryStatsDTO(h.Summary.Load1),
 			LatencyMS:     toMetricSummaryStatsDTO(h.Summary.LatencyMS),
 			PowerWatts:    toMetricSummaryStatsDTO(h.Summary.PowerWatts),
+			NetRXBps:      toMetricSummaryStatsDTO(h.Summary.NetRXBps),
+			NetTXBps:      toMetricSummaryStatsDTO(h.Summary.NetTXBps),
 			EnergyKWh24h:  h.Summary.EnergyKWh24h,
 			EnergyKWh7d:   h.Summary.EnergyKWh7d,
 			EnergyKWh30d:  h.Summary.EnergyKWh30d,

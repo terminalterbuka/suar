@@ -18,7 +18,8 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Select } from '$lib/components/ui/select';
-	import { getLogSnapshot, listLogTargets } from '$lib/logs/client';
+	import { formatAbsoluteTime, formatBytes } from '$lib/fleet/format';
+	import { getLogSnapshot, listLogArchives, listLogTargets } from '$lib/logs/client';
 	import {
 		appendBoundedLines,
 		createLogStream,
@@ -26,6 +27,7 @@
 		type LogStreamHandle
 	} from '$lib/logs/stream';
 	import type {
+		LogArchive,
 		LogLine,
 		LogPriority,
 		LogSincePreset,
@@ -48,7 +50,8 @@
 	const SOURCE_LABELS: Record<LogSource, string> = {
 		journald: 'Systemd Journal',
 		docker: 'Docker',
-		podman: 'Podman'
+		podman: 'Podman',
+		file: 'Log Files'
 	};
 
 	const SINCE_OPTIONS: Array<{ value: '' | LogSincePreset; label: string }> = [
@@ -57,7 +60,9 @@
 		{ value: '1h', label: 'Last 1h' },
 		{ value: '6h', label: 'Last 6h' },
 		{ value: '24h', label: 'Last 24h' },
-		{ value: '7d', label: 'Last 7d' }
+		{ value: '7d', label: 'Last 7d' },
+		{ value: '14d', label: 'Last 14d' },
+		{ value: '30d', label: 'Last 30d' }
 	];
 
 	const PRIORITY_OPTIONS: Array<{ value: '' | LogPriority; label: string }> = [
@@ -79,10 +84,20 @@
 	let lineCount = $state<number>(200);
 	let since = $state<'' | LogSincePreset>('');
 	let priority = $state<'' | LogPriority>('');
+	let useCustomRange = $state(false);
+	let customSinceInput = $state('');
+	let customUntilInput = $state('');
+	let appliedCustomSince = $state('');
+	let appliedCustomUntil = $state('');
+	let rangeError = $state<string | null>(null);
 
 	let targets = $state<LogTarget[]>([]);
 	let targetsTruncated = $state(false);
 	let targetsLoading = $state(false);
+	let archives = $state<LogArchive[]>([]);
+	let selectedArchive = $state('');
+	let archivesTruncated = $state(false);
+	let archivesLoading = $state(false);
 	let snapshotLoading = $state(false);
 
 	let lines = $state<LogLine[]>([]);
@@ -106,14 +121,17 @@
 	let viewportEl = $state<HTMLDivElement | null>(null);
 
 	let targetsController: AbortController | null = null;
+	let archivesController: AbortController | null = null;
 	let snapshotController: AbortController | null = null;
 	let targetsSeq = 0;
+	let archivesSeq = 0;
 	let snapshotSeq = 0;
 	let copyTimer: ReturnType<typeof setTimeout> | null = null;
 	let lastLoadedKey: string | null = null;
 	const normalizedInitialUnit = $derived(initialUnit.trim());
 
 	function findCapabilityForSource(src: LogSource): Capability | undefined {
+		if (src === 'file') return undefined;
 		const names =
 			src === 'journald' ? ['journalctl', 'systemctl', 'systemd'] : [src];
 		for (const name of names) {
@@ -135,7 +153,13 @@
 		};
 	});
 
-	const targetRequired = $derived(source === 'docker' || source === 'podman');
+	const targetRequired = $derived(source === 'docker' || source === 'podman' || source === 'file');
+	const hasCustomUntil = $derived(
+		source === 'journald' &&
+			useCustomRange &&
+			(appliedCustomUntil !== '' || customUntilInput.trim() !== '')
+	);
+	const followDisabledByMode = $derived(source === 'file' || hasCustomUntil);
 	const canFetchLogs = $derived(!unavailableState && (!targetRequired || selectedTarget !== ''));
 
 	const filteredLines = $derived.by(() => {
@@ -178,13 +202,54 @@
 		return target.state ? `${base} (${target.state})` : base;
 	}
 
+	function formatArchiveLabel(archive: LogArchive): string {
+		const meta: string[] = [];
+		if (archive.isActive) {
+			meta.push('Active');
+		} else if (archive.isGzip) {
+			meta.push('gzip');
+		}
+		const sizeLabel = formatBytes(archive.sizeBytes);
+		if (sizeLabel) {
+			meta.push(sizeLabel);
+		}
+		if (!archive.isActive && archive.modifiedAt) {
+			meta.push(formatAbsoluteTime(archive.modifiedAt) ?? archive.modifiedAt);
+		}
+		return meta.length > 0 ? `${archive.name} (${meta.join(' · ')})` : archive.name;
+	}
+
+	const RFC3339_TIMESTAMP =
+		/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+
+	function normalizeRangeTimestamp(val: string): string | null {
+		const trimmed = val.trim();
+		if (!trimmed) return null;
+		const parsed = new Date(trimmed);
+		if (Number.isNaN(parsed.getTime())) return null;
+		if (RFC3339_TIMESTAMP.test(trimmed)) return trimmed;
+		return parsed.toISOString();
+	}
+
 	function currentParams(): LogSnapshotParams {
+		const trimmedFilter = filterText.trim();
+		let resolvedSince: string | undefined;
+		let resolvedUntil: string | undefined;
+		if (source === 'journald' && useCustomRange) {
+			resolvedSince = appliedCustomSince || undefined;
+			resolvedUntil = appliedCustomUntil || undefined;
+		} else if (source !== 'file') {
+			resolvedSince = since || undefined;
+		}
 		return {
 			source,
 			target: selectedTarget || undefined,
 			lines: lineCount,
-			since: since || undefined,
-			priority: source === 'journald' && priority ? priority : undefined
+			since: resolvedSince,
+			until: resolvedUntil,
+			priority: source === 'journald' && priority ? priority : undefined,
+			archive: source === 'file' && selectedArchive ? selectedArchive : undefined,
+			filter: source === 'file' && trimmedFilter ? trimmedFilter : undefined
 		};
 	}
 
@@ -192,6 +257,12 @@
 		targetsSeq++;
 		targetsController?.abort();
 		targetsController = null;
+	}
+
+	function abortArchives(): void {
+		archivesSeq++;
+		archivesController?.abort();
+		archivesController = null;
 	}
 
 	function abortSnapshot(): void {
@@ -222,10 +293,14 @@
 		const controller = new AbortController();
 		targetsController = controller;
 
+		abortArchives();
 		abortSnapshot();
 		stopFollow();
 
 		targetsLoading = true;
+		archives = [];
+		selectedArchive = '';
+		archivesTruncated = false;
 		errorMessage = null;
 		streamNotice = null;
 		unavailableState = null;
@@ -267,7 +342,11 @@
 					selectedTarget = targets[0]?.id ?? '';
 				}
 				if (selectedTarget) {
-					await loadSnapshot();
+					if (requestedSource === 'file') {
+						await loadArchivesAndSnapshot(selectedTarget);
+					} else {
+						await loadSnapshot();
+					}
 				} else {
 					lines = [];
 					droppedCount = 0;
@@ -286,6 +365,60 @@
 		} finally {
 			if (seq === targetsSeq) {
 				targetsLoading = false;
+			}
+		}
+	}
+
+	async function loadArchivesAndSnapshot(targetPath: string): Promise<void> {
+		if (source !== 'file' || !targetPath) return;
+		const seq = ++archivesSeq;
+		archivesController?.abort();
+		const controller = new AbortController();
+		archivesController = controller;
+
+		archivesLoading = true;
+		errorMessage = null;
+		streamNotice = null;
+
+		try {
+			const res = await listLogArchives(serverId, targetPath, undefined, {
+				signal: controller.signal
+			});
+			if (seq !== archivesSeq) return;
+
+			archives = res.archives ?? [];
+			archivesTruncated = Boolean(res.truncated);
+
+			if (!res.available) {
+				selectedArchive = '';
+				lines = [];
+				droppedCount = 0;
+				truncated = false;
+				fetchedAt = null;
+				unavailableState = {
+					reason: res.unavailableReason || 'unavailable',
+					message: res.message || defaultUnavailableMessage('file', res.unavailableReason)
+				};
+				return;
+			}
+
+			const stillValid = selectedArchive !== '' && archives.some((a) => a.name === selectedArchive);
+			if (!stillValid) {
+				selectedArchive =
+					archives.find((a) => a.isActive)?.name ?? archives[0]?.name ?? '';
+			}
+			await loadSnapshot();
+		} catch (err) {
+			if (seq !== archivesSeq) return;
+			if (err instanceof ApiError && err.code === 'aborted') return;
+			if (err instanceof ApiError && err.status === 401) {
+				await goto('/login?reason=expired');
+				return;
+			}
+			errorMessage = formatError(err, 'Unable to load log archives.');
+		} finally {
+			if (seq === archivesSeq) {
+				archivesLoading = false;
 			}
 		}
 	}
@@ -343,7 +476,7 @@
 	}
 
 	function startFollow(): void {
-		if (!canFetchLogs || following) return;
+		if (!canFetchLogs || following || followDisabledByMode) return;
 		abortSnapshot();
 		snapshotLoading = false;
 		errorMessage = null;
@@ -394,29 +527,117 @@
 		if (nextSource === source) return;
 		stopFollow();
 		abortTargets();
+		abortArchives();
 		abortSnapshot();
 		source = nextSource;
 		selectedTarget = '';
 		targets = [];
+		targetsTruncated = false;
+		archives = [];
+		selectedArchive = '';
+		archivesTruncated = false;
 		lines = [];
 		droppedCount = 0;
 		truncated = false;
 		fetchedAt = null;
 		if (nextSource !== 'journald') {
 			priority = '';
+			useCustomRange = false;
+			customSinceInput = '';
+			customUntilInput = '';
+			appliedCustomSince = '';
+			appliedCustomUntil = '';
+			rangeError = null;
 		}
 		void loadTargets();
 	}
 
 	function handleTargetChange(nextTarget: string): void {
 		stopFollow();
+		abortArchives();
 		abortSnapshot();
 		selectedTarget = nextTarget;
+		archives = [];
+		selectedArchive = '';
+		archivesTruncated = false;
 		lines = [];
 		droppedCount = 0;
 		truncated = false;
 		fetchedAt = null;
-		if (!targetRequired || selectedTarget !== '') {
+		if (source === 'file' && selectedTarget !== '') {
+			void loadArchivesAndSnapshot(selectedTarget);
+		} else if (!targetRequired || selectedTarget !== '') {
+			void loadSnapshot();
+		}
+	}
+
+	function handleArchiveChange(nextArchive: string): void {
+		if (nextArchive === selectedArchive) return;
+		stopFollow();
+		abortSnapshot();
+		selectedArchive = nextArchive;
+		lines = [];
+		droppedCount = 0;
+		truncated = false;
+		fetchedAt = null;
+		if (canFetchLogs) {
+			void loadSnapshot();
+		}
+	}
+
+	function toggleCustomRange(): void {
+		rangeError = null;
+		if (useCustomRange) {
+			clearCustomRange(true);
+		} else {
+			useCustomRange = true;
+		}
+	}
+
+	function applyCustomRange(): void {
+		rangeError = null;
+		const rawSince = customSinceInput.trim();
+		const rawUntil = customUntilInput.trim();
+		const parsedSince = rawSince ? normalizeRangeTimestamp(rawSince) : null;
+		const parsedUntil = rawUntil ? normalizeRangeTimestamp(rawUntil) : null;
+
+		if (rawSince && !parsedSince) {
+			rangeError = 'Enter a valid Since date and time.';
+			return;
+		}
+		if (rawUntil && !parsedUntil) {
+			rangeError = 'Enter a valid Until date and time.';
+			return;
+		}
+		if (
+			parsedSince &&
+			parsedUntil &&
+			new Date(parsedSince).getTime() > new Date(parsedUntil).getTime()
+		) {
+			rangeError = 'Since time must be earlier than or equal to Until time.';
+			return;
+		}
+
+		appliedCustomSince = parsedSince ?? '';
+		appliedCustomUntil = parsedUntil ?? '';
+		if (appliedCustomUntil) {
+			stopFollow();
+		}
+		if (canFetchLogs) {
+			void loadSnapshot();
+		}
+	}
+
+	function clearCustomRange(closePanel = false): void {
+		customSinceInput = '';
+		customUntilInput = '';
+		appliedCustomSince = '';
+		appliedCustomUntil = '';
+		rangeError = null;
+		if (closePanel) {
+			useCustomRange = false;
+		}
+		if (canFetchLogs) {
 			void loadSnapshot();
 		}
 	}
@@ -493,6 +714,7 @@
 		lastLoadedKey = loadKey;
 		stopFollow();
 		abortTargets();
+		abortArchives();
 		abortSnapshot();
 		if (unit) {
 			source = 'journald';
@@ -501,6 +723,9 @@
 			selectedTarget = '';
 		}
 		targets = [];
+		archives = [];
+		selectedArchive = '';
+		archivesTruncated = false;
 		lines = [];
 		droppedCount = 0;
 		truncated = false;
@@ -522,6 +747,7 @@
 	onDestroy(() => {
 		stopFollow();
 		abortTargets();
+		abortArchives();
 		abortSnapshot();
 		if (copyTimer) {
 			clearTimeout(copyTimer);
@@ -541,7 +767,8 @@
 					options={[
 						{ value: 'journald', label: 'Systemd Journal' },
 						{ value: 'docker', label: 'Docker' },
-						{ value: 'podman', label: 'Podman' }
+						{ value: 'podman', label: 'Podman' },
+						{ value: 'file', label: 'Log Files' }
 					]}
 					value={source}
 					onchange={(value) => handleSourceChange(value as LogSource)}
@@ -566,7 +793,7 @@
 					options={source === 'journald'
 						? journaldTargetOptions
 						: targets.length === 0
-							? [{ value: '', label: 'No containers found' }]
+							? [{ value: '', label: source === 'file' ? 'No log files found' : 'No containers found' }]
 							: targets.map((target) => ({ value: target.id, label: formatTargetOption(target) }))}
 					value={selectedTarget}
 					disabled={targetsLoading || Boolean(unavailableState)}
@@ -583,6 +810,31 @@
 					<RotateCw class="size-3.5 {targetsLoading ? 'animate-spin' : ''}" aria-hidden="true" />
 				</Button>
 			</div>
+
+			{#if source === 'file'}
+				<div class="flex items-center gap-1.5">
+					<label for="log-archive-select" class="text-xs font-medium text-muted-foreground">
+						Archive
+					</label>
+					<Select
+						id="log-archive-select"
+						aria-label="Archive"
+						class="min-w-[11rem] max-w-[20rem]"
+						options={archives.length === 0
+							? [{ value: '', label: 'Active file' }]
+							: archives.map((archive) => ({
+									value: archive.name,
+									label: formatArchiveLabel(archive)
+								}))}
+						value={selectedArchive}
+						disabled={targetsLoading || archivesLoading || Boolean(unavailableState) || archives.length === 0}
+						onchange={(value) => handleArchiveChange(value)}
+					/>
+				</div>
+				{#if archivesTruncated}
+					<Badge variant="outline" class="text-[11px]">Archive list truncated</Badge>
+				{/if}
+			{/if}
 
 			{#if targetsTruncated}
 				<Badge variant="outline" class="text-[11px]">Target list truncated</Badge>
@@ -618,20 +870,32 @@
 					/>
 				</div>
 
-				<div class="flex items-center gap-1.5">
-					<label for="log-since" class="text-xs font-medium text-muted-foreground">Since</label>
-					<Select
-						id="log-since"
-						options={SINCE_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label }))}
-						value={since}
-						onchange={(value) => {
-							since = value as '' | LogSincePreset;
-							handleFilterControlChange();
-						}}
-					/>
-				</div>
+				{#if source !== 'file' && !(source === 'journald' && useCustomRange)}
+					<div class="flex items-center gap-1.5">
+						<label for="log-since" class="text-xs font-medium text-muted-foreground">Since</label>
+						<Select
+							id="log-since"
+							options={SINCE_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label }))}
+							value={since}
+							onchange={(value) => {
+								since = value as '' | LogSincePreset;
+								handleFilterControlChange();
+							}}
+						/>
+					</div>
+				{/if}
 
 				{#if source === 'journald'}
+					<Button
+						variant={useCustomRange ? 'secondary' : 'outline'}
+						size="sm"
+						aria-pressed={useCustomRange}
+						data-testid="journald-custom-range-btn"
+						onclick={toggleCustomRange}
+					>
+						Custom range
+					</Button>
+
 					<div class="flex items-center gap-1.5">
 						<label for="log-priority" class="text-xs font-medium text-muted-foreground">
 							Priority
@@ -654,7 +918,7 @@
 					variant="outline"
 					size="sm"
 					onclick={() => void loadSnapshot()}
-					disabled={!canFetchLogs || following || snapshotLoading || targetsLoading}
+					disabled={!canFetchLogs || following || snapshotLoading || targetsLoading || archivesLoading}
 				>
 					<RefreshCw class="size-3.5 {snapshotLoading ? 'animate-spin' : ''}" aria-hidden="true" />
 					<span>Refresh</span>
@@ -664,7 +928,12 @@
 					variant={following ? 'destructive' : 'default'}
 					size="sm"
 					onclick={toggleFollow}
-					disabled={!following && (!canFetchLogs || targetsLoading)}
+					disabled={following ? false : (followDisabledByMode || !canFetchLogs || targetsLoading)}
+					title={followDisabledByMode
+						? source === 'file'
+							? 'Live follow is unavailable for log files'
+							: 'Live follow is unavailable when an Until time is set'
+						: undefined}
 				>
 					{#if following}
 						<Square class="size-3.5" aria-hidden="true" />
@@ -676,6 +945,62 @@
 				</Button>
 			</div>
 		</div>
+
+		{#if source === 'journald' && useCustomRange}
+			<div class="flex flex-wrap items-center gap-2 border-t pt-2.5">
+				<div class="flex items-center gap-1.5">
+					<label for="logs-since-input" class="text-xs font-medium text-muted-foreground">
+						Since
+					</label>
+					<input
+						id="logs-since-input"
+						type="datetime-local"
+						data-testid="logs-since-input"
+						bind:value={customSinceInput}
+						class="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+					/>
+				</div>
+				<div class="flex items-center gap-1.5">
+					<label for="logs-until-input" class="text-xs font-medium text-muted-foreground">
+						Until
+					</label>
+					<input
+						id="logs-until-input"
+						type="datetime-local"
+						data-testid="logs-until-input"
+						bind:value={customUntilInput}
+						oninput={() => {
+							if (customUntilInput.trim() !== '' && following) {
+								stopFollow();
+							}
+						}}
+						class="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+					/>
+				</div>
+				<Button
+					variant="secondary"
+					size="sm"
+					data-testid="logs-apply-range-btn"
+					onclick={applyCustomRange}
+					disabled={!canFetchLogs || snapshotLoading || targetsLoading}
+				>
+					Apply range
+				</Button>
+				<Button
+					variant="ghost"
+					size="sm"
+					data-testid="logs-clear-range-btn"
+					onclick={() => clearCustomRange(false)}
+				>
+					Clear
+				</Button>
+			</div>
+			{#if rangeError}
+				<p role="alert" data-testid="logs-range-error" class="text-xs text-destructive">
+					{rangeError}
+				</p>
+			{/if}
+		{/if}
 	</div>
 
 	{#if errorMessage}
@@ -717,24 +1042,60 @@
 			data-testid="log-no-targets"
 			class="rounded-md border bg-muted/20 p-6 text-center text-xs text-muted-foreground"
 		>
-			No containers found for {SOURCE_LABELS[source]}. Start a container or reload targets.
+			{#if source === 'file'}
+				No allowlisted log files found on this server.
+			{:else}
+				No containers found for {SOURCE_LABELS[source]}. Start a container or reload targets.
+			{/if}
 		</div>
 	{:else}
+		{#if truncated}
+			<div
+				role="status"
+				data-testid="logs-truncated-banner"
+				class="flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:border-amber-400/40 dark:bg-amber-500/15 dark:text-amber-200"
+			>
+				<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+				<span>Output truncated — showing the most recent bounded lines.</span>
+			</div>
+		{/if}
+
 		<!-- Viewport filter & output utilities -->
 		<div class="flex flex-wrap items-center justify-between gap-2">
-			<div class="relative min-w-[14rem] flex-1 max-w-sm">
-				<Search
-					class="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground"
-					aria-hidden="true"
-				/>
-				<input
-					type="search"
-					aria-label="Filter logs"
-					placeholder="Filter displayed lines…"
-					bind:value={filterText}
-					class="h-8 w-full rounded-md border border-input bg-background pl-8 pr-2 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-				/>
-			</div>
+			<form
+				class="flex min-w-[14rem] flex-1 max-w-md items-center gap-1.5"
+				onsubmit={(e) => {
+					e.preventDefault();
+					if (source === 'file' && canFetchLogs) {
+						void loadSnapshot();
+					}
+				}}
+			>
+				<div class="relative flex-1">
+					<Search
+						class="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground"
+						aria-hidden="true"
+					/>
+					<input
+						type="search"
+						aria-label="Filter logs"
+						placeholder={source === 'file' ? 'Filter file lines…' : 'Filter displayed lines…'}
+						bind:value={filterText}
+						class="h-8 w-full rounded-md border border-input bg-background pl-8 pr-2 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+					/>
+				</div>
+				{#if source === 'file'}
+					<Button
+						type="submit"
+						variant="outline"
+						size="sm"
+						data-testid="logs-apply-filter-btn"
+						disabled={!canFetchLogs || snapshotLoading || targetsLoading || archivesLoading}
+					>
+						Apply
+					</Button>
+				{/if}
+			</form>
 
 			<div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
 				<span class="tabular-nums" data-testid="log-line-count">

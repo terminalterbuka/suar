@@ -177,6 +177,8 @@ func (r *Runner) runCollector(root, ctx context.Context, name CollectorName,
 		return r.collectUpdates(root, ctx, session, res, start)
 	case CollectorPower:
 		return r.collectPower(root, ctx, session, req, res, start)
+	case CollectorNetwork:
+		return r.collectNetwork(root, ctx, session, res, start)
 	}
 
 	cmd, ok := fixedCommands[name]
@@ -293,12 +295,72 @@ func (r *Runner) collectCPU(root, ctx context.Context, session server.MonitorSes
 		setResult(res, CollectorCPU, StateFailed, durationOf(r.now, start), failureCode(err))
 		return durationOf(r.now, start), classifiedFailure{kind: failureNone}
 	}
+	if b.cpus > 0 && res.LogicalCPUCount == nil {
+		res.LogicalCPUCount = &b.cpus
+	}
+	if b.procsBlocked != nil {
+		res.ProcsBlocked = b.procsBlocked
+	} else if a.procsBlocked != nil {
+		res.ProcsBlocked = a.procsBlocked
+	}
 	percent, err := cpuPercent(a, b)
 	if err != nil {
 		setResult(res, CollectorCPU, StateFailed, durationOf(r.now, start), failureCode(err))
 		return durationOf(r.now, start), classifiedFailure{kind: failureNone}
 	}
+	bd, err := cpuBreakdown(a, b)
+	if err != nil {
+		setResult(res, CollectorCPU, StateFailed, durationOf(r.now, start), failureCode(err))
+		return durationOf(r.now, start), classifiedFailure{kind: failureNone}
+	}
 	res.CPUPercent = &percent
+	res.CPUUserPct = &bd.UserPct
+	res.CPUSystemPct = &bd.SystemPct
+	res.CPUIowaitPct = &bd.IowaitPct
+	res.CPUIRQPct = &bd.IRQPct
+	res.CPUOtherPct = &bd.OtherPct
+	res.CPUIdlePct = &bd.IdlePct
+	return durationOf(r.now, start), classifiedFailure{kind: failureNone}
+}
+
+func (r *Runner) collectNetwork(root, ctx context.Context, session server.MonitorSession,
+	res *EvaluationResult, start time.Time) (int64, classifiedFailure) {
+	var routeOut []byte
+	routeRes, err := r.exec(ctx, session, networkRouteCommand, server.NewOutputBudget(r.limits.Output))
+	if err != nil {
+		if !errors.Is(err, ErrOutputLimit) {
+			return durationOf(r.now, start), classifyExecutionError(root, ctx, err)
+		}
+	} else if !routeRes.ExitStatusMissing && routeRes.ExitCode == 0 {
+		routeOut = routeRes.Stdout
+	}
+
+	devRes, err := r.exec(ctx, session, networkDevCommand, server.NewOutputBudget(r.limits.Output))
+	if err != nil {
+		return durationOf(r.now, start), classifyExecutionError(root, ctx, err)
+	}
+	if devRes.ExitStatusMissing || devRes.ExitCode != 0 {
+		setResult(res, CollectorNetwork, StateUnsupported, durationOf(r.now, start), "network_unavailable")
+		return durationOf(r.now, start), classifiedFailure{kind: failureNone}
+	}
+	stats, ok := selectPrimaryNetStats(routeOut, devRes.Stdout)
+	if !ok {
+		setResult(res, CollectorNetwork, StateUnsupported, durationOf(r.now, start), "network_unavailable")
+		return durationOf(r.now, start), classifiedFailure{kind: failureNone}
+	}
+
+	iface := stats.Interface
+	rxBytes := stats.RXBytes
+	txBytes := stats.TXBytes
+	rxErrs := stats.RXErrors
+	txErrs := stats.TXErrors
+	sampledAt := r.now().UTC()
+	res.NetInterface = &iface
+	res.NetRXBytesRaw = &rxBytes
+	res.NetTXBytesRaw = &txBytes
+	res.NetRXErrorsRaw = &rxErrs
+	res.NetTXErrorsRaw = &txErrs
+	res.NetSampledAt = &sampledAt
 	return durationOf(r.now, start), classifiedFailure{kind: failureNone}
 }
 
@@ -522,11 +584,12 @@ func (r *Runner) applyParsed(name CollectorName, out []byte, res *EvaluationResu
 		}
 		res.UptimeSeconds = &v
 	case CollectorLoad:
-		l1, l5, l15, err := parseLoad(out)
+		l1, l5, l15, runq, procs, err := parseLoadDetail(out)
 		if err != nil {
 			return err
 		}
 		res.Load1, res.Load5, res.Load15 = &l1, &l5, &l15
+		res.RunqSize, res.ProcsTotal = runq, procs
 	case CollectorMemory:
 		total, available, used, err := parseMeminfo(out)
 		if err != nil {

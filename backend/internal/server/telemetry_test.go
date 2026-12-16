@@ -391,3 +391,92 @@ func TestPruneMetricSamplesBatched(t *testing.T) {
 		t.Fatalf("canceled prune err = %v, want context.Canceled", err)
 	}
 }
+
+func TestTelemetryObservabilityFieldsAndLegacyNulls(t *testing.T) {
+	ctx := context.Background()
+	_, store := testDB(t)
+	srv, err := store.Create(ctx, nil, sampleServer("telemetry-obs-01"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t0 := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	t1 := t0.Add(60 * time.Second)
+	t2 := t1.Add(60 * time.Second)
+
+	// Legacy-style row without new columns.
+	if _, err := store.db.ExecContext(ctx, `
+		INSERT INTO server_metric_samples (server_id, sampled_at, status, cpu_percent, memory_percent, disk_percent, load_1, latency_ms)
+		VALUES ($1, $2, 'online', 10.0, 40.0, 30.0, 0.2, 10.0)`, srv.ID, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Two polls through UpsertMonitoringSnapshot to verify sample capture + network delta.
+	p1 := successPatch(srv.ID, t1)
+	p1.CPUUserPct = SetValue(10.0)
+	p1.CPUSystemPct = SetValue(4.0)
+	p1.CPUIowaitPct = SetValue(1.0)
+	p1.CPUIRQPct = SetValue(0.5)
+	p1.CPUOtherPct = SetValue(0.5)
+	p1.CPUIdlePct = SetValue(84.0)
+	p1.RunqSize = SetValue(2)
+	p1.ProcsTotal = SetValue(150)
+	p1.ProcsBlocked = SetValue(1)
+	p1.CPUCores = SetValue(8)
+	p1.NetInterface = SetValue("ens3")
+	p1.NetRXBytesRaw = SetValue(int64(10000))
+	p1.NetTXBytesRaw = SetValue(int64(20000))
+	p1.NetRXErrors = SetValue(int64(2))
+	p1.NetTXErrors = SetValue(int64(1))
+	p1.NetSampledAt = SetValue(t1)
+	if err := store.UpsertMonitoringSnapshot(ctx, nil, p1); err != nil {
+		t.Fatal(err)
+	}
+
+	p2 := successPatch(srv.ID, t2)
+	p2.CPUUserPct = SetValue(20.0)
+	p2.CPUSystemPct = SetValue(6.0)
+	p2.CPUIowaitPct = SetValue(2.0)
+	p2.CPUIRQPct = SetValue(0.5)
+	p2.CPUOtherPct = SetValue(0.5)
+	p2.CPUIdlePct = SetValue(71.0)
+	p2.RunqSize = SetValue(4)
+	p2.ProcsTotal = SetValue(152)
+	p2.ProcsBlocked = SetValue(3)
+	p2.CPUCores = SetValue(8)
+	p2.NetInterface = SetValue("ens3")
+	p2.NetRXBytesRaw = SetValue(int64(70000))
+	p2.NetTXBytesRaw = SetValue(int64(50000))
+	p2.NetRXErrors = SetValue(int64(5))
+	p2.NetTXErrors = SetValue(int64(2))
+	p2.NetSampledAt = SetValue(t2)
+	if err := store.UpsertMonitoringSnapshot(ctx, nil, p2); err != nil {
+		t.Fatal(err)
+	}
+
+	tr, err := ParseTelemetryRange("1h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hist, err := store.QueryTelemetryHistory(ctx, srv.ID, tr, t0.Add(-time.Minute), t2.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("QueryTelemetryHistory: %v", err)
+	}
+	if hist.Summary.CPUCores == nil || *hist.Summary.CPUCores != 8 ||
+		hist.Summary.NetInterface == nil || *hist.Summary.NetInterface != "ens3" {
+		t.Fatalf("summary cores/iface = %+v", hist.Summary)
+	}
+	if hist.Summary.NetRXBps.Latest == nil || *hist.Summary.NetRXBps.Latest != 1000 ||
+		hist.Summary.NetTXBps.Latest == nil || *hist.Summary.NetTXBps.Latest != 500 {
+		t.Fatalf("summary net bps = rx:%+v tx:%+v", hist.Summary.NetRXBps, hist.Summary.NetTXBps)
+	}
+	if len(hist.Points) == 0 {
+		t.Fatal("expected telemetry points")
+	}
+	lastPt := hist.Points[len(hist.Points)-1]
+	if lastPt.CPUUserPctAvg == nil || lastPt.Load5Avg == nil || lastPt.RunqSizeMax == nil ||
+		lastPt.ProcsBlockedMax == nil || lastPt.NetRXErrorsSum == nil || *lastPt.NetRXErrorsSum != 3 ||
+		lastPt.NetTXErrorsSum == nil || *lastPt.NetTXErrorsSum != 1 {
+		t.Fatalf("unexpected point observability fields: %+v", lastPt)
+	}
+}

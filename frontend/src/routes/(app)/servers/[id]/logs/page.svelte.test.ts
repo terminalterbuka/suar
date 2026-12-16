@@ -7,8 +7,12 @@ import {
 	type Capability,
 	type ServerResponse
 } from '$lib/api/client';
-import { getLogSnapshot, listLogTargets } from '$lib/logs/client';
-import type { LogSnapshotResponse, LogTargetsResponse } from '$lib/logs/types';
+import { getLogSnapshot, listLogArchives, listLogTargets } from '$lib/logs/client';
+import type {
+	LogArchivesResponse,
+	LogSnapshotResponse,
+	LogTargetsResponse
+} from '$lib/logs/types';
 import { goto } from '$app/navigation';
 
 class FakeWebSocket extends EventTarget {
@@ -87,6 +91,7 @@ vi.mock('$lib/logs/client', async (importOriginal) => {
 	return {
 		...actual,
 		listLogTargets: vi.fn(),
+		listLogArchives: vi.fn(),
 		getLogSnapshot: vi.fn()
 	};
 });
@@ -131,6 +136,18 @@ function makeTargets(overrides: Partial<LogTargetsResponse> = {}): LogTargetsRes
 	};
 }
 
+function makeArchives(overrides: Partial<LogArchivesResponse> = {}): LogArchivesResponse {
+	return {
+		target: '/var/log/syslog',
+		available: true,
+		unavailableReason: '',
+		message: '',
+		archives: [],
+		truncated: false,
+		...overrides
+	};
+}
+
 function makeSnapshot(overrides: Partial<LogSnapshotResponse> = {}): LogSnapshotResponse {
 	return {
 		source: 'journald',
@@ -163,6 +180,7 @@ beforeEach(() => {
 	vi.mocked(getServer).mockReset().mockResolvedValue(sampleServer);
 	vi.mocked(getServerCapabilities).mockReset().mockResolvedValue(sampleCapabilities);
 	vi.mocked(listLogTargets).mockReset().mockResolvedValue(makeTargets());
+	vi.mocked(listLogArchives).mockReset().mockResolvedValue(makeArchives());
 	vi.mocked(getLogSnapshot).mockReset().mockResolvedValue(makeSnapshot());
 });
 
@@ -393,5 +411,279 @@ describe('server logs page', () => {
 		);
 		expect(await screen.findByText('nginx unit log line')).toBeTruthy();
 		expect(screen.getByLabelText('Target').textContent).toContain('nginx.service');
+	});
+
+	it('switches to Log Files, loads rotated archives, switches archive, applies server filter, and disables Follow', async () => {
+		render(LogsPage);
+		await waitFor(() => expect(screen.getByText('Nginx worker started')).toBeTruthy());
+
+		vi.mocked(listLogTargets).mockResolvedValueOnce(
+			makeTargets({
+				source: 'file',
+				targets: [
+					{
+						id: '/var/log/syslog',
+						name: '/var/log/syslog',
+						state: '',
+						status: '',
+						detail: '12400 bytes'
+					}
+				]
+			})
+		);
+		vi.mocked(listLogArchives).mockResolvedValueOnce(
+			makeArchives({
+				target: '/var/log/syslog',
+				archives: [
+					{
+						name: 'syslog',
+						sizeBytes: 12288,
+						modifiedAt: '2026-12-16T04:00:00Z',
+						isGzip: false,
+						isActive: true
+					},
+					{
+						name: 'syslog.1',
+						sizeBytes: 8192,
+						modifiedAt: '2026-12-15T00:00:00Z',
+						isGzip: false,
+						isActive: false
+					},
+					{
+						name: 'syslog.2.gz',
+						sizeBytes: 4198,
+						modifiedAt: '2026-12-12T08:30:00Z',
+						isGzip: true,
+						isActive: false
+					}
+				]
+			})
+		);
+		vi.mocked(getLogSnapshot).mockResolvedValueOnce(
+			makeSnapshot({
+				source: 'file',
+				target: '/var/log/syslog',
+				archive: 'syslog',
+				lines: [{ stream: 'stdout', text: 'Active syslog entry' }]
+			})
+		);
+
+		await fireEvent.click(screen.getByLabelText('Source'));
+		await fireEvent.click(screen.getByRole('option', { name: 'Log Files' }));
+
+		await waitFor(() => {
+			expect(listLogTargets).toHaveBeenLastCalledWith(42, 'file', undefined, expect.anything());
+			expect(listLogArchives).toHaveBeenCalledWith(
+				42,
+				'/var/log/syslog',
+				undefined,
+				expect.anything()
+			);
+			expect(getLogSnapshot).toHaveBeenLastCalledWith(
+				42,
+				expect.objectContaining({
+					source: 'file',
+					target: '/var/log/syslog',
+					archive: 'syslog',
+					lines: 200
+				}),
+				undefined,
+				expect.anything()
+			);
+			expect(screen.getByText('Active syslog entry')).toBeTruthy();
+		});
+
+		expect(screen.getByRole('button', { name: 'Follow' })).toBeDisabled();
+
+		vi.mocked(getLogSnapshot).mockResolvedValueOnce(
+			makeSnapshot({
+				source: 'file',
+				target: '/var/log/syslog',
+				archive: 'syslog.2.gz',
+				lines: [{ stream: 'stdout', text: 'Archived gzipped line' }]
+			})
+		);
+
+		const archiveSelect = screen.getByLabelText('Archive');
+		await fireEvent.click(archiveSelect);
+		await fireEvent.click(screen.getByRole('option', { name: /syslog\.2\.gz.*gzip/i }));
+
+		await waitFor(() => {
+			expect(getLogSnapshot).toHaveBeenLastCalledWith(
+				42,
+				expect.objectContaining({
+					source: 'file',
+					target: '/var/log/syslog',
+					archive: 'syslog.2.gz',
+					lines: 200
+				}),
+				undefined,
+				expect.anything()
+			);
+			expect(screen.getByText('Archived gzipped line')).toBeTruthy();
+		});
+
+		vi.mocked(getLogSnapshot).mockResolvedValueOnce(
+			makeSnapshot({
+				source: 'file',
+				target: '/var/log/syslog',
+				archive: 'syslog.2.gz',
+				lines: [{ stream: 'stdout', text: 'Archived gzipped error line' }]
+			})
+		);
+
+		const filterInput = screen.getByLabelText('Filter logs');
+		await fireEvent.input(filterInput, { target: { value: 'error' } });
+		await fireEvent.click(screen.getByTestId('logs-apply-filter-btn'));
+
+		await waitFor(() => {
+			expect(getLogSnapshot).toHaveBeenLastCalledWith(
+				42,
+				expect.objectContaining({
+					source: 'file',
+					target: '/var/log/syslog',
+					archive: 'syslog.2.gz',
+					filter: 'error'
+				}),
+				undefined,
+				expect.anything()
+			);
+		});
+	});
+
+	it('supports journald 14d/30d presets, custom since/until range validation, and disables Follow when until is set', async () => {
+		render(LogsPage);
+		await waitFor(() => expect(screen.getByText('Nginx worker started')).toBeTruthy());
+
+		await fireEvent.click(screen.getByLabelText('Since'));
+		expect(screen.getByRole('option', { name: 'Last 14d' })).toBeTruthy();
+		expect(screen.getByRole('option', { name: 'Last 30d' })).toBeTruthy();
+		await fireEvent.click(screen.getByRole('option', { name: 'Last 30d' }));
+
+		await waitFor(() => {
+			expect(getLogSnapshot).toHaveBeenLastCalledWith(
+				42,
+				expect.objectContaining({ source: 'journald', since: '30d' }),
+				undefined,
+				expect.anything()
+			);
+		});
+
+		await fireEvent.click(screen.getByTestId('journald-custom-range-btn'));
+		const sinceInput = screen.getByTestId('logs-since-input') as HTMLInputElement;
+		const untilInput = screen.getByTestId('logs-until-input') as HTMLInputElement;
+
+		// Inverted range triggers inline validation without calling getLogSnapshot.
+		const snapshotCallsBeforeInvalid = vi.mocked(getLogSnapshot).mock.calls.length;
+		await fireEvent.input(sinceInput, { target: { value: '2026-12-10T12:00' } });
+		await fireEvent.input(untilInput, { target: { value: '2026-12-10T10:00' } });
+		await fireEvent.click(screen.getByTestId('logs-apply-range-btn'));
+
+		expect(screen.getByTestId('logs-range-error')).toBeTruthy();
+		expect(vi.mocked(getLogSnapshot).mock.calls.length).toBe(snapshotCallsBeforeInvalid);
+
+		// Valid range converts local datetime-local values to ISO strings and disables Follow.
+		const validSinceLocal = '2026-12-10T08:00';
+		const validUntilLocal = '2026-12-10T10:00';
+		await fireEvent.input(sinceInput, { target: { value: validSinceLocal } });
+		await fireEvent.input(untilInput, { target: { value: validUntilLocal } });
+		await fireEvent.click(screen.getByTestId('logs-apply-range-btn'));
+
+		await waitFor(() => {
+			expect(getLogSnapshot).toHaveBeenLastCalledWith(
+				42,
+				expect.objectContaining({
+					source: 'journald',
+					since: new Date(validSinceLocal).toISOString(),
+					until: new Date(validUntilLocal).toISOString()
+				}),
+				undefined,
+				expect.anything()
+			);
+		});
+		expect(screen.queryByTestId('logs-range-error')).toBeNull();
+		expect(screen.getByRole('button', { name: 'Follow' })).toBeDisabled();
+	});
+
+	it('renders prominent truncation banner when snapshot returns truncated: true', async () => {
+		vi.mocked(getLogSnapshot).mockResolvedValueOnce(
+			makeSnapshot({
+				truncated: true,
+				lines: [{ stream: 'stdout', text: 'Truncated sample line' }]
+			})
+		);
+
+		render(LogsPage);
+
+		const banner = await screen.findByTestId('logs-truncated-banner');
+		expect(banner.textContent).toContain('Output truncated — showing the most recent bounded lines.');
+		expect(screen.getByText('Truncated')).toBeTruthy();
+	});
+});
+
+describe('logs client helpers', () => {
+	it('serializes journald until and file archive/filter query params in buildLogQuery', async () => {
+		const client = await vi.importActual<typeof import('$lib/logs/client')>('$lib/logs/client');
+
+		const journaldQuery = client.buildLogQuery({
+			source: 'journald',
+			target: 'nginx.service',
+			lines: 200,
+			since: '2026-12-10T08:00:00.000Z',
+			until: '2026-12-10T10:00:00.000Z',
+			priority: 'err',
+			archive: 'ignored.gz',
+			filter: 'ignored'
+		});
+		const journaldParams = new URLSearchParams(journaldQuery);
+		expect(journaldParams.get('source')).toBe('journald');
+		expect(journaldParams.get('until')).toBe('2026-12-10T10:00:00.000Z');
+		expect(journaldParams.get('priority')).toBe('err');
+		expect(journaldParams.has('archive')).toBe(false);
+		expect(journaldParams.has('filter')).toBe(false);
+
+		const fileQuery = client.buildLogQuery({
+			source: 'file',
+			target: '/var/log/syslog',
+			lines: 100,
+			until: '2026-12-10T10:00:00.000Z',
+			archive: 'syslog.2.gz',
+			filter: 'timeout'
+		});
+		const fileParams = new URLSearchParams(fileQuery);
+		expect(fileParams.get('source')).toBe('file');
+		expect(fileParams.get('target')).toBe('/var/log/syslog');
+		expect(fileParams.get('archive')).toBe('syslog.2.gz');
+		expect(fileParams.get('filter')).toBe('timeout');
+		expect(fileParams.has('until')).toBe(false);
+	});
+
+	it('calls /logs/archives and forwards X-Suar-Background: 1 when background option is true', async () => {
+		const client = await vi.importActual<typeof import('$lib/logs/client')>('$lib/logs/client');
+		const fetchSpy = vi.fn<typeof fetch>().mockResolvedValue(
+			new Response(
+				JSON.stringify({
+					target: '/var/log/syslog',
+					available: true,
+					unavailableReason: '',
+					message: '',
+					archives: [],
+					truncated: false
+				}),
+				{ status: 200, headers: { 'Content-Type': 'application/json' } }
+			)
+		);
+
+		await client.listLogArchives(42, '/var/log/syslog', fetchSpy, { background: true });
+
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+		const [url, init] = fetchSpy.mock.calls[0];
+		expect(url).toBe('/api/v1/servers/42/logs/archives?target=%2Fvar%2Flog%2Fsyslog');
+		expect(init?.headers).toEqual(
+			expect.objectContaining({
+				Accept: 'application/json',
+				'X-Suar-Background': '1'
+			})
+		);
 	});
 });

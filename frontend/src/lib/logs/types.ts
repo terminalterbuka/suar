@@ -1,6 +1,6 @@
 // Shared wire types for the Suar log inspection REST and WebSocket endpoints.
 
-export type LogSource = 'journald' | 'docker' | 'podman';
+export type LogSource = 'journald' | 'docker' | 'podman' | 'file';
 
 export type LogUnavailableReason =
 	| ''
@@ -32,7 +32,24 @@ export interface LogLine {
 	text: string;
 }
 
-export type LogSincePreset = '15m' | '1h' | '6h' | '24h' | '7d';
+export type LogSincePreset = '15m' | '1h' | '6h' | '24h' | '7d' | '14d' | '30d';
+
+export interface LogArchive {
+	name: string;
+	sizeBytes: number;
+	modifiedAt: string;
+	isGzip: boolean;
+	isActive: boolean;
+}
+
+export interface LogArchivesResponse {
+	target: string;
+	available: boolean;
+	unavailableReason: LogUnavailableReason;
+	message: string;
+	archives: LogArchive[];
+	truncated: boolean;
+}
 
 export type LogPriority =
 	| 'emerg'
@@ -48,13 +65,17 @@ export interface LogSnapshotParams {
 	source: LogSource;
 	target?: string;
 	lines?: number;
-	since?: LogSincePreset;
+	since?: LogSincePreset | string;
+	until?: string;
 	priority?: LogPriority;
+	archive?: string;
+	filter?: string;
 }
 
 export interface LogSnapshotResponse {
 	source: LogSource;
 	target: string;
+	archive?: string;
 	available: boolean;
 	unavailableReason: LogUnavailableReason;
 	message: string;

@@ -105,7 +105,7 @@ describe('FleetSummary power aggregation', () => {
 		expect(screen.queryByTestId('fleet-power-summary')).toBeNull();
 	});
 
-	it('renders fleet total watts and 24h/30d energy when available', () => {
+	it('omits fleet power summary strip even when hosts report power', () => {
 		render(FleetSummary, {
 			props: {
 				summary: {
@@ -116,9 +116,7 @@ describe('FleetSummary power aggregation', () => {
 				}
 			}
 		});
-		expect(screen.getByTestId('fleet-total-power').textContent).toBe('245.5 W');
-		expect(screen.getByTestId('fleet-total-energy-24h').textContent).toBe('5.89 kWh');
-		expect(screen.getByTestId('fleet-total-energy-30d').textContent).toBe('176.4 kWh');
+		expect(screen.queryByTestId('fleet-power-summary')).toBeNull();
 	});
 });
 

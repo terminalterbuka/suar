@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -31,6 +32,44 @@ var validSincePresets = map[string]struct{}{
 	"6h":  {},
 	"24h": {},
 	"7d":  {},
+	"14d": {},
+	"30d": {},
+}
+
+var (
+	naiveTimestampLayouts = []string{
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05",
+		"2006-01-02T15:04",
+		"2006-01-02",
+	}
+	tzTimestampLayouts = []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+	}
+)
+
+// parseLogTimestamp strictly parses an absolute log timestamp into UTC,
+// rejecting shell metacharacters, quotes, newlines, and leading dashes.
+func parseLogTimestamp(raw string) (time.Time, error) {
+	if raw == "" || strings.HasPrefix(raw, "-") || hasShellOrControlChars(raw, true) {
+		return time.Time{}, fmt.Errorf("%w: invalid timestamp", ErrInvalidParams)
+	}
+	for _, layout := range tzTimestampLayouts {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t.UTC(), nil
+		}
+	}
+	for _, layout := range naiveTimestampLayouts {
+		if t, err := time.ParseInLocation(layout, raw, time.UTC); err == nil {
+			return t.UTC(), nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("%w: invalid timestamp format", ErrInvalidParams)
+}
+
+func formatLogTimestamp(t time.Time) string {
+	return t.UTC().Format("2006-01-02 15:04:05 UTC")
 }
 
 var validPriorities = map[string]struct{}{
@@ -45,10 +84,10 @@ var validPriorities = map[string]struct{}{
 	"debug":   {},
 }
 
-// ValidateSource verifies that source is one of journald, docker, or podman.
+// ValidateSource verifies that source is one of journald, docker, podman, or file.
 func ValidateSource(raw string) (Source, error) {
 	switch Source(raw) {
-	case SourceJournald, SourceDocker, SourcePodman:
+	case SourceJournald, SourceDocker, SourcePodman, SourceFile:
 		return Source(raw), nil
 	default:
 		return "", fmt.Errorf("%w: invalid source", ErrInvalidParams)
@@ -58,6 +97,13 @@ func ValidateSource(raw string) (Source, error) {
 // ParseSnapshotParams validates raw HTTP query parameters into a normalized
 // SnapshotRequest.
 func ParseSnapshotParams(source, target, linesRaw, since, priority string) (SnapshotRequest, error) {
+	return ParseSnapshotParamsExtended(source, target, linesRaw, since, "", priority, "", "")
+}
+
+// ParseSnapshotParamsExtended validates raw HTTP query parameters including
+// absolute time bounds, archive selection, and file substring filtering into a
+// normalized SnapshotRequest.
+func ParseSnapshotParamsExtended(source, target, linesRaw, since, until, priority, archive, filter string) (SnapshotRequest, error) {
 	lines := DefaultLines
 	if linesRaw != "" {
 		n, err := strconv.Atoi(linesRaw)
@@ -71,7 +117,10 @@ func ParseSnapshotParams(source, target, linesRaw, since, priority string) (Snap
 		Target:   target,
 		Lines:    lines,
 		Since:    since,
+		Until:    until,
 		Priority: priority,
+		Archive:  archive,
+		Filter:   filter,
 	}
 	if err := req.Validate(); err != nil {
 		return SnapshotRequest{}, err
@@ -89,26 +138,73 @@ func (r SnapshotRequest) Validate() error {
 	if r.Lines < MinLines || r.Lines > MaxLines {
 		return fmt.Errorf("%w: lines out of range", ErrInvalidParams)
 	}
-	if _, ok := validSincePresets[r.Since]; !ok {
-		return fmt.Errorf("%w: invalid since preset", ErrInvalidParams)
-	}
 	if _, ok := validPriorities[r.Priority]; !ok {
 		return fmt.Errorf("%w: invalid priority", ErrInvalidParams)
 	}
 	if r.Source != SourceJournald && r.Priority != "" {
 		return fmt.Errorf("%w: priority is only valid for journald", ErrInvalidParams)
 	}
-	if strings.Contains(r.Target, "..") {
-		return fmt.Errorf("%w: invalid target", ErrInvalidParams)
+	if r.Source != SourceFile && r.Archive != "" {
+		return fmt.Errorf("%w: archive is only valid for file source", ErrInvalidParams)
 	}
+	if r.Source != SourceFile && r.Filter != "" {
+		return fmt.Errorf("%w: filter is only valid for file source", ErrInvalidParams)
+	}
+
 	switch r.Source {
 	case SourceJournald:
+		if strings.Contains(r.Target, "..") {
+			return fmt.Errorf("%w: invalid target", ErrInvalidParams)
+		}
 		if r.Target != "" && !journaldTargetPattern.MatchString(r.Target) {
 			return fmt.Errorf("%w: invalid journald target", ErrInvalidParams)
 		}
+		var sinceT time.Time
+		hasAbsSince := false
+		if _, ok := validSincePresets[r.Since]; !ok {
+			t, err := parseLogTimestamp(r.Since)
+			if err != nil {
+				return err
+			}
+			sinceT = t
+			hasAbsSince = true
+		}
+		if r.Until != "" {
+			untilT, err := parseLogTimestamp(r.Until)
+			if err != nil {
+				return err
+			}
+			if hasAbsSince && sinceT.After(untilT) {
+				return fmt.Errorf("%w: since must not be after until", ErrInvalidParams)
+			}
+		}
 	case SourceDocker, SourcePodman:
+		if strings.Contains(r.Target, "..") {
+			return fmt.Errorf("%w: invalid target", ErrInvalidParams)
+		}
 		if r.Target == "" || !containerTargetPattern.MatchString(r.Target) {
 			return fmt.Errorf("%w: invalid container target", ErrInvalidParams)
+		}
+		if _, ok := validSincePresets[r.Since]; !ok {
+			return fmt.Errorf("%w: invalid since preset", ErrInvalidParams)
+		}
+		if r.Until != "" {
+			return fmt.Errorf("%w: until is not supported for container logs", ErrInvalidParams)
+		}
+	case SourceFile:
+		if err := ValidateAllowedLogFile(r.Target, nil); err != nil {
+			return err
+		}
+		if r.Archive != "" {
+			if _, err := ValidateArchiveFilename(r.Target, r.Archive); err != nil {
+				return err
+			}
+		}
+		if r.Since != "" || r.Until != "" {
+			return fmt.Errorf("%w: since/until are not supported for file source", ErrInvalidParams)
+		}
+		if err := ValidateFilter(r.Filter); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -124,6 +220,8 @@ func BuildTargetsCommand(source Source) (string, error) {
 		return cmdDockerTargets, nil
 	case SourcePodman:
 		return cmdPodmanTargets, nil
+	case SourceFile:
+		return BuildListFileTargetsCommand(nil), nil
 	default:
 		return "", fmt.Errorf("%w: invalid source", ErrInvalidParams)
 	}
@@ -137,6 +235,12 @@ func BuildLogsCommand(req SnapshotRequest, follow bool) (string, error) {
 	}
 	if err := req.Validate(); err != nil {
 		return "", err
+	}
+	if follow && req.Until != "" {
+		return "", fmt.Errorf("%w: until cannot be used with live stream", ErrInvalidParams)
+	}
+	if follow && req.Source == SourceFile {
+		return "", fmt.Errorf("%w: file source does not support live streaming", ErrInvalidParams)
 	}
 	switch req.Source {
 	case SourceJournald:
@@ -152,8 +256,25 @@ func BuildLogsCommand(req SnapshotRequest, follow bool) (string, error) {
 			b.WriteString(req.Priority)
 		}
 		if req.Since != "" {
-			b.WriteString(" --since=-")
-			b.WriteString(req.Since)
+			if _, ok := validSincePresets[req.Since]; ok {
+				b.WriteString(" --since=-")
+				b.WriteString(req.Since)
+			} else {
+				t, err := parseLogTimestamp(req.Since)
+				if err != nil {
+					return "", err
+				}
+				b.WriteString(" --since=")
+				b.WriteString(shellQuote(formatLogTimestamp(t)))
+			}
+		}
+		if req.Until != "" {
+			t, err := parseLogTimestamp(req.Until)
+			if err != nil {
+				return "", err
+			}
+			b.WriteString(" --until=")
+			b.WriteString(shellQuote(formatLogTimestamp(t)))
 		}
 		if follow {
 			b.WriteString(" -f")
@@ -175,6 +296,8 @@ func BuildLogsCommand(req SnapshotRequest, follow bool) (string, error) {
 		b.WriteByte(' ')
 		b.WriteString(req.Target)
 		return b.String(), nil
+	case SourceFile:
+		return BuildReadFileArchiveCommand(req.Target, req.Archive, req.Filter, req.Lines, DefaultLimits().MaxSnapshotBytes)
 	default:
 		return "", fmt.Errorf("%w: invalid source", ErrInvalidParams)
 	}
@@ -183,8 +306,14 @@ func BuildLogsCommand(req SnapshotRequest, follow bool) (string, error) {
 // containerSinceDuration maps presets to Go time.ParseDuration syntax expected
 // by Docker and Podman --since (Go durations do not accept "d").
 func containerSinceDuration(since string) string {
-	if since == "7d" {
+	switch since {
+	case "7d":
 		return "168h"
+	case "14d":
+		return "336h"
+	case "30d":
+		return "720h"
+	default:
+		return since
 	}
-	return since
 }

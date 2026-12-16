@@ -281,3 +281,104 @@ func TestAllSevenToolsScopedAndValidated(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPObservabilityFieldsAndLegacyNullCompat(t *testing.T) {
+	ctx := context.Background()
+	db := database.OpenTestDB(t)
+	seed := seedMCPWorld(t, db)
+	authStore := auth.NewStore(db)
+	auditStore := audit.NewStore(db)
+
+	svc := NewService(Options{
+		DB:           db,
+		AuthStore:    authStore,
+		Audit:        auditStore,
+		Enabled:      true,
+		RateLimitRPM: 60,
+		Clock:        func() time.Time { return seed.now },
+	})
+	adminRes, err := svc.CreateToken(ctx, seed.admin.ToIdentity(), CreateTokenInput{Name: "obs-admin", ExpiresInDays: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminTok, err := svc.AuthenticateToken(ctx, adminRes.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Legacy null row (srvProdID from seedMCPWorld) omits new observability keys cleanly.
+	legacyOvRaw, err := svc.CallTool(ctx, adminTok, "get_server_overview", json.RawMessage(`{"server_id":`+jsonNum(seed.srvProdID)+`}`), "127.0.0.1")
+	if err != nil {
+		t.Fatalf("legacy get_server_overview: %v", err)
+	}
+	legacyBytes, _ := json.Marshal(legacyOvRaw)
+	var legacyMap map[string]any
+	if err := json.Unmarshal(legacyBytes, &legacyMap); err != nil {
+		t.Fatal(err)
+	}
+	for _, omitted := range []string{"cpu_breakdown", "network", "cpu_cores", "runq_size", "load_5"} {
+		if _, exists := legacyMap[omitted]; exists {
+			t.Fatalf("legacy overview should omit null %q, got %s", omitted, string(legacyBytes))
+		}
+	}
+
+	// Populate new observability columns on srvOtherID and verify both overview and metrics history.
+	if _, err := db.ExecContext(ctx, `
+		UPDATE server_monitoring_snapshots
+		SET cpu_user_pct = 30.0, cpu_system_pct = 10.0, cpu_iowait_pct = 2.0, cpu_irq_pct = 1.0,
+		    cpu_other_pct = 0.5, cpu_idle_pct = 56.5, load_5 = 1.5, load_15 = 1.2,
+		    runq_size = 3, procs_total = 160, procs_blocked = 1, cpu_cores = 8,
+		    net_interface = 'eth0', net_rx_bps = 2048.0, net_tx_bps = 1024.0,
+		    net_rx_errors = 0, net_tx_errors = 2, net_sampled_at = $2
+		WHERE server_id = $1`, seed.srvOtherID, seed.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO server_metric_samples (
+			server_id, sampled_at, status, cpu_percent, memory_percent, disk_percent, load_1, latency_ms,
+			cpu_user_pct, cpu_system_pct, cpu_iowait_pct, cpu_irq_pct, cpu_other_pct, cpu_idle_pct,
+			load_5, load_15, runq_size, procs_total, procs_blocked, cpu_cores,
+			net_interface, net_rx_bps, net_tx_bps, net_rx_errors, net_tx_errors
+		) VALUES ($1, $2, 'online', 43.5, 60.0, 40.0, 1.4, 20.0, 30.0, 10.0, 2.0, 1.0, 0.5, 56.5, 1.5, 1.2, 3, 160, 1, 8, 'eth0', 2048.0, 1024.0, 0, 2)`,
+		seed.srvOtherID, seed.now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	ovRes, err := svc.CallTool(ctx, adminTok, "get_server_overview", json.RawMessage(`{"server_id":`+jsonNum(seed.srvOtherID)+`}`), "127.0.0.1")
+	if err != nil {
+		t.Fatalf("observability get_server_overview: %v", err)
+	}
+	ovBytes, _ := json.Marshal(ovRes)
+	var ovMap map[string]any
+	if err := json.Unmarshal(ovBytes, &ovMap); err != nil {
+		t.Fatal(err)
+	}
+	if ovMap["cpu_cores"] != float64(8) || ovMap["runq_size"] != float64(3) || ovMap["load_5"] != float64(1.5) {
+		t.Fatalf("overview missing new fields: %s", string(ovBytes))
+	}
+	bd, ok := ovMap["cpu_breakdown"].(map[string]any)
+	if !ok || bd["user_pct"] != float64(30) || bd["idle_pct"] != float64(56.5) {
+		t.Fatalf("overview cpu_breakdown = %#v", ovMap["cpu_breakdown"])
+	}
+	netMap, ok := ovMap["network"].(map[string]any)
+	if !ok || netMap["interface"] != "eth0" || netMap["rx_bps"] != float64(2048) || netMap["tx_errors"] != float64(2) {
+		t.Fatalf("overview network = %#v", ovMap["network"])
+	}
+
+	histRes, err := svc.CallTool(ctx, adminTok, "get_server_metrics_history", json.RawMessage(`{"server_id":`+jsonNum(seed.srvOtherID)+`,"range":"1h"}`), "127.0.0.1")
+	if err != nil {
+		t.Fatalf("observability get_server_metrics_history: %v", err)
+	}
+	histBytes, _ := json.Marshal(histRes)
+	histStr := string(histBytes)
+	for _, wantKey := range []string{`"cpu_cores":8`, `"net_interface":"eth0"`, `"cpu_user_pct_avg":30`, `"net_rx_bps_avg":2048`, `"net_tx_errors_sum":2`} {
+		if !strings.Contains(histStr, wantKey) {
+			t.Fatalf("metrics history missing %s: %s", wantKey, histStr)
+		}
+	}
+}
+
+func jsonNum(v int64) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}

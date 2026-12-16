@@ -73,27 +73,55 @@ func parseUptime(out []byte) (int64, error) {
 }
 
 func parseLoad(out []byte) (float64, float64, float64, error) {
+	l1, l5, l15, _, _, err := parseLoadDetail(out)
+	return l1, l5, l15, err
+}
+
+func parseLoadDetail(out []byte) (float64, float64, float64, *int, *int, error) {
 	lines := parseLines(out)
 	if len(lines) == 0 {
-		return 0, 0, 0, fmt.Errorf("%w: loadavg", ErrParse)
+		return 0, 0, 0, nil, nil, fmt.Errorf("%w: loadavg", ErrParse)
 	}
 	f := fields(lines[0])
 	if len(f) < 3 {
-		return 0, 0, 0, fmt.Errorf("%w: loadavg", ErrParse)
+		return 0, 0, 0, nil, nil, fmt.Errorf("%w: loadavg", ErrParse)
 	}
 	l1, err := parseFloat(f[0])
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, 0, nil, nil, err
 	}
 	l5, err := parseFloat(f[1])
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, 0, nil, nil, err
 	}
 	l15, err := parseFloat(f[2])
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, 0, nil, nil, err
 	}
-	return l1, l5, l15, nil
+	var runqSize, procsTotal *int
+	if len(f) >= 4 {
+		if rq, pt, ok := parseRunqPair(f[3]); ok {
+			runqSize = &rq
+			procsTotal = &pt
+		}
+	}
+	return l1, l5, l15, runqSize, procsTotal, nil
+}
+
+func parseRunqPair(token string) (int, int, bool) {
+	parts := strings.Split(token, "/")
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	rq, err := parseInt(parts[0])
+	if err != nil || rq > math.MaxInt32 {
+		return 0, 0, false
+	}
+	pt, err := parseInt(parts[1])
+	if err != nil || pt > math.MaxInt32 {
+		return 0, 0, false
+	}
+	return int(rq), int(pt), true
 }
 
 // parseMeminfo converts /proc/meminfo KiB values into bytes. Both MemTotal
@@ -139,9 +167,25 @@ func parseMeminfo(out []byte) (totalBytes int64, availableBytes int64, usedPerce
 }
 
 type statSample struct {
-	total uint64
-	idle  uint64
-	cpus  int
+	total        uint64
+	user         uint64
+	system       uint64
+	idle         uint64
+	iowait       uint64
+	irq          uint64
+	other        uint64
+	cpus         int
+	procsBlocked *int
+}
+
+// CPUBreakdown holds percentage breakdown across CPU states.
+type CPUBreakdown struct {
+	UserPct   float64
+	SystemPct float64
+	IowaitPct float64
+	IRQPct    float64
+	OtherPct  float64
+	IdlePct   float64
 }
 
 func parseStat(out []byte) (statSample, error) {
@@ -153,33 +197,55 @@ func parseStat(out []byte) (statSample, error) {
 	if len(f) < 5 || f[0] != "cpu" {
 		return statSample{}, fmt.Errorf("%w: /proc/stat", ErrParse)
 	}
+	vals := make([]uint64, 0, len(f)-1)
 	var sample statSample
 	for _, token := range f[1:] {
 		v, err := strconv.ParseUint(token, 10, 64)
 		if err != nil || v > 1<<60 {
 			return statSample{}, fmt.Errorf("%w: cpu counter", ErrParse)
 		}
+		vals = append(vals, v)
 		sample.total += v
 	}
 	// f[4] is the "idle" field. iowait (f[5]) is deliberately not folded into
 	// idle here: this collector defines busy time as all non-idle ticks. The
 	// distinction is documented in docs/API.md and is stable across samples.
-	idle, err := strconv.ParseUint(f[4], 10, 64)
-	if err != nil {
-		return statSample{}, fmt.Errorf("%w: idle counter", ErrParse)
+	sample.user = vals[0] + vals[1]
+	sample.system = vals[2]
+	sample.idle = vals[3]
+	if len(f) >= 6 {
+		sample.iowait = vals[4]
 	}
-	sample.idle = idle
+	if len(f) >= 8 {
+		sample.irq = vals[5] + vals[6]
+	} else if len(f) == 7 {
+		sample.irq = vals[5]
+	}
+	known := sample.user + sample.system + sample.idle + sample.iowait + sample.irq
+	if sample.total >= known {
+		sample.other = sample.total - known
+	}
 	if sample.total == 0 {
 		return statSample{}, fmt.Errorf("%w: empty cpu counters", ErrParse)
 	}
-	// Count per-CPU lines from the same /proc/stat output so no extra remote
-	// command is needed. Only "cpuN" lines count, not the aggregate "cpu" line.
+	// Count per-CPU lines and procs_blocked from the same /proc/stat output so
+	// no extra remote command is needed. Only "cpuN" lines count as CPUs.
 	for _, line := range lines[1:] {
-		f := fields(line)
-		if len(f) < 2 || !strings.HasPrefix(f[0], "cpu") {
+		lf := fields(line)
+		if len(lf) < 2 {
 			continue
 		}
-		if _, err := strconv.Atoi(strings.TrimPrefix(f[0], "cpu")); err == nil {
+		if lf[0] == "procs_blocked" {
+			if pb, err := parseInt(lf[1]); err == nil && pb <= math.MaxInt32 {
+				v := int(pb)
+				sample.procsBlocked = &v
+			}
+			continue
+		}
+		if !strings.HasPrefix(lf[0], "cpu") {
+			continue
+		}
+		if _, err := strconv.Atoi(strings.TrimPrefix(lf[0], "cpu")); err == nil {
 			sample.cpus++
 		}
 	}
@@ -198,11 +264,38 @@ func cpuPercent(first, second statSample) (float64, error) {
 	return clampPercent(float64(totalDelta-idleDelta) / float64(totalDelta) * 100), nil
 }
 
-func clampPercent(v float64) float64 {
-	if v < 0 {
+func deltaUint64(first, second uint64) uint64 {
+	if second <= first {
 		return 0
 	}
-	if v > 100 {
+	return second - first
+}
+
+func cpuBreakdown(first, second statSample) (CPUBreakdown, error) {
+	if second.total <= first.total || second.idle < first.idle {
+		return CPUBreakdown{}, fmt.Errorf("%w: cpu delta", ErrParse)
+	}
+	totalDelta := second.total - first.total
+	idleDelta := second.idle - first.idle
+	if idleDelta > totalDelta {
+		return CPUBreakdown{}, fmt.Errorf("%w: cpu idle delta", ErrParse)
+	}
+	denom := float64(totalDelta)
+	return CPUBreakdown{
+		UserPct:   clampPercent(float64(deltaUint64(first.user, second.user)) / denom * 100),
+		SystemPct: clampPercent(float64(deltaUint64(first.system, second.system)) / denom * 100),
+		IowaitPct: clampPercent(float64(deltaUint64(first.iowait, second.iowait)) / denom * 100),
+		IRQPct:    clampPercent(float64(deltaUint64(first.irq, second.irq)) / denom * 100),
+		OtherPct:  clampPercent(float64(deltaUint64(first.other, second.other)) / denom * 100),
+		IdlePct:   clampPercent(float64(idleDelta) / denom * 100),
+	}, nil
+}
+
+func clampPercent(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, -1) || v < 0 {
+		return 0
+	}
+	if math.IsInf(v, 1) || v > 100 {
 		return 100
 	}
 	return v

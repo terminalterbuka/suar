@@ -1,7 +1,8 @@
 // REST client helpers for remote server log targets and snapshots.
 
-import { fetchApi, type RequestOptions } from '$lib/api/client';
+import { fetchApi, initForOptions, type RequestOptions } from '$lib/api/client';
 import type {
+	LogArchivesResponse,
 	LogSnapshotParams,
 	LogSnapshotResponse,
 	LogSource,
@@ -23,13 +24,22 @@ export function buildLogQuery(params: LogSnapshotParams): string {
 	if (params.since) {
 		query.set('since', params.since);
 	}
+	if (params.source === 'journald' && params.until) {
+		query.set('until', params.until);
+	}
 	if (params.source === 'journald' && params.priority) {
 		query.set('priority', params.priority);
+	}
+	if (params.source === 'file' && params.archive) {
+		query.set('archive', params.archive);
+	}
+	if (params.source === 'file' && params.filter) {
+		query.set('filter', params.filter);
 	}
 	return query.toString();
 }
 
-/** Lists selectable log targets (units or containers) for the given source. */
+/** Lists selectable log targets (units, containers, or files) for the given source. */
 export function listLogTargets(
 	serverId: number,
 	source: LogSource,
@@ -40,7 +50,21 @@ export function listLogTargets(
 	return fetchApi<LogTargetsResponse>(
 		`/servers/${encodeURIComponent(serverId)}/logs/targets?${query}`,
 		fetchFn,
-		{ init: options?.signal ? { signal: options.signal } : undefined }
+		{ init: initForOptions(options) }
+	);
+}
+
+/** Lists rotated archive files available for a selected log file target. */
+export function listLogArchives(
+	serverId: number,
+	target: string,
+	fetchFn: Fetch = fetch,
+	options?: RequestOptions
+): Promise<LogArchivesResponse> {
+	return fetchApi<LogArchivesResponse>(
+		`/servers/${encodeURIComponent(serverId)}/logs/archives?target=${encodeURIComponent(target)}`,
+		fetchFn,
+		{ init: initForOptions(options) }
 	);
 }
 
@@ -55,6 +79,6 @@ export function getLogSnapshot(
 	return fetchApi<LogSnapshotResponse>(
 		`/servers/${encodeURIComponent(serverId)}/logs?${query}`,
 		fetchFn,
-		{ init: options?.signal ? { signal: options.signal } : undefined }
+		{ init: initForOptions(options) }
 	);
 }

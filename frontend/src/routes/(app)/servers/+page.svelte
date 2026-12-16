@@ -7,6 +7,8 @@
 		CheckCircle2,
 		Edit,
 		FolderOpen,
+		LayoutGrid,
+		List,
 		Loader2,
 		Plus,
 		RefreshCw,
@@ -21,22 +23,40 @@
 	import * as Card from '$lib/components/ui/card';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
+	import { Select } from '$lib/components/ui/select';
 	import {
 		ApiError,
+		getFleetOverview,
+		listGroups,
 		listServers,
+		listTags,
 		testServer,
 		type CurrentUserWithPermissions,
+		type Group,
 		type ServerResponse,
+		type Tag,
 		type TestResultResponse
 	} from '$lib/api/client';
 	import { hasPermission } from '$lib/auth/permissions';
 
+	const VIEW_MODE_STORAGE_KEY = 'suar:servers:view-mode';
+	type ServerStatusFilter = 'all' | 'reachable' | 'unreachable' | 'unknown';
+
 	let servers = $state<ServerResponse[]>([]);
+	let groups = $state<Group[]>([]);
+	let tags = $state<Tag[]>([]);
+	let serverOrgMeta = $state<
+		Record<number, { groups: Array<{ id: number; name: string }>; tags: Array<{ id: number; name: string }> }>
+	>({});
 	let loading = $state(true);
 	let error = $state<string | null>(null);
 	let testingId = $state<number | null>(null);
 	let testFeedback = $state<Record<number, TestResultResponse>>({});
 	let searchQuery = $state('');
+	let selectedGroupId = $state('');
+	let selectedTagId = $state('');
+	let selectedStatus = $state<ServerStatusFilter>('all');
+	let viewMode = $state<'list' | 'grid'>('list');
 
 	const currentUser = $derived(
 		(page.data?.user as CurrentUserWithPermissions | null | undefined) ?? null
@@ -48,23 +68,97 @@
 	const canUpdate = $derived(hasPermission(currentUser, 'servers.update'));
 	const hasRowActions = $derived(canConnect || canReadLogs || canReadFiles || canUpdate);
 
+	const groupOptions = $derived([
+		{ value: '', label: 'All groups' },
+		...groups.map((g) => ({ value: String(g.id), label: g.name }))
+	]);
+	const tagOptions = $derived([
+		{ value: '', label: 'All tags' },
+		...tags.map((t) => ({ value: String(t.id), label: t.name }))
+	]);
+	const STATUS_OPTIONS = [
+		{ value: 'all', label: 'All statuses' },
+		{ value: 'reachable', label: 'Reachable' },
+		{ value: 'unreachable', label: 'Unreachable' },
+		{ value: 'unknown', label: 'Unknown' }
+	];
+
+	const hasActiveFilters = $derived(
+		searchQuery.trim() !== '' ||
+			selectedGroupId !== '' ||
+			selectedTagId !== '' ||
+			selectedStatus !== 'all'
+	);
+
 	const filteredServers = $derived.by(() => {
 		const q = searchQuery.trim().toLowerCase();
-		if (!q) return servers;
-		return servers.filter(
-			(s) =>
+		const gid = selectedGroupId ? Number(selectedGroupId) : null;
+		const tid = selectedTagId ? Number(selectedTagId) : null;
+
+		return servers.filter((s) => {
+			if (selectedStatus !== 'all' && s.status !== selectedStatus) return false;
+			if (gid !== null) {
+				const meta = serverOrgMeta[s.id];
+				if (!meta || !meta.groups.some((g) => g.id === gid)) return false;
+			}
+			if (tid !== null) {
+				const meta = serverOrgMeta[s.id];
+				if (!meta || !meta.tags.some((t) => t.id === tid)) return false;
+			}
+			if (!q) return true;
+			return (
 				s.name.toLowerCase().includes(q) ||
 				s.hostname.toLowerCase().includes(q) ||
 				s.username.toLowerCase().includes(q) ||
 				(s.os?.toLowerCase().includes(q) ?? false)
-		);
+			);
+		});
 	});
+
+	function setViewMode(mode: 'list' | 'grid') {
+		viewMode = mode;
+		try {
+			window.localStorage?.setItem(VIEW_MODE_STORAGE_KEY, mode);
+		} catch {
+			// Ignore storage errors
+		}
+	}
+
+	function clearFilters() {
+		searchQuery = '';
+		selectedGroupId = '';
+		selectedTagId = '';
+		selectedStatus = 'all';
+	}
 
 	async function load() {
 		loading = true;
 		error = null;
 		try {
-			servers = await listServers();
+			const [srvList, fleetRes, groupList, tagList] = await Promise.all([
+				listServers(),
+				typeof getFleetOverview === 'function'
+					? getFleetOverview({ pageSize: 100 }).catch(() => null)
+					: Promise.resolve(null),
+				typeof listGroups === 'function' ? listGroups().catch(() => []) : Promise.resolve([]),
+				typeof listTags === 'function' ? listTags().catch(() => []) : Promise.resolve([])
+			]);
+			servers = srvList;
+			groups = groupList;
+			tags = tagList;
+			if (fleetRes) {
+				const meta: Record<
+					number,
+					{ groups: Array<{ id: number; name: string }>; tags: Array<{ id: number; name: string }> }
+				> = {};
+				for (const row of fleetRes.servers ?? []) {
+					meta[row.id] = {
+						groups: (row.groups ?? []).map((g) => ({ id: g.id, name: g.name })),
+						tags: (row.tags ?? []).map((t) => ({ id: t.id, name: t.name }))
+					};
+				}
+				serverOrgMeta = meta;
+			}
 		} catch (e) {
 			servers = [];
 			if (e instanceof ApiError && e.status === 401) {
@@ -126,7 +220,17 @@
 		}
 	}
 
-	onMount(load);
+	onMount(() => {
+		try {
+			const stored = window.localStorage?.getItem(VIEW_MODE_STORAGE_KEY);
+			if (stored === 'list' || stored === 'grid') {
+				viewMode = stored;
+			}
+		} catch {
+			// Ignore storage errors
+		}
+		void load();
+	});
 </script>
 
 <svelte:head>
@@ -196,32 +300,253 @@
 			</Card.Content>
 		</Card.Root>
 	{:else}
-		<div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-			<div class="relative w-full sm:max-w-xs">
-				<label class="sr-only" for="servers-search">Filter servers</label>
-				<Search class="pointer-events-none absolute left-2.5 top-2 size-4 text-muted-foreground" aria-hidden="true" />
-				<input
-					id="servers-search"
-					type="search"
-					bind:value={searchQuery}
-					placeholder="Filter by name, host, user, OS..."
-					class="h-8 w-full rounded-md border border-input bg-card pl-8 pr-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+		<div class="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+			<div class="flex flex-1 flex-wrap items-center gap-2">
+				<div class="relative w-full sm:max-w-xs">
+					<label class="sr-only" for="servers-search">Filter servers</label>
+					<Search class="pointer-events-none absolute left-2.5 top-2 size-4 text-muted-foreground" aria-hidden="true" />
+					<input
+						id="servers-search"
+						type="search"
+						bind:value={searchQuery}
+						placeholder="Filter by name, host, user, OS..."
+						class="h-8 w-full rounded-md border border-input bg-card pl-8 pr-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+					/>
+				</div>
+
+				<label class="sr-only" for="servers-group-filter">Group</label>
+				<Select
+					id="servers-group-filter"
+					aria-label="Group"
+					class="max-w-[11rem]"
+					options={groupOptions}
+					value={selectedGroupId}
+					onchange={(val) => (selectedGroupId = val)}
 				/>
+
+				<label class="sr-only" for="servers-tag-filter">Tag</label>
+				<Select
+					id="servers-tag-filter"
+					aria-label="Tag"
+					class="max-w-[11rem]"
+					options={tagOptions}
+					value={selectedTagId}
+					onchange={(val) => (selectedTagId = val)}
+				/>
+
+				<label class="sr-only" for="servers-status-filter">Status</label>
+				<Select
+					id="servers-status-filter"
+					aria-label="Status"
+					class="max-w-[10rem]"
+					options={STATUS_OPTIONS}
+					value={selectedStatus}
+					onchange={(val) => (selectedStatus = val as ServerStatusFilter)}
+				/>
+
+				{#if hasActiveFilters}
+					<Button type="button" size="sm" variant="ghost" onclick={clearFilters}>
+						Clear filters
+					</Button>
+				{/if}
 			</div>
-			<div class="text-xs tabular-nums text-muted-foreground">
-				{filteredServers.length === servers.length
-					? `${servers.length} server${servers.length === 1 ? '' : 's'}`
-					: `${filteredServers.length} of ${servers.length} servers`}
+
+			<div class="flex items-center justify-between gap-3 lg:justify-end">
+				<div class="text-xs tabular-nums text-muted-foreground">
+					{filteredServers.length === servers.length
+						? `${servers.length} server${servers.length === 1 ? '' : 's'}`
+						: `${filteredServers.length} of ${servers.length} servers`}
+				</div>
+
+				<div
+					role="group"
+					aria-label="View mode"
+					class="inline-flex items-center rounded-md border border-border bg-muted/50 p-0.5"
+				>
+					<button
+						type="button"
+						aria-label="List view"
+						aria-pressed={viewMode === 'list'}
+						onclick={() => setViewMode('list')}
+						class={`inline-flex items-center gap-1 rounded-xs px-2 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+							viewMode === 'list'
+								? 'bg-background text-foreground shadow-xs'
+								: 'text-muted-foreground hover:text-foreground'
+						}`}
+					>
+						<List class="size-3.5" aria-hidden="true" />
+						<span>List</span>
+					</button>
+					<button
+						type="button"
+						aria-label="Grid view"
+						aria-pressed={viewMode === 'grid'}
+						onclick={() => setViewMode('grid')}
+						class={`inline-flex items-center gap-1 rounded-xs px-2 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+							viewMode === 'grid'
+								? 'bg-background text-foreground shadow-xs'
+								: 'text-muted-foreground hover:text-foreground'
+						}`}
+					>
+						<LayoutGrid class="size-3.5" aria-hidden="true" />
+						<span>Grid</span>
+					</button>
+				</div>
 			</div>
 		</div>
 
 		{#if filteredServers.length === 0}
 			<div class="rounded-lg border border-border bg-card px-6 py-12 text-center">
-				<p class="text-sm font-medium">No servers match "{searchQuery.trim()}"</p>
-				<p class="mt-1 text-sm text-muted-foreground">Try a different hostname, username, or server name.</p>
+				<p class="text-sm font-medium">
+					{searchQuery.trim() ? `No servers match "${searchQuery.trim()}"` : 'No servers match these filters'}
+				</p>
+				<p class="mt-1 text-sm text-muted-foreground">Try adjusting the search query, group, tag, or status filter.</p>
 				<div class="mt-4">
-					<Button size="sm" variant="outline" onclick={() => (searchQuery = '')}>Clear filter</Button>
+					<Button size="sm" variant="outline" onclick={clearFilters}>Clear filter</Button>
 				</div>
+			</div>
+		{:else if viewMode === 'grid'}
+			<div class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" data-testid="servers-grid">
+				{#each filteredServers as s (s.id)}
+					{@const org = serverOrgMeta[s.id]}
+					<Card.Root class="flex flex-col justify-between">
+						<Card.Content class="space-y-3 p-4">
+							<div class="flex items-start justify-between gap-2">
+								<div class="min-w-0">
+									<a
+										href="/servers/{s.id}"
+										class="block truncate text-sm font-semibold text-foreground transition-colors hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+									>
+										{s.name}
+									</a>
+									<div class="mt-0.5 truncate font-mono text-xs text-muted-foreground">
+										{s.username}@{s.hostname}:{s.port}
+									</div>
+								</div>
+								<Badge
+									variant={statusVariant(s.status)}
+									class={s.status === 'reachable'
+										? 'shrink-0 border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-500/15 dark:text-emerald-300'
+										: 'shrink-0'}
+								>
+									{#if s.status === 'reachable'}
+										<CheckCircle2 class="mr-1 size-3" aria-hidden="true" />
+									{:else if s.status === 'unreachable'}
+										<XCircle class="mr-1 size-3" aria-hidden="true" />
+									{/if}
+									{s.status}
+								</Badge>
+							</div>
+
+							<div class="flex flex-wrap items-center gap-1.5">
+								<Badge
+									variant={hostKeyVariant(s.hostKeyStatus)}
+									class={s.hostKeyStatus === 'trusted'
+										? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-500/15 dark:text-emerald-300'
+										: ''}
+								>
+									{#if s.hostKeyStatus === 'trusted'}
+										<ShieldCheck class="mr-1 size-3" aria-hidden="true" />
+									{:else if s.hostKeyStatus === 'changed'}
+										<ShieldAlert class="mr-1 size-3" aria-hidden="true" />
+									{/if}
+									{s.hostKeyStatus}
+								</Badge>
+								<Badge variant={credentialVariant(s.credentialStatus)}>
+									{s.credentialStatus === 'ok' ? 'configured' : s.credentialStatus}
+								</Badge>
+								{#if s.jumpHostName}
+									<span class="inline-flex items-center rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+										via {s.jumpHostName}
+									</span>
+								{/if}
+							</div>
+
+							<div class="text-xs text-muted-foreground">
+								{#if s.os}
+									<span>{s.os} ({s.architecture ?? 'unknown'})</span>
+								{:else}
+									<span class="text-muted-foreground/60">OS not detected</span>
+								{/if}
+							</div>
+
+							{#if org && (org.groups.length > 0 || org.tags.length > 0)}
+								<div class="flex flex-wrap items-center gap-1">
+									{#each org.groups as g (g.id)}
+										<Badge variant="secondary" class="px-1.5 py-0 text-[10px] font-normal">
+											{g.name}
+										</Badge>
+									{/each}
+									{#each org.tags as t (t.id)}
+										<Badge variant="outline" class="px-1.5 py-0 text-[10px] font-normal">
+											#{t.name}
+										</Badge>
+									{/each}
+								</div>
+							{/if}
+
+							{#if testFeedback[s.id]}
+								<div class="text-[11px] text-muted-foreground">
+									{testFeedback[s.id].reason} ({testFeedback[s.id].latencyMs}ms)
+								</div>
+							{/if}
+						</Card.Content>
+
+						{#if hasRowActions}
+							<div class="flex flex-wrap items-center justify-end gap-1.5 border-t border-border bg-muted/20 px-4 py-2.5">
+								{#if canConnect}
+									<Button
+										variant="outline"
+										size="sm"
+										class="h-7 px-2.5 text-xs"
+										onclick={() => handleTest(s)}
+										disabled={testingId === s.id}
+									>
+										{testingId === s.id ? 'Testing...' : 'Test'}
+									</Button>
+									<a
+										href={`/servers/${s.id}/terminal`}
+										title="Terminal"
+										aria-label="Terminal"
+										class="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+									>
+										<Terminal class="size-3.5" aria-hidden="true" />
+									</a>
+								{/if}
+								{#if canReadLogs}
+									<a
+										href={`/servers/${s.id}/logs`}
+										title="Logs"
+										aria-label="Logs"
+										class="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+									>
+										<ScrollText class="size-3.5" aria-hidden="true" />
+									</a>
+								{/if}
+								{#if canReadFiles}
+									<a
+										href={`/servers/${s.id}/files`}
+										title="Files"
+										aria-label="Files"
+										class="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+									>
+										<FolderOpen class="size-3.5" aria-hidden="true" />
+									</a>
+								{/if}
+								{#if canUpdate}
+									<a
+										href={`/servers/${s.id}/edit`}
+										title="Edit"
+										aria-label="Edit"
+										class="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+									>
+										<Edit class="size-3.5" aria-hidden="true" />
+									</a>
+								{/if}
+							</div>
+						{/if}
+					</Card.Root>
+				{/each}
 			</div>
 		{:else}
 			<div class="overflow-hidden rounded-lg border border-border bg-card">

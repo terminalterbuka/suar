@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { ApiError } from '$lib/api/client';
 import {
+	computeSarQAverage,
+	computeSarQRows,
 	fetchServerTelemetryHistory,
+	formatBytesPerSec,
 	type TelemetryHistoryResponse,
 	type TelemetryPoint,
 	type TelemetryRange
@@ -105,7 +108,7 @@ beforeEach(() => {
 });
 
 describe('TelemetryHistoryPanel', () => {
-	it('loads 24h range by default and renders KPI stats, uptime, sample count, and 5 charts', async () => {
+	it('loads 24h range by default and renders KPI stats, uptime, sample count, and telemetry cards', async () => {
 		vi.mocked(fetchServerTelemetryHistory).mockResolvedValue(makeHistory());
 
 		render(TelemetryHistoryPanel, { serverId: 42 });
@@ -120,23 +123,28 @@ describe('TelemetryHistoryPanel', () => {
 		);
 
 		await waitFor(() => expect(screen.getByText('Uptime 99.4%')).toBeTruthy());
-		expect(screen.getByTestId('telemetry-sample-count').textContent).toContain('144 samples');
+		expect(screen.queryByTestId('telemetry-sample-count')).toBeNull();
 
-		const charts = screen.getAllByTestId('metric-trend-chart');
-		expect(charts).toHaveLength(5);
+		const trendCharts = screen.getAllByTestId('metric-trend-chart');
+		expect(trendCharts).toHaveLength(3);
+		const cpuChart = screen.getByTestId('cpu-breakdown-chart');
+		expect(cpuChart).toBeTruthy();
+		expect(screen.getByTestId('load-average-card')).toBeTruthy();
+		expect(screen.getByTestId('network-throughput-card')).toBeTruthy();
+
 		expect(screen.getByRole('heading', { name: 'CPU Usage' })).toBeTruthy();
 		expect(screen.getByRole('heading', { name: 'Memory Usage' })).toBeTruthy();
 		expect(screen.getByRole('heading', { name: 'Disk Usage' })).toBeTruthy();
-		expect(screen.getByRole('heading', { name: 'Load Average (1m)' })).toBeTruthy();
+		expect(screen.getByRole('heading', { name: 'Load Average' })).toBeTruthy();
+		expect(screen.getByRole('heading', { name: 'Network Throughput' })).toBeTruthy();
 		expect(screen.getByRole('heading', { name: 'SSH Latency' })).toBeTruthy();
 
-		// Check Latest / Avg / Peak values on CPU chart
-		const cpuChart = charts[0];
-		expect(cpuChart.textContent).toContain('Latest');
+		// Check Now / Avg / Max values on CPU chart
+		expect(cpuChart.textContent).toContain('Now');
 		expect(cpuChart.textContent).toContain('31.5%');
 		expect(cpuChart.textContent).toContain('Avg');
 		expect(cpuChart.textContent).toContain('28.4%');
-		expect(cpuChart.textContent).toContain('Peak');
+		expect(cpuChart.textContent).toContain('Max');
 		expect(cpuChart.textContent).toContain('76.2%');
 	});
 
@@ -186,7 +194,7 @@ describe('TelemetryHistoryPanel', () => {
 
 		expect(capturedSignals[1]?.aborted).toBe(true);
 		await waitFor(() => expect(screen.getByText('Uptime 98.1%')).toBeTruthy());
-		expect(screen.getByTestId('telemetry-sample-count').textContent).toContain('2016 samples');
+		expect(screen.queryByTestId('telemetry-sample-count')).toBeNull();
 
 		// Resolving the aborted 1H request later must not overwrite 7D data
 		resolve1h(
@@ -242,9 +250,9 @@ describe('TelemetryHistoryPanel', () => {
 		vi.mocked(fetchServerTelemetryHistory).mockResolvedValue(gappedHistory);
 
 		render(TelemetryHistoryPanel, { serverId: 42 });
-		await waitFor(() => expect(screen.getAllByTestId('metric-trend-chart')).toHaveLength(5));
+		await waitFor(() => expect(screen.getByTestId('cpu-breakdown-chart')).toBeTruthy());
 
-		const cpuChart = screen.getAllByTestId('metric-trend-chart')[0];
+		const cpuChart = screen.getByTestId('cpu-breakdown-chart');
 		const avgPath = cpuChart.querySelector('path[data-series="avg"]');
 		expect(avgPath).toBeTruthy();
 
@@ -266,11 +274,11 @@ describe('TelemetryHistoryPanel', () => {
 		vi.mocked(fetchServerTelemetryHistory).mockResolvedValue(makeHistory());
 
 		render(TelemetryHistoryPanel, { serverId: 42 });
-		await waitFor(() => expect(screen.getAllByTestId('metric-trend-chart')).toHaveLength(5));
+		await waitFor(() => expect(screen.getByTestId('cpu-breakdown-chart')).toBeTruthy());
 
-		const cpuChart = screen.getAllByTestId('metric-trend-chart')[0];
+		const cpuChart = screen.getByTestId('cpu-breakdown-chart');
 		const interactiveRegion = cpuChart.querySelector('[role="region"]') as HTMLElement;
-		const svg = cpuChart.querySelector('svg') as SVGSVGElement;
+		const svg = cpuChart.querySelector('svg[role="img"]') as SVGSVGElement;
 		vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
 			x: 0,
 			y: 0,
@@ -335,8 +343,10 @@ describe('TelemetryHistoryPanel', () => {
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Refresh telemetry history' }));
 		await waitFor(() => expect(screen.getByTestId('telemetry-single-point-note')).toBeTruthy());
-		expect(screen.getByTestId('telemetry-sample-count').textContent).toContain('1 sample');
-		expect(screen.getAllByTestId('metric-trend-chart')).toHaveLength(5);
+		expect(screen.queryByTestId('telemetry-sample-count')).toBeNull();
+		expect(screen.getAllByTestId('metric-trend-chart')).toHaveLength(3);
+		expect(screen.getByTestId('cpu-breakdown-chart')).toBeTruthy();
+		expect(screen.getByTestId('load-average-card')).toBeTruthy();
 		view.unmount();
 	});
 
@@ -351,7 +361,7 @@ describe('TelemetryHistoryPanel', () => {
 		expect(screen.getByRole('alert').textContent).toContain('Telemetry store unavailable');
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-		await waitFor(() => expect(screen.getAllByTestId('metric-trend-chart')).toHaveLength(5));
+		await waitFor(() => expect(screen.getAllByTestId('metric-trend-chart')).toHaveLength(3));
 		expect(screen.queryByRole('alert')).toBeNull();
 	});
 
@@ -372,7 +382,7 @@ describe('TelemetryHistoryPanel', () => {
 			.mockResolvedValueOnce(makeHistory({ range: '30m', bucketSeconds: 30 }, '30m'));
 
 		render(TelemetryHistoryPanel, { serverId: 42 });
-		await waitFor(() => expect(screen.getAllByTestId('metric-trend-chart')).toHaveLength(5));
+		await waitFor(() => expect(screen.getAllByTestId('metric-trend-chart')).toHaveLength(3));
 
 		await fireEvent.click(screen.getByRole('button', { name: '15M' }));
 		await waitFor(() =>
@@ -414,7 +424,7 @@ describe('TelemetryHistoryPanel', () => {
 		);
 
 		render(TelemetryHistoryPanel, { props: { serverId: 42 } });
-		await waitFor(() => expect(screen.getAllByTestId('metric-trend-chart')).toHaveLength(6));
+		await waitFor(() => expect(screen.getAllByTestId('metric-trend-chart')).toHaveLength(4));
 		expect(screen.getByText('Power Draw')).toBeTruthy();
 
 		vi.mocked(fetchServerTelemetryHistory).mockResolvedValueOnce(makeHistory({ points: [makePoint()] }));
@@ -423,5 +433,366 @@ describe('TelemetryHistoryPanel', () => {
 		expect(screen.getByRole('link', { name: 'Configure power settings' }).getAttribute('href')).toBe(
 			'/servers/42/edit'
 		);
+	});
+
+	it('renders stacked CPU breakdown when breakdown fields exist and falls back cleanly for legacy points', async () => {
+		vi.mocked(fetchServerTelemetryHistory).mockResolvedValueOnce(
+			makeHistory({
+				points: [
+					makePoint({
+						timestamp: '2026-11-20T09:00:00Z',
+						cpuPercentAvg: 45,
+						cpuUserPctAvg: 25,
+						cpuSystemPctAvg: 12,
+						cpuIowaitPctAvg: 5,
+						cpuIrqPctAvg: 1,
+						cpuOtherPctAvg: 2
+					}),
+					makePoint({
+						timestamp: '2026-11-20T10:00:00Z',
+						cpuPercentAvg: 50,
+						cpuUserPctAvg: 30,
+						cpuSystemPctAvg: 10,
+						cpuIowaitPctAvg: 7,
+						cpuIrqPctAvg: 1,
+						cpuOtherPctAvg: 2
+					})
+				]
+			})
+		);
+
+		render(TelemetryHistoryPanel, { serverId: 42 });
+		await waitFor(() => expect(screen.getByTestId('cpu-breakdown-chart')).toBeTruthy());
+
+		const cpuCard = screen.getByTestId('cpu-breakdown-chart');
+		const svg = cpuCard.querySelector('svg[role="img"]') as SVGSVGElement;
+		expect(svg.getAttribute('data-mode')).toBe('breakdown');
+		expect(cpuCard.querySelector('path[data-stack-area="user"]')).toBeTruthy();
+		expect(cpuCard.querySelector('path[data-stack-area="system"]')).toBeTruthy();
+		expect(cpuCard.querySelector('path[data-stack-area="iowait"]')).toBeTruthy();
+		expect(cpuCard.querySelector('path[data-stack-area="irq"]')).toBeTruthy();
+		expect(cpuCard.querySelector('path[data-stack-area="other"]')).toBeTruthy();
+		expect(screen.getByTestId('cpu-breakdown-legend').textContent).toContain('Iowait');
+
+		// Hover to inspect tooltip with breakdown components
+		vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
+			x: 0,
+			y: 0,
+			left: 0,
+			top: 0,
+			right: 600,
+			bottom: 180,
+			width: 600,
+			height: 180,
+			toJSON: () => ({})
+		});
+		const region = cpuCard.querySelector('[role="region"]') as HTMLElement;
+		await fireEvent.mouseMove(region, { clientX: 50 });
+		const tooltip = cpuCard.querySelector('[data-testid="chart-tooltip"]') as HTMLElement;
+		expect(tooltip.textContent).toContain('CPU %');
+		expect(tooltip.textContent).toContain('25.0%');
+		expect(tooltip.textContent).toContain('12.0%');
+
+		// Switch to 1H with legacy CPU-only data (no breakdown fields)
+		vi.mocked(fetchServerTelemetryHistory).mockResolvedValueOnce(makeHistory({}, '1h'));
+		await fireEvent.click(screen.getByRole('button', { name: '1H' }));
+		await waitFor(() => {
+			const updatedSvg = screen.getByTestId('cpu-breakdown-chart').querySelector('svg[role="img"]');
+			expect(updatedSvg?.getAttribute('data-mode')).toBe('fallback');
+		});
+		expect(screen.getByTestId('cpu-breakdown-chart').querySelector('path[data-series="avg"]')).toBeTruthy();
+	});
+
+	it('renders LoadAverageCard with vCPU reference line and switches to sar -q table with Average row', async () => {
+		vi.mocked(fetchServerTelemetryHistory).mockResolvedValueOnce(
+			makeHistory({
+				summary: {
+					...makeHistory().summary,
+					cpuCores: 4
+				},
+				points: [
+					makePoint({
+						timestamp: '2026-11-20T09:00:00Z',
+						load1Avg: 1.0,
+						load5Avg: 0.8,
+						load15Avg: 0.6,
+						runqSizeAvg: 2,
+						procsTotalAvg: 120,
+						procsBlockedAvg: 0
+					}),
+					makePoint({
+						timestamp: '2026-11-20T10:00:00Z',
+						load1Avg: 2.0,
+						load5Avg: 1.2,
+						load15Avg: 0.9,
+						runqSizeAvg: 4,
+						procsTotalAvg: 130,
+						procsBlockedAvg: 2
+					})
+				]
+			})
+		);
+
+		render(TelemetryHistoryPanel, { serverId: 42, cpuCores: 4 });
+		await waitFor(() => expect(screen.getByTestId('load-average-card')).toBeTruthy());
+
+		const loadCard = screen.getByTestId('load-average-card');
+		expect(within(loadCard).getByTestId('load-vcpu-badge').textContent).toContain('4 vCPU');
+		expect(loadCard.querySelector('[data-testid="load-vcpu-refline"]')).toBeTruthy();
+		expect(loadCard.querySelector('path[data-series="load1"]')).toBeTruthy();
+		expect(loadCard.querySelector('path[data-series="load5"]')).toBeTruthy();
+		expect(loadCard.querySelector('path[data-series="load15"]')).toBeTruthy();
+
+		// Switch to Table (sar -q)
+		const tableBtn = within(loadCard).getByRole('button', { name: /Table/i });
+		await fireEvent.click(tableBtn);
+		expect(tableBtn.getAttribute('aria-pressed')).toBe('true');
+
+		const table = within(loadCard).getByRole('table');
+		expect(table.textContent).toContain('runq-sz');
+		expect(table.textContent).toContain('plist-sz');
+		expect(table.textContent).toContain('ldavg-1');
+		expect(table.textContent).toContain('ldavg-5');
+		expect(table.textContent).toContain('ldavg-15');
+		expect(table.textContent).toContain('blocked');
+
+		const avgRow = within(loadCard).getByTestId('sarq-average-row');
+		expect(avgRow.textContent).toContain('Average:');
+		expect(avgRow.textContent).toContain('3'); // avg(2,4)
+		expect(avgRow.textContent).toContain('125'); // avg(120,130)
+		expect(avgRow.textContent).toContain('1.50'); // avg(1.0,2.0)
+		expect(avgRow.textContent).toContain('1.00'); // avg(0.8,1.2)
+		expect(avgRow.textContent).toContain('0.75'); // avg(0.6,0.9)
+		expect(avgRow.textContent).toContain('1'); // avg(0,2)
+	});
+
+	it('renders NetworkThroughputCard interface badge, scaled units, and error badge only when errors > 0', async () => {
+		vi.mocked(fetchServerTelemetryHistory)
+			.mockResolvedValueOnce(
+				makeHistory({
+					summary: {
+						...makeHistory().summary,
+						netInterface: 'ens3',
+						netRxBps: { min: 1500, avg: 2_500_000, max: 5_000_000, latest: 2_500_000 },
+						netTxBps: { min: 500, avg: 15_000, max: 30_000, latest: 15_000 }
+					},
+					points: [
+						makePoint({
+							timestamp: '2026-11-20T09:00:00Z',
+							netRxBpsAvg: 2_000_000,
+							netTxBpsAvg: 12_000,
+							netRxErrorsSum: 0,
+							netTxErrorsSum: 0
+						}),
+						makePoint({
+							timestamp: '2026-11-20T10:00:00Z',
+							netRxBpsAvg: 3_000_000,
+							netTxBpsAvg: 18_000,
+							netRxErrorsSum: 2,
+							netTxErrorsSum: 1
+						})
+					]
+				})
+			)
+			.mockResolvedValueOnce(
+				makeHistory({
+					summary: {
+						...makeHistory().summary,
+						netInterface: 'eth0',
+						netRxBps: { min: 1000, avg: 2000, max: 3000, latest: 2000 },
+						netTxBps: { min: 500, avg: 1000, max: 1500, latest: 1000 }
+					},
+					points: [
+						makePoint({
+							timestamp: '2026-11-20T09:00:00Z',
+							netRxBpsAvg: 1500,
+							netTxBpsAvg: 1000,
+							netRxErrorsSum: 0,
+							netTxErrorsSum: 0
+						}),
+						makePoint({
+							timestamp: '2026-11-20T10:00:00Z',
+							netRxBpsAvg: 2500,
+							netTxBpsAvg: 1000,
+							netRxErrorsSum: 0,
+							netTxErrorsSum: 0
+						})
+					]
+				}, '1h')
+			);
+
+		render(TelemetryHistoryPanel, { serverId: 42 });
+		await waitFor(() => expect(screen.getByTestId('network-iface-badge')).toBeTruthy());
+
+		const netCard = screen.getByTestId('network-throughput-card');
+		expect(within(netCard).getByTestId('network-iface-badge').textContent).toContain('ens3');
+		expect(within(netCard).getByTestId('network-errors-badge').textContent).toContain('3 errors');
+		expect(netCard.textContent).toContain('2.5 MB/s');
+		expect(netCard.textContent).toContain('15.0 KB/s');
+		expect(netCard.querySelector('path[data-series="rx"]')).toBeTruthy();
+		expect(netCard.querySelector('path[data-series="tx"]')).toBeTruthy();
+
+		// Switch to 1H with 0 errors -> error badge must disappear
+		await fireEvent.click(screen.getByRole('button', { name: '1H' }));
+		await waitFor(() => expect(within(netCard).getByTestId('network-iface-badge').textContent).toContain('eth0'));
+		expect(within(netCard).queryByTestId('network-errors-badge')).toBeNull();
+	});
+
+	it('opens ChartExpandModal on Expand click, switches range inside modal, and toggles series chips', async () => {
+		vi.mocked(fetchServerTelemetryHistory)
+			.mockResolvedValueOnce(
+				makeHistory({
+					points: [
+						makePoint({
+							timestamp: '2026-11-20T09:00:00Z',
+							cpuPercentAvg: 40,
+							cpuUserPctAvg: 25,
+							cpuSystemPctAvg: 10,
+							cpuIowaitPctAvg: 5,
+							cpuIrqPctAvg: 0,
+							cpuOtherPctAvg: 0
+						}),
+						makePoint({
+							timestamp: '2026-11-20T10:00:00Z',
+							cpuPercentAvg: 50,
+							cpuUserPctAvg: 30,
+							cpuSystemPctAvg: 12,
+							cpuIowaitPctAvg: 8,
+							cpuIrqPctAvg: 0,
+							cpuOtherPctAvg: 0
+						})
+					]
+				})
+			)
+			.mockResolvedValueOnce(
+				makeHistory(
+					{
+						range: '7d',
+						points: [
+							makePoint({
+								timestamp: '2026-11-18T09:00:00Z',
+								cpuPercentAvg: 35,
+								cpuUserPctAvg: 20,
+								cpuSystemPctAvg: 10,
+								cpuIowaitPctAvg: 5,
+								cpuIrqPctAvg: 0,
+								cpuOtherPctAvg: 0
+							}),
+							makePoint({
+								timestamp: '2026-11-20T09:00:00Z',
+								cpuPercentAvg: 45,
+								cpuUserPctAvg: 25,
+								cpuSystemPctAvg: 12,
+								cpuIowaitPctAvg: 8,
+								cpuIrqPctAvg: 0,
+								cpuOtherPctAvg: 0
+							})
+						]
+					},
+					'7d'
+				)
+			);
+
+		render(TelemetryHistoryPanel, { serverId: 42 });
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Expand CPU Usage chart' })).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Expand CPU Usage chart' }));
+
+		const dialog = screen.getByRole('dialog', { name: 'CPU Usage' });
+		expect(dialog).toBeTruthy();
+
+		// Switch range inside modal
+		const rangeGroup = within(dialog).getByRole('group', { name: 'Time range' });
+		await fireEvent.click(within(rangeGroup).getByRole('button', { name: '7D' }));
+		await waitFor(() =>
+			expect(vi.mocked(fetchServerTelemetryHistory)).toHaveBeenCalledWith(
+				42,
+				'7d',
+				expect.any(Function),
+				expect.objectContaining({ signal: expect.any(AbortSignal) })
+			)
+		);
+
+		// Toggle 'User' series chip inside modal
+		const seriesGroup = within(dialog).getByRole('group', { name: 'Chart series' });
+		const userChip = within(seriesGroup).getByRole('button', { name: 'User' });
+		expect(userChip.getAttribute('aria-pressed')).toBe('true');
+		expect(dialog.querySelector('path[data-stack-area="user"]')).toBeTruthy();
+
+		await fireEvent.click(userChip);
+		expect(userChip.getAttribute('aria-pressed')).toBe('false');
+		expect(dialog.querySelector('path[data-stack-area="user"]')).toBeNull();
+		expect(dialog.querySelector('path[data-stack-area="system"]')).toBeTruthy();
+
+		// Close modal
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Close expanded chart' }));
+		expect(screen.queryByRole('dialog')).toBeNull();
+	});
+});
+
+describe('telemetry helpers', () => {
+	it('formatBytesPerSec auto-scales bytes and bits cleanly', () => {
+		expect(formatBytesPerSec(null)).toBe('—');
+		expect(formatBytesPerSec(Number.NaN)).toBe('—');
+		expect(formatBytesPerSec(512)).toBe('512 B/s');
+		expect(formatBytesPerSec(1500)).toBe('1.5 KB/s');
+		expect(formatBytesPerSec(2_500_000)).toBe('2.5 MB/s');
+		expect(formatBytesPerSec(3_000_000_000)).toBe('3.0 GB/s');
+		expect(formatBytesPerSec(125_000, true)).toBe('1.0 Mbps');
+	});
+
+	it('computeSarQRows and computeSarQAverage handle sparse/null columns', () => {
+		const rows = computeSarQRows([
+			makePoint({ timestamp: '2026-11-20T09:00:00Z', load1Avg: 1.0, runqSizeAvg: 2 }),
+			makePoint({ timestamp: '2026-11-20T10:00:00Z', load1Avg: 3.0, runqSizeAvg: null })
+		]);
+		expect(rows).toHaveLength(2);
+		const avg = computeSarQAverage(rows);
+		expect(avg.ldavg1).toBe(2.0);
+		expect(avg.runqSz).toBe(2);
+		expect(avg.blocked).toBeNull();
+	});
+
+	it('scales SSH Latency Y-axis for >400ms spikes even when mixed bucket status is offline', async () => {
+		const history = makeHistory({
+			summary: {
+				...makeHistory().summary,
+				latencyMs: { min: 7, avg: 166, max: 473, latest: 447 }
+			},
+			points: [
+				makePoint({
+					timestamp: '2026-11-20T09:00:00Z',
+					status: 'online',
+					latencyMsAvg: 7.5,
+					latencyMsMax: 9
+				}),
+				makePoint({
+					timestamp: '2026-11-20T10:00:00Z',
+					status: 'online',
+					latencyMsAvg: 8.2,
+					latencyMsMax: 10
+				}),
+				makePoint({
+					timestamp: '2026-11-20T11:00:00Z',
+					status: 'offline',
+					latencyMsAvg: 447,
+					latencyMsMax: 473
+				})
+			]
+		});
+		vi.mocked(fetchServerTelemetryHistory).mockResolvedValue(history);
+
+		render(TelemetryHistoryPanel, { serverId: 42 });
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'SSH Latency' })).toBeTruthy());
+
+		const latencyCard = screen
+			.getAllByTestId('metric-trend-chart')
+			.find((el) => el.textContent?.includes('SSH Latency'));
+		expect(latencyCard).toBeTruthy();
+		const tickValues = Array.from(latencyCard!.querySelectorAll('svg text'))
+			.map((el) => el.textContent ?? '')
+			.filter((txt) => txt.endsWith('ms'))
+			.map((txt) => Number.parseFloat(txt.replace(/[^\d.]/g, '')));
+		expect(Math.max(...tickValues)).toBeGreaterThanOrEqual(473);
 	});
 });

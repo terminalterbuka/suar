@@ -29,6 +29,7 @@
 	import { hasPermission } from '$lib/auth/permissions';
 	import { clearAuthenticatedSession } from '$lib/auth/session-marker';
 	import SessionIdleWarningModal from '$lib/components/auth/SessionIdleWarningModal.svelte';
+	import HelpMenu from '$lib/components/layout/HelpMenu.svelte';
 	import ThemeSwitcher from '$lib/components/ThemeSwitcher.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -286,6 +287,7 @@
 
 			<div class="flex items-center gap-2.5 sm:gap-3">
 				<ThemeSwitcher compact />
+				<HelpMenu />
 
 				<div class="flex items-center gap-2 border-l border-border pl-2.5 sm:pl-3" data-testid="user-info">
 					<span class="max-w-[9rem] truncate text-xs font-medium text-foreground" data-testid="user-username">

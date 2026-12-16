@@ -36,6 +36,7 @@ const (
 	ActionMonitoringRefreshFailed    = "monitoring.refresh.failed"
 
 	ActionLogsSnapshotRead = "logs.snapshot.read"
+	ActionLogsArchivesList = "logs.archives.list"
 	ActionLogsStreamOpen   = "logs.stream.open"
 	ActionLogsStreamClose  = "logs.stream.close"
 

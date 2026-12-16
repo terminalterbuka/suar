@@ -31,8 +31,7 @@
 		filters.q !== '' ||
 			filters.groupId !== null ||
 			filters.tagId !== null ||
-			filters.health !== 'all' ||
-			filters.freshness !== 'all'
+			filters.health !== 'all'
 	);
 
 	const selectedGroupValue = $derived(filters.groupId === null ? '' : String(filters.groupId));
@@ -54,15 +53,8 @@
 		{ value: 'offline', label: 'Offline' },
 		{ value: 'unknown', label: 'Unknown' }
 	];
-	const FRESHNESS_OPTIONS = [
-		{ value: 'all', label: 'All freshness' },
-		{ value: 'fresh', label: 'Current' },
-		{ value: 'stale', label: 'Stale' },
-		{ value: 'unknown', label: 'No data' }
-	];
 	const SORT_OPTIONS = [
 		{ value: 'name', label: 'Name' },
-		{ value: 'id', label: 'ID' },
 		{ value: 'health', label: 'Health' },
 		{ value: 'checkedAt', label: 'Last checked' }
 	];
@@ -124,14 +116,6 @@
 			options={HEALTH_OPTIONS}
 			value={filters.health}
 			onchange={(value) => onFilterChange('health', value)}
-		/>
-
-		<label class="sr-only" for="fleet-freshness">Freshness</label>
-		<Select
-			id="fleet-freshness"
-			options={FRESHNESS_OPTIONS}
-			value={filters.freshness}
-			onchange={(value) => onFilterChange('freshness', value)}
 		/>
 
 		<label class="sr-only" for="fleet-sort">Sort by</label>

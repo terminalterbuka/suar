@@ -241,3 +241,60 @@ func TestBuildSnapshotPatchPreservesCapabilityContract(t *testing.T) {
 		t.Fatalf("capability JSON = %s", data)
 	}
 }
+
+func TestBuildSnapshotPatchObservabilityAndNetwork(t *testing.T) {
+	res := fullSuccessResult(15)
+	cores, rq, pt, pb := 4, 2, 180, 1
+	u, sy, ioW, irq, oth, idl := 20.0, 5.0, 2.0, 1.0, 0.5, 71.5
+	iface := "eth0"
+	rxRaw, txRaw, rxErr, txErr := int64(10000), int64(5000), int64(1), int64(0)
+	sampledAt := testCheckedAt()
+	res.LogicalCPUCount = &cores
+	res.RunqSize = &rq
+	res.ProcsTotal = &pt
+	res.ProcsBlocked = &pb
+	res.CPUUserPct = &u
+	res.CPUSystemPct = &sy
+	res.CPUIowaitPct = &ioW
+	res.CPUIRQPct = &irq
+	res.CPUOtherPct = &oth
+	res.CPUIdlePct = &idl
+	res.NetInterface = &iface
+	res.NetRXBytesRaw = &rxRaw
+	res.NetTXBytesRaw = &txRaw
+	res.NetRXErrorsRaw = &rxErr
+	res.NetTXErrorsRaw = &txErr
+	res.NetSampledAt = &sampledAt
+
+	patch, err := BuildSnapshotPatch(15, res)
+	if err != nil {
+		t.Fatalf("BuildSnapshotPatch: %v", err)
+	}
+	if patch.CPUCores.Op != server.PatchSet || patch.CPUCores.Value != 4 ||
+		patch.RunqSize.Op != server.PatchSet || patch.RunqSize.Value != 2 ||
+		patch.ProcsTotal.Op != server.PatchSet || patch.ProcsTotal.Value != 180 ||
+		patch.ProcsBlocked.Op != server.PatchSet || patch.ProcsBlocked.Value != 1 ||
+		patch.CPUUserPct.Op != server.PatchSet || patch.CPUUserPct.Value != 20.0 ||
+		patch.NetInterface.Op != server.PatchSet || patch.NetInterface.Value != "eth0" ||
+		patch.NetRXBytesRaw.Op != server.PatchSet || patch.NetRXBytesRaw.Value != 10000 ||
+		patch.NetRXErrors.Op != server.PatchSet || patch.NetRXErrors.Value != 1 ||
+		patch.NetRXBps.Op != server.PatchUnchanged {
+		t.Fatalf("unexpected observability patch: %+v", patch)
+	}
+
+	// Unsupported network clears stale network fields.
+	res.CollectorStatus[string(monitoring.CollectorNetwork)] = server.CollectorResult{State: monitoring.StateUnsupported}
+	res.NetInterface = nil
+	res.NetRXBytesRaw = nil
+	res.NetTXBytesRaw = nil
+	res.NetRXErrorsRaw = nil
+	res.NetTXErrorsRaw = nil
+	res.NetSampledAt = nil
+	unsupPatch, err := BuildSnapshotPatch(15, res)
+	if err != nil {
+		t.Fatalf("BuildSnapshotPatch unsupported network: %v", err)
+	}
+	if unsupPatch.NetInterface.Op != server.PatchClear || unsupPatch.NetRXBps.Op != server.PatchClear || unsupPatch.NetRXBytesRaw.Op != server.PatchClear {
+		t.Fatalf("unsupported network must clear stale fields: %+v", unsupPatch)
+	}
+}

@@ -758,3 +758,101 @@ func TestUpsertMonitoringSnapshotSyncsServerConnectivityStatus(t *testing.T) {
 		t.Fatalf("server status after online poll = %q, want %q", got.Status, StatusReachable)
 	}
 }
+
+func TestMonitoringObservabilityAndNetworkDelta(t *testing.T) {
+	ctx := context.Background()
+	_, store := testDB(t)
+	srv, err := store.Create(ctx, nil, sampleServer("net-delta-01"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t0 := time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+	p1 := successPatch(srv.ID, t0)
+	p1.CPUUserPct = SetValue(15.0)
+	p1.CPUSystemPct = SetValue(5.0)
+	p1.CPUIowaitPct = SetValue(1.5)
+	p1.CPUIRQPct = SetValue(0.5)
+	p1.CPUOtherPct = SetValue(0.0)
+	p1.CPUIdlePct = SetValue(78.0)
+	p1.RunqSize = SetValue(2)
+	p1.ProcsTotal = SetValue(120)
+	p1.ProcsBlocked = SetValue(0)
+	p1.CPUCores = SetValue(4)
+	p1.NetInterface = SetValue("eth0")
+	p1.NetRXBytesRaw = SetValue(int64(1000))
+	p1.NetTXBytesRaw = SetValue(int64(2000))
+	p1.NetRXErrors = SetValue(int64(3))
+	p1.NetTXErrors = SetValue(int64(1))
+	p1.NetSampledAt = SetValue(t0)
+	if err := store.UpsertMonitoringSnapshot(ctx, nil, p1); err != nil {
+		t.Fatalf("first poll: %v", err)
+	}
+	s1, err := store.GetMonitoringSnapshot(ctx, srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s1.NetRXBps != nil || s1.NetTXBps != nil {
+		t.Fatalf("first poll must leave bps nil, got rx=%v tx=%v", s1.NetRXBps, s1.NetTXBps)
+	}
+	if s1.CPUCores == nil || *s1.CPUCores != 4 || s1.CPUUserPct == nil || *s1.CPUUserPct != 15.0 {
+		t.Fatalf("observability fields missing: %+v", s1)
+	}
+
+	// Second poll 10s later -> rx_bps = 500, tx_bps = 1000, sample errors delta rx=2, tx=0.
+	t1 := t0.Add(10 * time.Second)
+	p2 := successPatch(srv.ID, t1)
+	p2.NetInterface = SetValue("eth0")
+	p2.NetRXBytesRaw = SetValue(int64(6000))
+	p2.NetTXBytesRaw = SetValue(int64(12000))
+	p2.NetRXErrors = SetValue(int64(5))
+	p2.NetTXErrors = SetValue(int64(1))
+	p2.NetSampledAt = SetValue(t1)
+	if err := store.UpsertMonitoringSnapshot(ctx, nil, p2); err != nil {
+		t.Fatalf("second poll: %v", err)
+	}
+	s2, err := store.GetMonitoringSnapshot(ctx, srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s2.NetRXBps == nil || *s2.NetRXBps != 500 || s2.NetTXBps == nil || *s2.NetTXBps != 1000 {
+		t.Fatalf("delta bps = rx:%v tx:%v, want 500/1000", s2.NetRXBps, s2.NetTXBps)
+	}
+
+	// Counter reset (reboot) -> bps cleared to nil.
+	t2 := t1.Add(10 * time.Second)
+	p3 := successPatch(srv.ID, t2)
+	p3.NetInterface = SetValue("eth0")
+	p3.NetRXBytesRaw = SetValue(int64(100))
+	p3.NetTXBytesRaw = SetValue(int64(200))
+	p3.NetRXErrors = SetValue(int64(0))
+	p3.NetTXErrors = SetValue(int64(0))
+	p3.NetSampledAt = SetValue(t2)
+	if err := store.UpsertMonitoringSnapshot(ctx, nil, p3); err != nil {
+		t.Fatalf("counter wrap poll: %v", err)
+	}
+	s3, err := store.GetMonitoringSnapshot(ctx, srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s3.NetRXBps != nil || s3.NetTXBps != nil {
+		t.Fatalf("counter wrap must clear bps, got rx=%v tx=%v", s3.NetRXBps, s3.NetTXBps)
+	}
+
+	// Validation rejects out-of-range percentages and negative counts/bps.
+	badPct := successPatch(srv.ID, t2)
+	badPct.CPUUserPct = SetValue(101.0)
+	if err := badPct.Validate(); err == nil {
+		t.Fatal("cpuUserPct > 100 accepted")
+	}
+	badBps := successPatch(srv.ID, t2)
+	badBps.NetRXBps = SetValue(-1.0)
+	if err := badBps.Validate(); err == nil {
+		t.Fatal("negative netRxBps accepted")
+	}
+	badCnt := successPatch(srv.ID, t2)
+	badCnt.RunqSize = SetValue(-1)
+	if err := badCnt.Validate(); err == nil {
+		t.Fatal("negative runqSize accepted")
+	}
+}

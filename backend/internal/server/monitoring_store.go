@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -123,6 +124,7 @@ var collectorNames = map[string]struct{}{
 	"capabilities": {},
 	"updates":      {},
 	"power":        {},
+	"network":      {},
 }
 
 var collectorStates = map[string]struct{}{
@@ -240,7 +242,17 @@ type MonitoringSnapshot struct {
 	Load1                *float64
 	Load5                *float64
 	Load15               *float64
+	RunqSize             *int
+	ProcsTotal           *int
+	ProcsBlocked         *int
 	CPUPercent           *float64
+	CPUUserPct           *float64
+	CPUSystemPct         *float64
+	CPUIowaitPct         *float64
+	CPUIRQPct            *float64
+	CPUOtherPct          *float64
+	CPUIdlePct           *float64
+	CPUCores             *int
 	MemoryTotalBytes     *int64
 	MemoryAvailableBytes *int64
 	MemoryUsedPercent    *float64
@@ -253,6 +265,14 @@ type MonitoringSnapshot struct {
 	PackageManager       *string
 	PowerWatts           *float64
 	PowerSource          *string
+	NetInterface         *string
+	NetRXBps             *float64
+	NetTXBps             *float64
+	NetRXErrors          *int64
+	NetTXErrors          *int64
+	NetRXBytesRaw        *int64
+	NetTXBytesRaw        *int64
+	NetSampledAt         *time.Time
 	ErrorCode            *string
 	UpdatedAt            time.Time
 }
@@ -275,7 +295,17 @@ type MonitoringSnapshotPatch struct {
 	Load1                Patch[float64]
 	Load5                Patch[float64]
 	Load15               Patch[float64]
+	RunqSize             Patch[int]
+	ProcsTotal           Patch[int]
+	ProcsBlocked         Patch[int]
 	CPUPercent           Patch[float64]
+	CPUUserPct           Patch[float64]
+	CPUSystemPct         Patch[float64]
+	CPUIowaitPct         Patch[float64]
+	CPUIRQPct            Patch[float64]
+	CPUOtherPct          Patch[float64]
+	CPUIdlePct           Patch[float64]
+	CPUCores             Patch[int]
 	MemoryTotalBytes     Patch[int64]
 	MemoryAvailableBytes Patch[int64]
 	MemoryUsedPercent    Patch[float64]
@@ -288,6 +318,14 @@ type MonitoringSnapshotPatch struct {
 	PackageManager       Patch[string]
 	PowerWatts           Patch[float64]
 	PowerSource          Patch[string]
+	NetInterface         Patch[string]
+	NetRXBps             Patch[float64]
+	NetTXBps             Patch[float64]
+	NetRXErrors          Patch[int64]
+	NetTXErrors          Patch[int64]
+	NetRXBytesRaw        Patch[int64]
+	NetTXBytesRaw        Patch[int64]
+	NetSampledAt         Patch[time.Time]
 	ErrorCode            Patch[string]
 	ErrorCodeStage       ErrorCodeStage
 }
@@ -310,7 +348,17 @@ func (p MonitoringSnapshotPatch) Validate() error {
 		{"load1", p.Load1.Op},
 		{"load5", p.Load5.Op},
 		{"load15", p.Load15.Op},
+		{"runqSize", p.RunqSize.Op},
+		{"procsTotal", p.ProcsTotal.Op},
+		{"procsBlocked", p.ProcsBlocked.Op},
 		{"cpuPercent", p.CPUPercent.Op},
+		{"cpuUserPct", p.CPUUserPct.Op},
+		{"cpuSystemPct", p.CPUSystemPct.Op},
+		{"cpuIowaitPct", p.CPUIowaitPct.Op},
+		{"cpuIrqPct", p.CPUIRQPct.Op},
+		{"cpuOtherPct", p.CPUOtherPct.Op},
+		{"cpuIdlePct", p.CPUIdlePct.Op},
+		{"cpuCores", p.CPUCores.Op},
 		{"memoryTotalBytes", p.MemoryTotalBytes.Op},
 		{"memoryAvailableBytes", p.MemoryAvailableBytes.Op},
 		{"memoryUsedPercent", p.MemoryUsedPercent.Op},
@@ -323,6 +371,14 @@ func (p MonitoringSnapshotPatch) Validate() error {
 		{"packageManager", p.PackageManager.Op},
 		{"powerWatts", p.PowerWatts.Op},
 		{"powerSource", p.PowerSource.Op},
+		{"netInterface", p.NetInterface.Op},
+		{"netRxBps", p.NetRXBps.Op},
+		{"netTxBps", p.NetTXBps.Op},
+		{"netRxErrors", p.NetRXErrors.Op},
+		{"netTxErrors", p.NetTXErrors.Op},
+		{"netRxBytesRaw", p.NetRXBytesRaw.Op},
+		{"netTxBytesRaw", p.NetTXBytesRaw.Op},
+		{"netSampledAt", p.NetSampledAt.Op},
 		{"errorCode", p.ErrorCode.Op},
 	}
 	for _, item := range patches {
@@ -344,6 +400,65 @@ func (p MonitoringSnapshotPatch) Validate() error {
 	}
 	if err := validateErrorCodePatch(p.ErrorCode, p.ErrorCodeStage); err != nil {
 		return err
+	}
+	for _, pct := range []struct {
+		name  string
+		patch Patch[float64]
+	}{
+		{"cpuUserPct", p.CPUUserPct},
+		{"cpuSystemPct", p.CPUSystemPct},
+		{"cpuIowaitPct", p.CPUIowaitPct},
+		{"cpuIrqPct", p.CPUIRQPct},
+		{"cpuOtherPct", p.CPUOtherPct},
+		{"cpuIdlePct", p.CPUIdlePct},
+	} {
+		if pct.patch.Op == PatchSet {
+			if math.IsNaN(pct.patch.Value) || math.IsInf(pct.patch.Value, 0) || pct.patch.Value < 0 || pct.patch.Value > 100 {
+				return fmt.Errorf("%s must be between 0 and 100", pct.name)
+			}
+		}
+	}
+	for _, cnt := range []struct {
+		name  string
+		patch Patch[int]
+	}{
+		{"runqSize", p.RunqSize},
+		{"procsTotal", p.ProcsTotal},
+		{"procsBlocked", p.ProcsBlocked},
+		{"cpuCores", p.CPUCores},
+	} {
+		if cnt.patch.Op == PatchSet && cnt.patch.Value < 0 {
+			return fmt.Errorf("%s must be non-negative", cnt.name)
+		}
+	}
+	for _, rate := range []struct {
+		name  string
+		patch Patch[float64]
+	}{
+		{"netRxBps", p.NetRXBps},
+		{"netTxBps", p.NetTXBps},
+	} {
+		if rate.patch.Op == PatchSet {
+			if math.IsNaN(rate.patch.Value) || math.IsInf(rate.patch.Value, 0) || rate.patch.Value < 0 {
+				return fmt.Errorf("%s must be non-negative", rate.name)
+			}
+		}
+	}
+	for _, cnt := range []struct {
+		name  string
+		patch Patch[int64]
+	}{
+		{"netRxErrors", p.NetRXErrors},
+		{"netTxErrors", p.NetTXErrors},
+		{"netRxBytesRaw", p.NetRXBytesRaw},
+		{"netTxBytesRaw", p.NetTXBytesRaw},
+	} {
+		if cnt.patch.Op == PatchSet && cnt.patch.Value < 0 {
+			return fmt.Errorf("%s must be non-negative", cnt.name)
+		}
+	}
+	if p.NetSampledAt.Op == PatchSet && p.NetSampledAt.Value.IsZero() {
+		return fmt.Errorf("netSampledAt is required when set")
 	}
 	if p.DiskData.Op == PatchSet {
 		value := p.DiskData.Value
@@ -573,11 +688,15 @@ const monitoringSnapshotColumns = `server_id, operational_status, checked_at, la
 	memory_total_bytes, memory_available_bytes, memory_used_percent,
 	disk_data, capability_data, collector_status, error_code, updated_at,
 	pending_updates, security_updates, reboot_required, package_manager,
-	power_watts, power_source`
+	power_watts, power_source,
+	cpu_user_pct, cpu_system_pct, cpu_iowait_pct, cpu_irq_pct, cpu_other_pct, cpu_idle_pct,
+	runq_size, procs_total, procs_blocked, cpu_cores,
+	net_interface, net_rx_bps, net_tx_bps, net_rx_errors, net_tx_errors,
+	net_rx_bytes_raw, net_tx_bytes_raw, net_sampled_at`
 
 func scanMonitoringSnapshot(row interface{ Scan(...any) error }) (MonitoringSnapshot, error) {
 	var s MonitoringSnapshot
-	var checked, lastSuccess sql.NullTime
+	var checked, lastSuccess, netSampledAt sql.NullTime
 	var updated time.Time
 	var latency, uptime, memoryTotal, memoryAvailable sql.NullInt64
 	var load1, load5, load15, cpu, memoryUsed sql.NullFloat64
@@ -588,6 +707,11 @@ func scanMonitoringSnapshot(row interface{ Scan(...any) error }) (MonitoringSnap
 	var packageManager sql.NullString
 	var powerWatts sql.NullFloat64
 	var powerSource sql.NullString
+	var cpuUserPct, cpuSystemPct, cpuIowaitPct, cpuIRQPct, cpuOtherPct, cpuIdlePct sql.NullFloat64
+	var runqSize, procsTotal, procsBlocked, cpuCores sql.NullInt64
+	var netInterface sql.NullString
+	var netRXBps, netTXBps sql.NullFloat64
+	var netRXErrors, netTXErrors, netRXBytesRaw, netTXBytesRaw sql.NullInt64
 
 	err := row.Scan(&s.ServerID, &s.OperationalStatus, &checked, &lastSuccess,
 		&latency, &detected, &osID, &osName, &osVersion, &kernel,
@@ -595,7 +719,11 @@ func scanMonitoringSnapshot(row interface{ Scan(...any) error }) (MonitoringSnap
 		&memoryTotal, &memoryAvailable, &memoryUsed,
 		&diskData, &capabilityData, &collectorStatus, &errorCode, &updated,
 		&pendingUpdates, &securityUpdates, &rebootRequired, &packageManager,
-		&powerWatts, &powerSource)
+		&powerWatts, &powerSource,
+		&cpuUserPct, &cpuSystemPct, &cpuIowaitPct, &cpuIRQPct, &cpuOtherPct, &cpuIdlePct,
+		&runqSize, &procsTotal, &procsBlocked, &cpuCores,
+		&netInterface, &netRXBps, &netTXBps, &netRXErrors, &netTXErrors,
+		&netRXBytesRaw, &netTXBytesRaw, &netSampledAt)
 	if err != nil {
 		return MonitoringSnapshot{}, err
 	}
@@ -660,6 +788,27 @@ func scanMonitoringSnapshot(row interface{ Scan(...any) error }) (MonitoringSnap
 		s.PowerWatts = &v
 	}
 	s.PowerSource = decodeNullableString(powerSource)
+	s.CPUUserPct = float64Ptr(cpuUserPct)
+	s.CPUSystemPct = float64Ptr(cpuSystemPct)
+	s.CPUIowaitPct = float64Ptr(cpuIowaitPct)
+	s.CPUIRQPct = float64Ptr(cpuIRQPct)
+	s.CPUOtherPct = float64Ptr(cpuOtherPct)
+	s.CPUIdlePct = float64Ptr(cpuIdlePct)
+	s.RunqSize = intPtrFromNullInt64(runqSize)
+	s.ProcsTotal = intPtrFromNullInt64(procsTotal)
+	s.ProcsBlocked = intPtrFromNullInt64(procsBlocked)
+	s.CPUCores = intPtrFromNullInt64(cpuCores)
+	s.NetInterface = decodeNullableString(netInterface)
+	s.NetRXBps = float64Ptr(netRXBps)
+	s.NetTXBps = float64Ptr(netTXBps)
+	s.NetRXErrors = int64PtrFromNullInt64(netRXErrors)
+	s.NetTXErrors = int64PtrFromNullInt64(netTXErrors)
+	s.NetRXBytesRaw = int64PtrFromNullInt64(netRXBytesRaw)
+	s.NetTXBytesRaw = int64PtrFromNullInt64(netTXBytesRaw)
+	if netSampledAt.Valid {
+		t := netSampledAt.Time.UTC()
+		s.NetSampledAt = &t
+	}
 
 	if diskData.Valid {
 		value := DiskData{}
@@ -737,6 +886,13 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			return err
 		}
 
+		prevIface := current.NetInterface
+		prevRX := current.NetRXBytesRaw
+		prevTX := current.NetTXBytesRaw
+		prevAt := current.NetSampledAt
+		prevRXErr := current.NetRXErrors
+		prevTXErr := current.NetTXErrors
+
 		current.OperationalStatus = patch.OperationalStatus
 		checkedAt := patch.CheckedAt
 		current.CheckedAt = &checkedAt
@@ -752,7 +908,17 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 		current.Load1 = applyPatch(current.Load1, patch.Load1)
 		current.Load5 = applyPatch(current.Load5, patch.Load5)
 		current.Load15 = applyPatch(current.Load15, patch.Load15)
+		current.RunqSize = applyPatch(current.RunqSize, patch.RunqSize)
+		current.ProcsTotal = applyPatch(current.ProcsTotal, patch.ProcsTotal)
+		current.ProcsBlocked = applyPatch(current.ProcsBlocked, patch.ProcsBlocked)
 		current.CPUPercent = applyPatch(current.CPUPercent, patch.CPUPercent)
+		current.CPUUserPct = applyPatch(current.CPUUserPct, patch.CPUUserPct)
+		current.CPUSystemPct = applyPatch(current.CPUSystemPct, patch.CPUSystemPct)
+		current.CPUIowaitPct = applyPatch(current.CPUIowaitPct, patch.CPUIowaitPct)
+		current.CPUIRQPct = applyPatch(current.CPUIRQPct, patch.CPUIRQPct)
+		current.CPUOtherPct = applyPatch(current.CPUOtherPct, patch.CPUOtherPct)
+		current.CPUIdlePct = applyPatch(current.CPUIdlePct, patch.CPUIdlePct)
+		current.CPUCores = applyPatch(current.CPUCores, patch.CPUCores)
 		current.MemoryTotalBytes = applyPatch(current.MemoryTotalBytes, patch.MemoryTotalBytes)
 		current.MemoryAvailableBytes = applyPatch(current.MemoryAvailableBytes, patch.MemoryAvailableBytes)
 		current.MemoryUsedPercent = applyPatch(current.MemoryUsedPercent, patch.MemoryUsedPercent)
@@ -765,8 +931,65 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 		current.PackageManager = applyPatch(current.PackageManager, patch.PackageManager)
 		current.PowerWatts = applyPatch(current.PowerWatts, patch.PowerWatts)
 		current.PowerSource = applyPatch(current.PowerSource, patch.PowerSource)
+		current.NetInterface = applyPatch(current.NetInterface, patch.NetInterface)
+		current.NetRXBps = applyPatch(current.NetRXBps, patch.NetRXBps)
+		current.NetTXBps = applyPatch(current.NetTXBps, patch.NetTXBps)
+		current.NetRXErrors = applyPatch(current.NetRXErrors, patch.NetRXErrors)
+		current.NetTXErrors = applyPatch(current.NetTXErrors, patch.NetTXErrors)
+		current.NetRXBytesRaw = applyPatch(current.NetRXBytesRaw, patch.NetRXBytesRaw)
+		current.NetTXBytesRaw = applyPatch(current.NetTXBytesRaw, patch.NetTXBytesRaw)
+		current.NetSampledAt = applyPatch(current.NetSampledAt, patch.NetSampledAt)
 		current.ErrorCode = applyPatch(current.ErrorCode, patch.ErrorCode)
 		current.UpdatedAt = s.clock()
+
+		var sampleNetRXErrors, sampleNetTXErrors *int64
+		if patch.NetRXBytesRaw.Op == PatchSet && patch.NetTXBytesRaw.Op == PatchSet &&
+			patch.NetSampledAt.Op == PatchSet && patch.NetInterface.Op == PatchSet {
+			newIface := patch.NetInterface.Value
+			newRX := patch.NetRXBytesRaw.Value
+			newTX := patch.NetTXBytesRaw.Value
+			newAt := patch.NetSampledAt.Value
+
+			var computedRXBps, computedTXBps *float64
+			if prevIface != nil && *prevIface == newIface && prevRX != nil && prevTX != nil && prevAt != nil {
+				dt := newAt.Sub(*prevAt).Seconds()
+				if dt >= 1 && dt <= 3600 && newRX >= *prevRX && newTX >= *prevTX {
+					rxBps := float64(newRX-*prevRX) / dt
+					txBps := float64(newTX-*prevTX) / dt
+					computedRXBps = &rxBps
+					computedTXBps = &txBps
+					if patch.NetRXErrors.Op == PatchSet && prevRXErr != nil && patch.NetRXErrors.Value >= *prevRXErr {
+						d := patch.NetRXErrors.Value - *prevRXErr
+						sampleNetRXErrors = &d
+					}
+					if patch.NetTXErrors.Op == PatchSet && prevTXErr != nil && patch.NetTXErrors.Value >= *prevTXErr {
+						d := patch.NetTXErrors.Value - *prevTXErr
+						sampleNetTXErrors = &d
+					}
+				}
+			}
+			if patch.NetRXBps.Op == PatchUnchanged {
+				current.NetRXBps = computedRXBps
+			}
+			if patch.NetTXBps.Op == PatchUnchanged {
+				current.NetTXBps = computedTXBps
+			}
+		} else {
+			if patch.NetInterface.Op == PatchClear {
+				if patch.NetRXBps.Op == PatchUnchanged {
+					current.NetRXBps = nil
+				}
+				if patch.NetTXBps.Op == PatchUnchanged {
+					current.NetTXBps = nil
+				}
+			}
+			if patch.NetRXErrors.Op == PatchSet {
+				sampleNetRXErrors = current.NetRXErrors
+			}
+			if patch.NetTXErrors.Op == PatchSet {
+				sampleNetTXErrors = current.NetTXErrors
+			}
+		}
 
 		diskJSON, err := marshalDiskData(current.DiskData)
 		if err != nil {
@@ -788,8 +1011,12 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			memory_total_bytes, memory_available_bytes, memory_used_percent,
 			disk_data, capability_data, collector_status, error_code, updated_at,
 			pending_updates, security_updates, reboot_required, package_manager,
-			power_watts, power_source)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)
+			power_watts, power_source,
+			cpu_user_pct, cpu_system_pct, cpu_iowait_pct, cpu_irq_pct, cpu_other_pct, cpu_idle_pct,
+			runq_size, procs_total, procs_blocked, cpu_cores,
+			net_interface, net_rx_bps, net_tx_bps, net_rx_errors, net_tx_errors,
+			net_rx_bytes_raw, net_tx_bytes_raw, net_sampled_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48)
 			ON CONFLICT(server_id) DO UPDATE SET
 			operational_status = excluded.operational_status,
 			checked_at = excluded.checked_at,
@@ -819,7 +1046,25 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			reboot_required = excluded.reboot_required,
 			package_manager = excluded.package_manager,
 			power_watts = excluded.power_watts,
-			power_source = excluded.power_source`,
+			power_source = excluded.power_source,
+			cpu_user_pct = excluded.cpu_user_pct,
+			cpu_system_pct = excluded.cpu_system_pct,
+			cpu_iowait_pct = excluded.cpu_iowait_pct,
+			cpu_irq_pct = excluded.cpu_irq_pct,
+			cpu_other_pct = excluded.cpu_other_pct,
+			cpu_idle_pct = excluded.cpu_idle_pct,
+			runq_size = excluded.runq_size,
+			procs_total = excluded.procs_total,
+			procs_blocked = excluded.procs_blocked,
+			cpu_cores = excluded.cpu_cores,
+			net_interface = excluded.net_interface,
+			net_rx_bps = excluded.net_rx_bps,
+			net_tx_bps = excluded.net_tx_bps,
+			net_rx_errors = excluded.net_rx_errors,
+			net_tx_errors = excluded.net_tx_errors,
+			net_rx_bytes_raw = excluded.net_rx_bytes_raw,
+			net_tx_bytes_raw = excluded.net_tx_bytes_raw,
+			net_sampled_at = excluded.net_sampled_at`,
 			current.ServerID, current.OperationalStatus, nullTime(*current.CheckedAt),
 			nullTimePtr(current.LastSuccessAt), nullIntPtr(current.LatencyMS),
 			nullStringPtr(current.DetectedHostname), nullStringPtr(current.OSID),
@@ -833,7 +1078,16 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			current.UpdatedAt.UTC(),
 			nullIntValPtr(current.PendingUpdates), nullIntValPtr(current.SecurityUpdates),
 			nullBoolPtr(current.RebootRequired), nullStringPtr(current.PackageManager),
-			nullFloatPtr(current.PowerWatts), nullStringPtr(current.PowerSource))
+			nullFloatPtr(current.PowerWatts), nullStringPtr(current.PowerSource),
+			nullFloatPtr(current.CPUUserPct), nullFloatPtr(current.CPUSystemPct),
+			nullFloatPtr(current.CPUIowaitPct), nullFloatPtr(current.CPUIRQPct),
+			nullFloatPtr(current.CPUOtherPct), nullFloatPtr(current.CPUIdlePct),
+			nullIntValPtr(current.RunqSize), nullIntValPtr(current.ProcsTotal),
+			nullIntValPtr(current.ProcsBlocked), nullIntValPtr(current.CPUCores),
+			nullStringPtr(current.NetInterface), nullFloatPtr(current.NetRXBps),
+			nullFloatPtr(current.NetTXBps), nullIntPtr(current.NetRXErrors),
+			nullIntPtr(current.NetTXErrors), nullIntPtr(current.NetRXBytesRaw),
+			nullIntPtr(current.NetTXBytesRaw), nullMicroTimePtr(current.NetSampledAt))
 		if err != nil {
 			return err
 		}
@@ -850,6 +1104,12 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 		sampledAt := current.CheckedAt.UTC().Truncate(time.Second)
 		var cpuPercent, memoryPercent, diskPercent, load1, latencyMS, powerWatts *float64
 		var powerSource *string
+		var cpuUserPct, cpuSystemPct, cpuIowaitPct, cpuIRQPct, cpuOtherPct, cpuIdlePct *float64
+		var load5, load15 *float64
+		var runqSize, procsTotal, procsBlocked, cpuCores *int
+		var netInterface *string
+		var netRXBps, netTXBps *float64
+		var netRXErrors, netTXErrors *int64
 		if current.OperationalStatus == "online" || current.OperationalStatus == "degraded" {
 			cpuPercent = current.CPUPercent
 			memoryPercent = current.MemoryUsedPercent
@@ -861,16 +1121,47 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			}
 			powerWatts = current.PowerWatts
 			powerSource = current.PowerSource
+			cpuUserPct = current.CPUUserPct
+			cpuSystemPct = current.CPUSystemPct
+			cpuIowaitPct = current.CPUIowaitPct
+			cpuIRQPct = current.CPUIRQPct
+			cpuOtherPct = current.CPUOtherPct
+			cpuIdlePct = current.CPUIdlePct
+			load5 = current.Load5
+			load15 = current.Load15
+			runqSize = current.RunqSize
+			procsTotal = current.ProcsTotal
+			procsBlocked = current.ProcsBlocked
+			cpuCores = current.CPUCores
+			if patch.NetInterface.Op == PatchSet || patch.NetRXBytesRaw.Op == PatchSet ||
+				patch.NetRXBps.Op == PatchSet || patch.NetTXBps.Op == PatchSet {
+				netInterface = current.NetInterface
+				netRXBps = current.NetRXBps
+				netTXBps = current.NetTXBps
+				netRXErrors = sampleNetRXErrors
+				netTXErrors = sampleNetTXErrors
+			}
 		}
 		_, err = exec.ExecContext(ctx, `INSERT INTO server_metric_samples (
 			server_id, sampled_at, status,
 			cpu_percent, memory_percent, disk_percent, load_1, latency_ms,
-			power_watts, power_source
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			power_watts, power_source,
+			cpu_user_pct, cpu_system_pct, cpu_iowait_pct, cpu_irq_pct, cpu_other_pct, cpu_idle_pct,
+			load_5, load_15, runq_size, procs_total, procs_blocked, cpu_cores,
+			net_interface, net_rx_bps, net_tx_bps, net_rx_errors, net_tx_errors
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)`,
 			current.ServerID, sampledAt, current.OperationalStatus,
 			nullFloatPtr(cpuPercent), nullFloatPtr(memoryPercent),
 			nullFloatPtr(diskPercent), nullFloatPtr(load1), nullFloatPtr(latencyMS),
-			nullFloatPtr(powerWatts), nullStringPtr(powerSource))
+			nullFloatPtr(powerWatts), nullStringPtr(powerSource),
+			nullFloatPtr(cpuUserPct), nullFloatPtr(cpuSystemPct),
+			nullFloatPtr(cpuIowaitPct), nullFloatPtr(cpuIRQPct),
+			nullFloatPtr(cpuOtherPct), nullFloatPtr(cpuIdlePct),
+			nullFloatPtr(load5), nullFloatPtr(load15),
+			nullIntValPtr(runqSize), nullIntValPtr(procsTotal),
+			nullIntValPtr(procsBlocked), nullIntValPtr(cpuCores),
+			nullStringPtr(netInterface), nullFloatPtr(netRXBps),
+			nullFloatPtr(netTXBps), nullIntPtr(netRXErrors), nullIntPtr(netTXErrors))
 		return err
 	})
 }
@@ -880,6 +1171,13 @@ func nullTimePtr(v *time.Time) any {
 		return nil
 	}
 	return v.UTC().Truncate(time.Second)
+}
+
+func nullMicroTimePtr(v *time.Time) any {
+	if v == nil {
+		return nil
+	}
+	return v.UTC().Truncate(time.Microsecond)
 }
 
 func nullIntPtr(v *int64) any {
@@ -908,6 +1206,14 @@ func intPtrFromNullInt64(v sql.NullInt64) *int {
 		return nil
 	}
 	n := int(v.Int64)
+	return &n
+}
+
+func int64PtrFromNullInt64(v sql.NullInt64) *int64 {
+	if !v.Valid {
+		return nil
+	}
+	n := v.Int64
 	return &n
 }
 
