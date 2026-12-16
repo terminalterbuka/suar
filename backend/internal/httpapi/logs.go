@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -18,6 +19,7 @@ import (
 // snapshot endpoints.
 type LogsService interface {
 	ListTargets(ctx context.Context, serverID int64, req logs.TargetsRequest) (logs.TargetsResult, error)
+	ListArchives(ctx context.Context, userID, serverID int64, req logs.ArchivesRequest) (logs.ArchivesResult, error)
 	GetSnapshot(ctx context.Context, userID, serverID int64, req logs.SnapshotRequest) (logs.SnapshotResult, error)
 }
 
@@ -41,6 +43,8 @@ func registerLogsRoutes(mux *http.ServeMux, d Deps) {
 	if d.Logs.Service != nil {
 		mux.HandleFunc("GET /api/v1/servers/{id}/logs/targets",
 			requirePermission(authz.LogsRead, d.Auth, handleLogTargets(d)))
+		mux.HandleFunc("GET /api/v1/servers/{id}/logs/archives",
+			requirePermission(authz.LogsRead, d.Auth, handleLogArchives(d)))
 		mux.HandleFunc("GET /api/v1/servers/{id}/logs",
 			requirePermission(authz.LogsRead, d.Auth, handleLogSnapshot(d)))
 	}
@@ -61,12 +65,15 @@ func parseLogsServerID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 
 func parseStreamOrSnapshotQuery(r *http.Request) (logs.SnapshotRequest, error) {
 	q := r.URL.Query()
-	return logs.ParseSnapshotParams(
+	return logs.ParseSnapshotParamsExtended(
 		q.Get("source"),
 		q.Get("target"),
 		q.Get("lines"),
 		q.Get("since"),
+		q.Get("until"),
 		q.Get("priority"),
+		q.Get("archive"),
+		q.Get("filter"),
 	)
 }
 
@@ -124,6 +131,30 @@ func handleLogTargets(d Deps) http.HandlerFunc {
 			return
 		}
 		res, err := d.Logs.Service.ListTargets(r.Context(), id, logs.TargetsRequest{Source: source})
+		if err != nil {
+			writeLogsError(w, d, id, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}
+}
+
+func handleLogArchives(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parseLogsServerID(w, r)
+		if !ok {
+			return
+		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
+		identity, ok := IdentityFrom(r.Context())
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+			return
+		}
+		req := logs.ArchivesRequest{Target: r.URL.Query().Get("target")}
+		res, err := d.Logs.Service.ListArchives(r.Context(), identity.ID, id, req)
 		if err != nil {
 			writeLogsError(w, d, id, err)
 			return
@@ -206,6 +237,10 @@ func handleLogStream(d Deps) http.HandlerFunc {
 		req, err := parseStreamOrSnapshotQuery(r)
 		if err != nil {
 			writeLogsError(w, d, id, err)
+			return
+		}
+		if req.Source == logs.SourceFile || req.Until != "" || req.Archive != "" || req.Filter != "" {
+			writeLogsError(w, d, id, fmt.Errorf("%w: unsupported parameter for live stream", logs.ErrInvalidParams))
 			return
 		}
 

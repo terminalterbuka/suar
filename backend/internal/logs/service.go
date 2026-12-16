@@ -150,6 +150,65 @@ func (s *Service) ListTargets(ctx context.Context, serverID int64, req TargetsRe
 	}, nil
 }
 
+// ListArchives discovers rotated log archives for an allowlisted log file on
+// serverID within the snapshot timeout and persists a logs.archives.list audit record.
+func (s *Service) ListArchives(ctx context.Context, userID, serverID int64, req ArchivesRequest) (ArchivesResult, error) {
+	if err := ValidateAllowedLogFile(req.Target, nil); err != nil {
+		return ArchivesResult{}, err
+	}
+	cmd, err := BuildListArchivesCommand(req.Target)
+	if err != nil {
+		return ArchivesResult{}, err
+	}
+	dialReq, _, err := s.resolver.ResolveDialRequest(ctx, serverID)
+	if err != nil {
+		return ArchivesResult{}, err
+	}
+
+	opCtx, cancel := context.WithTimeout(ctx, s.limits.SnapshotTimeout)
+	defer cancel()
+
+	res, err := s.runner.RunLogCommand(opCtx, dialReq, cmd)
+	if err != nil {
+		return ArchivesResult{}, err
+	}
+
+	var out ArchivesResult
+	outcome := audit.OutcomeSuccess
+	if res.ExitStatusMissing || res.ExitCode != 0 {
+		_, reason, msg := ClassifyCommandFailure(SourceFile, true, res.ExitCode, res.ExitStatusMissing, res.StderrTail)
+		if reason == "" {
+			reason = ReasonUnavailable
+			msg = SafeUnavailableMessage(ReasonUnavailable)
+		}
+		outcome = audit.OutcomeFailed
+		out = ArchivesResult{
+			Target:            req.Target,
+			Available:         false,
+			UnavailableReason: reason,
+			Message:           msg,
+			Archives:          []LogArchive{},
+			Truncated:         false,
+		}
+	} else {
+		archives, truncated := ParseFileArchives(req.Target, res.Stdout, s.limits.MaxTargets)
+		if res.Truncated {
+			truncated = true
+		}
+		out = ArchivesResult{
+			Target:    req.Target,
+			Available: true,
+			Archives:  archives,
+			Truncated: truncated,
+		}
+	}
+
+	if err := s.writeArchivesAudit(userID, serverID, req.Target, len(out.Archives), outcome); err != nil {
+		return ArchivesResult{}, err
+	}
+	return out, nil
+}
+
 // GetSnapshot reads a bounded snapshot of logs from serverID within the
 // snapshot timeout and persists a logs.snapshot.read audit record.
 func (s *Service) GetSnapshot(ctx context.Context, userID, serverID int64, req SnapshotRequest) (SnapshotResult, error) {
@@ -189,6 +248,7 @@ func (s *Service) GetSnapshot(ctx context.Context, userID, serverID int64, req S
 		out = SnapshotResult{
 			Source:            req.Source,
 			Target:            req.Target,
+			Archive:           req.Archive,
 			Available:         false,
 			UnavailableReason: reason,
 			Message:           msg,
@@ -201,6 +261,7 @@ func (s *Service) GetSnapshot(ctx context.Context, userID, serverID int64, req S
 		out = SnapshotResult{
 			Source:    req.Source,
 			Target:    req.Target,
+			Archive:   req.Archive,
 			Available: true,
 			Lines:     lines,
 			Truncated: res.Truncated,
@@ -225,6 +286,15 @@ func (s *Service) writeSnapshotAudit(userID, serverID int64, req SnapshotRequest
 	if req.Target != "" {
 		meta["target"] = req.Target
 	}
+	if req.Archive != "" {
+		meta["archive"] = req.Archive
+	}
+	if req.Since != "" {
+		meta["since"] = req.Since
+	}
+	if req.Until != "" {
+		meta["until"] = req.Until
+	}
 	auditCtx, cancel := context.WithTimeout(context.Background(), auditWriteTimeout)
 	defer cancel()
 	if err := s.audit.Insert(auditCtx, audit.Event{
@@ -238,6 +308,32 @@ func (s *Service) writeSnapshotAudit(userID, serverID int64, req SnapshotRequest
 		CreatedAt:     s.now().UTC(),
 	}); err != nil {
 		return fmt.Errorf("logs snapshot audit: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) writeArchivesAudit(userID, serverID int64, target string, archiveCount int, outcome string) error {
+	if s.audit == nil {
+		return nil
+	}
+	meta := map[string]any{
+		"source":   string(SourceFile),
+		"target":   target,
+		"archives": archiveCount,
+	}
+	auditCtx, cancel := context.WithTimeout(context.Background(), auditWriteTimeout)
+	defer cancel()
+	if err := s.audit.Insert(auditCtx, audit.Event{
+		UserID:        &userID,
+		Action:        actionLogsArchivesList,
+		ResourceType:  audit.ResourceTypeServer,
+		ResourceID:    &serverID,
+		Outcome:       outcome,
+		CorrelationID: newCorrelationID(),
+		Metadata:      meta,
+		CreatedAt:     s.now().UTC(),
+	}); err != nil {
+		return fmt.Errorf("logs archives audit: %w", err)
 	}
 	return nil
 }

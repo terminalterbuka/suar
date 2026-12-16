@@ -135,6 +135,113 @@ func TestBuildCommandsExactTemplatesAnd7dMapping(t *testing.T) {
 	if err != nil || pFollow != "podman logs --tail 200 --timestamps --since=15m -f db-1" {
 		t.Fatalf("podman follow cmd = %q, err=%v", pFollow, err)
 	}
+
+	// 14d & 30d presets.
+	d14, err := BuildLogsCommand(SnapshotRequest{Source: SourceDocker, Target: "web", Lines: 10, Since: "14d"}, false)
+	if err != nil || d14 != "docker logs --tail 10 --timestamps --since=336h web" {
+		t.Fatalf("docker 14d cmd = %q, err=%v", d14, err)
+	}
+	p30, err := BuildLogsCommand(SnapshotRequest{Source: SourcePodman, Target: "web", Lines: 10, Since: "30d"}, false)
+	if err != nil || p30 != "podman logs --tail 10 --timestamps --since=720h web" {
+		t.Fatalf("podman 30d cmd = %q, err=%v", p30, err)
+	}
+	j30, err := BuildLogsCommand(SnapshotRequest{Source: SourceJournald, Lines: 10, Since: "30d"}, false)
+	if err != nil || j30 != "journalctl --no-pager --output=short-iso -n 10 --since=-30d" {
+		t.Fatalf("journald 30d cmd = %q, err=%v", j30, err)
+	}
+}
+
+func TestAbsoluteTimestampsAndExtendedParams(t *testing.T) {
+	validTimestamps := []struct {
+		raw  string
+		want string
+	}{
+		{"2026-12-10T15:04:05Z", "2026-12-10 15:04:05 UTC"},
+		{"2026-12-10T15:04:05.123456Z", "2026-12-10 15:04:05 UTC"},
+		{"2026-12-10T15:04:05+02:00", "2026-12-10 13:04:05 UTC"},
+		{"2026-12-10", "2026-12-10 00:00:00 UTC"},
+		{"2026-12-10T15:04", "2026-12-10 15:04:00 UTC"},
+		{"2026-12-10T15:04:05", "2026-12-10 15:04:05 UTC"},
+		{"2026-12-10 15:04:05", "2026-12-10 15:04:05 UTC"},
+	}
+	for _, tc := range validTimestamps {
+		parsed, err := parseLogTimestamp(tc.raw)
+		if err != nil {
+			t.Fatalf("parseLogTimestamp(%q) failed: %v", tc.raw, err)
+		}
+		if got := formatLogTimestamp(parsed); got != tc.want {
+			t.Fatalf("formatLogTimestamp(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	badTimestamps := []string{
+		"",
+		"-1h",
+		"2026-12-10;id",
+		"2026-12-10' OR '1'='1",
+		`2026-12-10"foo"`,
+		"2026-12-10\nid",
+		"2026-12-10$(id)",
+		"2026-12-10`id`",
+		"not-a-timestamp",
+	}
+	for _, raw := range badTimestamps {
+		if _, err := parseLogTimestamp(raw); !errors.Is(err, ErrInvalidParams) {
+			t.Fatalf("bad timestamp %q accepted, err=%v", raw, err)
+		}
+	}
+
+	cmd, err := BuildLogsCommand(SnapshotRequest{
+		Source: SourceJournald,
+		Target: "sshd.service",
+		Lines:  100,
+		Since:  "2026-12-10T10:00:00+02:00",
+		Until:  "2026-12-10T12:00:00Z",
+	}, false)
+	if err != nil {
+		t.Fatalf("journald abs range cmd: %v", err)
+	}
+	want := "journalctl --no-pager --output=short-iso -n 100 --unit=sshd.service --since='2026-12-10 08:00:00 UTC' --until='2026-12-10 12:00:00 UTC'"
+	if cmd != want {
+		t.Fatalf("cmd = %q, want %q", cmd, want)
+	}
+
+	// since > until rejected.
+	if _, err := ParseSnapshotParamsExtended("journald", "", "50", "2026-12-11T00:00:00Z", "2026-12-10T00:00:00Z", "", "", ""); !errors.Is(err, ErrInvalidParams) {
+		t.Fatalf("since > until accepted: %v", err)
+	}
+
+	// Live stream rejects until and file source.
+	if _, err := BuildLogsCommand(SnapshotRequest{Source: SourceJournald, Lines: 50, Until: "2026-12-10T12:00:00Z"}, true); !errors.Is(err, ErrInvalidParams) {
+		t.Fatalf("follow with until accepted: %v", err)
+	}
+	if _, err := BuildLogsCommand(SnapshotRequest{Source: SourceFile, Target: "/var/log/syslog", Lines: 50}, true); !errors.Is(err, ErrInvalidParams) {
+		t.Fatalf("follow with file source accepted: %v", err)
+	}
+
+	// Docker/Podman reject absolute timestamps, until, archive, filter.
+	for _, src := range []string{"docker", "podman"} {
+		if _, err := ParseSnapshotParamsExtended(src, "app", "50", "2026-12-10T00:00:00Z", "", "", "", ""); !errors.Is(err, ErrInvalidParams) {
+			t.Fatalf("%s accepted absolute since: %v", src, err)
+		}
+		if _, err := ParseSnapshotParamsExtended(src, "app", "50", "1h", "2026-12-10T00:00:00Z", "", "", ""); !errors.Is(err, ErrInvalidParams) {
+			t.Fatalf("%s accepted until: %v", src, err)
+		}
+		if _, err := ParseSnapshotParamsExtended(src, "app", "50", "1h", "", "", "app.1", ""); !errors.Is(err, ErrInvalidParams) {
+			t.Fatalf("%s accepted archive: %v", src, err)
+		}
+	}
+
+	// File rejects priority, since, until.
+	if _, err := ParseSnapshotParamsExtended("file", "/var/log/syslog", "50", "1h", "", "", "", ""); !errors.Is(err, ErrInvalidParams) {
+		t.Fatalf("file accepted since: %v", err)
+	}
+	if _, err := ParseSnapshotParamsExtended("file", "/var/log/syslog", "50", "", "2026-12-10", "", "", ""); !errors.Is(err, ErrInvalidParams) {
+		t.Fatalf("file accepted until: %v", err)
+	}
+	if _, err := ParseSnapshotParamsExtended("file", "/var/log/syslog", "50", "", "", "err", "", ""); !errors.Is(err, ErrInvalidParams) {
+		t.Fatalf("file accepted priority: %v", err)
+	}
 }
 
 // --- parser & classifier tests -------------------------------------------
@@ -328,6 +435,21 @@ func TestServiceSnapshotAuditHasNoRawLogs(t *testing.T) {
 		default:
 			t.Fatalf("unexpected audit metadata key %q", k)
 		}
+	}
+
+	// Snapshot with since & until records them in audit metadata.
+	if _, err := svc.GetSnapshot(context.Background(), 7, 3, SnapshotRequest{
+		Source: SourceJournald,
+		Target: "sshd.service",
+		Lines:  50,
+		Since:  "2026-12-10T00:00:00Z",
+		Until:  "2026-12-10T12:00:00Z",
+	}); err != nil {
+		t.Fatalf("GetSnapshot with range: %v", err)
+	}
+	events = auditStore.all()
+	if len(events) != 2 || events[1].Metadata["since"] != "2026-12-10T00:00:00Z" || events[1].Metadata["until"] != "2026-12-10T12:00:00Z" {
+		t.Fatalf("range audit metadata = %+v", events)
 	}
 }
 

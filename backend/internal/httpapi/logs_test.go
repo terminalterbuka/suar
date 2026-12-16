@@ -303,6 +303,10 @@ func TestLogsRBACAndValidation(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("unauth snapshot = %d, want 401", rec.Code)
 	}
+	rec = doWithCookie(fix.handler, http.MethodGet, fmt.Sprintf("/api/v1/servers/%d/logs/archives?target=/var/log/syslog", sid), "")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth archives = %d, want 401", rec.Code)
+	}
 
 	// 403 viewer denied.
 	vFix := newLogsFixture(t, auth.RoleViewer)
@@ -314,6 +318,10 @@ func TestLogsRBACAndValidation(t *testing.T) {
 	rec = doWithCookie(vFix.handler, http.MethodGet, fmt.Sprintf("/api/v1/servers/%d/logs?source=journald", vSid), "valid-token")
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("viewer snapshot = %d, want 403", rec.Code)
+	}
+	rec = doWithCookie(vFix.handler, http.MethodGet, fmt.Sprintf("/api/v1/servers/%d/logs/archives?target=/var/log/syslog", vSid), "valid-token")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("viewer archives = %d, want 403", rec.Code)
 	}
 
 	// 200 operator allowed.
@@ -337,6 +345,12 @@ func TestLogsRBACAndValidation(t *testing.T) {
 		fmt.Sprintf("/api/v1/servers/%d/logs?source=journald&lines=1001", sid),
 		fmt.Sprintf("/api/v1/servers/%d/logs?source=journald&target=../evil", sid),
 		fmt.Sprintf("/api/v1/servers/%d/logs?source=journald&since=5m", sid),
+		fmt.Sprintf("/api/v1/servers/%d/logs?source=journald&since=2026-12-11&until=2026-12-10", sid),
+		fmt.Sprintf("/api/v1/servers/%d/logs?source=file&target=/etc/passwd", sid),
+		fmt.Sprintf("/api/v1/servers/%d/logs?source=file&target=/var/log/syslog&archive=syslog.1.xz", sid),
+		fmt.Sprintf("/api/v1/servers/%d/logs?source=file&target=/var/log/syslog&since=1h", sid),
+		fmt.Sprintf("/api/v1/servers/%d/logs/archives", sid),
+		fmt.Sprintf("/api/v1/servers/%d/logs/archives?target=/etc/passwd", sid),
 	}
 	for _, u := range badURLs {
 		rec = doWithCookie(fix.handler, http.MethodGet, u, "valid-token")
@@ -450,6 +464,73 @@ func TestLogsTargetsSnapshotContractsAndErrors(t *testing.T) {
 		t.Fatalf("vault unavailable = %d/%q", rec.Code, code)
 	}
 	fix.dialResolver.err = nil
+
+	// File targets, archives, and file snapshot.
+	fix.runner.res = logs.CommandResult{Stdout: []byte("/var/log/syslog\t1024\t1700000100\n")}
+	rec = doWithCookie(fix.handler, http.MethodGet, fmt.Sprintf("/api/v1/servers/%d/logs/targets?source=file", sid), "valid-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("file targets = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &tgtRes); err != nil {
+		t.Fatal(err)
+	}
+	if !tgtRes.Available || len(tgtRes.Targets) != 1 || tgtRes.Targets[0].ID != "/var/log/syslog" {
+		t.Fatalf("file tgtRes = %+v", tgtRes)
+	}
+
+	fix.runner.res = logs.CommandResult{Stdout: []byte("syslog\t1024\t1700000200\t0\t1\nsyslog.1.gz\t512\t1700000100\t1\t0\n")}
+	rec = doWithCookie(fix.handler, http.MethodGet, fmt.Sprintf("/api/v1/servers/%d/logs/archives?target=/var/log/syslog", sid), "valid-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("file archives = %d: %s", rec.Code, rec.Body.String())
+	}
+	var archRes logs.ArchivesResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &archRes); err != nil {
+		t.Fatal(err)
+	}
+	if !archRes.Available || len(archRes.Archives) != 2 || archRes.Archives[1].Name != "syslog.1.gz" || !archRes.Archives[1].IsGzip {
+		t.Fatalf("archRes = %+v", archRes)
+	}
+
+	fix.runner.res = logs.CommandResult{Stdout: []byte("Dec 10 02:15:01 host nginx: timeout\n")}
+	rec = doWithCookie(fix.handler, http.MethodGet, fmt.Sprintf("/api/v1/servers/%d/logs?source=file&target=/var/log/syslog&archive=syslog.1.gz&filter=timeout&lines=25", sid), "valid-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("file snapshot = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if !snap.Available || snap.Archive != "syslog.1.gz" || len(snap.Lines) != 1 {
+		t.Fatalf("file snap = %+v", snap)
+	}
+
+	// File exit 45 -> 404 target_not_found; exit 44 -> 200 available:false permission_denied.
+	fix.runner.res = logs.CommandResult{ExitCode: 45}
+	rec = doWithCookie(fix.handler, http.MethodGet, fmt.Sprintf("/api/v1/servers/%d/logs?source=file&target=/var/log/syslog&archive=syslog.99.gz", sid), "valid-token")
+	if code, _ := errorBody(t, rec); rec.Code != http.StatusNotFound || code != "target_not_found" {
+		t.Fatalf("file exit 45 = %d/%q", rec.Code, code)
+	}
+	fix.runner.res = logs.CommandResult{ExitCode: 44}
+	rec = doWithCookie(fix.handler, http.MethodGet, fmt.Sprintf("/api/v1/servers/%d/logs?source=file&target=/var/log/syslog", sid), "valid-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("file exit 44 = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if snap.Available || snap.UnavailableReason != logs.ReasonPermissionDenied {
+		t.Fatalf("file exit 44 snap = %+v", snap)
+	}
+
+	// Journald absolute range + 30d docker preset.
+	fix.runner.res = logs.CommandResult{Stdout: []byte("2026-12-10T02:15:01+0000 h sshd[1]: ok\n")}
+	rec = doWithCookie(fix.handler, http.MethodGet, fmt.Sprintf("/api/v1/servers/%d/logs?source=journald&since=2026-12-10T00:00:00Z&until=2026-12-10T12:00:00Z", sid), "valid-token")
+	if rec.Code != http.StatusOK || !strings.Contains(fix.runner.lastCmd, "--until='2026-12-10 12:00:00 UTC'") {
+		t.Fatalf("journald abs range = %d cmd=%q body=%s", rec.Code, fix.runner.lastCmd, rec.Body.String())
+	}
+	rec = doWithCookie(fix.handler, http.MethodGet, fmt.Sprintf("/api/v1/servers/%d/logs?source=docker&target=api&since=30d", sid), "valid-token")
+	if rec.Code != http.StatusOK || !strings.Contains(fix.runner.lastCmd, "--since=720h") {
+		t.Fatalf("docker 30d = %d cmd=%q", rec.Code, fix.runner.lastCmd)
+	}
 }
 
 func TestLogsStreamOriginReverseProxyLimitsAndLogoutKill(t *testing.T) {
@@ -579,6 +660,27 @@ func TestLogsStreamOriginReverseProxyLimitsAndLogoutKill(t *testing.T) {
 		}
 		var u url.Values
 		_ = u
+	})
+
+	// Stream rejects source=file and until -> 400 invalid_params.
+	t.Run("stream rejects file source and until 400", func(t *testing.T) {
+		fix := newLogsFixture(t, auth.RoleAdmin)
+		fix.start(t)
+		sid := fix.createServer(t, "s1", true, true)
+
+		for _, q := range []string{
+			"source=file&target=/var/log/syslog",
+			"source=journald&until=2026-12-10T12:00:00Z",
+		} {
+			conn, resp, err := fix.dialStream(t, sid, q, fix.trusted, "")
+			if err == nil {
+				_ = conn.Close(websocket.StatusNormalClosure, "")
+				t.Fatalf("expected 400 for stream query %q", q)
+			}
+			if resp == nil || resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("query %q status = %v, want 400", q, resp)
+			}
+		}
 	})
 
 	// Audit open failure -> 503 fail-closed.

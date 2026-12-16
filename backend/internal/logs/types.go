@@ -20,7 +20,10 @@ const (
 	SourceJournald Source = "journald"
 	SourceDocker   Source = "docker"
 	SourcePodman   Source = "podman"
+	SourceFile     Source = "file"
 )
+
+const actionLogsArchivesList = audit.ActionLogsArchivesList
 
 // UnavailableReason classifies why a host log tool could not be used.
 type UnavailableReason string
@@ -145,10 +148,35 @@ type LogLine struct {
 	Text      string `json:"text"`
 }
 
+// LogArchive describes the active file or one rotated archive for an allowlisted log file.
+type LogArchive struct {
+	Name       string `json:"name"`
+	SizeBytes  int64  `json:"sizeBytes"`
+	ModifiedAt string `json:"modifiedAt"`
+	IsGzip     bool   `json:"isGzip"`
+	IsActive   bool   `json:"isActive"`
+}
+
+// ArchivesRequest identifies a rotated archive discovery query for an allowlisted log file.
+type ArchivesRequest struct {
+	Target string
+}
+
+// ArchivesResult is the response payload for rotated log archive discovery.
+type ArchivesResult struct {
+	Target            string            `json:"target"`
+	Available         bool              `json:"available"`
+	UnavailableReason UnavailableReason `json:"unavailableReason"`
+	Message           string            `json:"message"`
+	Archives          []LogArchive      `json:"archives"`
+	Truncated         bool              `json:"truncated"`
+}
+
 // SnapshotResult is the response payload for bounded log snapshot reads.
 type SnapshotResult struct {
 	Source            Source            `json:"source"`
 	Target            string            `json:"target"`
+	Archive           string            `json:"archive,omitempty"`
 	Available         bool              `json:"available"`
 	UnavailableReason UnavailableReason `json:"unavailableReason"`
 	Message           string            `json:"message"`
@@ -168,7 +196,10 @@ type SnapshotRequest struct {
 	Target   string
 	Lines    int
 	Since    string
+	Until    string
 	Priority string
+	Archive  string
+	Filter   string
 }
 
 // CommandResult is the bounded execution result from SSH.
