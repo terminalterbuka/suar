@@ -107,6 +107,13 @@ All 7 tools advertise standard MCP read-only safety annotations (`readOnlyHint: 
 | `list_tls_certificates` | `servers.read` | `expiring_within_days?` (`0..3650`), `limit?` (`1..100`) | Monitored TLS certificate metadata and `days_remaining` (no private keys or cert bodies) |
 | `list_audit_events` | `audit.read` (`admin` only) | `action?`, `source?` (`web`\|`mcp`), `limit?` (`1..50`) | Recent Suar audit trail metadata entries |
 
+### Optional Observability Fields (`omitempty`)
+
+To preserve full backwards compatibility with `v1.4.x` MCP clients and legacy metric rows collected prior to migration `0019`, additional deep-observability fields are emitted only when populated (`omitempty` / omitted when null):
+
+- **`get_server_overview`:** `load_5`, `load_15`, `runq_size`, `procs_total`, `procs_blocked`, `cpu_cores`, `cpu_breakdown` (`user_pct`, `system_pct`, `iowait_pct`, `irq_pct`, `other_pct`, `idle_pct`), and `network` (`interface`, `rx_bps`, `tx_bps`, `rx_errors`, `tx_errors`, `sampled_at`).
+- **`get_server_metrics_history`:** Top-level summary adds `cpu_cores` and `net_interface`; each point in `points[]` adds `cpu_user_pct_avg`, `cpu_system_pct_avg`, `cpu_iowait_pct_avg`, `cpu_irq_pct_avg`, `cpu_other_pct_avg`, `cpu_idle_pct_avg`, `load_5_avg`, `load_15_avg`, `runq_size_avg`, `runq_size_max`, `procs_total_avg`, `procs_blocked_avg`, `procs_blocked_max`, `cpu_cores`, `net_rx_bps_avg`, `net_rx_bps_max`, `net_tx_bps_avg`, `net_tx_bps_max`, `net_rx_errors_sum`, and `net_tx_errors_sum`.
+
 ---
 
 ## Not Available Through MCP

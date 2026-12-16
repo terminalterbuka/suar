@@ -90,6 +90,27 @@ If operators need **WebSSH**, **SFTP config editing**, or **systemd/container ru
 
 ---
 
+## Deep `/proc` Observability & Network Rate Guardrails
+
+Beyond basic CPU/memory checks, Suar collects CPU time breakdown (`user`, `system`, `iowait`, `irq`, `other`, `idle` plus `procs_blocked` from `/proc/stat`), process queue/load stats (`runq_size`, `procs_total`, `load_1`/`load_5`/`load_15` from `/proc/loadavg`), and primary-interface network counters (`CollectorNetwork`) entirely from `/proc` without requiring `root`, `sysstat`, or `iproute2`:
+
+- **Primary Interface Selection:** Parses `/proc/net/route` for the non-virtual default-route interface (`Destination == 00000000`) with the lowest metric, ignoring `lo`, `docker*`, `veth*`, `br-*`, and `virbr*`, and falling back cleanly to the first active non-virtual interface in `/proc/net/dev`.
+- **Safe Counter-Reset Handling:** Throughput rates (`net_rx_bps`, `net_tx_bps`) and error deltas are calculated in PostgreSQL inside `UpsertMonitoringSnapshot` only when the previous raw counters come from the same interface, elapsed time is positive, and byte/error counters did not reset or wrap (for example after a host reboot or interface change), preventing negative values or false spikes.
+
+---
+
+## Rotated Log Archives & Extended `journalctl` Security Controls
+
+Inspecting logs older than 7 days (`journald` ranges beyond 7 days and rotated plain/gzip host log files) enforces defense-in-depth validation before any SSH command executes:
+
+- **Compile-Time Path Allowlist (`SourceFile`):** Active target paths must match an exact entry in `DefaultAllowedLogFiles` (30 standard `/var/log/...` paths, including system, web, database, and mail logs). Arbitrary user-supplied filesystem paths are rejected.
+- **Strict Archive Naming & Symlink-Escape Protection:** Rotated archive selections (`archive`) must be bare filenames matching the target basename plus an allowed logrotate suffix (`.N`, `-YYYYMMDD`, `.YYYY-MM-DD`, `-YYYY-MM-DD`, `.old`, and optional `.gz`), with `..`, slashes, backslashes, null bytes, and shell metacharacters rejected. On the remote host, the script canonicalizes both the allowlist directory and the archive's real path (`readlink -f` / `cd -P`) and fails closed (exit `44`) if a symlink points outside the canonical log directory.
+- **Server-Side Streaming Decompression:** Archived `.gz` files are decompressed remotely via `gzip -dc` / `zcat`, optionally filtered using fixed-string `grep -F` (capped at 256 bytes with control characters rejected), and bounded via `tail -n` (`1..1000` lines) plus byte truncation limits (`MaxSnapshotBytes`), never streaming multi-gigabyte raw archives into Suar memory.
+- **Safe `journalctl` Time Bounds:** Custom `since` / `until` bounds are strictly validated (disallowing leading `-`, quotes, and shell metacharacters), normalized to UTC (`YYYY-MM-DD HH:MM:SS UTC`), verified so `since <= until`, and passed safely alongside single-quoted target unit names, with live WebSocket `follow` disabled when `until` or `file` mode is active.
+- **Scoped RBAC & Audit Trail:** Every log target list, archive listing (`logs.archives.list`), snapshot read, and range query requires `logs.read` scoped to accessible servers and records metadata (`archive`, `since`, `until`) in the audit log.
+
+---
+
 ## Read-Only MCP Server (Optional)
 
 Suar provides an optional stateless Streamable HTTP MCP endpoint (`POST /api/mcp`, **disabled by default** via `SUAR_MCP_ENABLED=false`) for read-only AI client integrations:
