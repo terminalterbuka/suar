@@ -128,6 +128,7 @@ type shutdownDeps struct {
 	CloseQueue       func()
 	StopMonitoring   func(context.Context) (bool, error)
 	StopCertificates func(context.Context) error
+	StopTriage       func(context.Context) error
 	StopAlerts       func(context.Context) error
 	StopRunbooks     func(context.Context) error
 	KillTerminal     func()
@@ -203,6 +204,15 @@ func runShutdown(d shutdownDeps) error {
 			unsafe = true
 		}
 		cancelCert()
+	}
+
+	if d.StopTriage != nil {
+		triageCtx, cancelTriage := context.WithTimeout(context.Background(), d.Timeout)
+		if e := d.StopTriage(triageCtx); e != nil {
+			err = errors.Join(err, fmt.Errorf("stop triage scheduler: %w", e))
+			unsafe = true
+		}
+		cancelTriage()
 	}
 
 	if d.StopAlerts != nil {
