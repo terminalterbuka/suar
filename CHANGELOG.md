@@ -1,5 +1,25 @@
 # Changelog
 
+## [v1.6.0] — 2026-12-17 — Thermal Monitoring, Pluggable Triage, Scheduled Digest Reports & UI Polish
+
+Minor release adding `/sys`-only hardware thermal monitoring, a pluggable non-root diagnostics & security triage engine with Scheduled Digest Reports, browser-local timezone formatting across the UI, per-server telemetry card pinning, and cleaner VPS detail views.
+
+### Added
+- **Hardware Thermal Monitoring (`/sys`-Only, Non-Root):**
+  - Added migration `0021_temperature_telemetry.sql` (`temp_cpu_c`, `temp_max_c`, `temp_sensors` JSONB on `server_monitoring_snapshots`, `temp_cpu_c`/`temp_max_c` on `server_metric_samples`, and `temp_high` alert condition).
+  - Added `CollectorTemperature` reading `/sys/class/hwmon/hwmon*/` (`coretemp`, `k10temp`, `zenpower`, `nvme`, `drivetemp`, etc.) with `/sys/class/thermal/thermal_zone*/` fallback, filtering out unused `<= 0°C` / implausible channels (`<= 0°C` or `>= 200°C`), and degrading gracefully (`unsupported` / `NULL`) on VPS guests without marking servers `degraded`.
+  - Added `TemperatureCard.svelte` with `Chart | Sensors` tabs, dynamic Y-axis scaling (`max(peak, critC) + 12°C` headroom), `critC` reference line, compact temperature display on Fleet `METRICS` for bare-metal hosts only, `Temperature high (°C)` (`temp_high`) alert rules, and `omitempty` thermal enrichment on MCP `get_server_overview` & `get_server_metrics_history`.
+- **Pluggable Diagnostics & Security Triage:**
+  - Added migration `0022_diagnostics_triage.sql` (`triage_runs` and `triage_schedules`) and modular `backend/internal/triage/` Check Registry (`dmesg`, `bruteforce`, `failed_services`) with `clean` / `warning` / `critical` / `restricted` (plus remediation hints) statuses, non-systemd graceful handling, and `dmesg` lookback window filtering.
+  - Added on-demand & history APIs (`GET /api/v1/triage/checks`, `POST /api/v1/servers/{id}/triage/run`, `GET /api/v1/servers/{id}/triage/runs`), `Diagnostics & Triage` tab on Server Detail, and read-only PostgreSQL MCP tool `get_server_triage_summary`.
+- **Scheduled Digest Reports & Channel Delivery:**
+  - Added `GET/POST/PUT/DELETE /api/v1/triage/schedules` and `POST .../run` with IANA timezone validation (embedded `time/tzdata`, default `Asia/Jakarta`), multi-time daily `HH:MM` schedules, bounded 4-host SSH worker pool, 90-day run retention, `always` / `only_on_findings` delivery modes, and consolidated `< 4096`-char Telegram / HMAC-signed Webhook digests.
+  - Added **Scheduled Reports** tab on `/alerts` (`ScheduledReportsTab.svelte` + `TriageScheduleModal.svelte`) and `triage.*` audit labels.
+
+### Changed & Fixed
+- **Automatic Browser-Local Timezone + UTC Tooltips:** Replaced hardcoded `UTC` formatting across UI tables, monitoring charts, and audit logs with automatic browser-local formatting (`datetime.ts`) and `UTC` hover tooltips.
+- **Per-Server Pin-to-Top Telemetry Charts & VPS Power Card Auto-Hide:** Added `Pin` button on all telemetry cards persisted per server (`suar:telemetry:pinned-charts:${serverId}` in `localStorage`) moving pinned cards to the top at full width (`lg:col-span-2`) with proportional SVG scaling, and hid `Power & Energy Usage` on VPS servers without power/energy data.
+
 ## [v1.5.0] — 2026-12-16 — Deep Observability, Rotated Logs, Network Alerts & UI Polish
 
 Minor release adding `/proc`-only deep Linux observability, rotated host log archive inspection (`.gz`/plain) with >7-day `journalctl` date ranges, primary-interface Network RX/TX alert rules, expandable telemetry charts, `Servers` inventory filtering & `List | Grid` view, and a topbar Help & Support menu.
