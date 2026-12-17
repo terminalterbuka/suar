@@ -16,7 +16,15 @@ import {
 	type FleetOverviewResponse
 } from '$lib/api/client';
 import type { FleetQueryParams } from '$lib/fleet/types';
+import { formatLocalTime, formatUtcTime } from '$lib/utils/datetime';
 import Fleet from './+page.svelte';
+
+function expectedSlotTitle(recordedAt: string, status: string): string {
+	const local = formatLocalTime(recordedAt) ?? recordedAt;
+	const utc = formatUtcTime(recordedAt);
+	const timePart = utc && utc !== local ? `${local} (${utc})` : local;
+	return `${timePart} — ${status}`;
+}
 import { goto } from '$app/navigation';
 
 const mocks = vi.hoisted(() => ({
@@ -1047,9 +1055,9 @@ describe('fleet uptime heartbeat strip', () => {
 		const strip = screen.getByTestId('heartbeat-strip');
 		const slots = within(strip).getAllByTestId('heartbeat-slot');
 		expect(slots).toHaveLength(24);
-		expect(slots[21].getAttribute('title')).toBe('20 Nov 2026, 11:57:00 UTC — Online');
-		expect(slots[22].getAttribute('title')).toBe('20 Nov 2026, 11:58:00 UTC — Degraded');
-		expect(slots[23].getAttribute('title')).toBe('20 Nov 2026, 11:59:00 UTC — Offline');
+		expect(slots[21].getAttribute('title')).toBe(expectedSlotTitle('2026-11-20T11:57:00Z', 'Online'));
+		expect(slots[22].getAttribute('title')).toBe(expectedSlotTitle('2026-11-20T11:58:00Z', 'Degraded'));
+		expect(slots[23].getAttribute('title')).toBe(expectedSlotTitle('2026-11-20T11:59:00Z', 'Offline'));
 
 		const uptime = screen.getByTestId('heartbeat-uptime');
 		expect(uptime).toHaveTextContent('99.8%');
@@ -1122,5 +1130,52 @@ describe('fleet uptime heartbeat strip', () => {
 		await waitFor(() => expect(screen.getByText('web-01')).toBeTruthy());
 		expect(screen.queryByTestId('fleet-reboot-badge')).toBeNull();
 		expect(screen.queryByTestId('fleet-updates-badge')).toBeNull();
+	});
+
+	it('renders temperature metric on bare metal rows and omits it on VPS rows', async () => {
+		const mixed = makeResponse({
+			servers: [
+				{
+					...makeResponse().servers[0],
+					id: 1,
+					name: 'baremetal-01',
+					tempCpuC: 54.0,
+					tempMaxC: 68.4
+				},
+				{
+					...makeResponse().servers[0],
+					id: 2,
+					name: 'baremetal-hot',
+					tempCpuC: 86.0,
+					tempMaxC: 91.2
+				},
+				{
+					...makeResponse().servers[0],
+					id: 3,
+					name: 'vps-01',
+					tempCpuC: null,
+					tempMaxC: null
+				}
+			]
+		});
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(mixed);
+
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('baremetal-01')).toBeTruthy());
+
+		const rows = screen.getAllByRole('row');
+		const bmRow = rows.find((r) => r.textContent?.includes('baremetal-01'))!;
+		const bmTemp = within(bmRow).getByTestId('fleet-temp-reading');
+		expect(bmTemp).toHaveTextContent('68.4°C Temp');
+		expect(bmTemp.className).toContain('text-orange-600');
+
+		const hotRow = rows.find((r) => r.textContent?.includes('baremetal-hot'))!;
+		const hotTemp = within(hotRow).getByTestId('fleet-temp-reading');
+		expect(hotTemp).toHaveTextContent('91.2°C Temp');
+		expect(hotTemp.className).toContain('text-destructive');
+
+		const vpsRow = rows.find((r) => r.textContent?.includes('vps-01'))!;
+		expect(within(vpsRow).queryByTestId('fleet-temp-reading')).toBeNull();
 	});
 });

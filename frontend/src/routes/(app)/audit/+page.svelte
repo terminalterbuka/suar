@@ -16,7 +16,7 @@
 	import { Button } from '$lib/components/ui/button';
 	import { formatAuditAction, formatAuditCategory } from '$lib/audit/format';
 	import { Select } from '$lib/components/ui/select';
-	import { formatAbsoluteTime, formatRelativeTime } from '$lib/fleet/format';
+	import { formatAbsoluteTime, formatRelativeTime, formatUtcTime } from '$lib/fleet/format';
 
 	type TimeRangeOption = '24h' | '7d' | '30d' | 'all';
 
@@ -449,7 +449,7 @@
 										<td class="px-4 py-2.5 text-xs tabular-nums text-muted-foreground whitespace-nowrap">
 											<time
 												datetime={row.createdAt}
-												title={formatAbsoluteTime(row.createdAt) ?? row.createdAt}
+												title={formatUtcTime(row.createdAt) ?? row.createdAt}
 											>
 												{formatRelativeTime(row.createdAt, now) ??
 													formatAbsoluteTime(row.createdAt) ??

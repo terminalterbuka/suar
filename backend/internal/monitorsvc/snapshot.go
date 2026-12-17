@@ -94,6 +94,22 @@ func BuildSnapshotPatch(serverID int64, res monitoring.EvaluationResult) (server
 			netBpsClear = server.Clear[float64]()
 		}
 	}
+	tempFloatPatch := patchPointer[float64]
+	tempSensorsPatch := server.Keep[[]server.TempSensor]()
+	if st, ok := res.CollectorStatus[string(monitoring.CollectorTemperature)]; ok && (st.State == monitoring.StateOK || st.State == monitoring.StateUnsupported) {
+		tempFloatPatch = patchOrClearPointer[float64]
+		if len(res.TempSensors) == 0 {
+			tempSensorsPatch = server.Clear[[]server.TempSensor]()
+		} else {
+			sensorsCopy := make([]server.TempSensor, len(res.TempSensors))
+			copy(sensorsCopy, res.TempSensors)
+			tempSensorsPatch = server.SetValue(sensorsCopy)
+		}
+	} else if len(res.TempSensors) > 0 {
+		sensorsCopy := make([]server.TempSensor, len(res.TempSensors))
+		copy(sensorsCopy, res.TempSensors)
+		tempSensorsPatch = server.SetValue(sensorsCopy)
+	}
 
 	patch := server.MonitoringSnapshotPatch{
 		ServerID:             serverID,
@@ -142,6 +158,9 @@ func BuildSnapshotPatch(serverID int64, res monitoring.EvaluationResult) (server
 		NetRXBytesRaw:        netInt64Patch(res.NetRXBytesRaw),
 		NetTXBytesRaw:        netInt64Patch(res.NetTXBytesRaw),
 		NetSampledAt:         netTimePatch(res.NetSampledAt),
+		TempCPUC:             tempFloatPatch(res.TempCPUC),
+		TempMaxC:             tempFloatPatch(res.TempMaxC),
+		TempSensors:          tempSensorsPatch,
 		ErrorCode:            errorPatch,
 		ErrorCodeStage:       res.ErrorStage,
 	}

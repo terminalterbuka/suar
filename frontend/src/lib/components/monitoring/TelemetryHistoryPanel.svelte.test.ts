@@ -796,3 +796,185 @@ describe('telemetry helpers', () => {
 		expect(Math.max(...tickValues)).toBeGreaterThanOrEqual(473);
 	});
 });
+
+describe('TelemetryHistoryPanel temperature integration', () => {
+	it('renders TemperatureCard and expand modal when thermal data exists (bare metal) and hides it for VPS', async () => {
+		vi.mocked(fetchServerTelemetryHistory).mockResolvedValue(
+			makeHistory({
+				summary: {
+					...makeHistory().summary,
+					tempCpuC: { min: 48, avg: 52, max: 58, latest: 54 },
+					tempMaxC: { min: 55, avg: 61, max: 69, latest: 63 }
+				},
+				points: [
+					makePoint({
+						timestamp: '2026-11-20T09:00:00Z',
+						tempCpuCAvg: 50,
+						tempCpuCMax: 53,
+						tempMaxCAvg: 58,
+						tempMaxCMax: 61
+					}),
+					makePoint({
+						timestamp: '2026-11-20T10:00:00Z',
+						tempCpuCAvg: 54,
+						tempCpuCMax: 58,
+						tempMaxCAvg: 63,
+						tempMaxCMax: 69
+					})
+				]
+			})
+		);
+
+		const bareMetal = render(TelemetryHistoryPanel, {
+			props: {
+				serverId: 42,
+				temperature: {
+					cpuC: 54,
+					maxC: 63,
+					sensors: [
+						{
+							id: 'core-0',
+							name: 'coretemp-isa-0000',
+							label: 'Package id 0',
+							source: 'hwmon',
+							tempC: 54,
+							maxC: 80,
+							critC: 95
+						}
+					]
+				}
+			}
+		});
+
+		await waitFor(() => expect(screen.getByTestId('temperature-card')).toBeTruthy());
+		const tempCard = screen.getByTestId('temperature-card');
+		expect(tempCard.parentElement?.className).not.toContain('lg:col-span-2');
+		await fireEvent.click(within(tempCard).getByRole('button', { name: 'Sensors' }));
+		expect(screen.getByText('Package id 0')).toBeTruthy();
+
+		// Expand Temperature chart modal and toggle series
+		await fireEvent.click(screen.getByRole('button', { name: 'Expand Temperature chart' }));
+		const dialog = screen.getByRole('dialog', { name: 'Temperature' });
+		expect(dialog).toBeTruthy();
+		const seriesGroup = within(dialog).getByRole('group', { name: 'Chart series' });
+		expect(within(seriesGroup).getByRole('button', { name: 'CPU' })).toBeTruthy();
+		expect(within(seriesGroup).getByRole('button', { name: 'Max' })).toBeTruthy();
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Close expanded chart' }));
+		bareMetal.unmount();
+
+		// VPS with no sensors and no temp points -> TemperatureCard omitted
+		vi.mocked(fetchServerTelemetryHistory).mockResolvedValueOnce(makeHistory());
+		render(TelemetryHistoryPanel, { props: { serverId: 43, temperature: null } });
+		await waitFor(() => expect(screen.getByTestId('cpu-breakdown-chart')).toBeTruthy());
+		expect(screen.queryByTestId('temperature-card')).toBeNull();
+	});
+
+	it('marks refreshSignal-triggered reloads as background requests', async () => {
+		vi.mocked(fetchServerTelemetryHistory).mockResolvedValue(makeHistory());
+
+		const view = render(TelemetryHistoryPanel, { props: { serverId: 42, refreshSignal: 0 } });
+		await waitFor(() => expect(vi.mocked(fetchServerTelemetryHistory)).toHaveBeenCalledTimes(1));
+		expect(vi.mocked(fetchServerTelemetryHistory).mock.calls[0]?.[3]).toEqual(
+			expect.objectContaining({ signal: expect.any(AbortSignal), background: false })
+		);
+
+		await view.rerender({ serverId: 42, refreshSignal: 1 });
+		await waitFor(() => expect(vi.mocked(fetchServerTelemetryHistory)).toHaveBeenCalledTimes(2));
+		expect(vi.mocked(fetchServerTelemetryHistory).mock.calls[1]?.[3]).toEqual(
+			expect.objectContaining({ signal: expect.any(AbortSignal), background: true })
+		);
+	});
+
+	it('pins bottom cards to top of grid with lg:col-span-2, isolates state per serverId, and restores on unpin', async () => {
+		window.localStorage.removeItem('suar:telemetry:pinned-charts:42');
+		window.localStorage.removeItem('suar:telemetry:pinned-charts:99');
+		vi.mocked(fetchServerTelemetryHistory).mockResolvedValue(
+			makeHistory({
+				summary: {
+					...makeHistory().summary,
+					tempCpuC: { min: 48, avg: 54, max: 58, latest: 54 },
+					tempMaxC: { min: 55, avg: 63, max: 69, latest: 63 }
+				},
+				points: [
+					makePoint({
+						timestamp: '2026-11-20T09:00:00Z',
+						tempCpuCAvg: 50,
+						tempCpuCMax: 52,
+						tempMaxCAvg: 56,
+						tempMaxCMax: 58
+					}),
+					makePoint({
+						timestamp: '2026-11-20T10:00:00Z',
+						tempCpuCAvg: 54,
+						tempCpuCMax: 58,
+						tempMaxCAvg: 63,
+						tempMaxCMax: 69
+					})
+				]
+			})
+		);
+
+		const getKeys = () =>
+			Array.from(screen.getByTestId('telemetry-charts-grid').querySelectorAll('[data-chart-key]')).map((el) =>
+				el.getAttribute('data-chart-key')
+			);
+
+		const view = render(TelemetryHistoryPanel, {
+			props: {
+				serverId: 42,
+				temperature: {
+					cpuC: 54,
+					maxC: 63,
+					sensors: [{ id: 'core-0', name: 'coretemp', label: 'Package id 0', source: 'hwmon', tempC: 54 }]
+				}
+			}
+		});
+		await waitFor(() => expect(screen.getByTestId('temperature-card')).toBeTruthy());
+
+		expect(getKeys()[0]).toBe('cpu');
+		expect(getKeys().indexOf('temperature')).toBeGreaterThan(0);
+		expect(screen.getByTestId('temperature-card').parentElement?.className).not.toContain('lg:col-span-2');
+
+		// Pin Temperature on server 42 -> moves to position 0 above CPU Usage with lg:col-span-2
+		await fireEvent.click(screen.getByRole('button', { name: 'Pin Temperature chart' }));
+		expect(getKeys()[0]).toBe('temperature');
+		expect(getKeys()[1]).toBe('cpu');
+		expect(screen.getByTestId('temperature-card').parentElement?.className).toContain('lg:col-span-2');
+		expect(window.localStorage.getItem('suar:telemetry:pinned-charts:42')).toBe('["temperature"]');
+
+		// Switch to server 99 -> isolated (nothing pinned on server 99)
+		await view.rerender({
+			serverId: 99,
+			temperature: {
+				cpuC: 48,
+				maxC: 55,
+				sensors: [{ id: 'core-0', name: 'coretemp', label: 'Package id 0', source: 'hwmon', tempC: 48 }]
+			}
+		});
+		await waitFor(() => expect(screen.getByTestId('temperature-card')).toBeTruthy());
+		expect(getKeys()[0]).toBe('cpu');
+		expect(screen.getByTestId('temperature-card').parentElement?.className).not.toContain('lg:col-span-2');
+
+		// Switch back to server 42 -> loads server 42 pinned order
+		await view.rerender({
+			serverId: 42,
+			temperature: {
+				cpuC: 54,
+				maxC: 63,
+				sensors: [{ id: 'core-0', name: 'coretemp', label: 'Package id 0', source: 'hwmon', tempC: 54 }]
+			}
+		});
+		await waitFor(() => expect(screen.getByTestId('temperature-card')).toBeTruthy());
+		expect(getKeys()[0]).toBe('temperature');
+		expect(screen.getByTestId('temperature-card').parentElement?.className).toContain('lg:col-span-2');
+
+		// Unpin Temperature on server 42 -> returns to default position & 1-col
+		await fireEvent.click(screen.getByRole('button', { name: 'Unpin Temperature chart' }));
+		expect(getKeys()[0]).toBe('cpu');
+		expect(getKeys().indexOf('temperature')).toBe(6);
+		expect(screen.getByTestId('temperature-card').parentElement?.className).not.toContain('lg:col-span-2');
+		view.unmount();
+		window.localStorage.removeItem('suar:telemetry:pinned-charts:42');
+		window.localStorage.removeItem('suar:telemetry:pinned-charts:99');
+	});
+});

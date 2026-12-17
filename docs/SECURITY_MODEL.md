@@ -96,6 +96,17 @@ Beyond basic CPU/memory checks, Suar collects CPU time breakdown (`user`, `syste
 
 - **Primary Interface Selection:** Parses `/proc/net/route` for the non-virtual default-route interface (`Destination == 00000000`) with the lowest metric, ignoring `lo`, `docker*`, `veth*`, `br-*`, and `virbr*`, and falling back cleanly to the first active non-virtual interface in `/proc/net/dev`.
 - **Safe Counter-Reset Handling:** Throughput rates (`net_rx_bps`, `net_tx_bps`) and error deltas are calculated in PostgreSQL inside `UpsertMonitoringSnapshot` only when the previous raw counters come from the same interface, elapsed time is positive, and byte/error counters did not reset or wrap (for example after a host reboot or interface change), preventing negative values or false spikes.
+- **`/sys`-Only Non-Root Thermal Collection:** `CollectorTemperature` reads `/sys/class/hwmon/hwmon*/` (`name`, `temp*_label`, `temp*_input`, `temp*_max`, `temp*_crit`) with `/sys/class/thermal/thermal_zone*/` fallback without requiring `root` or `lm-sensors`, discards implausible readings (`<= -50°C` or `>= 200°C`), and degrades gracefully (`unsupported` / `NULL`) on VPS guests so server health is never marked `degraded`.
+
+---
+
+## Diagnostics & Security Triage + Scheduled Digest Controls
+
+Suar's pluggable triage engine (`dmesg`, `bruteforce`, `failed_services`) executes bounded, non-root, read-only diagnostics over pinned SSH sessions:
+
+- **Strict Command & Window Safety:** Checks use fixed commands and validated integer lookback windows (`1..168` hours), enforce per-command timeouts and output caps, and never use `sudo` or user-supplied shell interpolation.
+- **Least-Privilege `restricted` Status (No Root Required):** When `kernel.dmesg_restrict=1` or `/var/log/auth.log` permissions prevent an unprivileged account (`suar-mon`) from reading kernel or SSH auth logs, Suar reports **`restricted`** with a remediation hint (for example adding `suar-mon` to `systemd-journal` or `adm` rather than granting `root`), and skips `systemctl --failed` cleanly on non-systemd hosts.
+- **RBAC, Scope Isolation & Digest Security:** On-demand triage (`POST /api/v1/servers/{id}/triage/run`) requires `monitoring.refresh` + `AccessScopeFilter`, reading runs (`GET .../triage/runs`) requires `servers.read` + `AccessScopeFilter`, schedule management (`/api/v1/triage/schedules*`) requires `alerts.manage` (`alerts.read` for listing), all mutations and runs emit audit events (`triage.*`), and scheduled digests aggregate findings into a single SSRF-guarded Telegram (`<= 4096` chars) or HMAC-signed Webhook delivery across at most 4 concurrent SSH targets.
 
 ---
 
@@ -115,7 +126,7 @@ Inspecting logs older than 7 days (`journald` ranges beyond 7 days and rotated p
 
 Suar provides an optional stateless Streamable HTTP MCP endpoint (`POST /api/mcp`, **disabled by default** via `SUAR_MCP_ENABLED=false`) for read-only AI client integrations:
 
-- **Zero SSH & Zero Vault Exposure:** MCP tools query PostgreSQL read-only transactions exclusively (`list_servers`, `get_server_overview`, `get_server_metrics_history`, `get_power_telemetry` in Watt/kWh only, `get_os_updates`, `list_tls_certificates`, `list_audit_events`).
+- **Zero SSH & Zero Vault Exposure:** MCP tools query PostgreSQL read-only transactions exclusively (`list_servers`, `get_server_overview`, `get_server_metrics_history`, `get_power_telemetry` in Watt/kWh only, `get_os_updates`, `get_server_triage_summary`, `list_tls_certificates`, `list_audit_events`).
 - **Two-Way Token Isolation:** Dedicated `suar_mcp_` bearer tokens (stored as SHA-256 hashes with optional per-tool allowlists and per-token RPM rate limits) are rejected by all dashboard/REST/WebSSH/SFTP routes, and dashboard session cookies are rejected by `/api/mcp`.
 - **Real-Time RBAC & Fail-Closed Audit:** Every call reloads the owner's active status, role, and `AccessScopeFilter`, and records a fail-closed `audit_events` entry with `source = 'mcp'`.
 

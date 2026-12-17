@@ -171,6 +171,9 @@ func (s *Service) executeTool(ctx context.Context, authTok AuthenticatedToken, n
 	case "list_audit_events":
 		res, err := s.execListAuditEvents(ctx, authTok, rawArgs)
 		return res, nil, err
+	case "get_server_triage_summary":
+		res, err := s.execGetServerTriageSummary(ctx, authTok, rawArgs)
+		return res, nil, err
 	default:
 		return nil, nil, fmt.Errorf("%w: unknown tool %q", ErrInvalidInput, name)
 	}
@@ -378,7 +381,8 @@ func (s *Service) execGetServerOverview(ctx context.Context, rawArgs json.RawMes
 		var snapCPUUser, snapCPUSystem, snapCPUIowait, snapCPUIRQ, snapCPUOther, snapCPUIdle sql.NullFloat64
 		var snapLoad5, snapLoad15, snapNetRXBps, snapNetTXBps sql.NullFloat64
 		var snapRunq, snapProcsTotal, snapProcsBlocked, snapCPUCores, snapNetRXErr, snapNetTXErr sql.NullInt64
-		var snapNetIface sql.NullString
+		var snapNetIface, snapTempSensors sql.NullString
+		var snapTempCPUC, snapTempMaxC sql.NullFloat64
 		var snapReboot sql.NullBool
 
 		err := tx.QueryRowContext(ctx, `
@@ -393,7 +397,8 @@ func (s *Service) execGetServerOverview(ctx context.Context, rawArgs json.RawMes
 				m.power_watts, m.power_source, m.error_code,
 				m.cpu_user_pct, m.cpu_system_pct, m.cpu_iowait_pct, m.cpu_irq_pct, m.cpu_other_pct, m.cpu_idle_pct,
 				m.load_5, m.load_15, m.runq_size, m.procs_total, m.procs_blocked, m.cpu_cores,
-				m.net_interface, m.net_rx_bps, m.net_tx_bps, m.net_rx_errors, m.net_tx_errors, m.net_sampled_at
+				m.net_interface, m.net_rx_bps, m.net_tx_bps, m.net_rx_errors, m.net_tx_errors, m.net_sampled_at,
+				m.temp_cpu_c, m.temp_max_c, m.temp_sensors
 			FROM servers s
 			LEFT JOIN servers jh ON jh.id = s.jump_host_id
 			LEFT JOIN server_monitoring_snapshots m ON m.server_id = s.id
@@ -409,6 +414,7 @@ func (s *Service) execGetServerOverview(ctx context.Context, rawArgs json.RawMes
 			&snapCPUUser, &snapCPUSystem, &snapCPUIowait, &snapCPUIRQ, &snapCPUOther, &snapCPUIdle,
 			&snapLoad5, &snapLoad15, &snapRunq, &snapProcsTotal, &snapProcsBlocked, &snapCPUCores,
 			&snapNetIface, &snapNetRXBps, &snapNetTXBps, &snapNetRXErr, &snapNetTXErr, &snapNetSampledAt,
+			&snapTempCPUC, &snapTempMaxC, &snapTempSensors,
 		)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -560,6 +566,24 @@ func (s *Service) execGetServerOverview(ctx context.Context, rawArgs json.RawMes
 			}
 			payload["network"] = netMap
 		}
+		if snapTempCPUC.Valid || snapTempMaxC.Valid || (snapTempSensors.Valid && snapTempSensors.String != "") {
+			tempMap := map[string]any{}
+			if snapTempCPUC.Valid {
+				tempMap["cpu_c"] = snapTempCPUC.Float64
+			}
+			if snapTempMaxC.Valid {
+				tempMap["max_c"] = snapTempMaxC.Float64
+			}
+			if snapTempSensors.Valid && snapTempSensors.String != "" {
+				var sensors []any
+				if err := json.Unmarshal([]byte(snapTempSensors.String), &sensors); err == nil && len(sensors) > 0 {
+					tempMap["sensors"] = sensors
+				}
+			}
+			if len(tempMap) > 0 {
+				payload["temperature"] = tempMap
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -611,6 +635,10 @@ type metricsPointDTO struct {
 	NetTXBpsMax      *float64 `json:"net_tx_bps_max,omitempty"`
 	NetRXErrorsSum   *int64   `json:"net_rx_errors_sum,omitempty"`
 	NetTXErrorsSum   *int64   `json:"net_tx_errors_sum,omitempty"`
+	TempCPUCAvg      *float64 `json:"temp_cpu_c_avg,omitempty"`
+	TempCPUCMax      *float64 `json:"temp_cpu_c_max,omitempty"`
+	TempMaxCAvg      *float64 `json:"temp_max_c_avg,omitempty"`
+	TempMaxCMax      *float64 `json:"temp_max_c_max,omitempty"`
 }
 
 func (s *Service) execGetServerMetricsHistory(ctx context.Context, rawArgs json.RawMessage) (any, *int64, error) {
@@ -677,7 +705,8 @@ func (s *Service) execGetServerMetricsHistory(ctx context.Context, rawArgs json.
 				load_avg, load_max, load5_avg, load15_avg,
 				runq_avg, runq_max, procs_total_avg, procs_blocked_avg, procs_blocked_max, cpu_cores_max,
 				lat_avg, lat_max, pwr_avg, pwr_max,
-				rx_bps_avg, rx_bps_max, tx_bps_avg, tx_bps_max, rx_err_sum, tx_err_sum
+				rx_bps_avg, rx_bps_max, tx_bps_avg, tx_bps_max, rx_err_sum, tx_err_sum,
+				temp_cpu_avg, temp_cpu_max, temp_max_avg, temp_max_max
 			FROM (
 				SELECT
 					to_timestamp((floor(extract(epoch from sampled_at)::numeric / $4::numeric) * $4::numeric)::double precision) AS bucket_ts,
@@ -704,7 +733,9 @@ func (s *Service) execGetServerMetricsHistory(ctx context.Context, rawArgs json.
 					AVG(power_watts) AS pwr_avg, MAX(power_watts) AS pwr_max,
 					AVG(net_rx_bps) AS rx_bps_avg, MAX(net_rx_bps) AS rx_bps_max,
 					AVG(net_tx_bps) AS tx_bps_avg, MAX(net_tx_bps) AS tx_bps_max,
-					SUM(net_rx_errors)::bigint AS rx_err_sum, SUM(net_tx_errors)::bigint AS tx_err_sum
+					SUM(net_rx_errors)::bigint AS rx_err_sum, SUM(net_tx_errors)::bigint AS tx_err_sum,
+					AVG(temp_cpu_c) AS temp_cpu_avg, MAX(temp_cpu_c) AS temp_cpu_max,
+					AVG(temp_max_c) AS temp_max_avg, MAX(temp_max_c) AS temp_max_max
 				FROM server_metric_samples
 				WHERE server_id = $1
 				  AND sampled_at >= $2
@@ -731,6 +762,7 @@ func (s *Service) execGetServerMetricsHistory(ctx context.Context, rawArgs json.
 			var runqMax, procsBlockedMax, cpuCoresMax sql.NullInt64
 			var rxBpsAvg, rxBpsMax, txBpsAvg, txBpsMax sql.NullFloat64
 			var rxErrSum, txErrSum sql.NullInt64
+			var tempCPUAvg, tempCPUMax, tempMaxAvg, tempMaxMax sql.NullFloat64
 			if err := rows.Scan(
 				&ts, &pt.SampleCount, &pt.Status,
 				&cpuAvg, &cpuMax,
@@ -740,6 +772,7 @@ func (s *Service) execGetServerMetricsHistory(ctx context.Context, rawArgs json.
 				&runqAvg, &runqMax, &procsTotalAvg, &procsBlockedAvg, &procsBlockedMax, &cpuCoresMax,
 				&latAvg, &latMax, &pwrAvg, &pwrMax,
 				&rxBpsAvg, &rxBpsMax, &txBpsAvg, &txBpsMax, &rxErrSum, &txErrSum,
+				&tempCPUAvg, &tempCPUMax, &tempMaxAvg, &tempMaxMax,
 			); err != nil {
 				return err
 			}
@@ -776,6 +809,10 @@ func (s *Service) execGetServerMetricsHistory(ctx context.Context, rawArgs json.
 			pt.NetTXBpsMax = nullFloat64Ptr(txBpsMax)
 			pt.NetRXErrorsSum = nullInt64Ptr(rxErrSum)
 			pt.NetTXErrorsSum = nullInt64Ptr(txErrSum)
+			pt.TempCPUCAvg = nullFloat64Ptr(tempCPUAvg)
+			pt.TempCPUCMax = nullFloat64Ptr(tempCPUMax)
+			pt.TempMaxCAvg = nullFloat64Ptr(tempMaxAvg)
+			pt.TempMaxCMax = nullFloat64Ptr(tempMaxMax)
 			points = append(points, pt)
 		}
 		return rows.Err()

@@ -188,12 +188,17 @@ export function conditionUsesThreshold(condition: AlertCondition): boolean {
 		condition === 'memory_high' ||
 		condition === 'disk_high' ||
 		condition === 'net_rx_high' ||
-		condition === 'net_tx_high'
+		condition === 'net_tx_high' ||
+		condition === 'temp_high'
 	);
 }
 
 export function conditionIsNetwork(condition: AlertCondition): boolean {
 	return condition === 'net_rx_high' || condition === 'net_tx_high';
+}
+
+export function conditionIsTemperature(condition: AlertCondition): boolean {
+	return condition === 'temp_high';
 }
 
 export function formatAlertCondition(
@@ -216,6 +221,8 @@ export function formatAlertCondition(
 			return hasThreshold ? `Network RX >= ${threshold} MB/s` : 'High network RX';
 		case 'net_tx_high':
 			return hasThreshold ? `Network TX >= ${threshold} MB/s` : 'High network TX';
+		case 'temp_high':
+			return hasThreshold ? `Temperature >= ${threshold}°C` : 'High temperature';
 	}
 }
 

@@ -36,6 +36,7 @@ import (
 	"suar/internal/server"
 	"suar/internal/ssh"
 	"suar/internal/terminal"
+	"suar/internal/triage"
 	"suar/internal/vault"
 	"suar/internal/version"
 )
@@ -226,6 +227,17 @@ func serve() error {
 		CheckInterval: cfg.CertCheckInterval,
 	})
 	certSvc.Start()
+	triageStore := triage.NewStore(db)
+	triageSvc := triage.NewService(triage.ServiceOptions{
+		Registry:      triage.NewDefaultRegistry(),
+		Store:         triageStore,
+		Dialer:        DialerAdapter{Servers: serverSvc, SSH: sshMgr},
+		Audit:         auditStore,
+		Alerts:        alertsSvc,
+		PublicBaseURL: cfg.TrustedOrigin,
+		Log:           log,
+	})
+	triageSvc.Start()
 	mcpSvc := mcp.NewService(mcp.Options{
 		DB:            db,
 		AuthStore:     authStore,
@@ -261,6 +273,7 @@ func serve() error {
 		Runbooks:     runbooksSvc,
 		SSHKeys:      sshKeySvc,
 		Certificates: certSvc,
+		Triage:       triageSvc,
 		ScopeChecker: serverStore,
 		MCP:          mcpSvc,
 		SessionTTL:   cfg.SessionTTL,
@@ -298,6 +311,7 @@ func serve() error {
 		CloseQueue:       monRuntime.CloseQueue,
 		StopMonitoring:   monRuntime.Stop,
 		StopCertificates: certSvc.Stop,
+		StopTriage:       triageSvc.Stop,
 		StopAlerts:       alertsSvc.Stop,
 		StopRunbooks:     runbooksSvc.Shutdown,
 		KillTerminal:     registry.KillAll,

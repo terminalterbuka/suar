@@ -14,7 +14,7 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
-	import { formatAbsoluteTime } from '$lib/fleet/format';
+	import { formatAbsoluteTime, formatUtcTime } from '$lib/fleet/format';
 	import { formatSSHKeyApiError, formatSSHKeyType, getSSHKey } from '$lib/ssh-keys/client';
 	import type { SSHKey, SSHKeyDetail } from '$lib/ssh-keys/types';
 
@@ -227,13 +227,13 @@
 				<dl class="grid grid-cols-2 gap-3 border-t border-border pt-3 text-xs">
 					<div>
 						<dt class="text-muted-foreground">Created</dt>
-						<dd class="mt-0.5 tabular-nums text-foreground">
+						<dd class="mt-0.5 tabular-nums text-foreground" title={formatUtcTime(displayedKey.createdAt) ?? undefined}>
 							{formatAbsoluteTime(displayedKey.createdAt) ?? displayedKey.createdAt}
 						</dd>
 					</div>
 					<div>
 						<dt class="text-muted-foreground">Updated</dt>
-						<dd class="mt-0.5 tabular-nums text-foreground">
+						<dd class="mt-0.5 tabular-nums text-foreground" title={formatUtcTime(displayedKey.updatedAt) ?? undefined}>
 							{formatAbsoluteTime(displayedKey.updatedAt) ?? displayedKey.updatedAt}
 						</dd>
 					</div>

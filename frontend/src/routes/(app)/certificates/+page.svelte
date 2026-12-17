@@ -40,7 +40,7 @@
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
 	import { Select, type SelectOption } from '$lib/components/ui/select';
-	import { formatAbsoluteTime } from '$lib/fleet/format';
+	import { formatAbsoluteTime, formatUtcTime } from '$lib/fleet/format';
 
 	const currentUser = $derived(
 		(page.data?.user as CurrentUserWithPermissions | null | undefined) ?? null
@@ -468,7 +468,10 @@
 										<div class="truncate text-foreground" title={cert.issuer ?? undefined}>
 											{cert.issuer ?? '—'}
 										</div>
-										<div class="truncate font-mono text-[11px] tabular-nums text-muted-foreground">
+										<div
+											class="truncate font-mono text-[11px] tabular-nums text-muted-foreground"
+											title={formatUtcTime(cert.notAfter) ?? undefined}
+										>
 											{formatAbsoluteTime(cert.notAfter) ?? 'Not inspected yet'}
 										</div>
 									</td>

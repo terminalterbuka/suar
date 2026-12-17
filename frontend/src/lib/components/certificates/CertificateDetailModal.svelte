@@ -7,7 +7,7 @@
 	import type { Certificate } from '$lib/certificates/types';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
-	import { formatAbsoluteTime } from '$lib/fleet/format';
+	import { formatAbsoluteTime, formatUtcTime } from '$lib/fleet/format';
 
 	let {
 		certificate,
@@ -100,13 +100,13 @@
 					</div>
 					<div class="space-y-0.5">
 						<dt class="text-muted-foreground">Not before</dt>
-						<dd class="font-mono tabular-nums text-foreground">
+						<dd class="font-mono tabular-nums text-foreground" title={formatUtcTime(certificate.notBefore) ?? undefined}>
 							{formatAbsoluteTime(certificate.notBefore) ?? '—'}
 						</dd>
 					</div>
 					<div class="space-y-0.5">
 						<dt class="text-muted-foreground">Not after</dt>
-						<dd class="font-mono tabular-nums text-foreground">
+						<dd class="font-mono tabular-nums text-foreground" title={formatUtcTime(certificate.notAfter) ?? undefined}>
 							{formatAbsoluteTime(certificate.notAfter) ?? '—'}
 						</dd>
 					</div>
@@ -148,7 +148,7 @@
 					</div>
 					<div class="space-y-0.5">
 						<dt class="text-muted-foreground">Last checked</dt>
-						<dd class="font-mono tabular-nums text-foreground">
+						<dd class="font-mono tabular-nums text-foreground" title={formatUtcTime(certificate.lastCheckedAt) ?? undefined}>
 							{formatAbsoluteTime(certificate.lastCheckedAt) ?? 'Never'}
 						</dd>
 					</div>

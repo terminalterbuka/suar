@@ -27,6 +27,7 @@ const fleetColumns = `s.id, s.name, s.hostname, s.port, s.username, s.auth_metho
 	m.load_5, m.load_15, m.disk_data, m.error_code,
 	m.pending_updates, m.security_updates, m.reboot_required, m.package_manager,
 	m.power_watts, m.power_source, s.power_mode, s.idle_watts, s.max_watts,
+	m.temp_cpu_c, m.temp_max_c,
 	s.jump_host_id, jh.name`
 
 const fleetFrom = ` FROM servers s LEFT JOIN server_monitoring_snapshots m ON m.server_id = s.id LEFT JOIN servers jh ON jh.id = s.jump_host_id`
@@ -154,6 +155,7 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 	var packageManager sql.NullString
 	var powerWatts, idleWatts, maxWatts sql.NullFloat64
 	var powerSource sql.NullString
+	var tempCPUC, tempMaxC sql.NullFloat64
 	var jumpHostID sql.NullInt64
 	var jumpHostName sql.NullString
 
@@ -165,6 +167,7 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 		&disk, &errorCode,
 		&pendingUpdates, &securityUpdates, &rebootRequired, &packageManager,
 		&powerWatts, &powerSource, &r.PowerMode, &idleWatts, &maxWatts,
+		&tempCPUC, &tempMaxC,
 		&jumpHostID, &jumpHostName)
 	if err != nil {
 		return FleetRow{}, err
@@ -192,6 +195,8 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 	r.PowerSource = stringPtr(powerSource)
 	r.IdleWatts = float64Ptr(idleWatts)
 	r.MaxWatts = float64Ptr(maxWatts)
+	r.TempCPUC = float64Ptr(tempCPUC)
+	r.TempMaxC = float64Ptr(tempMaxC)
 	if jumpHostID.Valid {
 		id := jumpHostID.Int64
 		r.JumpHostID = &id
@@ -209,6 +214,7 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 			PendingUpdates: r.PendingUpdates, SecurityUpdates: r.SecurityUpdates,
 			RebootRequired: r.RebootRequired, PackageManager: r.PackageManager,
 			PowerWatts: r.PowerWatts, PowerSource: r.PowerSource,
+			TempCPUC: r.TempCPUC, TempMaxC: r.TempMaxC,
 		}
 	}
 	r.Freshness = FreshnessOf(r.Snapshot, now, staleAfter)

@@ -5,6 +5,7 @@
 	import { Button } from '$lib/components/ui/button';
 	import RuntimeInspectorPanel from '$lib/components/monitoring/RuntimeInspectorPanel.svelte';
 	import TelemetryHistoryPanel from '$lib/components/monitoring/TelemetryHistoryPanel.svelte';
+	import DiagnosticsTriagePanel from '$lib/components/triage/DiagnosticsTriagePanel.svelte';
 	import {
 		formatAbsoluteTime,
 		formatBytes,
@@ -13,7 +14,8 @@
 		formatDurationSeconds,
 		formatFreshness,
 		formatHealth,
-		formatPercent
+		formatPercent,
+		formatUtcTime
 	} from '$lib/fleet/format';
 	import { evaluateMetricStatus, type EvaluatedMetricStatus } from '$lib/fleet/metric-validity';
 	import type { MonitoringAttempt, MonitoringData, MonitoringLoadResult, RefreshResult } from '$lib/monitoring/types';
@@ -45,7 +47,7 @@
 	} = $props();
 
 	type Interaction = 'idle' | 'submitting' | 'accepted' | 'cooldown' | 'queue_full' | 'unavailable' | 'error';
-	type MonitoringSubTab = 'trends' | 'collectors' | 'runtime';
+	type MonitoringSubTab = 'trends' | 'collectors' | 'runtime' | 'triage';
 
 	const POLL_INTERVAL_MS = 2000;
 	const MAX_POLL_ATTEMPTS = 4;
@@ -56,6 +58,7 @@
 	let activeTab = $state<MonitoringSubTab>('trends');
 	let liveWatch = $state(false);
 	let runtimeRefreshKey = $state(0);
+	let triageRefreshKey = $state(0);
 
 	let reloadTimer: ReturnType<typeof setTimeout> | null = null;
 	let cooldownTimer: ReturnType<typeof setTimeout> | null = null;
@@ -76,6 +79,7 @@
 		liveWatch = false;
 		activeTab = 'trends';
 		runtimeRefreshKey = 0;
+		triageRefreshKey = 0;
 		interaction = 'idle';
 		feedback = null;
 	});
@@ -197,6 +201,8 @@
 	function handleReloadClick() {
 		if (activeTab === 'runtime') {
 			runtimeRefreshKey += 1;
+		} else if (activeTab === 'triage') {
+			triageRefreshKey += 1;
 		}
 		return onRetryMonitoring();
 	}
@@ -211,6 +217,8 @@
 		if (result.ok) {
 			if (activeTab === 'runtime') {
 				runtimeRefreshKey += 1;
+			} else if (activeTab === 'triage') {
+				triageRefreshKey += 1;
 			}
 			const baselineCheckedAt = checkedAt;
 			interaction = 'accepted';
@@ -346,10 +354,16 @@
 
 			<p class="text-xs text-muted-foreground">
 				Last checked:
-				<time datetime={checkedAt ?? undefined} title={formatAbsoluteTime(checkedAt) ?? ''}>
+				<time datetime={checkedAt ?? undefined} title={formatUtcTime(checkedAt) ?? ''}>
 					{formatAbsoluteTime(checkedAt) ?? 'never'}
 				</time>
-				· Last success: {formatAbsoluteTime(data.overview.lastSuccessAt) ?? 'never'}
+				· Last success:
+				<time
+					datetime={data.overview.lastSuccessAt ?? undefined}
+					title={formatUtcTime(data.overview.lastSuccessAt) ?? ''}
+				>
+					{formatAbsoluteTime(data.overview.lastSuccessAt) ?? 'never'}
+				</time>
 			</p>
 
 			{#if snapshot?.metricValidity?.criticalInvalid}
@@ -423,6 +437,19 @@
 					>
 						Services &amp; Containers
 					</button>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={activeTab === 'triage'}
+						onclick={() => (activeTab = 'triage')}
+						class={`rounded-xs px-3 py-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+							activeTab === 'triage'
+								? 'bg-background text-foreground shadow-xs'
+								: 'text-muted-foreground hover:text-foreground'
+						}`}
+					>
+						Diagnostics &amp; Triage
+					</button>
 				</div>
 
 				<div class="mt-4 space-y-5">
@@ -432,6 +459,7 @@
 								{serverId}
 								refreshSignal={telemetryRefreshKey}
 								cpuCores={snapshot?.system.logicalCpus ?? null}
+								temperature={snapshot?.temperature ?? null}
 								embedded
 							/>
 
@@ -553,12 +581,18 @@
 						{:else}
 							<p class="py-4 text-sm text-muted-foreground">No collector or capability details recorded in this snapshot yet.</p>
 						{/if}
-					{:else}
+					{:else if activeTab === 'runtime'}
 						<RuntimeInspectorPanel
 							{serverId}
 							{canManageRuntime}
 							{canReadLogs}
 							refreshSignal={runtimeRefreshKey}
+						/>
+					{:else}
+						<DiagnosticsTriagePanel
+							{serverId}
+							canRun={canRefresh}
+							refreshSignal={triageRefreshKey}
 						/>
 					{/if}
 				</div>

@@ -33,6 +33,7 @@
 		formatDurationMs,
 		formatDurationSeconds,
 		formatRelativeTime,
+		formatUtcTime,
 		parseTimestamp
 	} from '$lib/fleet/format';
 	import {
@@ -686,7 +687,10 @@
 														>
 															{formatRunStatus(rb.lastRun.status)}
 														</Badge>
-														<span class="text-[11px] tabular-nums text-muted-foreground">
+														<span
+															class="text-[11px] tabular-nums text-muted-foreground"
+															title={formatUtcTime(rb.lastRun.startedAt) ?? rb.lastRun.startedAt}
+														>
 															{formatRelativeTime(rb.lastRun.startedAt, now) ??
 																formatAbsoluteTime(rb.lastRun.startedAt) ??
 																rb.lastRun.startedAt}
@@ -879,7 +883,7 @@
 												<td class="hidden px-3 py-2.5 align-middle text-xs tabular-nums text-muted-foreground whitespace-nowrap sm:table-cell">
 													<time
 														datetime={run.startedAt}
-														title={formatAbsoluteTime(run.startedAt) ?? run.startedAt}
+														title={formatUtcTime(run.startedAt) ?? run.startedAt}
 													>
 														{formatRelativeTime(run.startedAt, now) ??
 															formatAbsoluteTime(run.startedAt) ??

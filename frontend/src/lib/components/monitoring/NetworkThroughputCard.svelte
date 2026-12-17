@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Info, Maximize2 } from '@lucide/svelte';
+	import { Info, Maximize2, Pin } from '@lucide/svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import {
@@ -34,6 +34,8 @@
 		to,
 		onExpand = undefined,
 		expanded = false,
+		pinned = false,
+		onTogglePin = undefined,
 		hiddenSeries = undefined
 	}: {
 		points: TelemetryPoint[];
@@ -45,16 +47,18 @@
 		to: string;
 		onExpand?: () => void;
 		expanded?: boolean;
+		pinned?: boolean;
+		onTogglePin?: () => void;
 		hiddenSeries?: ReadonlySet<string>;
 	} = $props();
 
-	const SVG_WIDTH = 600;
+	const SVG_WIDTH = $derived(pinned && !expanded ? 1200 : 600);
 	const PAD_LEFT = 62;
 	const PAD_RIGHT = 14;
 	const PAD_TOP = 14;
 	const PAD_BOTTOM = 26;
-	const PLOT_WIDTH = SVG_WIDTH - PAD_LEFT - PAD_RIGHT;
-	const SVG_HEIGHT = $derived(expanded ? 300 : 180);
+	const PLOT_WIDTH = $derived(SVG_WIDTH - PAD_LEFT - PAD_RIGHT);
+	const SVG_HEIGHT = $derived(expanded ? 300 : pinned ? 210 : 180);
 	const PLOT_HEIGHT = $derived(SVG_HEIGHT - PAD_TOP - PAD_BOTTOM);
 	const PLOT_BOTTOM = $derived(PAD_TOP + PLOT_HEIGHT);
 
@@ -240,19 +244,39 @@
 			{/if}
 		</div>
 
-		{#if onExpand && !expanded}
+		{#if !expanded && (onTogglePin || onExpand)}
 			<div class="flex shrink-0 items-center gap-1.5">
-				<Button
-					type="button"
-					variant="ghost"
-					size="icon-sm"
-					class="size-7 shrink-0 text-muted-foreground hover:text-foreground"
-					onclick={onExpand}
-					aria-label="Expand Network Throughput chart"
-					title="Expand Network Throughput chart"
-				>
-					<Maximize2 class="size-3.5" aria-hidden="true" />
-				</Button>
+				{#if onTogglePin}
+					<Button
+						type="button"
+						variant="ghost"
+						size="icon-sm"
+						class={`size-7 shrink-0 ${
+							pinned
+								? 'bg-primary/15 text-primary ring-1 ring-primary/30 hover:bg-primary/20 hover:text-primary dark:bg-primary/20 dark:ring-primary/40'
+								: 'text-muted-foreground hover:text-foreground'
+						}`}
+						onclick={onTogglePin}
+						aria-pressed={pinned}
+						aria-label={pinned ? 'Unpin Network Throughput chart' : 'Pin Network Throughput chart'}
+						title={pinned ? 'Unpin Network Throughput chart' : 'Pin Network Throughput chart'}
+					>
+						<Pin class="size-3.5" aria-hidden="true" />
+					</Button>
+				{/if}
+				{#if onExpand}
+					<Button
+						type="button"
+						variant="ghost"
+						size="icon-sm"
+						class="size-7 shrink-0 text-muted-foreground hover:text-foreground"
+						onclick={onExpand}
+						aria-label="Expand Network Throughput chart"
+						title="Expand Network Throughput chart"
+					>
+						<Maximize2 class="size-3.5" aria-hidden="true" />
+					</Button>
+				{/if}
 			</div>
 		{/if}
 	</div>

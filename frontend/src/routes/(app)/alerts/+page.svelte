@@ -52,14 +52,15 @@
 	import AlertRuleModal, {
 		type AlertRuleModalState
 	} from '$lib/components/alerts/AlertRuleModal.svelte';
+	import ScheduledReportsTab from '$lib/components/triage/ScheduledReportsTab.svelte';
 	import { ActionMenu, type ActionMenuItem } from '$lib/components/ui/action-menu';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
 	import { Select, type SelectOption } from '$lib/components/ui/select';
-	import { formatAbsoluteTime, formatPercent, formatRelativeTime } from '$lib/fleet/format';
+	import { formatAbsoluteTime, formatPercent, formatRelativeTime, formatUtcTime } from '$lib/fleet/format';
 
-	type AlertTab = 'history' | 'rules' | 'channels';
+	type AlertTab = 'history' | 'rules' | 'channels' | 'schedules';
 	type DeleteTarget =
 		| { kind: 'rule'; rule: AlertRule }
 		| { kind: 'channel'; channel: AlertChannel };
@@ -136,6 +137,7 @@
 	}
 
 	let activeTab = $state<AlertTab>('history');
+	let schedulesRefreshKey = $state(0);
 
 	let summary = $state<AlertOverviewSummary>({
 		firingCount: 0,
@@ -254,6 +256,9 @@
 			incident.condition === 'disk_high'
 		) {
 			return formatPercent(incident.lastValue) ?? `${incident.lastValue}%`;
+		}
+		if (incident.condition === 'temp_high') {
+			return `${incident.lastValue}°C`;
 		}
 		return String(incident.lastValue);
 	}
@@ -555,7 +560,12 @@
 					type="button"
 					variant="outline"
 					size="sm"
-					onclick={loadWorkspace}
+					onclick={() => {
+						if (activeTab === 'schedules') {
+							schedulesRefreshKey += 1;
+						}
+						void loadWorkspace();
+					}}
 					disabled={loadingWorkspace}
 				>
 					{#if loadingWorkspace}
@@ -666,6 +676,20 @@
 			>
 				<span>Notification Channels</span>
 			</button>
+
+			<button
+				type="button"
+				role="tab"
+				id="tab-schedules"
+				aria-selected={activeTab === 'schedules'}
+				aria-controls="panel-schedules"
+				onclick={() => (activeTab = 'schedules')}
+				class="inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring {activeTab === 'schedules'
+					? 'border-primary text-foreground'
+					: 'border-transparent text-muted-foreground hover:text-foreground'}"
+			>
+				<span>Scheduled Reports</span>
+			</button>
 		</div>
 
 		{#if activeTab === 'history'}
@@ -757,7 +781,7 @@
 													{#if incident.firedAt}
 														<time
 															datetime={incident.firedAt}
-															title={formatAbsoluteTime(incident.firedAt) ?? incident.firedAt}
+															title={formatUtcTime(incident.firedAt) ?? incident.firedAt}
 														>
 															{formatRelativeTime(incident.firedAt, now) ??
 																formatAbsoluteTime(incident.firedAt) ??
@@ -904,7 +928,7 @@
 												<td class="px-4 py-2.5 align-middle text-xs tabular-nums text-muted-foreground whitespace-nowrap">
 													<time
 														datetime={delivery.createdAt}
-														title={formatAbsoluteTime(delivery.createdAt) ?? delivery.createdAt}
+														title={formatUtcTime(delivery.createdAt) ?? delivery.createdAt}
 													>
 														{formatRelativeTime(delivery.createdAt, now) ??
 															formatAbsoluteTime(delivery.createdAt) ??
@@ -1149,7 +1173,7 @@
 					</div>
 				{/if}
 			</div>
-		{:else}
+		{:else if activeTab === 'channels'}
 			<div id="panel-channels" role="tabpanel" aria-labelledby="tab-channels" class="space-y-3">
 				<div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
 					<div>
@@ -1280,6 +1304,19 @@
 						</div>
 					</div>
 				{/if}
+			</div>
+		{:else}
+			<div id="panel-schedules" role="tabpanel" aria-labelledby="tab-schedules">
+				<ScheduledReportsTab
+					{channels}
+					{canManageAlerts}
+					{isEmptyRestrictedScope}
+					refreshSignal={schedulesRefreshKey}
+					onNotice={(msg) => (statusNotice = msg)}
+					onUnauthorized={async () => {
+						await goto('/login?reason=expired');
+					}}
+				/>
 			</div>
 		{/if}
 	{/if}

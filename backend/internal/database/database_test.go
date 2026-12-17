@@ -46,8 +46,8 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 20 || applied[0] != 1 || applied[19] != 20 {
-		t.Fatalf("applied = %v, want [1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20]", applied)
+	if len(applied) != 22 || applied[0] != 1 || applied[21] != 22 {
+		t.Fatalf("applied = %v, want [1..22]", applied)
 	}
 
 	var roleIdx int
@@ -253,6 +253,46 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 		  AND column_name IN ('pending_updates', 'security_updates', 'reboot_required', 'package_manager')`).Scan(&updatesColCount); err != nil || updatesColCount != 4 {
 		t.Fatalf("monitoring updates column count = %d, err = %v, want 4", updatesColCount, err)
 	}
+
+	// Verify 0021 temperature columns exist on server_monitoring_snapshots and server_metric_samples.
+	var tempSnapCols int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.columns
+		WHERE table_schema = current_schema()
+		  AND table_name = 'server_monitoring_snapshots'
+		  AND column_name IN ('temp_cpu_c', 'temp_max_c', 'temp_sensors')`).Scan(&tempSnapCols); err != nil || tempSnapCols != 3 {
+		t.Fatalf("temperature snapshot column count = %d, err = %v, want 3", tempSnapCols, err)
+	}
+	var tempSampleCols int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.columns
+		WHERE table_schema = current_schema()
+		  AND table_name = 'server_metric_samples'
+		  AND column_name IN ('temp_cpu_c', 'temp_max_c')`).Scan(&tempSampleCols); err != nil || tempSampleCols != 2 {
+		t.Fatalf("temperature sample column count = %d, err = %v, want 2", tempSampleCols, err)
+	}
+
+	// Verify 0022 diagnostics triage tables and indexes exist.
+	var triageTableCount int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.tables
+		WHERE table_schema = current_schema()
+		  AND table_name IN ('triage_schedules', 'triage_runs')`).Scan(&triageTableCount); err != nil || triageTableCount != 2 {
+		t.Fatalf("triage table count = %d, err = %v, want 2", triageTableCount, err)
+	}
+	var triageIdxCount int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM pg_indexes
+		WHERE schemaname = current_schema()
+		  AND indexname IN (
+			'triage_schedules_name_lower',
+			'triage_schedules_enabled_next_run',
+			'triage_runs_server_completed_at_desc',
+			'triage_runs_schedule_completed_at_desc',
+			'triage_runs_completed_at'
+		  )`).Scan(&triageIdxCount); err != nil || triageIdxCount != 5 {
+		t.Fatalf("triage index count = %d, err = %v, want 5", triageIdxCount, err)
+	}
 }
 
 func TestMigrateAppliesInOrderAndRollsBackFailures(t *testing.T) {
@@ -336,8 +376,8 @@ func TestMigrateConcurrentAdvisoryLock(t *testing.T) {
 	for n := range appliedCounts {
 		totalApplied += n
 	}
-	if totalApplied != 20 {
-		t.Fatalf("total applied across concurrent runners = %d, want 20", totalApplied)
+	if totalApplied != 22 {
+		t.Fatalf("total applied across concurrent runners = %d, want 22", totalApplied)
 	}
 }
 
@@ -357,8 +397,8 @@ func TestUpgradeFromV012Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 19 || applied[0] != 2 || applied[18] != 20 {
-		t.Fatalf("applied = %v, want [2..20]", applied)
+	if len(applied) != 21 || applied[0] != 2 || applied[20] != 22 {
+		t.Fatalf("applied = %v, want [2..22]", applied)
 	}
 
 	if _, err := db.Exec(`INSERT INTO users (username, password_hash, role, created_at, updated_at)
@@ -411,11 +451,11 @@ func TestUpgradeFromV021Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 18 || applied[0] != 3 || applied[17] != 20 {
-		t.Fatalf("applied = %v, want [3..20]", applied)
+	if len(applied) != 20 || applied[0] != 3 || applied[19] != 22 {
+		t.Fatalf("applied = %v, want [3..22]", applied)
 	}
-	if v, _ := CurrentVersion(ctx, db); v != 20 {
-		t.Fatalf("current version = %d, want 20", v)
+	if v, _ := CurrentVersion(ctx, db); v != 22 {
+		t.Fatalf("current version = %d, want 22", v)
 	}
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil || n != 1 {

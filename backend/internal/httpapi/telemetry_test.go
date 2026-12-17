@@ -373,3 +373,71 @@ func TestTelemetryHistoryJSONContract(t *testing.T) {
 		t.Fatalf("monitoring DTO observability fields mismatch: %+v", monOut.Snapshot)
 	}
 }
+
+func TestTelemetryHistoryTemperatureJSONContract(t *testing.T) {
+	f64 := func(v float64) *float64 { return &v }
+	h := newTelemetryHTTPHandler(auth.RoleAdmin, &fakeFleetService{
+		historyFn: func(_ context.Context, id int64, _ string) (server.TelemetryHistory, error) {
+			return server.TelemetryHistory{
+				ServerID:      id,
+				Range:         "24h",
+				BucketSeconds: 900,
+				From:          time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC),
+				To:            time.Date(2026, 12, 10, 15, 0, 0, 0, time.UTC),
+				Summary: server.TelemetrySummary{
+					TotalSamples: 4,
+					TempCPUC:     &server.MetricSummaryStats{Min: f64(48), Avg: f64(55), Max: f64(62), Latest: f64(59)},
+					TempMaxC:     &server.MetricSummaryStats{Min: f64(52), Avg: f64(61), Max: f64(70), Latest: f64(66)},
+				},
+				Points: []server.TelemetryPoint{
+					{
+						Timestamp:   time.Date(2026, 12, 10, 14, 45, 0, 0, time.UTC),
+						SampleCount: 4,
+						Status:      "online",
+						TempCPUCAvg: f64(55),
+						TempCPUCMax: f64(62),
+						TempMaxCAvg: f64(61),
+						TempMaxCMax: f64(70),
+					},
+				},
+			}, nil
+		},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/servers/1/telemetry/history", nil)
+	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "tok"})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{`"tempCpuC":{`, `"tempMaxC":{`, `"tempCpuCAvg":55`, `"tempCpuCMax":62`, `"tempMaxCAvg":61`, `"tempMaxCMax":70`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("telemetry JSON missing %s: %s", want, body)
+		}
+	}
+
+	// Nil thermal stats/points omit keys cleanly.
+	vpsHandler := newTelemetryHTTPHandler(auth.RoleAdmin, &fakeFleetService{
+		historyFn: func(_ context.Context, id int64, _ string) (server.TelemetryHistory, error) {
+			return server.TelemetryHistory{
+				ServerID:      id,
+				Range:         "24h",
+				BucketSeconds: 900,
+				From:          time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC),
+				To:            time.Date(2026, 12, 10, 15, 0, 0, 0, time.UTC),
+				Points:        []server.TelemetryPoint{{Timestamp: time.Date(2026, 12, 10, 14, 45, 0, 0, time.UTC), SampleCount: 1, Status: "online"}},
+			}, nil
+		},
+	})
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/servers/1/telemetry/history", nil)
+	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "tok"})
+	rec = httptest.NewRecorder()
+	vpsHandler.ServeHTTP(rec, req)
+	vpsBody := rec.Body.String()
+	for _, omitted := range []string{`"tempCpuC"`, `"tempMaxC"`, `"tempCpuCAvg"`, `"tempMaxCAvg"`} {
+		if strings.Contains(vpsBody, omitted) {
+			t.Fatalf("VPS telemetry JSON must omit %s: %s", omitted, vpsBody)
+		}
+	}
+}

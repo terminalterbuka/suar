@@ -18,7 +18,7 @@
 	} from '$lib/auth/sessions';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
-	import { formatAbsoluteTime, formatRelativeTime } from '$lib/fleet/format';
+	import { formatAbsoluteTime, formatRelativeTime, formatUtcTime } from '$lib/fleet/format';
 
 	let {
 		reloadSignal = 0
@@ -224,14 +224,14 @@
 							</div>
 							<div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
 								<span class="font-mono">{session.ip_address || 'Unknown IP'}</span>
-								<span title={formatAbsoluteTime(session.last_activity_at) ?? ''}>
+								<span title={formatUtcTime(session.last_activity_at) ?? ''}>
 									Last active: {activeRel ?? 'unknown'}
 								</span>
 								{#if createdAbs}
-									<span>Signed in: {createdAbs}</span>
+									<span title={formatUtcTime(session.created_at) ?? undefined}>Signed in: {createdAbs}</span>
 								{/if}
 								{#if expiresAbs}
-									<span>Expires: {expiresAbs}</span>
+									<span title={formatUtcTime(session.expires_at) ?? undefined}>Expires: {expiresAbs}</span>
 								{/if}
 							</div>
 						</div>

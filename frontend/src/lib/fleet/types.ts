@@ -82,6 +82,8 @@ export interface FleetRow {
 	energyKwh24h?: number | null;
 	energyKwh7d?: number | null;
 	energyKwh30d?: number | null;
+	tempCpuC?: number | null;
+	tempMaxC?: number | null;
 	errorCode: string | null;
 	uptimePercent?: number | null;
 	heartbeats?: FleetHeartbeat[];
@@ -152,6 +154,8 @@ export interface ServerOverviewResponse {
 	energyKwh24h?: number | null;
 	energyKwh7d?: number | null;
 	energyKwh30d?: number | null;
+	tempCpuC?: number | null;
+	tempMaxC?: number | null;
 	errorCode: string | null;
 	staleAfterSeconds: number;
 	staleAfterMs: number;
@@ -259,6 +263,22 @@ export interface MonitoringMemory {
 	usedPercent: number | null;
 }
 
+export interface TempSensor {
+	id: string;
+	name: string;
+	label: string;
+	source: 'hwmon' | 'thermal_zone' | string;
+	tempC: number;
+	maxC?: number | null;
+	critC?: number | null;
+}
+
+export interface MonitoringTemperature {
+	cpuC?: number | null;
+	maxC?: number | null;
+	sensors?: TempSensor[];
+}
+
 export interface MonitoringSnapshot {
 	operationalStatus: Health;
 	metricValidity: MetricValidity;
@@ -281,6 +301,7 @@ export interface MonitoringSnapshot {
 	packageManager?: string | null;
 	powerWatts?: number | null;
 	powerSource?: PowerSource | null;
+	temperature?: MonitoringTemperature | null;
 	errorCode: string | null;
 }
 

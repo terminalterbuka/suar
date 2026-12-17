@@ -10,6 +10,7 @@
 	import { AlertCircle, Loader2, X } from '@lucide/svelte';
 	import {
 		conditionIsNetwork,
+		conditionIsTemperature,
 		conditionUsesThreshold,
 		createAlertRule,
 		formatAlertApiError,
@@ -47,7 +48,8 @@
 		{ value: 'memory_high', label: 'Memory usage high (%)' },
 		{ value: 'disk_high', label: 'Disk usage high (%)' },
 		{ value: 'net_rx_high', label: 'Network RX high (MB/s)' },
-		{ value: 'net_tx_high', label: 'Network TX high (MB/s)' }
+		{ value: 'net_tx_high', label: 'Network TX high (MB/s)' },
+		{ value: 'temp_high', label: 'Temperature high (°C)' }
 	];
 
 	const SEVERITY_OPTIONS: SelectOption[] = [
@@ -160,6 +162,7 @@
 	const isEdit = $derived(modal?.kind === 'edit');
 	const needsThreshold = $derived(conditionUsesThreshold(condition));
 	const isNetworkThreshold = $derived(conditionIsNetwork(condition));
+	const isTemperatureThreshold = $derived(conditionIsTemperature(condition));
 	const title = $derived(isEdit ? 'Edit alert rule' : 'Create alert rule');
 
 	const scopeTargetLabel = $derived(
@@ -175,7 +178,13 @@
 		const nextCond = next as AlertCondition;
 		condition = nextCond;
 		if (conditionUsesThreshold(nextCond) && toTrimmedString(thresholdValue) === '') {
-			thresholdValue = conditionIsNetwork(nextCond) ? '100' : '90';
+			if (conditionIsNetwork(nextCond)) {
+				thresholdValue = '100';
+			} else if (conditionIsTemperature(nextCond)) {
+				thresholdValue = '80';
+			} else {
+				thresholdValue = '90';
+			}
 		}
 	}
 
@@ -213,6 +222,11 @@
 			if (isNetworkThreshold) {
 				if (!raw || !Number.isFinite(num) || num <= 0 || num > 100000) {
 					errorMsg = 'Threshold must be greater than 0 and at most 100000 MB/s.';
+					return;
+				}
+			} else if (isTemperatureThreshold) {
+				if (!raw || !Number.isFinite(num) || num <= 0 || num > 150) {
+					errorMsg = 'Threshold must be greater than 0 and at most 150 °C.';
 					return;
 				}
 			} else if (!raw || !Number.isFinite(num) || num < 0 || num > 100) {
@@ -378,15 +392,19 @@
 					{#if needsThreshold}
 						<div class="space-y-1.5">
 							<label for="rule-threshold" class="block text-xs font-medium text-foreground">
-								{isNetworkThreshold ? 'Threshold (MB/s)' : 'Threshold (%)'}
+								{isNetworkThreshold
+									? 'Threshold (MB/s)'
+									: isTemperatureThreshold
+										? 'Threshold (°C)'
+										: 'Threshold (%)'}
 							</label>
 							<input
 								id="rule-threshold"
 								type="number"
-								min={isNetworkThreshold ? '0.01' : '0'}
-								max={isNetworkThreshold ? '100000' : '100'}
-								step="any"
-								placeholder={isNetworkThreshold ? '100' : '90'}
+								min={isNetworkThreshold ? '0.01' : isTemperatureThreshold ? '0.5' : '0'}
+								max={isNetworkThreshold ? '100000' : isTemperatureThreshold ? '150' : '100'}
+								step={isTemperatureThreshold ? '0.5' : 'any'}
+								placeholder={isNetworkThreshold ? '100' : isTemperatureThreshold ? '80' : '90'}
 								bind:value={thresholdValue}
 								disabled={busy}
 								class={inputClass}
@@ -394,7 +412,9 @@
 							<p class="text-[11px] text-muted-foreground">
 								{isNetworkThreshold
 									? 'Triggers when primary-interface throughput reaches or exceeds this MB/s rate.'
-									: 'Triggers when metric reaches or exceeds this percentage (0–100).'}
+									: isTemperatureThreshold
+										? 'Triggers when max or CPU sensor temperature reaches or exceeds this °C threshold (0–150).'
+										: 'Triggers when metric reaches or exceeds this percentage (0–100).'}
 							</p>
 						</div>
 					{/if}

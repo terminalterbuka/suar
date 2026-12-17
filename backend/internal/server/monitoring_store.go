@@ -125,6 +125,7 @@ var collectorNames = map[string]struct{}{
 	"updates":      {},
 	"power":        {},
 	"network":      {},
+	"temperature":  {},
 }
 
 var collectorStates = map[string]struct{}{
@@ -219,6 +220,17 @@ type CollectorResult struct {
 // CollectorStatus maps collector names to their outcome.
 type CollectorStatus map[string]CollectorResult
 
+// TempSensor is a single sysfs hardware or thermal zone temperature reading.
+type TempSensor struct {
+	ID     string   `json:"id"`
+	Name   string   `json:"name"`
+	Label  string   `json:"label"`
+	Source string   `json:"source"`
+	TempC  float64  `json:"tempC"`
+	MaxC   *float64 `json:"maxC,omitempty"`
+	CritC  *float64 `json:"critC,omitempty"`
+}
+
 func (c *CollectorStatus) normalize() {
 	if *c == nil {
 		*c = CollectorStatus{}
@@ -273,6 +285,9 @@ type MonitoringSnapshot struct {
 	NetRXBytesRaw        *int64
 	NetTXBytesRaw        *int64
 	NetSampledAt         *time.Time
+	TempCPUC             *float64
+	TempMaxC             *float64
+	TempSensors          []TempSensor
 	ErrorCode            *string
 	UpdatedAt            time.Time
 }
@@ -326,6 +341,9 @@ type MonitoringSnapshotPatch struct {
 	NetRXBytesRaw        Patch[int64]
 	NetTXBytesRaw        Patch[int64]
 	NetSampledAt         Patch[time.Time]
+	TempCPUC             Patch[float64]
+	TempMaxC             Patch[float64]
+	TempSensors          Patch[[]TempSensor]
 	ErrorCode            Patch[string]
 	ErrorCodeStage       ErrorCodeStage
 }
@@ -379,6 +397,9 @@ func (p MonitoringSnapshotPatch) Validate() error {
 		{"netRxBytesRaw", p.NetRXBytesRaw.Op},
 		{"netTxBytesRaw", p.NetTXBytesRaw.Op},
 		{"netSampledAt", p.NetSampledAt.Op},
+		{"tempCpuC", p.TempCPUC.Op},
+		{"tempMaxC", p.TempMaxC.Op},
+		{"tempSensors", p.TempSensors.Op},
 		{"errorCode", p.ErrorCode.Op},
 	}
 	for _, item := range patches {
@@ -459,6 +480,24 @@ func (p MonitoringSnapshotPatch) Validate() error {
 	}
 	if p.NetSampledAt.Op == PatchSet && p.NetSampledAt.Value.IsZero() {
 		return fmt.Errorf("netSampledAt is required when set")
+	}
+	for _, temp := range []struct {
+		name  string
+		patch Patch[float64]
+	}{
+		{"tempCpuC", p.TempCPUC},
+		{"tempMaxC", p.TempMaxC},
+	} {
+		if temp.patch.Op == PatchSet {
+			if math.IsNaN(temp.patch.Value) || math.IsInf(temp.patch.Value, 0) || temp.patch.Value <= -50.0 || temp.patch.Value >= 200.0 {
+				return fmt.Errorf("%s must be between -50 and 200", temp.name)
+			}
+		}
+	}
+	if p.TempSensors.Op == PatchSet {
+		if err := validateTempSensors(p.TempSensors.Value); err != nil {
+			return err
+		}
 	}
 	if p.DiskData.Op == PatchSet {
 		value := p.DiskData.Value
@@ -639,6 +678,41 @@ func validateCollectorStatus(status *CollectorStatus) error {
 	return nil
 }
 
+func validateTempSensors(sensors []TempSensor) error {
+	if len(sensors) > 128 {
+		return fmt.Errorf("tempSensors exceed bound")
+	}
+	for _, s := range sensors {
+		if s.ID == "" || s.Name == "" {
+			return fmt.Errorf("tempSensor id and name are required")
+		}
+		if s.Source != "" && s.Source != "hwmon" && s.Source != "thermal_zone" {
+			return fmt.Errorf("tempSensor invalid source %q", s.Source)
+		}
+		if math.IsNaN(s.TempC) || math.IsInf(s.TempC, 0) || s.TempC <= -50.0 || s.TempC >= 200.0 {
+			return fmt.Errorf("tempSensor tempC out of range")
+		}
+		if s.MaxC != nil && (math.IsNaN(*s.MaxC) || math.IsInf(*s.MaxC, 0) || *s.MaxC <= -50.0 || *s.MaxC >= 200.0) {
+			return fmt.Errorf("tempSensor maxC out of range")
+		}
+		if s.CritC != nil && (math.IsNaN(*s.CritC) || math.IsInf(*s.CritC, 0) || *s.CritC <= -50.0 || *s.CritC >= 200.0) {
+			return fmt.Errorf("tempSensor critC out of range")
+		}
+	}
+	return nil
+}
+
+func marshalTempSensors(v []TempSensor) (any, error) {
+	if len(v) == 0 {
+		return nil, nil
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return string(data), nil
+}
+
 func marshalDiskData(v *DiskData) (any, error) {
 	if v == nil {
 		return nil, nil
@@ -692,7 +766,8 @@ const monitoringSnapshotColumns = `server_id, operational_status, checked_at, la
 	cpu_user_pct, cpu_system_pct, cpu_iowait_pct, cpu_irq_pct, cpu_other_pct, cpu_idle_pct,
 	runq_size, procs_total, procs_blocked, cpu_cores,
 	net_interface, net_rx_bps, net_tx_bps, net_rx_errors, net_tx_errors,
-	net_rx_bytes_raw, net_tx_bytes_raw, net_sampled_at`
+	net_rx_bytes_raw, net_tx_bytes_raw, net_sampled_at,
+	temp_cpu_c, temp_max_c, temp_sensors`
 
 func scanMonitoringSnapshot(row interface{ Scan(...any) error }) (MonitoringSnapshot, error) {
 	var s MonitoringSnapshot
@@ -712,6 +787,8 @@ func scanMonitoringSnapshot(row interface{ Scan(...any) error }) (MonitoringSnap
 	var netInterface sql.NullString
 	var netRXBps, netTXBps sql.NullFloat64
 	var netRXErrors, netTXErrors, netRXBytesRaw, netTXBytesRaw sql.NullInt64
+	var tempCPUC, tempMaxC sql.NullFloat64
+	var tempSensors sql.NullString
 
 	err := row.Scan(&s.ServerID, &s.OperationalStatus, &checked, &lastSuccess,
 		&latency, &detected, &osID, &osName, &osVersion, &kernel,
@@ -723,7 +800,8 @@ func scanMonitoringSnapshot(row interface{ Scan(...any) error }) (MonitoringSnap
 		&cpuUserPct, &cpuSystemPct, &cpuIowaitPct, &cpuIRQPct, &cpuOtherPct, &cpuIdlePct,
 		&runqSize, &procsTotal, &procsBlocked, &cpuCores,
 		&netInterface, &netRXBps, &netTXBps, &netRXErrors, &netTXErrors,
-		&netRXBytesRaw, &netTXBytesRaw, &netSampledAt)
+		&netRXBytesRaw, &netTXBytesRaw, &netSampledAt,
+		&tempCPUC, &tempMaxC, &tempSensors)
 	if err != nil {
 		return MonitoringSnapshot{}, err
 	}
@@ -808,6 +886,15 @@ func scanMonitoringSnapshot(row interface{ Scan(...any) error }) (MonitoringSnap
 	if netSampledAt.Valid {
 		t := netSampledAt.Time.UTC()
 		s.NetSampledAt = &t
+	}
+	s.TempCPUC = float64Ptr(tempCPUC)
+	s.TempMaxC = float64Ptr(tempMaxC)
+	if tempSensors.Valid && tempSensors.String != "" {
+		var sensors []TempSensor
+		if err := json.Unmarshal([]byte(tempSensors.String), &sensors); err != nil {
+			return MonitoringSnapshot{}, fmt.Errorf("decode temp_sensors: %w", err)
+		}
+		s.TempSensors = sensors
 	}
 
 	if diskData.Valid {
@@ -939,6 +1026,16 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 		current.NetRXBytesRaw = applyPatch(current.NetRXBytesRaw, patch.NetRXBytesRaw)
 		current.NetTXBytesRaw = applyPatch(current.NetTXBytesRaw, patch.NetTXBytesRaw)
 		current.NetSampledAt = applyPatch(current.NetSampledAt, patch.NetSampledAt)
+		current.TempCPUC = applyPatch(current.TempCPUC, patch.TempCPUC)
+		current.TempMaxC = applyPatch(current.TempMaxC, patch.TempMaxC)
+		switch patch.TempSensors.Op {
+		case PatchSet:
+			v := make([]TempSensor, len(patch.TempSensors.Value))
+			copy(v, patch.TempSensors.Value)
+			current.TempSensors = v
+		case PatchClear:
+			current.TempSensors = nil
+		}
 		current.ErrorCode = applyPatch(current.ErrorCode, patch.ErrorCode)
 		current.UpdatedAt = s.clock()
 
@@ -1003,6 +1100,10 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 		if err != nil {
 			return err
 		}
+		tempSensorsJSON, err := marshalTempSensors(current.TempSensors)
+		if err != nil {
+			return err
+		}
 
 		_, err = exec.ExecContext(ctx, `INSERT INTO server_monitoring_snapshots (
 			server_id, operational_status, checked_at, last_success_at, latency_ms,
@@ -1015,8 +1116,9 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			cpu_user_pct, cpu_system_pct, cpu_iowait_pct, cpu_irq_pct, cpu_other_pct, cpu_idle_pct,
 			runq_size, procs_total, procs_blocked, cpu_cores,
 			net_interface, net_rx_bps, net_tx_bps, net_rx_errors, net_tx_errors,
-			net_rx_bytes_raw, net_tx_bytes_raw, net_sampled_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48)
+			net_rx_bytes_raw, net_tx_bytes_raw, net_sampled_at,
+			temp_cpu_c, temp_max_c, temp_sensors)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51)
 			ON CONFLICT(server_id) DO UPDATE SET
 			operational_status = excluded.operational_status,
 			checked_at = excluded.checked_at,
@@ -1064,7 +1166,10 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			net_tx_errors = excluded.net_tx_errors,
 			net_rx_bytes_raw = excluded.net_rx_bytes_raw,
 			net_tx_bytes_raw = excluded.net_tx_bytes_raw,
-			net_sampled_at = excluded.net_sampled_at`,
+			net_sampled_at = excluded.net_sampled_at,
+			temp_cpu_c = excluded.temp_cpu_c,
+			temp_max_c = excluded.temp_max_c,
+			temp_sensors = excluded.temp_sensors`,
 			current.ServerID, current.OperationalStatus, nullTime(*current.CheckedAt),
 			nullTimePtr(current.LastSuccessAt), nullIntPtr(current.LatencyMS),
 			nullStringPtr(current.DetectedHostname), nullStringPtr(current.OSID),
@@ -1087,7 +1192,8 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			nullStringPtr(current.NetInterface), nullFloatPtr(current.NetRXBps),
 			nullFloatPtr(current.NetTXBps), nullIntPtr(current.NetRXErrors),
 			nullIntPtr(current.NetTXErrors), nullIntPtr(current.NetRXBytesRaw),
-			nullIntPtr(current.NetTXBytesRaw), nullMicroTimePtr(current.NetSampledAt))
+			nullIntPtr(current.NetTXBytesRaw), nullMicroTimePtr(current.NetSampledAt),
+			nullFloatPtr(current.TempCPUC), nullFloatPtr(current.TempMaxC), tempSensorsJSON)
 		if err != nil {
 			return err
 		}
@@ -1110,6 +1216,7 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 		var netInterface *string
 		var netRXBps, netTXBps *float64
 		var netRXErrors, netTXErrors *int64
+		var tempCPUC, tempMaxC *float64
 		if current.OperationalStatus == "online" || current.OperationalStatus == "degraded" {
 			cpuPercent = current.CPUPercent
 			memoryPercent = current.MemoryUsedPercent
@@ -1141,6 +1248,8 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 				netRXErrors = sampleNetRXErrors
 				netTXErrors = sampleNetTXErrors
 			}
+			tempCPUC = current.TempCPUC
+			tempMaxC = current.TempMaxC
 		}
 		_, err = exec.ExecContext(ctx, `INSERT INTO server_metric_samples (
 			server_id, sampled_at, status,
@@ -1148,8 +1257,9 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			power_watts, power_source,
 			cpu_user_pct, cpu_system_pct, cpu_iowait_pct, cpu_irq_pct, cpu_other_pct, cpu_idle_pct,
 			load_5, load_15, runq_size, procs_total, procs_blocked, cpu_cores,
-			net_interface, net_rx_bps, net_tx_bps, net_rx_errors, net_tx_errors
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)`,
+			net_interface, net_rx_bps, net_tx_bps, net_rx_errors, net_tx_errors,
+			temp_cpu_c, temp_max_c
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)`,
 			current.ServerID, sampledAt, current.OperationalStatus,
 			nullFloatPtr(cpuPercent), nullFloatPtr(memoryPercent),
 			nullFloatPtr(diskPercent), nullFloatPtr(load1), nullFloatPtr(latencyMS),
@@ -1161,7 +1271,8 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			nullIntValPtr(runqSize), nullIntValPtr(procsTotal),
 			nullIntValPtr(procsBlocked), nullIntValPtr(cpuCores),
 			nullStringPtr(netInterface), nullFloatPtr(netRXBps),
-			nullFloatPtr(netTXBps), nullIntPtr(netRXErrors), nullIntPtr(netTXErrors))
+			nullFloatPtr(netTXBps), nullIntPtr(netRXErrors), nullIntPtr(netTXErrors),
+			nullFloatPtr(tempCPUC), nullFloatPtr(tempMaxC))
 		return err
 	})
 }

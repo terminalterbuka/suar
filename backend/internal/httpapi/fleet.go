@@ -97,6 +97,8 @@ type fleetRowDTO struct {
 	MaxWatts          *float64            `json:"maxWatts"`
 	PowerWatts        *float64            `json:"powerWatts"`
 	PowerSource       *string             `json:"powerSource"`
+	TempCPUC          *float64            `json:"tempCpuC,omitempty"`
+	TempMaxC          *float64            `json:"tempMaxC,omitempty"`
 	EnergyKWh24h      *float64            `json:"energyKwh24h"`
 	EnergyKWh7d       *float64            `json:"energyKwh7d"`
 	EnergyKWh30d      *float64            `json:"energyKwh30d"`
@@ -155,6 +157,8 @@ func toFleetRowDTO(row server.FleetRow) fleetRowDTO {
 		MaxWatts:        row.MaxWatts,
 		PowerWatts:      row.PowerWatts,
 		PowerSource:     row.PowerSource,
+		TempCPUC:        row.TempCPUC,
+		TempMaxC:        row.TempMaxC,
 		EnergyKWh24h:    row.EnergyKWh24h,
 		EnergyKWh7d:     row.EnergyKWh7d,
 		EnergyKWh30d:    row.EnergyKWh30d,
@@ -389,6 +393,8 @@ type serverOverviewDTO struct {
 	MaxWatts          *float64    `json:"maxWatts"`
 	PowerWatts        *float64    `json:"powerWatts"`
 	PowerSource       *string     `json:"powerSource"`
+	TempCPUC          *float64    `json:"tempCpuC,omitempty"`
+	TempMaxC          *float64    `json:"tempMaxC,omitempty"`
 	EnergyKWh24h      *float64    `json:"energyKwh24h"`
 	EnergyKWh7d       *float64    `json:"energyKwh7d"`
 	EnergyKWh30d      *float64    `json:"energyKwh30d"`
@@ -421,6 +427,8 @@ func toServerOverviewDTO(v server.ServerOverview) serverOverviewDTO {
 		MaxWatts:          v.MaxWatts,
 		PowerWatts:        v.PowerWatts,
 		PowerSource:       v.PowerSource,
+		TempCPUC:          v.TempCPUC,
+		TempMaxC:          v.TempMaxC,
 		EnergyKWh24h:      v.EnergyKWh24h,
 		EnergyKWh7d:       v.EnergyKWh7d,
 		EnergyKWh30d:      v.EnergyKWh30d,
@@ -461,7 +469,14 @@ type monitoringSnapshotDTO struct {
 	PackageManager    *string                    `json:"packageManager"`
 	PowerWatts        *float64                   `json:"powerWatts"`
 	PowerSource       *string                    `json:"powerSource"`
+	Temperature       *monitoringTemperatureDTO  `json:"temperature,omitempty"`
 	ErrorCode         *string                    `json:"errorCode"`
+}
+
+type monitoringTemperatureDTO struct {
+	CPUC    *float64            `json:"cpuC,omitempty"`
+	MaxC    *float64            `json:"maxC,omitempty"`
+	Sensors []server.TempSensor `json:"sensors,omitempty"`
 }
 
 type monitoringSystemDTO struct {
@@ -549,6 +564,14 @@ func toMonitoringDTO(v server.MonitoringView) monitoringDTO {
 			SampledAt: timeOrNilTime(s.NetSampledAt),
 		}
 	}
+	var temperature *monitoringTemperatureDTO
+	if s.TempCPUC != nil || s.TempMaxC != nil || len(s.TempSensors) > 0 {
+		temperature = &monitoringTemperatureDTO{
+			CPUC:    s.TempCPUC,
+			MaxC:    s.TempMaxC,
+			Sensors: s.TempSensors,
+		}
+	}
 	out.Snapshot = &monitoringSnapshotDTO{
 		OperationalStatus: s.OperationalStatus,
 		MetricValidity:    evaluateMetricValidity(s),
@@ -582,6 +605,7 @@ func toMonitoringDTO(v server.MonitoringView) monitoringDTO {
 		PackageManager:  s.PackageManager,
 		PowerWatts:      s.PowerWatts,
 		PowerSource:     s.PowerSource,
+		Temperature:     temperature,
 		ErrorCode:       s.ErrorCode,
 	}
 	return out
@@ -606,21 +630,23 @@ type metricSummaryStatsDTO struct {
 }
 
 type telemetrySummaryDTO struct {
-	TotalSamples  int64                 `json:"totalSamples"`
-	UptimePercent *float64              `json:"uptimePercent"`
-	CPUCores      *int                  `json:"cpuCores,omitempty"`
-	NetInterface  *string               `json:"netInterface,omitempty"`
-	CPUPercent    metricSummaryStatsDTO `json:"cpuPercent"`
-	MemoryPercent metricSummaryStatsDTO `json:"memoryPercent"`
-	DiskPercent   metricSummaryStatsDTO `json:"diskPercent"`
-	Load1         metricSummaryStatsDTO `json:"load1"`
-	LatencyMS     metricSummaryStatsDTO `json:"latencyMs"`
-	PowerWatts    metricSummaryStatsDTO `json:"powerWatts"`
-	NetRXBps      metricSummaryStatsDTO `json:"netRxBps"`
-	NetTXBps      metricSummaryStatsDTO `json:"netTxBps"`
-	EnergyKWh24h  *float64              `json:"energyKwh24h"`
-	EnergyKWh7d   *float64              `json:"energyKwh7d"`
-	EnergyKWh30d  *float64              `json:"energyKwh30d"`
+	TotalSamples  int64                  `json:"totalSamples"`
+	UptimePercent *float64               `json:"uptimePercent"`
+	CPUCores      *int                   `json:"cpuCores,omitempty"`
+	NetInterface  *string                `json:"netInterface,omitempty"`
+	CPUPercent    metricSummaryStatsDTO  `json:"cpuPercent"`
+	MemoryPercent metricSummaryStatsDTO  `json:"memoryPercent"`
+	DiskPercent   metricSummaryStatsDTO  `json:"diskPercent"`
+	Load1         metricSummaryStatsDTO  `json:"load1"`
+	LatencyMS     metricSummaryStatsDTO  `json:"latencyMs"`
+	PowerWatts    metricSummaryStatsDTO  `json:"powerWatts"`
+	NetRXBps      metricSummaryStatsDTO  `json:"netRxBps"`
+	NetTXBps      metricSummaryStatsDTO  `json:"netTxBps"`
+	TempCPUC      *metricSummaryStatsDTO `json:"tempCpuC,omitempty"`
+	TempMaxC      *metricSummaryStatsDTO `json:"tempMaxC,omitempty"`
+	EnergyKWh24h  *float64               `json:"energyKwh24h"`
+	EnergyKWh7d   *float64               `json:"energyKwh7d"`
+	EnergyKWh30d  *float64               `json:"energyKwh30d"`
 }
 
 type telemetryPointDTO struct {
@@ -659,6 +685,10 @@ type telemetryPointDTO struct {
 	NetTXBpsMax      *float64 `json:"netTxBpsMax,omitempty"`
 	NetRXErrorsSum   *int64   `json:"netRxErrorsSum,omitempty"`
 	NetTXErrorsSum   *int64   `json:"netTxErrorsSum,omitempty"`
+	TempCPUCAvg      *float64 `json:"tempCpuCAvg,omitempty"`
+	TempCPUCMax      *float64 `json:"tempCpuCMax,omitempty"`
+	TempMaxCAvg      *float64 `json:"tempMaxCAvg,omitempty"`
+	TempMaxCMax      *float64 `json:"tempMaxCMax,omitempty"`
 }
 
 type telemetryAlertMarkerDTO struct {
@@ -678,6 +708,14 @@ func toMetricSummaryStatsDTO(s server.MetricSummaryStats) metricSummaryStatsDTO 
 		Max:    s.Max,
 		Latest: s.Latest,
 	}
+}
+
+func toMetricSummaryStatsDTOPtr(s *server.MetricSummaryStats) *metricSummaryStatsDTO {
+	if s == nil {
+		return nil
+	}
+	v := toMetricSummaryStatsDTO(*s)
+	return &v
 }
 
 func toTelemetryHistoryDTO(h server.TelemetryHistory) telemetryHistoryDTO {
@@ -719,6 +757,10 @@ func toTelemetryHistoryDTO(h server.TelemetryHistory) telemetryHistoryDTO {
 			NetTXBpsMax:      p.NetTXBpsMax,
 			NetRXErrorsSum:   p.NetRXErrorsSum,
 			NetTXErrorsSum:   p.NetTXErrorsSum,
+			TempCPUCAvg:      p.TempCPUCAvg,
+			TempCPUCMax:      p.TempCPUCMax,
+			TempMaxCAvg:      p.TempMaxCAvg,
+			TempMaxCMax:      p.TempMaxCMax,
 		})
 	}
 	alerts := make([]telemetryAlertMarkerDTO, 0, len(h.Alerts))
@@ -752,6 +794,8 @@ func toTelemetryHistoryDTO(h server.TelemetryHistory) telemetryHistoryDTO {
 			PowerWatts:    toMetricSummaryStatsDTO(h.Summary.PowerWatts),
 			NetRXBps:      toMetricSummaryStatsDTO(h.Summary.NetRXBps),
 			NetTXBps:      toMetricSummaryStatsDTO(h.Summary.NetTXBps),
+			TempCPUC:      toMetricSummaryStatsDTOPtr(h.Summary.TempCPUC),
+			TempMaxC:      toMetricSummaryStatsDTOPtr(h.Summary.TempMaxC),
 			EnergyKWh24h:  h.Summary.EnergyKWh24h,
 			EnergyKWh7d:   h.Summary.EnergyKWh7d,
 			EnergyKWh30d:  h.Summary.EnergyKWh30d,

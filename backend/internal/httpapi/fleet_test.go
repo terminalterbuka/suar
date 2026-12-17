@@ -448,6 +448,68 @@ func TestFleetResponseDoesNotExposeInternalSnapshot(t *testing.T) {
 	}
 }
 
+func TestTemperatureHTTPContracts(t *testing.T) {
+	f := newFleetFixture(t, auth.RoleAdmin)
+	now := time.Date(2026, 11, 20, 11, 59, 0, 0, time.UTC)
+
+	// VPS (no temperature) omits tempCpuC, tempMaxC, and temperature.
+	if err := f.store.UpsertMonitoringSnapshot(context.Background(), nil, server.MonitoringSnapshotPatch{
+		ServerID:          f.serverID,
+		OperationalStatus: "online",
+		CheckedAt:         now,
+		ErrorCodeStage:    server.ErrorStageFullSuccess,
+		ErrorCode:         server.Clear[string](),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		"/api/v1/fleet/overview",
+		"/api/v1/servers/" + strconv.FormatInt(f.serverID, 10) + "/overview",
+		"/api/v1/servers/" + strconv.FormatInt(f.serverID, 10) + "/monitoring",
+	} {
+		rec := f.do(path)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status = %d: %s", path, rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		for _, omitted := range []string{`"tempCpuC"`, `"tempMaxC"`, `"temperature"`} {
+			if strings.Contains(body, omitted) {
+				t.Fatalf("%s must omit %s when nil: %s", path, omitted, body)
+			}
+		}
+	}
+
+	// Host with sensors includes tempCpuC, tempMaxC, and temperature.
+	if err := f.store.UpsertMonitoringSnapshot(context.Background(), nil, server.MonitoringSnapshotPatch{
+		ServerID:          f.serverID,
+		OperationalStatus: "online",
+		CheckedAt:         now.Add(time.Second),
+		TempCPUC:          server.SetValue(57.5),
+		TempMaxC:          server.SetValue(63.0),
+		TempSensors: server.SetValue([]server.TempSensor{
+			{ID: "hwmon0:temp1", Name: "coretemp", Label: "Package id 0", Source: "hwmon", TempC: 57.5},
+			{ID: "hwmon1:temp1", Name: "nvme", Label: "Composite", Source: "hwmon", TempC: 63.0},
+		}),
+		ErrorCodeStage: server.ErrorStageFullSuccess,
+		ErrorCode:      server.Clear[string](),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fleetBody := f.do("/api/v1/fleet/overview").Body.String()
+	if !strings.Contains(fleetBody, `"tempCpuC":57.5`) || !strings.Contains(fleetBody, `"tempMaxC":63`) {
+		t.Fatalf("fleet overview missing temp fields: %s", fleetBody)
+	}
+	ovBody := f.do("/api/v1/servers/" + strconv.FormatInt(f.serverID, 10) + "/overview").Body.String()
+	if !strings.Contains(ovBody, `"tempCpuC":57.5`) || !strings.Contains(ovBody, `"tempMaxC":63`) {
+		t.Fatalf("server overview missing temp fields: %s", ovBody)
+	}
+	monBody := f.do("/api/v1/servers/" + strconv.FormatInt(f.serverID, 10) + "/monitoring").Body.String()
+	if !strings.Contains(monBody, `"temperature":{"cpuC":57.5,"maxC":63,"sensors":[`) {
+		t.Fatalf("monitoring missing temperature object: %s", monBody)
+	}
+}
+
 func TestFleetOverviewHeartbeatsPayload(t *testing.T) {
 	f := newFleetFixture(t, auth.RoleAdmin)
 	base := time.Date(2026, 11, 20, 11, 59, 0, 0, time.UTC)

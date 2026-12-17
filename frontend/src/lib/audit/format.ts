@@ -63,6 +63,12 @@ const ACTION_LABELS: Record<string, string> = {
 	'ssh_keys.updated': 'SSH key updated',
 	'ssh_keys.rotated': 'SSH key rotated',
 	'ssh_keys.deleted': 'SSH key deleted',
+	'triage.run.started': 'Triage run started',
+	'triage.run.completed': 'Triage run completed',
+	'triage.schedule.created': 'Triage schedule created',
+	'triage.schedule.updated': 'Triage schedule updated',
+	'triage.schedule.deleted': 'Triage schedule deleted',
+	'triage.schedule.executed': 'Triage schedule executed',
 	'mcp.token.create': 'MCP token created',
 	'mcp.token.revoke': 'MCP token revoked',
 	'mcp.tool.call': 'MCP tool called'
@@ -82,6 +88,7 @@ const CATEGORY_LABELS: Record<string, string> = {
 	runtime: 'Runtime',
 	runbooks: 'Runbooks',
 	ssh_keys: 'SSH Keys',
+	triage: 'Diagnostics & Triage',
 	mcp: 'MCP'
 };
 

@@ -1,52 +1,17 @@
 // Pure presentation helpers for fleet and monitoring views. No browser APIs,
 // timers, network calls or global clock: callers pass a reference time.
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-// (?![\s\S]) asserts the true end of input: `$` would also match before a
-// trailing line terminator, which Date would then happily parse.
-const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})(?![\s\S])/;
+import { formatLocalTime, formatUtcTime, parseIsoTimestamp } from '$lib/utils/datetime';
 
-function isLeapYear(year: number): boolean {
-	return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-}
-
-function daysInMonth(year: number, month: number): number {
-	if (month === 2) return isLeapYear(year) ? 29 : 28;
-	return [31, 0, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
-}
+export { formatUtcTime };
 
 export function parseTimestamp(value: string | null | undefined): Date | null {
-	if (!value) return null;
-	const parts = RFC3339.exec(value);
-	if (!parts) return null;
-
-	const year = Number(parts[1]);
-	const month = Number(parts[2]);
-	const day = Number(parts[3]);
-	if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return null;
-
-	if (Number(parts[4]) > 23 || Number(parts[5]) > 59 || Number(parts[6]) > 59) return null;
-
-	const zone = parts[7];
-	if (zone !== 'Z') {
-		if (!/^[+-]\d{2}:\d{2}$/.test(zone)) return null;
-		if (Number(zone.slice(1, 3)) > 23 || Number(zone.slice(4, 6)) > 59) return null;
-	}
-
-	const date = new Date(value);
-	return Number.isNaN(date.getTime()) ? null : date;
+	return parseIsoTimestamp(value);
 }
 
-function pad(value: number): string {
-	return String(value).padStart(2, '0');
-}
-
-/** Fixed English abbreviations, always UTC, so output never depends on host locale. */
+/** Formats an RFC3339 timestamp in the browser's automatic local timezone. */
 export function formatAbsoluteTime(value: string | null | undefined): string | null {
-	const date = parseTimestamp(value);
-	if (!date) return null;
-	return `${pad(date.getUTCDate())} ${MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}, ` +
-		`${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())} UTC`;
+	return formatLocalTime(value);
 }
 
 function relativeUnit(seconds: number): { count: number; unit: string } {

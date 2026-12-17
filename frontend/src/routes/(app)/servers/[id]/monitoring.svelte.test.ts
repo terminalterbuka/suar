@@ -24,6 +24,7 @@ import {
 } from '$lib/monitoring/telemetry';
 import { getRuntimeOverview } from '$lib/runtime/client';
 import type { RuntimeOverview } from '$lib/runtime/types';
+import { listServerTriageRuns, listTriageChecks } from '$lib/triage/client';
 import ServerDetail from './+page.svelte';
 import { goto } from '$app/navigation';
 
@@ -44,6 +45,14 @@ vi.mock('$lib/runtime/client', async (importOriginal) => {
 	return {
 		...actual,
 		getRuntimeOverview: vi.fn()
+	};
+});
+vi.mock('$lib/triage/client', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/triage/client')>();
+	return {
+		...actual,
+		listTriageChecks: vi.fn(),
+		listServerTriageRuns: vi.fn()
 	};
 });
 vi.mock('$lib/api/client', async (importOriginal) => {
@@ -175,6 +184,17 @@ beforeEach(() => {
 	vi.mocked(fetchServerTelemetryHistory)
 		.mockReset()
 		.mockImplementation(async (id) => emptyTelemetryHistory(id));
+	vi.mocked(listTriageChecks).mockReset().mockResolvedValue([
+		{ id: 'dmesg', label: 'Kernel Errors', description: 'Inspect kernel errors' },
+		{ id: 'bruteforce', label: 'Bruteforce & Connections', description: 'Inspect SSH bursts' },
+		{ id: 'failed_services', label: 'Failed Services', description: 'Inspect systemd units' }
+	]);
+	vi.mocked(listServerTriageRuns).mockReset().mockResolvedValue({
+		items: [],
+		total: 0,
+		limit: 20,
+		offset: 0
+	});
 	vi.mocked(getRuntimeOverview).mockReset().mockResolvedValue({
 		serverId: 42,
 		collectedAt: '2026-12-10T12:00:00Z',
@@ -1129,6 +1149,30 @@ describe('Services & Containers runtime tab', () => {
 		// Clicking Reload while on Services & Containers tab refreshes runtime overview too
 		await fireEvent.click(screen.getAllByRole('button', { name: 'Reload' })[0]);
 		await waitFor(() => expect(getRuntimeOverview).toHaveBeenCalledTimes(2));
+	});
+
+	it('renders Diagnostics & Triage tab and lazy-loads triage data when clicked', async () => {
+		setPermissions(['servers.read', 'monitoring.refresh']);
+		await renderDetail();
+
+		expect(listServerTriageRuns).not.toHaveBeenCalled();
+
+		const triageTab = screen.getByRole('tab', { name: 'Diagnostics & Triage' });
+		expect(triageTab).toHaveAttribute('aria-selected', 'false');
+
+		await fireEvent.click(triageTab);
+		expect(triageTab).toHaveAttribute('aria-selected', 'true');
+
+		await waitFor(() =>
+			expect(listServerTriageRuns).toHaveBeenCalledWith(
+				42,
+				{ limit: 20, offset: 0 },
+				expect.any(Function),
+				expect.objectContaining({ signal: expect.any(AbortSignal) })
+			)
+		);
+		expect(screen.getByTestId('diagnostics-triage-panel')).toBeTruthy();
+		expect(screen.getByTestId('run-triage-now-btn')).toBeTruthy();
 	});
 });
 

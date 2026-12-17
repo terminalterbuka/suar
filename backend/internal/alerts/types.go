@@ -19,6 +19,7 @@ const (
 	ConditionDiskHigh       = "disk_high"
 	ConditionNetRXHigh      = "net_rx_high"
 	ConditionNetTXHigh      = "net_tx_high"
+	ConditionTempHigh       = "temp_high"
 
 	ScopeAll    = "all"
 	ScopeGroup  = "group"
@@ -299,4 +300,22 @@ type SendResult struct {
 	HTTPStatus   *int
 	LatencyMS    int64
 	ErrorMessage string
+}
+
+// DigestMessage is the combined scheduled triage digest dispatched to channels.
+type DigestMessage struct {
+	Title         string
+	Text          string
+	ScheduleID    int64
+	ScheduleName  string
+	OverallStatus string
+	Timestamp     time.Time
+	Metadata      map[string]any
+}
+
+// DigestSendReport summarizes outcomes across all target channels for a digest.
+type DigestSendReport struct {
+	Sent   int
+	Failed int
+	Errors []string
 }

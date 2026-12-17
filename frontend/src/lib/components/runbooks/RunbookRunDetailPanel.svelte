@@ -17,6 +17,7 @@
 		formatAbsoluteTime,
 		formatDurationMs,
 		formatDurationSeconds,
+		formatUtcTime,
 		parseTimestamp
 	} from '$lib/fleet/format';
 	import {
@@ -398,13 +399,13 @@
 					</dd>
 
 					<dt class="text-muted-foreground">Started</dt>
-					<dd class="font-mono tabular-nums text-foreground">
+					<dd class="font-mono tabular-nums text-foreground" title={formatUtcTime(run.startedAt) ?? undefined}>
 						{formatAbsoluteTime(run.startedAt) ?? run.startedAt}
 					</dd>
 
 					{#if run.finishedAt}
 						<dt class="text-muted-foreground">Finished</dt>
-						<dd class="font-mono tabular-nums text-foreground">
+						<dd class="font-mono tabular-nums text-foreground" title={formatUtcTime(run.finishedAt) ?? undefined}>
 							{formatAbsoluteTime(run.finishedAt) ?? run.finishedAt}
 							{#if runDuration}
 								<span class="text-muted-foreground">({runDuration})</span>

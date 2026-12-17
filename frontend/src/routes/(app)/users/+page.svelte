@@ -20,7 +20,7 @@
 	import { Select } from '$lib/components/ui/select';
 	import UserModals, { type UserModalState } from '$lib/components/users/UserModals.svelte';
 	import UserScopeModal from '$lib/components/users/UserScopeModal.svelte';
-	import { formatAbsoluteTime, formatRelativeTime } from '$lib/fleet/format';
+	import { formatAbsoluteTime, formatRelativeTime, formatUtcTime } from '$lib/fleet/format';
 	import { formatUserApiError, listUsers } from '$lib/users/client';
 	import type { UserRecord, UserRole, UserStatus, UsersSummary } from '$lib/users/types';
 
@@ -573,7 +573,7 @@
 										{#if row.lastLoginAt}
 											<time
 												datetime={row.lastLoginAt}
-												title={formatAbsoluteTime(row.lastLoginAt) ?? row.lastLoginAt}
+												title={formatUtcTime(row.lastLoginAt) ?? row.lastLoginAt}
 											>
 												{formatRelativeTime(row.lastLoginAt, now) ?? formatAbsoluteTime(row.lastLoginAt) ?? row.lastLoginAt}
 											</time>
@@ -584,7 +584,7 @@
 									<td class="hidden px-3 py-2.5 align-middle text-xs tabular-nums text-muted-foreground whitespace-nowrap 2xl:table-cell">
 										<time
 											datetime={row.createdAt}
-											title={formatAbsoluteTime(row.createdAt) ?? row.createdAt}
+											title={formatUtcTime(row.createdAt) ?? row.createdAt}
 										>
 											{formatRelativeTime(row.createdAt, now) ?? formatAbsoluteTime(row.createdAt) ?? row.createdAt}
 										</time>

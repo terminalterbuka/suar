@@ -344,6 +344,8 @@ type evalSnapshot struct {
 	DiskData          *server.DiskData
 	NetRXBps          *float64
 	NetTXBps          *float64
+	TempCPUC          *float64
+	TempMaxC          *float64
 	ErrorCode         *string
 }
 
@@ -798,7 +800,7 @@ func (s *Service) loadEnabledRulesForEval(ctx context.Context) ([]evalRule, erro
 
 func (s *Service) loadServersForEval(ctx context.Context, targetServerIDs []int64) ([]evalServer, error) {
 	query := `
-		SELECT s.id, s.name, m.operational_status, m.cpu_percent, m.memory_used_percent, m.disk_data, m.net_rx_bps, m.net_tx_bps, m.error_code
+		SELECT s.id, s.name, m.operational_status, m.cpu_percent, m.memory_used_percent, m.disk_data, m.net_rx_bps, m.net_tx_bps, m.temp_cpu_c, m.temp_max_c, m.error_code
 		FROM servers s
 		LEFT JOIN server_monitoring_snapshots m ON m.server_id = s.id`
 	var args []any
@@ -822,8 +824,8 @@ func (s *Service) loadServersForEval(ctx context.Context, targetServerIDs []int6
 	for rows.Next() {
 		var srv evalServer
 		var opStatus, diskRaw, errCode sql.NullString
-		var cpu, mem, netRXBps, netTXBps sql.NullFloat64
-		if err := rows.Scan(&srv.ID, &srv.Name, &opStatus, &cpu, &mem, &diskRaw, &netRXBps, &netTXBps, &errCode); err != nil {
+		var cpu, mem, netRXBps, netTXBps, tempCPUC, tempMaxC sql.NullFloat64
+		if err := rows.Scan(&srv.ID, &srv.Name, &opStatus, &cpu, &mem, &diskRaw, &netRXBps, &netTXBps, &tempCPUC, &tempMaxC, &errCode); err != nil {
 			return nil, classifyDBError(err)
 		}
 		srv.Groups = make(map[int64]struct{})
@@ -847,6 +849,14 @@ func (s *Service) loadServersForEval(ctx context.Context, targetServerIDs []int6
 			if netTXBps.Valid {
 				v := netTXBps.Float64
 				snap.NetTXBps = &v
+			}
+			if tempCPUC.Valid {
+				v := tempCPUC.Float64
+				snap.TempCPUC = &v
+			}
+			if tempMaxC.Valid {
+				v := tempMaxC.Float64
+				snap.TempMaxC = &v
 			}
 			if errCode.Valid && errCode.String != "" {
 				v := errCode.String
@@ -1053,6 +1063,25 @@ func evaluateCondition(rule Rule, serverName string, snap *evalSnapshot) (breach
 		}
 		return false, &v, fmt.Sprintf("Network TX recovered (%.2f MB/s < %.2f MB/s)", v, *rule.Threshold)
 
+	case ConditionTempHigh:
+		if snap == nil || snap.OperationalStatus == "offline" || rule.Threshold == nil {
+			return false, nil, ""
+		}
+		var val *float64
+		if snap.TempMaxC != nil && isFinite(*snap.TempMaxC) {
+			val = snap.TempMaxC
+		} else if snap.TempCPUC != nil && isFinite(*snap.TempCPUC) {
+			val = snap.TempCPUC
+		}
+		if val == nil {
+			return false, nil, ""
+		}
+		v := *val
+		if v >= *rule.Threshold {
+			return true, &v, fmt.Sprintf("Temperature %.1f°C >= %.1f°C", v, *rule.Threshold)
+		}
+		return false, &v, fmt.Sprintf("Temperature recovered (%.1f°C < %.1f°C)", v, *rule.Threshold)
+
 	default:
 		return false, nil, "unknown condition"
 	}
@@ -1141,4 +1170,88 @@ func (s *Service) BroadcastNotification(ctx context.Context, payload Notificatio
 		}
 	}
 	return nil
+}
+
+// SendDigestToChannels dispatches a combined triage digest concurrently across
+// the specified enabled alert channels using a bounded semaphore.
+func (s *Service) SendDigestToChannels(ctx context.Context, channelIDs []int64, msg DigestMessage) (DigestSendReport, error) {
+	seen := make(map[int64]struct{}, len(channelIDs))
+	uniqueIDs := make([]int64, 0, len(channelIDs))
+	for _, id := range channelIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	if len(uniqueIDs) == 0 {
+		return DigestSendReport{}, fmt.Errorf("%w: at least one valid channel id is required", ErrInvalidInput)
+	}
+
+	type digestTarget struct {
+		channel Channel
+		cfg     ChannelSecretConfig
+	}
+	targets := make([]digestTarget, 0, len(uniqueIDs))
+	for _, id := range uniqueIDs {
+		ch, cfg, err := s.store.loadChannelSecret(ctx, id)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
+			return DigestSendReport{}, err
+		}
+		if !ch.Enabled {
+			continue
+		}
+		targets = append(targets, digestTarget{channel: ch, cfg: cfg})
+	}
+	if len(targets) == 0 {
+		return DigestSendReport{}, fmt.Errorf("%w: no enabled alert channels found", ErrNotFound)
+	}
+
+	if msg.Timestamp.IsZero() {
+		msg.Timestamp = s.store.clock()
+	}
+
+	const maxDigestConcurrency = 4
+	sem := make(chan struct{}, maxDigestConcurrency)
+	var (
+		mu     sync.Mutex
+		wg     sync.WaitGroup
+		report DigestSendReport
+	)
+
+	for _, target := range targets {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return report, ctx.Err()
+		}
+		wg.Add(1)
+		go func(t digestTarget) {
+			defer wg.Done()
+			defer func() { <-sem }()
+
+			res := s.notifier.SendDigest(ctx, t.channel.Kind, t.cfg, msg)
+			mu.Lock()
+			defer mu.Unlock()
+			if res.OK {
+				report.Sent++
+				return
+			}
+			report.Failed++
+			errMsg := res.ErrorMessage
+			if errMsg == "" {
+				errMsg = "delivery failed"
+			}
+			report.Errors = append(report.Errors, fmt.Sprintf("%s (%s): %s", t.channel.Name, t.channel.Kind, errMsg))
+		}(target)
+	}
+	wg.Wait()
+	return report, nil
 }

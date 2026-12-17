@@ -22,7 +22,7 @@
 		XCircle,
 		Zap
 	} from '@lucide/svelte';
-	import { formatKWh, formatWatts, powerSourceBadge } from '$lib/fleet/format';
+	import { formatAbsoluteTime, formatKWh, formatUtcTime, formatWatts, powerSourceBadge } from '$lib/fleet/format';
 	import * as Card from '$lib/components/ui/card';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -746,17 +746,34 @@ import type {
 
 							<dt class="text-muted-foreground">Last Tested</dt>
 							<dd class="text-xs text-muted-foreground">
-								{server.lastTestedAt ? new Date(server.lastTestedAt).toLocaleString() : 'Never'}
+								{#if server.lastTestedAt}
+									<time
+										datetime={server.lastTestedAt}
+										title={formatUtcTime(server.lastTestedAt) ?? undefined}
+									>
+										{formatAbsoluteTime(server.lastTestedAt) ?? server.lastTestedAt}
+									</time>
+								{:else}
+									Never
+								{/if}
 							</dd>
 
 							<dt class="text-muted-foreground">Registered</dt>
-							<dd class="text-xs text-muted-foreground">{new Date(server.createdAt).toLocaleString()}</dd>
+							<dd class="text-xs text-muted-foreground">
+								<time
+									datetime={server.createdAt}
+									title={formatUtcTime(server.createdAt) ?? undefined}
+								>
+									{formatAbsoluteTime(server.createdAt) ?? server.createdAt}
+								</time>
+							</dd>
 						</dl>
 					</Card.Content>
 				</Card.Root>
 
-				<!-- Power & Energy Usage Card -->
-				<Card.Root data-testid="server-power-card">
+				{#if displayPowerWatts !== null || displayEnergy24h !== null || displayEnergy7d !== null || displayEnergy30d !== null}
+					<!-- Power & Energy Usage Card -->
+					<Card.Root data-testid="server-power-card">
 					<Card.Header>
 						<div class="flex items-center justify-between gap-2">
 							<div class="flex items-center gap-2">
@@ -822,6 +839,7 @@ import type {
 						{/if}
 					</Card.Content>
 				</Card.Root>
+				{/if}
 			{/if}
 		</div>
 
@@ -1053,7 +1071,7 @@ import type {
 								<div>
 									<div class="font-medium text-foreground">Host key is trusted and active</div>
 									<div class="mt-0.5 text-muted-foreground">
-										Approved on {server.hostKeyAddedAt ? new Date(server.hostKeyAddedAt).toLocaleString() : 'earlier date'}.
+										Approved on {#if server.hostKeyAddedAt}<time datetime={server.hostKeyAddedAt} title={formatUtcTime(server.hostKeyAddedAt) ?? undefined}>{formatAbsoluteTime(server.hostKeyAddedAt) ?? server.hostKeyAddedAt}</time>{:else}earlier date{/if}.
 									</div>
 								</div>
 								{#if canUpdate}

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { Badge } from '$lib/components/ui/badge';
-	import { formatAbsoluteTime, formatFreshness, formatHealth } from '$lib/fleet/format';
+	import { formatFreshness, formatHealth, formatUtcTime } from '$lib/fleet/format';
 	import type { Freshness, Health } from '$lib/fleet/types';
 
 	let {
@@ -54,7 +54,7 @@
 		variant="outline"
 		class={freshnessClass}
 		aria-label="Freshness: {formatFreshness(value)}"
-		title={formatAbsoluteTime(checkedAt) ?? 'No monitoring snapshot'}
+		title={formatUtcTime(checkedAt) ?? 'No monitoring snapshot'}
 	>
 		{formatFreshness(value)}
 	</Badge>

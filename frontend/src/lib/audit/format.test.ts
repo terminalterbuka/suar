@@ -44,6 +44,12 @@ describe('audit action formatter', () => {
 		expect(formatAuditAction('ssh_keys.updated')).toBe('SSH key updated');
 		expect(formatAuditAction('ssh_keys.rotated')).toBe('SSH key rotated');
 		expect(formatAuditAction('ssh_keys.deleted')).toBe('SSH key deleted');
+		expect(formatAuditAction('triage.run.started')).toBe('Triage run started');
+		expect(formatAuditAction('triage.run.completed')).toBe('Triage run completed');
+		expect(formatAuditAction('triage.schedule.created')).toBe('Triage schedule created');
+		expect(formatAuditAction('triage.schedule.updated')).toBe('Triage schedule updated');
+		expect(formatAuditAction('triage.schedule.deleted')).toBe('Triage schedule deleted');
+		expect(formatAuditAction('triage.schedule.executed')).toBe('Triage schedule executed');
 	});
 
 	it('formats unknown dotted actions deterministically without raw dots', () => {
@@ -59,6 +65,7 @@ describe('audit action formatter', () => {
 		expect(formatAuditCategory('runtime')).toBe('Runtime');
 		expect(formatAuditCategory('runbooks')).toBe('Runbooks');
 		expect(formatAuditCategory('ssh_keys')).toBe('SSH Keys');
+		expect(formatAuditCategory('triage')).toBe('Diagnostics & Triage');
 	});
 
 	it('formats audit metadata entries with readable labels, acronyms, and safe plain values', () => {
