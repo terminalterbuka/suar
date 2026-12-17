@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { Activity, AlertCircle, Info, Loader2, RefreshCw } from '@lucide/svelte';
 	import { ApiError } from '$lib/api/client';
 	import { Badge } from '$lib/components/ui/badge';
@@ -8,6 +9,8 @@
 	import LoadAverageCard from '$lib/components/monitoring/LoadAverageCard.svelte';
 	import MetricTrendChart from '$lib/components/monitoring/MetricTrendChart.svelte';
 	import NetworkThroughputCard from '$lib/components/monitoring/NetworkThroughputCard.svelte';
+	import TemperatureCard from '$lib/components/monitoring/TemperatureCard.svelte';
+	import type { MonitoringTemperature } from '$lib/fleet/types';
 	import {
 		fetchServerTelemetryHistory,
 		formatMetricValue,
@@ -20,12 +23,14 @@
 		serverId,
 		refreshSignal = 0,
 		embedded = false,
-		cpuCores = null
+		cpuCores = null,
+		temperature = null
 	}: {
 		serverId: number;
 		refreshSignal?: number;
 		embedded?: boolean;
 		cpuCores?: number | null;
+		temperature?: MonitoringTemperature | null;
 	} = $props();
 
 	const RANGE_OPTIONS: Array<{ value: TelemetryRange; label: string }> = [
@@ -44,7 +49,15 @@
 		return `${Math.round(seconds / 3600)}-hour`;
 	}
 
-	type ExpandableChartKey = 'cpu' | 'memory' | 'load' | 'network' | 'disk' | 'latency' | 'power';
+	type ExpandableChartKey =
+		| 'cpu'
+		| 'memory'
+		| 'load'
+		| 'network'
+		| 'disk'
+		| 'latency'
+		| 'power'
+		| 'temperature';
 
 	const INITIAL_HIDDEN_SERIES: Record<ExpandableChartKey, ReadonlySet<string>> = {
 		cpu: new Set(),
@@ -53,8 +66,59 @@
 		network: new Set(),
 		disk: new Set(),
 		latency: new Set(),
-		power: new Set()
+		power: new Set(),
+		temperature: new Set()
 	};
+
+	const PINNED_CHARTS_STORAGE_PREFIX = 'suar:telemetry:pinned-charts';
+	const DEFAULT_CHART_ORDER: readonly ExpandableChartKey[] = [
+		'cpu',
+		'memory',
+		'load',
+		'network',
+		'disk',
+		'latency',
+		'temperature',
+		'power'
+	];
+	const VALID_CHART_KEYS: ReadonlySet<string> = new Set<ExpandableChartKey>(DEFAULT_CHART_ORDER);
+
+	function pinnedStorageKey(id: number): string {
+		return `${PINNED_CHARTS_STORAGE_PREFIX}:${id}`;
+	}
+
+	function loadPinnedCharts(id: number): ExpandableChartKey[] {
+		if (typeof window === 'undefined' || !Number.isFinite(id) || id <= 0) return [];
+		try {
+			const raw = window.localStorage.getItem(pinnedStorageKey(id));
+			if (!raw) return [];
+			const parsed = JSON.parse(raw);
+			if (!Array.isArray(parsed)) return [];
+			const seen = new Set<ExpandableChartKey>();
+			const out: ExpandableChartKey[] = [];
+			for (const item of parsed) {
+				if (typeof item === 'string' && VALID_CHART_KEYS.has(item)) {
+					const key = item as ExpandableChartKey;
+					if (!seen.has(key)) {
+						seen.add(key);
+						out.push(key);
+					}
+				}
+			}
+			return out;
+		} catch {
+			return [];
+		}
+	}
+
+	function savePinnedCharts(id: number, pinned: readonly ExpandableChartKey[]) {
+		if (typeof window === 'undefined' || !Number.isFinite(id) || id <= 0) return;
+		try {
+			window.localStorage.setItem(pinnedStorageKey(id), JSON.stringify(pinned));
+		} catch {
+			// Ignore storage errors (private browsing / quota).
+		}
+	}
 
 	let selectedRange = $state<TelemetryRange>('24h');
 	let manualReloadTick = $state(0);
@@ -62,25 +126,60 @@
 	let loading = $state(true);
 	let error = $state<string | null>(null);
 	let expandedChartKey = $state<ExpandableChartKey | null>(null);
+	let pinnedOrder = $state<ExpandableChartKey[]>(loadPinnedCharts(untrack(() => serverId)));
 	let hiddenSeriesByChart = $state<Record<ExpandableChartKey, ReadonlySet<string>>>({
 		...INITIAL_HIDDEN_SERIES
 	});
 
+	const pinnedSet = $derived(new Set(pinnedOrder));
+
+	function isPinned(key: ExpandableChartKey): boolean {
+		return pinnedSet.has(key);
+	}
+
+	function togglePin(key: ExpandableChartKey) {
+		const next = pinnedSet.has(key)
+			? pinnedOrder.filter((k) => k !== key)
+			: [key, ...pinnedOrder];
+		pinnedOrder = next;
+		savePinnedCharts(serverId, next);
+	}
+
+	function isChartVisible(key: ExpandableChartKey): boolean {
+		if (key === 'temperature') return hasTemperatureData;
+		if (key === 'power') return Boolean(hasPowerSamples && data?.summary.powerWatts);
+		return true;
+	}
+
+	const orderedChartKeys = $derived.by(() => {
+		const pinnedVisible = pinnedOrder.filter((key) => isChartVisible(key));
+		const unpinnedVisible = DEFAULT_CHART_ORDER.filter(
+			(key) => !pinnedSet.has(key) && isChartVisible(key)
+		);
+		return [...pinnedVisible, ...unpinnedVisible];
+	});
+
 	let lastServerId: number | null = null;
+	let lastRefreshSignal = 0;
 	let requestSeq = 0;
 
 	$effect(() => {
 		const currentServerId = serverId;
 		const currentRange = selectedRange;
-		void refreshSignal;
+		const currentRefreshSignal = refreshSignal;
 		void manualReloadTick;
 
-		if (lastServerId !== currentServerId) {
+		const serverChanged = lastServerId !== currentServerId;
+		if (serverChanged) {
 			lastServerId = currentServerId;
 			data = null;
 			error = null;
 			expandedChartKey = null;
+			pinnedOrder = loadPinnedCharts(currentServerId);
 		}
+		const isBackground =
+			!serverChanged && currentRefreshSignal > 0 && currentRefreshSignal !== lastRefreshSignal;
+		lastRefreshSignal = currentRefreshSignal;
 
 		if (!Number.isFinite(currentServerId) || currentServerId <= 0) {
 			loading = false;
@@ -94,7 +193,8 @@
 		error = null;
 
 		fetchServerTelemetryHistory(currentServerId, currentRange, fetch, {
-			signal: controller.signal
+			signal: controller.signal,
+			background: isBackground
 		})
 			.then((res) => {
 				if (controller.signal.aborted || seq !== requestSeq) return;
@@ -123,6 +223,10 @@
 
 	function handleReload() {
 		manualReloadTick += 1;
+	}
+
+	function openExpand(key: ExpandableChartKey) {
+		expandedChartKey = key;
 	}
 
 	function toggleSeries(chartKey: ExpandableChartKey, seriesKey: string) {
@@ -169,6 +273,12 @@
 			data &&
 				(data.points.some((p) => p.powerWattsAvg != null || p.powerWattsMax != null) ||
 					data.summary.powerWatts?.latest != null)
+		)
+	);
+	const hasTemperatureData = $derived(
+		Boolean(
+			(temperature?.sensors?.length ?? 0) > 0 ||
+				data?.points.some((p) => p.tempCpuCAvg != null || p.tempMaxCAvg != null)
 		)
 	);
 	const firingAlertCount = $derived(
@@ -264,6 +374,18 @@
 					series: [
 						{ key: 'avg', label: 'Average', colorClass: 'bg-orange-500 dark:bg-amber-500', visible: !hidden.has('avg') },
 						{ key: 'max', label: 'Peak', colorClass: 'bg-orange-400/80 dark:bg-amber-400/70', visible: !hidden.has('max') }
+					]
+				};
+			case 'temperature':
+				return {
+					title: 'Temperature',
+					subtitle:
+						(temperature?.sensors?.length ?? 0) > 0
+							? `${temperature!.sensors!.length} ${temperature!.sensors!.length === 1 ? 'sensor' : 'sensors'} · ${baseSubtitle}`
+							: baseSubtitle,
+					series: [
+						{ key: 'cpu', label: 'CPU', colorClass: 'bg-orange-600 dark:bg-amber-400', visible: !hidden.has('cpu') },
+						{ key: 'max', label: 'Max', colorClass: 'bg-destructive dark:bg-rose-400', visible: !hidden.has('max') }
 					]
 				};
 		}
@@ -369,114 +491,147 @@
 				</div>
 			{/if}
 
-			<div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
-				<CpuBreakdownChart
-					stats={data.summary.cpuPercent}
-					points={data.points}
-					alerts={data.alerts}
-					from={data.from}
-					to={data.to}
-					hiddenSeries={hiddenSeriesByChart.cpu}
-					onExpand={() => (expandedChartKey = 'cpu')}
-				/>
+			<div class="grid grid-cols-1 gap-4 lg:grid-cols-2" data-testid="telemetry-charts-grid">
+				{#each orderedChartKeys as chartKey (chartKey)}
+					<div class={isPinned(chartKey) ? 'lg:col-span-2' : ''} data-chart-key={chartKey}>
+						{#if chartKey === 'cpu'}
+							<CpuBreakdownChart
+								stats={data.summary.cpuPercent}
+								points={data.points}
+								alerts={data.alerts}
+								from={data.from}
+								to={data.to}
+								pinned={isPinned('cpu')}
+								onTogglePin={() => togglePin('cpu')}
+								hiddenSeries={hiddenSeriesByChart.cpu}
+								onExpand={() => (expandedChartKey = 'cpu')}
+							/>
+						{:else if chartKey === 'memory'}
+							<MetricTrendChart
+								title="Memory Usage"
+								unit="%"
+								stats={data.summary.memoryPercent}
+								points={data.points}
+								alerts={data.alerts}
+								from={data.from}
+								to={data.to}
+								getAvg={(p) => p.memoryPercentAvg}
+								getMax={(p) => p.memoryPercentMax}
+								fixedMin={0}
+								fixedMax={100}
+								decimals={1}
+								accent="emerald"
+								pinned={isPinned('memory')}
+								onTogglePin={() => togglePin('memory')}
+								hiddenSeries={hiddenSeriesByChart.memory}
+								onExpand={() => (expandedChartKey = 'memory')}
+							/>
+						{:else if chartKey === 'load'}
+							<LoadAverageCard
+								stats={data.summary.load1}
+								points={data.points}
+								alerts={data.alerts}
+								from={data.from}
+								to={data.to}
+								cpuCores={effectiveCpuCores}
+								pinned={isPinned('load')}
+								onTogglePin={() => togglePin('load')}
+								hiddenSeries={hiddenSeriesByChart.load}
+								onExpand={() => (expandedChartKey = 'load')}
+							/>
+						{:else if chartKey === 'network'}
+							<NetworkThroughputCard
+								points={data.points}
+								rxStats={data.summary.netRxBps}
+								txStats={data.summary.netTxBps}
+								netInterface={effectiveNetInterface}
+								alerts={data.alerts}
+								from={data.from}
+								to={data.to}
+								pinned={isPinned('network')}
+								onTogglePin={() => togglePin('network')}
+								hiddenSeries={hiddenSeriesByChart.network}
+								onExpand={() => (expandedChartKey = 'network')}
+							/>
+						{:else if chartKey === 'disk'}
+							<MetricTrendChart
+								title="Disk Usage"
+								unit="%"
+								stats={data.summary.diskPercent}
+								points={data.points}
+								alerts={data.alerts}
+								from={data.from}
+								to={data.to}
+								getAvg={(p) => p.diskPercentAvg}
+								getMax={(p) => p.diskPercentMax}
+								fixedMin={0}
+								fixedMax={100}
+								decimals={1}
+								accent="amber"
+								pinned={isPinned('disk')}
+								onTogglePin={() => togglePin('disk')}
+								hiddenSeries={hiddenSeriesByChart.disk}
+								onExpand={() => (expandedChartKey = 'disk')}
+							/>
+						{:else if chartKey === 'latency'}
+							<MetricTrendChart
+								title="SSH Latency"
+								unit="ms"
+								stats={data.summary.latencyMs}
+								points={data.points}
+								alerts={data.alerts}
+								from={data.from}
+								to={data.to}
+								getAvg={(p) => p.latencyMsAvg}
+								getMax={(p) => p.latencyMsMax}
+								fixedMin={0}
+								decimals={0}
+								accent="cyan"
+								includeOfflineValues={true}
+								pinned={isPinned('latency')}
+								onTogglePin={() => togglePin('latency')}
+								hiddenSeries={hiddenSeriesByChart.latency}
+								onExpand={() => (expandedChartKey = 'latency')}
+							/>
+						{:else if chartKey === 'temperature'}
+							<TemperatureCard
+								{temperature}
+								cpuStats={data.summary.tempCpuC ?? null}
+								maxStats={data.summary.tempMaxC ?? null}
+								points={data.points}
+								alerts={data.alerts}
+								from={data.from}
+								to={data.to}
+								pinned={isPinned('temperature')}
+								onTogglePin={() => togglePin('temperature')}
+								hiddenSeries={hiddenSeriesByChart.temperature}
+								onExpand={() => openExpand('temperature')}
+							/>
+						{:else if chartKey === 'power' && data.summary.powerWatts}
+							<MetricTrendChart
+								title="Power Draw"
+								unit="W"
+								stats={data.summary.powerWatts}
+								points={data.points}
+								alerts={data.alerts}
+								from={data.from}
+								to={data.to}
+								getAvg={(p) => p.powerWattsAvg ?? null}
+								getMax={(p) => p.powerWattsMax ?? null}
+								fixedMin={0}
+								decimals={1}
+								accent="amber"
+								pinned={isPinned('power')}
+								onTogglePin={() => togglePin('power')}
+								hiddenSeries={hiddenSeriesByChart.power}
+								onExpand={() => (expandedChartKey = 'power')}
+							/>
+						{/if}
+					</div>
+				{/each}
 
-				<MetricTrendChart
-					title="Memory Usage"
-					unit="%"
-					stats={data.summary.memoryPercent}
-					points={data.points}
-					alerts={data.alerts}
-					from={data.from}
-					to={data.to}
-					getAvg={(p) => p.memoryPercentAvg}
-					getMax={(p) => p.memoryPercentMax}
-					fixedMin={0}
-					fixedMax={100}
-					decimals={1}
-					accent="emerald"
-					hiddenSeries={hiddenSeriesByChart.memory}
-					onExpand={() => (expandedChartKey = 'memory')}
-				/>
-
-				<LoadAverageCard
-					stats={data.summary.load1}
-					points={data.points}
-					alerts={data.alerts}
-					from={data.from}
-					to={data.to}
-					cpuCores={effectiveCpuCores}
-					hiddenSeries={hiddenSeriesByChart.load}
-					onExpand={() => (expandedChartKey = 'load')}
-				/>
-
-				<NetworkThroughputCard
-					points={data.points}
-					rxStats={data.summary.netRxBps}
-					txStats={data.summary.netTxBps}
-					netInterface={effectiveNetInterface}
-					alerts={data.alerts}
-					from={data.from}
-					to={data.to}
-					hiddenSeries={hiddenSeriesByChart.network}
-					onExpand={() => (expandedChartKey = 'network')}
-				/>
-
-				<MetricTrendChart
-					title="Disk Usage"
-					unit="%"
-					stats={data.summary.diskPercent}
-					points={data.points}
-					alerts={data.alerts}
-					from={data.from}
-					to={data.to}
-					getAvg={(p) => p.diskPercentAvg}
-					getMax={(p) => p.diskPercentMax}
-					fixedMin={0}
-					fixedMax={100}
-					decimals={1}
-					accent="amber"
-					hiddenSeries={hiddenSeriesByChart.disk}
-					onExpand={() => (expandedChartKey = 'disk')}
-				/>
-
-				<MetricTrendChart
-					title="SSH Latency"
-					unit="ms"
-					stats={data.summary.latencyMs}
-					points={data.points}
-					alerts={data.alerts}
-					from={data.from}
-					to={data.to}
-					getAvg={(p) => p.latencyMsAvg}
-					getMax={(p) => p.latencyMsMax}
-					fixedMin={0}
-					decimals={0}
-					accent="cyan"
-					includeOfflineValues={true}
-					hiddenSeries={hiddenSeriesByChart.latency}
-					onExpand={() => (expandedChartKey = 'latency')}
-				/>
-
-				<div class="lg:col-span-2">
-					{#if hasPowerSamples && data.summary.powerWatts}
-						<MetricTrendChart
-							title="Power Draw"
-							unit="W"
-							stats={data.summary.powerWatts}
-							points={data.points}
-							alerts={data.alerts}
-							from={data.from}
-							to={data.to}
-							getAvg={(p) => p.powerWattsAvg ?? null}
-							getMax={(p) => p.powerWattsMax ?? null}
-							fixedMin={0}
-							decimals={1}
-							accent="amber"
-							wide={true}
-							hiddenSeries={hiddenSeriesByChart.power}
-							onExpand={() => (expandedChartKey = 'power')}
-						/>
-					{:else}
+				{#if !(hasPowerSamples && data.summary.powerWatts)}
+					<div class="lg:col-span-2">
 						<div
 							class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-4 py-3 text-xs text-muted-foreground"
 							data-testid="telemetry-power-empty"
@@ -486,8 +641,8 @@
 								Configure power settings
 							</a>
 						</div>
-					{/if}
-				</div>
+					</div>
+				{/if}
 			</div>
 
 			<ChartExpandModal
@@ -606,6 +761,18 @@
 						accent="amber"
 						expanded={true}
 						hiddenSeries={hiddenSeriesByChart.power}
+					/>
+				{:else if expandedChartKey === 'temperature' && hasTemperatureData}
+					<TemperatureCard
+						{temperature}
+						cpuStats={data.summary.tempCpuC ?? null}
+						maxStats={data.summary.tempMaxC ?? null}
+						points={data.points}
+						alerts={data.alerts}
+						from={data.from}
+						to={data.to}
+						expanded={true}
+						hiddenSeries={hiddenSeriesByChart.temperature}
 					/>
 				{/if}
 			</ChartExpandModal>

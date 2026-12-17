@@ -18,7 +18,7 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Select } from '$lib/components/ui/select';
-	import { formatAbsoluteTime, formatBytes } from '$lib/fleet/format';
+	import { formatAbsoluteTime, formatBytes, formatUtcTime } from '$lib/fleet/format';
 	import { getLogSnapshot, listLogArchives, listLogTargets } from '$lib/logs/client';
 	import {
 		appendBoundedLines,
@@ -1224,7 +1224,10 @@
 
 		{#if fetchedAt}
 			<div class="text-right text-[11px] tabular-nums text-muted-foreground">
-				Snapshot fetched {new Date(fetchedAt).toLocaleString()}
+				Snapshot fetched
+				<time datetime={fetchedAt} title={formatUtcTime(fetchedAt) ?? undefined}>
+					{formatAbsoluteTime(fetchedAt) ?? fetchedAt}
+				</time>
 			</div>
 		{/if}
 	{/if}

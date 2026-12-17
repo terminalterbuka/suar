@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Maximize2 } from '@lucide/svelte';
+	import { Maximize2, Pin } from '@lucide/svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import {
@@ -74,6 +74,8 @@
 		cpuCores = null,
 		onExpand = undefined,
 		expanded = false,
+		pinned = false,
+		onTogglePin = undefined,
 		hiddenSeries = undefined,
 		initialMode = 'chart'
 	}: {
@@ -85,17 +87,19 @@
 		cpuCores?: number | null;
 		onExpand?: () => void;
 		expanded?: boolean;
+		pinned?: boolean;
+		onTogglePin?: () => void;
 		hiddenSeries?: ReadonlySet<string>;
 		initialMode?: 'chart' | 'table';
 	} = $props();
 
-	const SVG_WIDTH = 600;
+	const SVG_WIDTH = $derived(pinned && !expanded ? 1200 : 600);
 	const PAD_LEFT = 48;
 	const PAD_RIGHT = 14;
 	const PAD_TOP = 14;
 	const PAD_BOTTOM = 26;
-	const PLOT_WIDTH = SVG_WIDTH - PAD_LEFT - PAD_RIGHT;
-	const SVG_HEIGHT = $derived(expanded ? 300 : 180);
+	const PLOT_WIDTH = $derived(SVG_WIDTH - PAD_LEFT - PAD_RIGHT);
+	const SVG_HEIGHT = $derived(expanded ? 300 : pinned ? 210 : 180);
 	const PLOT_HEIGHT = $derived(SVG_HEIGHT - PAD_TOP - PAD_BOTTOM);
 	const PLOT_BOTTOM = $derived(PAD_TOP + PLOT_HEIGHT);
 
@@ -294,6 +298,25 @@
 					Table (sar -q)
 				</button>
 			</div>
+
+			{#if onTogglePin && !expanded}
+				<Button
+					type="button"
+					variant="ghost"
+					size="icon-sm"
+					class={`size-7 shrink-0 ${
+						pinned
+							? 'bg-primary/15 text-primary ring-1 ring-primary/30 hover:bg-primary/20 hover:text-primary dark:bg-primary/20 dark:ring-primary/40'
+							: 'text-muted-foreground hover:text-foreground'
+					}`}
+					onclick={onTogglePin}
+					aria-pressed={pinned}
+					aria-label={pinned ? 'Unpin Load Average chart' : 'Pin Load Average chart'}
+					title={pinned ? 'Unpin Load Average chart' : 'Pin Load Average chart'}
+				>
+					<Pin class="size-3.5" aria-hidden="true" />
+				</Button>
+			{/if}
 
 			{#if onExpand && !expanded}
 				<Button

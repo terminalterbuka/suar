@@ -7,7 +7,8 @@ export type AlertCondition =
 	| 'memory_high'
 	| 'disk_high'
 	| 'net_rx_high'
-	| 'net_tx_high';
+	| 'net_tx_high'
+	| 'temp_high';
 
 export type AlertScopeType = 'all' | 'group' | 'tag' | 'server';
 

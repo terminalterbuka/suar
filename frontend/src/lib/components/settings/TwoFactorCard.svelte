@@ -20,7 +20,7 @@
 	} from '$lib/auth/twofa';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
-	import { formatAbsoluteTime } from '$lib/fleet/format';
+	import { formatAbsoluteTime, formatUtcTime } from '$lib/fleet/format';
 
 	let {
 		reloadSignal = 0,
@@ -328,7 +328,7 @@
 				<dt class="text-muted-foreground">Enrolled</dt>
 				<dd class="font-medium text-foreground">
 					{#if status.enrolledAt}
-						<time datetime={status.enrolledAt}>
+						<time datetime={status.enrolledAt} title={formatUtcTime(status.enrolledAt) ?? undefined}>
 							{formatAbsoluteTime(status.enrolledAt) ?? status.enrolledAt}
 						</time>
 					{:else}

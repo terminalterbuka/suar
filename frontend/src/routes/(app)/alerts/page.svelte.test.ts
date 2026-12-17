@@ -694,4 +694,72 @@ describe('alerts page', () => {
 		await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
 		await waitFor(() => expect(vi.mocked(deleteAlertChannel)).toHaveBeenCalledWith(1));
 	});
+
+	it('supports temp_high rule creation with °C threshold validation and Scheduled Reports tab', async () => {
+		const createdTempRule: AlertRule = {
+			id: 15,
+			name: 'High CPU Temp',
+			enabled: true,
+			severity: 'critical',
+			condition: 'temp_high',
+			threshold: 85.5,
+			consecutiveSamples: 2,
+			cooldownMinutes: 15,
+			notifyOnResolve: true,
+			scopeType: 'all',
+			scopeId: null,
+			scopeName: '',
+			channelIds: [1],
+			channels: [{ id: 1, name: 'Ops Telegram', kind: 'telegram', enabled: true }],
+			createdAt: '2026-12-10T10:35:00Z',
+			updatedAt: '2026-12-10T10:35:00Z'
+		};
+		vi.mocked(createAlertRule).mockResolvedValueOnce(createdTempRule);
+
+		render(AlertsPage);
+		await waitFor(() => expect(screen.getByTestId('incident-row-10-42')).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('tab', { name: 'Alert Rules' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Create rule' }));
+		const dialog = screen.getByRole('dialog');
+
+		await fireEvent.input(within(dialog).getByLabelText('Rule name'), {
+			target: { value: 'High CPU Temp' }
+		});
+		await fireEvent.click(within(dialog).getByRole('combobox', { name: 'Condition' }));
+		await fireEvent.click(screen.getByRole('option', { name: 'Temperature high (°C)' }));
+
+		// Invalid > 150 °C
+		await fireEvent.input(within(dialog).getByLabelText('Threshold (°C)'), {
+			target: { value: '180' }
+		});
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Create rule' }));
+		expect(within(dialog).getByTestId('alert-rule-modal-error')).toHaveTextContent(
+			'Threshold must be greater than 0 and at most 150 °C.'
+		);
+		expect(vi.mocked(createAlertRule)).not.toHaveBeenCalled();
+
+		await fireEvent.input(within(dialog).getByLabelText('Threshold (°C)'), {
+			target: { value: '85.5' }
+		});
+		await fireEvent.click(within(dialog).getByRole('combobox', { name: 'Severity' }));
+		await fireEvent.click(screen.getByRole('option', { name: 'Critical' }));
+		await fireEvent.click(within(dialog).getByLabelText(/Ops Telegram/));
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Create rule' }));
+
+		await waitFor(() => {
+			expect(vi.mocked(createAlertRule)).toHaveBeenCalledWith(
+				expect.objectContaining({
+					name: 'High CPU Temp',
+					condition: 'temp_high',
+					threshold: 85.5,
+					severity: 'critical'
+				})
+			);
+		});
+
+		// Verify Scheduled Reports tab is present alongside Alert Rules and Notification Channels
+		const schedulesTab = screen.getByRole('tab', { name: 'Scheduled Reports' });
+		expect(schedulesTab).toBeTruthy();
+	});
 });

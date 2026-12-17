@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Maximize2 } from '@lucide/svelte';
+	import { Maximize2, Pin } from '@lucide/svelte';
 	import { Button } from '$lib/components/ui/button';
 	import {
 		buildLineSegments,
@@ -43,6 +43,8 @@
 		accent = 'sky',
 		onExpand = undefined,
 		expanded = false,
+		pinned = false,
+		onTogglePin = undefined,
 		wide = false,
 		includeOfflineValues = false,
 		hiddenSeries = undefined
@@ -62,18 +64,20 @@
 		accent?: AccentColor;
 		onExpand?: () => void;
 		expanded?: boolean;
+		pinned?: boolean;
+		onTogglePin?: () => void;
 		wide?: boolean;
 		includeOfflineValues?: boolean;
 		hiddenSeries?: ReadonlySet<string>;
 	} = $props();
 
-	const SVG_WIDTH = $derived(wide && !expanded ? 1200 : 600);
+	const SVG_WIDTH = $derived((pinned || wide) && !expanded ? 1200 : 600);
 	const PAD_LEFT = 48;
 	const PAD_RIGHT = 14;
 	const PAD_TOP = 14;
 	const PAD_BOTTOM = 26;
 	const PLOT_WIDTH = $derived(SVG_WIDTH - PAD_LEFT - PAD_RIGHT);
-	const SVG_HEIGHT = $derived(expanded ? 300 : 180);
+	const SVG_HEIGHT = $derived(expanded ? 300 : pinned ? 210 : 180);
 	const PLOT_HEIGHT = $derived(SVG_HEIGHT - PAD_TOP - PAD_BOTTOM);
 	const PLOT_BOTTOM = $derived(PAD_TOP + PLOT_HEIGHT);
 
@@ -276,19 +280,39 @@
 			<h3 class="text-sm font-medium text-foreground">{title}</h3>
 		</div>
 
-		{#if onExpand && !expanded}
+		{#if !expanded && (onTogglePin || onExpand)}
 			<div class="flex shrink-0 items-center gap-1.5">
-				<Button
-					type="button"
-					variant="ghost"
-					size="icon-sm"
-					class="size-7 shrink-0 text-muted-foreground hover:text-foreground"
-					onclick={onExpand}
-					aria-label={`Expand ${title} chart`}
-					title={`Expand ${title} chart`}
-				>
-					<Maximize2 class="size-3.5" aria-hidden="true" />
-				</Button>
+				{#if onTogglePin}
+					<Button
+						type="button"
+						variant="ghost"
+						size="icon-sm"
+						class={`size-7 shrink-0 ${
+							pinned
+								? 'bg-primary/15 text-primary ring-1 ring-primary/30 hover:bg-primary/20 hover:text-primary dark:bg-primary/20 dark:ring-primary/40'
+								: 'text-muted-foreground hover:text-foreground'
+						}`}
+						onclick={onTogglePin}
+						aria-pressed={pinned}
+						aria-label={pinned ? `Unpin ${title} chart` : `Pin ${title} chart`}
+						title={pinned ? `Unpin ${title} chart` : `Pin ${title} chart`}
+					>
+						<Pin class="size-3.5" aria-hidden="true" />
+					</Button>
+				{/if}
+				{#if onExpand}
+					<Button
+						type="button"
+						variant="ghost"
+						size="icon-sm"
+						class="size-7 shrink-0 text-muted-foreground hover:text-foreground"
+						onclick={onExpand}
+						aria-label={`Expand ${title} chart`}
+						title={`Expand ${title} chart`}
+					>
+						<Maximize2 class="size-3.5" aria-hidden="true" />
+					</Button>
+				{/if}
 			</div>
 		{/if}
 	</div>

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { formatLocalTime } from '$lib/utils/datetime';
 import {
 	formatAbsoluteTime,
 	formatBytes,
@@ -10,6 +11,7 @@ import {
 	formatHealth,
 	formatPercent,
 	formatRelativeTime,
+	formatUtcTime,
 	parseTimestamp
 } from './format';
 
@@ -80,12 +82,18 @@ describe('timestamp parsing', () => {
 });
 
 describe('absolute time', () => {
-	it('uses fixed English UTC formatting', () => {
-		expect(formatAbsoluteTime('2026-11-20T11:59:00Z')).toBe('20 Nov 2026, 11:59:00 UTC');
+	it('delegates to browser-local formatting and re-exports UTC formatter', () => {
+		expect(formatAbsoluteTime('2026-11-20T11:59:00Z')).toBe(
+			formatLocalTime('2026-11-20T11:59:00Z')
+		);
+		expect(formatUtcTime('2026-11-20T11:59:00Z')).toBe('20 Nov 2026, 11:59:00 UTC');
 	});
 
-	it('converts offsets to UTC before formatting', () => {
-		expect(formatAbsoluteTime('2026-11-20T12:00:00+01:00')).toBe('20 Nov 2026, 11:00:00 UTC');
+	it('normalizes explicit offsets to the same instant before formatting', () => {
+		expect(formatAbsoluteTime('2026-11-20T12:00:00+01:00')).toBe(
+			formatLocalTime('2026-11-20T11:00:00Z')
+		);
+		expect(formatUtcTime('2026-11-20T12:00:00+01:00')).toBe('20 Nov 2026, 11:00:00 UTC');
 	});
 
 	it('returns null for unusable input', () => {

@@ -5,7 +5,7 @@
 	import type { AuditEventRecord } from '$lib/audit/types';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
-	import { formatAbsoluteTime } from '$lib/fleet/format';
+	import { formatAbsoluteTime, formatUtcTime } from '$lib/fleet/format';
 
 	let {
 		event,
@@ -114,7 +114,9 @@
 			<dt class="text-muted-foreground">Action code</dt>
 			<dd class="font-mono text-foreground">{event.action}</dd>
 			<dt class="text-muted-foreground">Timestamp</dt>
-			<dd class="font-mono tabular-nums text-foreground">{formattedTimestamp}</dd>
+			<dd class="font-mono tabular-nums text-foreground" title={formatUtcTime(event.createdAt) ?? undefined}>
+				{formattedTimestamp}
+			</dd>
 
 			<dt class="text-muted-foreground">Actor</dt>
 			<dd class="flex flex-wrap items-center gap-1.5 text-foreground">

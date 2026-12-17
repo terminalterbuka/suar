@@ -26,7 +26,7 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
-	import { formatAbsoluteTime, formatRelativeTime } from '$lib/fleet/format';
+	import { formatAbsoluteTime, formatRelativeTime, formatUtcTime } from '$lib/fleet/format';
 	import {
 		deleteSSHKey,
 		formatSSHKeyApiError,
@@ -487,7 +487,7 @@
 									<td class="hidden px-3 py-2.5 align-middle text-xs tabular-nums text-muted-foreground whitespace-nowrap md:table-cell">
 										<time
 											datetime={row.updatedAt}
-											title={formatAbsoluteTime(row.updatedAt) ?? row.updatedAt}
+											title={formatUtcTime(row.updatedAt) ?? row.updatedAt}
 										>
 											{formatRelativeTime(row.updatedAt, now) ?? formatAbsoluteTime(row.updatedAt) ?? row.updatedAt}
 										</time>

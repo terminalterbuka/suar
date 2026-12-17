@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { formatAbsoluteTime, formatHealth, formatPercent } from '$lib/fleet/format';
+	import { formatAbsoluteTime, formatHealth, formatPercent, formatUtcTime } from '$lib/fleet/format';
 	import type { FleetHeartbeat } from '$lib/fleet/types';
 
 	let {
@@ -54,8 +54,10 @@
 
 	function slotTitle(bar: FleetHeartbeat | null): string {
 		if (!bar) return 'No sample data';
-		const timeLabel = formatAbsoluteTime(bar.recordedAt) ?? bar.recordedAt;
-		return `${timeLabel} — ${formatHealth(bar.status)}`;
+		const localLabel = formatAbsoluteTime(bar.recordedAt) ?? bar.recordedAt;
+		const utcLabel = formatUtcTime(bar.recordedAt);
+		const timePart = utcLabel && utcLabel !== localLabel ? `${localLabel} (${utcLabel})` : localLabel;
+		return `${timePart} — ${formatHealth(bar.status)}`;
 	}
 </script>
 

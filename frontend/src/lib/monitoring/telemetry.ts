@@ -1,5 +1,6 @@
 import { fetchApi, initForOptions, type RequestOptions } from '$lib/api/client';
-import { formatAbsoluteTime, parseTimestamp } from '$lib/fleet/format';
+import { parseTimestamp } from '$lib/fleet/format';
+import { formatLocalAxisTime, formatLocalTime } from '$lib/utils/datetime';
 
 export type TelemetryRange = '15m' | '30m' | '1h' | '6h' | '24h' | '7d' | '30d';
 
@@ -26,6 +27,8 @@ export interface TelemetrySummary {
 	netInterface?: string | null;
 	netRxBps?: MetricSummaryStats;
 	netTxBps?: MetricSummaryStats;
+	tempCpuC?: MetricSummaryStats | null;
+	tempMaxC?: MetricSummaryStats | null;
 }
 
 export interface TelemetryPoint {
@@ -64,6 +67,10 @@ export interface TelemetryPoint {
 	netTxBpsMax?: number | null;
 	netRxErrorsSum?: number | null;
 	netTxErrorsSum?: number | null;
+	tempCpuCAvg?: number | null;
+	tempCpuCMax?: number | null;
+	tempMaxCAvg?: number | null;
+	tempMaxCMax?: number | null;
 }
 
 export interface TelemetryAlertMarker {
@@ -101,12 +108,6 @@ export function fetchServerTelemetryHistory(
 	);
 }
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-function pad2(value: number): string {
-	return String(value).padStart(2, '0');
-}
-
 export function parseTelemetryTimeMs(value: string | null | undefined): number | null {
 	if (!value) return null;
 	const parsed = parseTimestamp(value);
@@ -116,23 +117,15 @@ export function parseTelemetryTimeMs(value: string | null | undefined): number |
 }
 
 export function formatTelemetryTimestamp(value: string | null | undefined): string {
-	const formatted = formatAbsoluteTime(value);
+	const formatted = formatLocalTime(value);
 	if (formatted) return formatted;
 	const ms = parseTelemetryTimeMs(value);
 	if (ms === null) return '—';
-	const d = new Date(ms);
-	return (
-		`${pad2(d.getUTCDate())} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ` +
-		`${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())} UTC`
-	);
+	return formatLocalTime(new Date(ms).toISOString()) ?? '—';
 }
 
 export function formatTelemetryAxisTime(ms: number, spanMs: number): string {
-	const d = new Date(ms);
-	if (spanMs > 48 * 3600 * 1000) {
-		return `${pad2(d.getUTCDate())} ${MONTHS[d.getUTCMonth()]}`;
-	}
-	return `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
+	return formatLocalAxisTime(ms, spanMs);
 }
 
 export function formatMetricValue(

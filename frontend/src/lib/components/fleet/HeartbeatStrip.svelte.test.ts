@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
 import type { FleetHeartbeat } from '$lib/fleet/types';
+import { formatLocalTime, formatUtcTime } from '$lib/utils/datetime';
 import HeartbeatStrip from './HeartbeatStrip.svelte';
+
+function expectedSlotTitle(recordedAt: string, status: string): string {
+	const local = formatLocalTime(recordedAt) ?? recordedAt;
+	const utc = formatUtcTime(recordedAt);
+	const timePart = utc && utc !== local ? `${local} (${utc})` : local;
+	return `${timePart} — ${status}`;
+}
 
 describe('HeartbeatStrip', () => {
 	it('renders 24 empty muted slots and dash when there are no samples', () => {
@@ -42,15 +50,15 @@ describe('HeartbeatStrip', () => {
 		expect(slots[21].className).toContain('bg-emerald-500');
 		expect(slots[21].className).toContain('w-1');
 		expect(slots[21].className).toContain('h-5');
-		expect(slots[21].getAttribute('title')).toBe('20 Nov 2026, 11:57:00 UTC — Online');
+		expect(slots[21].getAttribute('title')).toBe(expectedSlotTitle('2026-11-20T11:57:00Z', 'Online'));
 
 		expect(slots[22].getAttribute('data-status')).toBe('degraded');
 		expect(slots[22].className).toContain('bg-amber-500');
-		expect(slots[22].getAttribute('title')).toBe('20 Nov 2026, 11:58:00 UTC — Degraded');
+		expect(slots[22].getAttribute('title')).toBe(expectedSlotTitle('2026-11-20T11:58:00Z', 'Degraded'));
 
 		expect(slots[23].getAttribute('data-status')).toBe('offline');
 		expect(slots[23].className).toContain('bg-destructive');
-		expect(slots[23].getAttribute('title')).toBe('20 Nov 2026, 11:59:00 UTC — Offline');
+		expect(slots[23].getAttribute('title')).toBe(expectedSlotTitle('2026-11-20T11:59:00Z', 'Offline'));
 
 		const uptime = screen.getByTestId('heartbeat-uptime');
 		expect(uptime).toHaveTextContent('66.7%');
@@ -72,8 +80,8 @@ describe('HeartbeatStrip', () => {
 		const slots = screen.getAllByTestId('heartbeat-slot');
 		expect(slots).toHaveLength(24);
 		expect(slots[0].getAttribute('data-status')).toBe('online');
-		expect(slots[0].getAttribute('title')).toBe('20 Nov 2026, 11:06:00 UTC — Online');
-		expect(slots[23].getAttribute('title')).toBe('20 Nov 2026, 11:29:00 UTC — Online');
+		expect(slots[0].getAttribute('title')).toBe(expectedSlotTitle('2026-11-20T11:06:00Z', 'Online'));
+		expect(slots[23].getAttribute('title')).toBe(expectedSlotTitle('2026-11-20T11:29:00Z', 'Online'));
 
 		const uptime = screen.getByTestId('heartbeat-uptime');
 		expect(uptime).toHaveTextContent('100%');

@@ -9,6 +9,7 @@
 		formatDurationMs,
 		formatPercent,
 		formatRelativeTime,
+		formatUtcTime,
 		formatWatts,
 		powerSourceBadge
 	} from '$lib/fleet/format';
@@ -118,15 +119,15 @@
 								<span class="inline sm:hidden" aria-hidden="true">·</span>
 								<span>
 									<span class="font-medium text-foreground">Last check:</span>
-									<time datetime={row.checkedAt ?? undefined} title={formatAbsoluteTime(row.checkedAt) ?? ''}>
+									<time datetime={row.checkedAt ?? undefined} title={formatUtcTime(row.checkedAt) ?? ''}>
 										{formatRelativeTime(row.checkedAt, now) ?? '—'}
 									</time>
 									{#if row.freshness === 'stale'}
 										<Badge
 											variant="outline"
 											class="ml-1 border-amber-500/30 bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-800 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300"
-											title={formatAbsoluteTime(row.checkedAt)
-												? `Snapshot stale (last checked ${formatAbsoluteTime(row.checkedAt)})`
+											title={formatUtcTime(row.checkedAt)
+												? `Snapshot stale (last checked ${formatUtcTime(row.checkedAt)})`
 												: 'Snapshot is stale'}
 										>
 											Stale
@@ -215,6 +216,22 @@
 									<span>—</span>
 								{/if}
 							</span>
+							{#if row.tempMaxC != null || row.tempCpuC != null}
+								{@const tempValue = row.tempMaxC ?? row.tempCpuC ?? 0}
+								{@const formattedTemp = `${Math.round(tempValue * 10) / 10}°C`}
+								<span
+									class={`truncate whitespace-nowrap ${
+										tempValue >= 85
+											? 'font-medium text-destructive'
+											: 'text-orange-600 dark:text-amber-400'
+									}`}
+									data-testid="fleet-temp-reading"
+									aria-label={`Temperature: ${formattedTemp}`}
+									title="Temperature (CPU / max sensor)"
+								>
+									{formattedTemp} Temp
+								</span>
+							{/if}
 						</div>
 					</td>
 					<td class="hidden max-w-[10rem] px-4 py-2.5 align-middle text-xs text-muted-foreground xl:table-cell 2xl:max-w-[13rem]">
@@ -253,7 +270,7 @@
 					</td>
 					<td class="hidden w-px px-4 py-2.5 align-middle text-xs text-muted-foreground whitespace-nowrap lg:table-cell">
 						<div class="inline-flex items-center gap-1.5">
-							<time datetime={row.checkedAt ?? undefined} title={formatAbsoluteTime(row.checkedAt) ?? ''}>
+							<time datetime={row.checkedAt ?? undefined} title={formatUtcTime(row.checkedAt) ?? ''}>
 								{formatRelativeTime(row.checkedAt, now) ?? '—'}
 							</time>
 							{#if row.freshness === 'stale'}
@@ -261,8 +278,8 @@
 									variant="outline"
 									data-testid="fleet-stale-badge"
 									class="border-amber-500/30 bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-800 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300"
-									title={formatAbsoluteTime(row.checkedAt)
-										? `Snapshot stale (last checked ${formatAbsoluteTime(row.checkedAt)})`
+									title={formatUtcTime(row.checkedAt)
+										? `Snapshot stale (last checked ${formatUtcTime(row.checkedAt)})`
 										: 'Snapshot is stale'}
 								>
 									Stale

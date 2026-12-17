@@ -26,7 +26,7 @@
 	} from '$lib/mcp/types';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
-	import { formatAbsoluteTime } from '$lib/fleet/format';
+	import { formatAbsoluteTime, formatUtcTime } from '$lib/fleet/format';
 
 	type ClientTab = 'claude' | 'cursor' | 'gemini';
 
@@ -489,10 +489,16 @@
 									<td class="px-3 py-2 font-mono text-[11px] text-muted-foreground">
 										{tok.token_prefix}…
 									</td>
-									<td class="hidden px-3 py-2 tabular-nums text-muted-foreground sm:table-cell">
+									<td
+										class="hidden px-3 py-2 tabular-nums text-muted-foreground sm:table-cell"
+										title={formatUtcTime(tok.expires_at) ?? undefined}
+									>
 										{formatAbsoluteTime(tok.expires_at) ?? tok.expires_at}
 									</td>
-									<td class="hidden px-3 py-2 tabular-nums text-muted-foreground md:table-cell">
+									<td
+										class="hidden px-3 py-2 tabular-nums text-muted-foreground md:table-cell"
+										title={tok.last_used_at ? (formatUtcTime(tok.last_used_at) ?? undefined) : undefined}
+									>
 										{tok.last_used_at
 											? (formatAbsoluteTime(tok.last_used_at) ?? tok.last_used_at)
 											: 'Never'}

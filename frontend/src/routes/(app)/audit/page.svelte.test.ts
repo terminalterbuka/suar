@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import AuditPage from './+page.svelte';
 import { listAuditEvents } from '$lib/audit/client';
 import type { AuditEventRecord, AuditEventsResponse } from '$lib/audit/types';
+import { formatLocalTime, formatUtcTime } from '$lib/utils/datetime';
 
 const mocks = vi.hoisted(() => ({
 	user: {
@@ -220,7 +221,10 @@ describe('audit events page', () => {
 		expect(within(panel).getByText('User created')).toBeTruthy();
 		expect(within(panel).getByText('users.create')).toBeTruthy();
 		expect(within(panel).getByText('corr-abc-101')).toBeTruthy();
-		expect(within(panel).getByText('10 Dec 2026, 10:15:00 UTC')).toBeTruthy();
+		const expectedTs = formatLocalTime('2026-12-10T10:15:00Z') ?? '2026-12-10T10:15:00Z';
+		const tsEl = within(panel).getByText(expectedTs);
+		expect(tsEl).toBeTruthy();
+		expect(tsEl.getAttribute('title')).toBe(formatUtcTime('2026-12-10T10:15:00Z'));
 
 		// Formatted metadata shown by default
 		const formattedDl = within(panel).getByTestId('audit-metadata-formatted');
