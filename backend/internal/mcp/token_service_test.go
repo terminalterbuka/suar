@@ -60,8 +60,8 @@ func TestStatusFiltersDisabledToolsAndRBAC(t *testing.T) {
 	if slices.Contains(viewerStatus.AvailableTools, "list_audit_events") {
 		t.Fatalf("viewer unexpectedly granted list_audit_events: %v", viewerStatus.AvailableTools)
 	}
-	if len(viewerStatus.AvailableTools) != 5 {
-		t.Fatalf("viewer AvailableTools = %v, want 5 tools", viewerStatus.AvailableTools)
+	if len(viewerStatus.AvailableTools) != 6 {
+		t.Fatalf("viewer AvailableTools = %v, want 6 tools", viewerStatus.AvailableTools)
 	}
 }
 

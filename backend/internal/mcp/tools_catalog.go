@@ -205,6 +205,7 @@ var canonicalTools = []ToolDefinition{
 			},
 		},
 	},
+	TriageSummaryToolDefinition(),
 }
 
 var canonicalToolIndex = func() map[string]ToolDefinition {
@@ -215,7 +216,7 @@ var canonicalToolIndex = func() map[string]ToolDefinition {
 	return m
 }()
 
-// CanonicalTools returns a copy of the 7 canonical read-only tool definitions.
+// CanonicalTools returns a copy of the canonical read-only tool definitions.
 func CanonicalTools() []ToolDefinition {
 	out := make([]ToolDefinition, len(canonicalTools))
 	copy(out, canonicalTools)
