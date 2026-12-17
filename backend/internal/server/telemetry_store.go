@@ -61,21 +61,23 @@ type MetricSummaryStats struct {
 
 // TelemetrySummary summarizes sample counts, uptime and metric aggregates.
 type TelemetrySummary struct {
-	TotalSamples  int64              `json:"totalSamples"`
-	UptimePercent *float64           `json:"uptimePercent"`
-	CPUCores      *int               `json:"cpuCores,omitempty"`
-	NetInterface  *string            `json:"netInterface,omitempty"`
-	CPUPercent    MetricSummaryStats `json:"cpuPercent"`
-	MemoryPercent MetricSummaryStats `json:"memoryPercent"`
-	DiskPercent   MetricSummaryStats `json:"diskPercent"`
-	Load1         MetricSummaryStats `json:"load1"`
-	LatencyMS     MetricSummaryStats `json:"latencyMs"`
-	PowerWatts    MetricSummaryStats `json:"powerWatts"`
-	NetRXBps      MetricSummaryStats `json:"netRxBps"`
-	NetTXBps      MetricSummaryStats `json:"netTxBps"`
-	EnergyKWh24h  *float64           `json:"energyKwh24h"`
-	EnergyKWh7d   *float64           `json:"energyKwh7d"`
-	EnergyKWh30d  *float64           `json:"energyKwh30d"`
+	TotalSamples  int64               `json:"totalSamples"`
+	UptimePercent *float64            `json:"uptimePercent"`
+	CPUCores      *int                `json:"cpuCores,omitempty"`
+	NetInterface  *string             `json:"netInterface,omitempty"`
+	CPUPercent    MetricSummaryStats  `json:"cpuPercent"`
+	MemoryPercent MetricSummaryStats  `json:"memoryPercent"`
+	DiskPercent   MetricSummaryStats  `json:"diskPercent"`
+	Load1         MetricSummaryStats  `json:"load1"`
+	LatencyMS     MetricSummaryStats  `json:"latencyMs"`
+	PowerWatts    MetricSummaryStats  `json:"powerWatts"`
+	NetRXBps      MetricSummaryStats  `json:"netRxBps"`
+	NetTXBps      MetricSummaryStats  `json:"netTxBps"`
+	TempCPUC      *MetricSummaryStats `json:"tempCpuC,omitempty"`
+	TempMaxC      *MetricSummaryStats `json:"tempMaxC,omitempty"`
+	EnergyKWh24h  *float64            `json:"energyKwh24h"`
+	EnergyKWh7d   *float64            `json:"energyKwh7d"`
+	EnergyKWh30d  *float64            `json:"energyKwh30d"`
 }
 
 // TelemetryPoint is one downsampled time bucket in a telemetry series.
@@ -115,6 +117,10 @@ type TelemetryPoint struct {
 	NetTXBpsMax      *float64
 	NetRXErrorsSum   *int64
 	NetTXErrorsSum   *int64
+	TempCPUCAvg      *float64
+	TempCPUCMax      *float64
+	TempMaxCAvg      *float64
+	TempMaxCMax      *float64
 }
 
 // TelemetryAlertMarker is a deduplicated alert firing/resolved event in the window.
@@ -218,6 +224,8 @@ func queryTelemetrySummary(ctx context.Context, exec dbExecer, serverID int64, f
 	var pwrMin, pwrAvg, pwrMax, pwrLatest sql.NullFloat64
 	var rxMin, rxAvg, rxMax, rxLatest sql.NullFloat64
 	var txMin, txAvg, txMax, txLatest sql.NullFloat64
+	var tempCPUMin, tempCPUAvg, tempCPUMax, tempCPULatest sql.NullFloat64
+	var tempMaxMin, tempMaxAvg, tempMaxMax, tempMaxLatest sql.NullFloat64
 
 	err := exec.QueryRowContext(ctx, `
 		SELECT
@@ -240,7 +248,11 @@ func queryTelemetrySummary(ctx context.Context, exec dbExecer, serverID int64, f
 			MIN(net_rx_bps), AVG(net_rx_bps), MAX(net_rx_bps),
 			(SELECT net_rx_bps FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND net_rx_bps IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1),
 			MIN(net_tx_bps), AVG(net_tx_bps), MAX(net_tx_bps),
-			(SELECT net_tx_bps FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND net_tx_bps IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1)
+			(SELECT net_tx_bps FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND net_tx_bps IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1),
+			MIN(temp_cpu_c), AVG(temp_cpu_c), MAX(temp_cpu_c),
+			(SELECT temp_cpu_c FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND temp_cpu_c IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1),
+			MIN(temp_max_c), AVG(temp_max_c), MAX(temp_max_c),
+			(SELECT temp_max_c FROM server_metric_samples WHERE server_id = $1 AND sampled_at >= $2 AND sampled_at <= $3 AND temp_max_c IS NOT NULL ORDER BY sampled_at DESC, id DESC LIMIT 1)
 		FROM server_metric_samples
 		WHERE server_id = $1
 		  AND sampled_at >= $2
@@ -256,6 +268,8 @@ func queryTelemetrySummary(ctx context.Context, exec dbExecer, serverID int64, f
 		&pwrMin, &pwrAvg, &pwrMax, &pwrLatest,
 		&rxMin, &rxAvg, &rxMax, &rxLatest,
 		&txMin, &txAvg, &txMax, &txLatest,
+		&tempCPUMin, &tempCPUAvg, &tempCPUMax, &tempCPULatest,
+		&tempMaxMin, &tempMaxAvg, &tempMaxMax, &tempMaxLatest,
 	)
 	if err != nil {
 		return TelemetrySummary{}, fmt.Errorf("query telemetry summary: %w", err)
@@ -301,7 +315,21 @@ func queryTelemetrySummary(ctx context.Context, exec dbExecer, serverID int64, f
 		NetTXBps: MetricSummaryStats{
 			Min: float64Ptr(txMin), Avg: float64Ptr(txAvg), Max: float64Ptr(txMax), Latest: float64Ptr(txLatest),
 		},
+		TempCPUC: optionalMetricSummaryStats(tempCPUMin, tempCPUAvg, tempCPUMax, tempCPULatest),
+		TempMaxC: optionalMetricSummaryStats(tempMaxMin, tempMaxAvg, tempMaxMax, tempMaxLatest),
 	}, nil
+}
+
+func optionalMetricSummaryStats(minV, avgV, maxV, latestV sql.NullFloat64) *MetricSummaryStats {
+	if !minV.Valid && !avgV.Valid && !maxV.Valid && !latestV.Valid {
+		return nil
+	}
+	return &MetricSummaryStats{
+		Min:    float64Ptr(minV),
+		Avg:    float64Ptr(avgV),
+		Max:    float64Ptr(maxV),
+		Latest: float64Ptr(latestV),
+	}
 }
 
 func queryTelemetryPoints(ctx context.Context, exec dbExecer, serverID int64, from, to time.Time, bucketSeconds int64) ([]TelemetryPoint, error) {
@@ -330,7 +358,9 @@ func queryTelemetryPoints(ctx context.Context, exec dbExecer, serverID int64, fr
 			AVG(power_watts), MAX(power_watts),
 			AVG(net_rx_bps), MAX(net_rx_bps),
 			AVG(net_tx_bps), MAX(net_tx_bps),
-			SUM(net_rx_errors)::bigint, SUM(net_tx_errors)::bigint
+			SUM(net_rx_errors)::bigint, SUM(net_tx_errors)::bigint,
+			AVG(temp_cpu_c), MAX(temp_cpu_c),
+			AVG(temp_max_c), MAX(temp_max_c)
 		FROM server_metric_samples
 		WHERE server_id = $1
 		  AND sampled_at >= $2
@@ -359,6 +389,7 @@ func queryTelemetryPoints(ctx context.Context, exec dbExecer, serverID int64, fr
 		var pwrAvg, pwrMax sql.NullFloat64
 		var rxBpsAvg, rxBpsMax, txBpsAvg, txBpsMax sql.NullFloat64
 		var rxErrSum, txErrSum sql.NullInt64
+		var tempCPUAvg, tempCPUMax, tempMaxAvg, tempMaxMax sql.NullFloat64
 
 		if err := rows.Scan(
 			&bucketTS, &pt.SampleCount, &pt.Status,
@@ -376,6 +407,7 @@ func queryTelemetryPoints(ctx context.Context, exec dbExecer, serverID int64, fr
 			&pwrAvg, &pwrMax,
 			&rxBpsAvg, &rxBpsMax, &txBpsAvg, &txBpsMax,
 			&rxErrSum, &txErrSum,
+			&tempCPUAvg, &tempCPUMax, &tempMaxAvg, &tempMaxMax,
 		); err != nil {
 			return nil, fmt.Errorf("scan telemetry point: %w", err)
 		}
@@ -412,6 +444,10 @@ func queryTelemetryPoints(ctx context.Context, exec dbExecer, serverID int64, fr
 		pt.NetTXBpsMax = float64Ptr(txBpsMax)
 		pt.NetRXErrorsSum = int64PtrFromNullInt64(rxErrSum)
 		pt.NetTXErrorsSum = int64PtrFromNullInt64(txErrSum)
+		pt.TempCPUCAvg = float64Ptr(tempCPUAvg)
+		pt.TempCPUCMax = float64Ptr(tempCPUMax)
+		pt.TempMaxCAvg = float64Ptr(tempMaxAvg)
+		pt.TempMaxCMax = float64Ptr(tempMaxMax)
 		points = append(points, pt)
 	}
 	if err := rows.Err(); err != nil {

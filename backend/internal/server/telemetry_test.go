@@ -480,3 +480,64 @@ func TestTelemetryObservabilityFieldsAndLegacyNulls(t *testing.T) {
 		t.Fatalf("unexpected point observability fields: %+v", lastPt)
 	}
 }
+
+func TestTelemetryTemperatureSummaryAndBuckets(t *testing.T) {
+	ctx := context.Background()
+	_, store := testDB(t)
+	srv, err := store.Create(ctx, nil, sampleServer("telemetry-temp-01"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vpsSrv, err := store.Create(ctx, nil, sampleServer("telemetry-temp-vps"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t0 := time.Date(2026, 12, 16, 14, 0, 0, 0, time.UTC)
+	t1 := t0.Add(20 * time.Second)
+	p1 := successPatch(srv.ID, t0)
+	p1.TempCPUC = SetValue(50.0)
+	p1.TempMaxC = SetValue(60.0)
+	if err := store.UpsertMonitoringSnapshot(ctx, nil, p1); err != nil {
+		t.Fatal(err)
+	}
+	p2 := successPatch(srv.ID, t1)
+	p2.TempCPUC = SetValue(70.0)
+	p2.TempMaxC = SetValue(80.0)
+	if err := store.UpsertMonitoringSnapshot(ctx, nil, p2); err != nil {
+		t.Fatal(err)
+	}
+	// VPS sample with nil temperatures.
+	if err := store.UpsertMonitoringSnapshot(ctx, nil, successPatch(vpsSrv.ID, t0)); err != nil {
+		t.Fatal(err)
+	}
+
+	tr, err := ParseTelemetryRange("1h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hist, err := store.QueryTelemetryHistory(ctx, srv.ID, tr, t0.Add(-time.Minute), t1.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hist.Summary.TempCPUC == nil || *hist.Summary.TempCPUC.Min != 50 || *hist.Summary.TempCPUC.Avg != 60 || *hist.Summary.TempCPUC.Max != 70 || *hist.Summary.TempCPUC.Latest != 70 {
+		t.Fatalf("summary TempCPUC = %+v", hist.Summary.TempCPUC)
+	}
+	if hist.Summary.TempMaxC == nil || *hist.Summary.TempMaxC.Min != 60 || *hist.Summary.TempMaxC.Avg != 70 || *hist.Summary.TempMaxC.Max != 80 || *hist.Summary.TempMaxC.Latest != 80 {
+		t.Fatalf("summary TempMaxC = %+v", hist.Summary.TempMaxC)
+	}
+	if len(hist.Points) != 1 || hist.Points[0].TempCPUCAvg == nil || *hist.Points[0].TempCPUCAvg != 60 ||
+		hist.Points[0].TempCPUCMax == nil || *hist.Points[0].TempCPUCMax != 70 ||
+		hist.Points[0].TempMaxCAvg == nil || *hist.Points[0].TempMaxCAvg != 70 ||
+		hist.Points[0].TempMaxCMax == nil || *hist.Points[0].TempMaxCMax != 80 {
+		t.Fatalf("point thermal = %+v", hist.Points)
+	}
+
+	vpsHist, err := store.QueryTelemetryHistory(ctx, vpsSrv.ID, tr, t0.Add(-time.Minute), t1.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vpsHist.Summary.TempCPUC != nil || vpsHist.Summary.TempMaxC != nil {
+		t.Fatalf("expected nil thermal summary for VPS, got cpu=%+v max=%+v", vpsHist.Summary.TempCPUC, vpsHist.Summary.TempMaxC)
+	}
+}

@@ -856,3 +856,66 @@ func TestMonitoringObservabilityAndNetworkDelta(t *testing.T) {
 		t.Fatal("negative runqSize accepted")
 	}
 }
+
+func TestTemperatureSnapshotAndSamples(t *testing.T) {
+	ctx := context.Background()
+	_, store := testDB(t)
+	srv, err := store.Create(ctx, nil, sampleServer("temp-node-01"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t0 := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	bad := successPatch(srv.ID, t0)
+	bad.TempCPUC = SetValue(250.0)
+	if err := bad.Validate(); err == nil {
+		t.Fatal("out-of-range tempCpuC accepted")
+	}
+
+	max80 := 80.0
+	crit100 := 100.0
+	p1 := successPatch(srv.ID, t0)
+	p1.TempCPUC = SetValue(58.4)
+	p1.TempMaxC = SetValue(64.2)
+	p1.TempSensors = SetValue([]TempSensor{
+		{ID: "hwmon0:temp1", Name: "coretemp", Label: "Package id 0", Source: "hwmon", TempC: 58.4, MaxC: &max80, CritC: &crit100},
+		{ID: "hwmon1:temp1", Name: "nvme", Label: "Composite", Source: "hwmon", TempC: 64.2},
+	})
+	if err := store.UpsertMonitoringSnapshot(ctx, nil, p1); err != nil {
+		t.Fatalf("upsert thermal snapshot: %v", err)
+	}
+	got, err := store.GetMonitoringSnapshot(ctx, srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TempCPUC == nil || *got.TempCPUC != 58.4 || got.TempMaxC == nil || *got.TempMaxC != 64.2 || len(got.TempSensors) != 2 {
+		t.Fatalf("snapshot thermal = cpu:%v max:%v sensors:%+v", got.TempCPUC, got.TempMaxC, got.TempSensors)
+	}
+
+	var sampleCPU, sampleMax float64
+	if err := store.db.QueryRowContext(ctx, `
+		SELECT temp_cpu_c, temp_max_c FROM server_metric_samples WHERE server_id = $1 ORDER BY id DESC LIMIT 1`,
+		srv.ID,
+	).Scan(&sampleCPU, &sampleMax); err != nil {
+		t.Fatal(err)
+	}
+	if sampleCPU != 58.4 || sampleMax != 64.2 {
+		t.Fatalf("sample thermal = (%v, %v), want (58.4, 64.2)", sampleCPU, sampleMax)
+	}
+
+	// Clearing thermal fields (e.g., VPS unsupported) persists NULL.
+	p2 := successPatch(srv.ID, t0.Add(time.Minute))
+	p2.TempCPUC = Clear[float64]()
+	p2.TempMaxC = Clear[float64]()
+	p2.TempSensors = Clear[[]TempSensor]()
+	if err := store.UpsertMonitoringSnapshot(ctx, nil, p2); err != nil {
+		t.Fatalf("clear thermal snapshot: %v", err)
+	}
+	cleared, err := store.GetMonitoringSnapshot(ctx, srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared.TempCPUC != nil || cleared.TempMaxC != nil || len(cleared.TempSensors) != 0 {
+		t.Fatalf("expected cleared thermal fields, got cpu:%v max:%v sensors:%+v", cleared.TempCPUC, cleared.TempMaxC, cleared.TempSensors)
+	}
+}

@@ -205,6 +205,8 @@ type FleetRow struct {
 	MaxWatts          *float64
 	PowerWatts        *float64
 	PowerSource       *string
+	TempCPUC          *float64
+	TempMaxC          *float64
 	EnergyKWh24h      *float64
 	EnergyKWh7d       *float64
 	EnergyKWh30d      *float64
@@ -279,6 +281,8 @@ type ServerOverview struct {
 	MaxWatts          *float64
 	PowerWatts        *float64
 	PowerSource       *string
+	TempCPUC          *float64
+	TempMaxC          *float64
 	EnergyKWh24h      *float64
 	EnergyKWh7d       *float64
 	EnergyKWh30d      *float64

@@ -76,6 +76,10 @@ type EvaluationResult struct {
 	NetTXErrorsRaw *int64
 	NetSampledAt   *time.Time
 
+	TempCPUC    *float64
+	TempMaxC    *float64
+	TempSensors []server.TempSensor
+
 	ErrorCode  *string
 	ErrorStage server.ErrorCodeStage
 }

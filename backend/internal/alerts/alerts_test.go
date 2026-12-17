@@ -293,6 +293,31 @@ func TestTargetHintsAndConditionHelpers(t *testing.T) {
 	if breach || val == nil || *val != 50.0 || !strings.Contains(summary, "50.00 MB/s < 80.00 MB/s") {
 		t.Fatalf("net_tx_high below threshold = (%v, %v, %q)", breach, val, summary)
 	}
+
+	tempRule := Rule{Condition: ConditionTempHigh, Threshold: &th} // 80.0°C
+	tempCPU := 72.0
+	tempMax := 84.5
+	breach, val, summary = evaluateCondition(tempRule, "srv1", &evalSnapshot{
+		OperationalStatus: "online",
+		TempCPUC:          &tempCPU,
+		TempMaxC:          &tempMax,
+	})
+	if !breach || val == nil || *val != 84.5 || !strings.Contains(summary, "84.5°C >= 80.0°C") {
+		t.Fatalf("temp_high max breach = (%v, %v, %q)", breach, val, summary)
+	}
+	breach, val, _ = evaluateCondition(tempRule, "srv1", &evalSnapshot{
+		OperationalStatus: "online",
+		TempCPUC:          &tempCPU,
+	})
+	if breach || val == nil || *val != 72.0 {
+		t.Fatalf("temp_high cpu fallback below threshold = (%v, %v)", breach, val)
+	}
+	breach, val, summary = evaluateCondition(tempRule, "srv1", &evalSnapshot{
+		OperationalStatus: "online",
+	})
+	if breach || val != nil || summary != "" {
+		t.Fatalf("temp_high nil on VPS must return (false, nil, \"\"), got (%v, %v, %q)", breach, val, summary)
+	}
 }
 
 func TestRuleValidationFields(t *testing.T) {
@@ -315,6 +340,10 @@ func TestRuleValidationFields(t *testing.T) {
 		{"valid net rx", ConditionNetRXHigh, &thBad, 1, 15, ScopeAll, nil, []int64{1}, false},
 		{"valid net tx", ConditionNetTXHigh, &th50, 1, 15, ScopeAll, nil, []int64{1}, false},
 		{"net rx missing threshold", ConditionNetRXHigh, nil, 1, 15, ScopeAll, nil, nil, true},
+		{"valid temp high", ConditionTempHigh, &thBad, 1, 15, ScopeAll, nil, []int64{1}, false},
+		{"temp missing threshold", ConditionTempHigh, nil, 1, 15, ScopeAll, nil, nil, true},
+		{"temp zero threshold", ConditionTempHigh, new(float64), 1, 15, ScopeAll, nil, nil, true},
+		{"temp threshold > 150", ConditionTempHigh, func() *float64 { v := 151.0; return &v }(), 1, 15, ScopeAll, nil, nil, true},
 		{"valid offline", ConditionServerOffline, nil, 1, 1, ScopeServer, &sid, nil, false},
 		{"cpu missing threshold", ConditionCPUHigh, nil, 1, 15, ScopeAll, nil, nil, true},
 		{"cpu threshold > 100", ConditionCPUHigh, &thBad, 1, 15, ScopeAll, nil, nil, true},
@@ -766,4 +795,261 @@ func TestBackgroundNotifySnapshotPersistedAndStop(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for background alert delivery")
 	}
+}
+
+func TestTempHighAlertRuleAndEvaluation(t *testing.T) {
+	db := database.OpenTestDB(t)
+	userID := insertTestUser(t, db, "temp-admin")
+	srvID := insertTestServer(t, db, "temp-srv", "10.0.0.30")
+	vpsID := insertTestServer(t, db, "vps-srv", "10.0.0.31")
+	auditStore := audit.NewStore(db)
+	v := newTestVault(t)
+
+	var deliveries int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&deliveries, 1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	svc := NewService(ServiceOptions{
+		DB:                db,
+		Vault:             v,
+		Audit:             auditStore,
+		AllowInsecureHTTP: true,
+		HTTPTimeout:       3 * time.Second,
+	})
+	ctx := context.Background()
+	ch, err := svc.CreateChannel(ctx, userID, CreateChannelInput{
+		Name:    "Temp Hook",
+		Kind:    KindWebhook,
+		Webhook: &WebhookChannelInput{URL: ts.URL + "/hook"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	th := 80.0
+	rule, err := svc.CreateRule(ctx, userID, CreateRuleInput{
+		Name:               "High Temp",
+		Severity:           SeverityCritical,
+		Condition:          ConditionTempHigh,
+		Threshold:          &th,
+		ConsecutiveSamples: 1,
+		CooldownMinutes:    15,
+		ScopeType:          ScopeAll,
+		ChannelIDs:         []int64{ch.ID},
+	})
+	if err != nil {
+		t.Fatalf("CreateRule temp_high: %v", err)
+	}
+
+	if _, err := db.Exec(`
+		INSERT INTO server_monitoring_snapshots (server_id, operational_status, checked_at, temp_cpu_c, temp_max_c)
+		VALUES ($1, 'online', NOW(), 74.0, 86.5), ($2, 'online', NOW(), NULL, NULL)`,
+		srvID, vpsID,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.EvaluateCycle(ctx); err != nil {
+		t.Fatalf("EvaluateCycle: %v", err)
+	}
+	if got := atomic.LoadInt32(&deliveries); got != 1 {
+		t.Fatalf("deliveries = %d, want 1 (only hot server, not nil VPS)", got)
+	}
+	ov, err := svc.Overview(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ov.Summary.FiringCount != 1 || len(ov.Firing) != 1 || ov.Firing[0].RuleID != rule.ID || ov.Firing[0].ServerID != srvID {
+		t.Fatalf("unexpected firing overview: %+v", ov)
+	}
+}
+
+func TestNotifierSendDigestAndServiceDispatch(t *testing.T) {
+	t.Run("telegram truncation and webhook digest payload", func(t *testing.T) {
+		var gotTGPath, gotTGBody string
+		tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotTGPath = r.URL.Path
+			b, _ := io.ReadAll(r.Body)
+			gotTGBody = string(b)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer tgSrv.Close()
+
+		var gotSig, gotCustom string
+		var gotWebhookBody []byte
+		whSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotSig = r.Header.Get("X-Suar-Signature-256")
+			gotCustom = r.Header.Get("X-Digest-Source")
+			gotWebhookBody, _ = io.ReadAll(r.Body)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer whSrv.Close()
+
+		n := NewNotifier(NotifierOptions{
+			TelegramAPIBaseURL: tgSrv.URL,
+			AllowInsecureHTTP:  true,
+			HTTPTimeout:        2 * time.Second,
+		})
+
+		longText := strings.Repeat("🔥a", 2500) // 5000 runes
+		ts := time.Date(2026, 12, 17, 2, 0, 0, 0, time.UTC)
+		msg := DigestMessage{
+			Title:         "Nightly Fleet Triage",
+			Text:          longText,
+			ScheduleID:    42,
+			ScheduleName:  "Nightly Fleet",
+			OverallStatus: "warning",
+			Timestamp:     ts,
+			Metadata:      map[string]any{"totalServers": 5, "warningCount": 1},
+		}
+
+		tgRes := n.SendDigest(context.Background(), KindTelegram, ChannelSecretConfig{
+			BotToken: "999:SECRET",
+			ChatID:   "-100555",
+		}, msg)
+		if !tgRes.OK || tgRes.Status != DeliverySent {
+			t.Fatalf("telegram SendDigest failed: %+v", tgRes)
+		}
+		if gotTGPath != "/bot999:SECRET/sendMessage" {
+			t.Fatalf("unexpected telegram path %q", gotTGPath)
+		}
+		var decodedTG struct {
+			ChatID                string `json:"chat_id"`
+			Text                  string `json:"text"`
+			DisableWebPagePreview bool   `json:"disable_web_page_preview"`
+		}
+		if err := json.Unmarshal([]byte(gotTGBody), &decodedTG); err != nil {
+			t.Fatal(err)
+		}
+		if !decodedTG.DisableWebPagePreview || decodedTG.ChatID != "-100555" {
+			t.Fatalf("unexpected telegram payload: %+v", decodedTG)
+		}
+		if gotRunes := len([]rune(decodedTG.Text)); gotRunes != 4096 {
+			t.Fatalf("telegram rune count = %d, want 4096", gotRunes)
+		}
+
+		secret := "digest-webhook-secret"
+		whRes := n.SendDigest(context.Background(), KindWebhook, ChannelSecretConfig{
+			URL:               whSrv.URL + "/digest",
+			Secret:            secret,
+			CustomHeaderName:  "X-Digest-Source",
+			CustomHeaderValue: "triage",
+		}, DigestMessage{
+			Title:         "Nightly Fleet Triage",
+			Text:          "Summary body",
+			ScheduleID:    42,
+			ScheduleName:  "Nightly Fleet",
+			OverallStatus: "warning",
+			Timestamp:     ts,
+			Metadata:      map[string]any{"totalServers": 5},
+		})
+		if !whRes.OK || whRes.Status != DeliverySent {
+			t.Fatalf("webhook SendDigest failed: %+v", whRes)
+		}
+		if gotCustom != "triage" {
+			t.Fatalf("custom header = %q, want triage", gotCustom)
+		}
+		mac := hmac.New(sha256.New, []byte(secret))
+		mac.Write(gotWebhookBody)
+		wantSig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+		if gotSig != wantSig {
+			t.Fatalf("signature = %q, want %q", gotSig, wantSig)
+		}
+		var decodedWH map[string]any
+		if err := json.Unmarshal(gotWebhookBody, &decodedWH); err != nil {
+			t.Fatal(err)
+		}
+		if decodedWH["event"] != "triage_digest" || decodedWH["title"] != "Nightly Fleet Triage" || decodedWH["summary"] != "Summary body" || decodedWH["status"] != "warning" || decodedWH["timestamp"] != "2026-12-17T02:00:00Z" {
+			t.Fatalf("unexpected webhook body: %+v", decodedWH)
+		}
+		schedObj, ok := decodedWH["schedule"].(map[string]any)
+		if !ok || schedObj["name"] != "Nightly Fleet" || schedObj["id"] != float64(42) {
+			t.Fatalf("unexpected webhook schedule field: %+v", decodedWH["schedule"])
+		}
+	})
+
+	t.Run("SendDigestToChannels deduplicates, skips disabled, and reports failures", func(t *testing.T) {
+		db := database.OpenTestDB(t)
+		userID := insertTestUser(t, db, "digest-admin")
+		auditStore := audit.NewStore(db)
+		v := newTestVault(t)
+
+		var okHits atomic.Int32
+		okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			okHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer okSrv.Close()
+
+		failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+		}))
+		defer failSrv.Close()
+
+		svc := NewService(ServiceOptions{
+			DB:                db,
+			Vault:             v,
+			Audit:             auditStore,
+			AllowInsecureHTTP: true,
+			HTTPTimeout:       2 * time.Second,
+		})
+		ctx := context.Background()
+
+		chOK, err := svc.CreateChannel(ctx, userID, CreateChannelInput{
+			Name:    "Digest OK",
+			Kind:    KindWebhook,
+			Webhook: &WebhookChannelInput{URL: okSrv.URL + "/ok"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		disabled := false
+		chDisabled, err := svc.CreateChannel(ctx, userID, CreateChannelInput{
+			Name:    "Digest Disabled",
+			Kind:    KindWebhook,
+			Enabled: &disabled,
+			Webhook: &WebhookChannelInput{URL: okSrv.URL + "/disabled"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chFail, err := svc.CreateChannel(ctx, userID, CreateChannelInput{
+			Name:    "Digest Fail",
+			Kind:    KindWebhook,
+			Webhook: &WebhookChannelInput{URL: failSrv.URL + "/fail"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// No enabled channels -> error.
+		if _, err := svc.SendDigestToChannels(ctx, []int64{chDisabled.ID, 999999}, DigestMessage{Title: "t", Text: "x"}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("expected ErrNotFound for disabled/missing channels, got %v", err)
+		}
+		if _, err := svc.SendDigestToChannels(ctx, []int64{0, -1}, DigestMessage{Title: "t", Text: "x"}); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput for empty positive ids, got %v", err)
+		}
+
+		report, err := svc.SendDigestToChannels(ctx, []int64{chOK.ID, chOK.ID, chDisabled.ID, chFail.ID, 999999}, DigestMessage{
+			Title:         "Digest",
+			Text:          "Body",
+			ScheduleID:    1,
+			ScheduleName:  "Daily",
+			OverallStatus: "clean",
+		})
+		if err != nil {
+			t.Fatalf("SendDigestToChannels: %v", err)
+		}
+		if got := okHits.Load(); got != 1 {
+			t.Fatalf("okHits = %d, want 1 (deduplicated)", got)
+		}
+		if report.Sent != 1 || report.Failed != 1 || len(report.Errors) != 1 {
+			t.Fatalf("unexpected report: %+v", report)
+		}
+		if !strings.Contains(report.Errors[0], "Digest Fail") || strings.Contains(report.Errors[0], failSrv.URL) {
+			t.Fatalf("unexpected sanitized error: %q", report.Errors[0])
+		}
+	})
 }

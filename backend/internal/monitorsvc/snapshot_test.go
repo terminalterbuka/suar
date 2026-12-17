@@ -298,3 +298,48 @@ func TestBuildSnapshotPatchObservabilityAndNetwork(t *testing.T) {
 		t.Fatalf("unsupported network must clear stale fields: %+v", unsupPatch)
 	}
 }
+
+func TestBuildSnapshotPatchTemperature(t *testing.T) {
+	res := fullSuccessResult(21)
+	cpuC, maxC := 61.5, 68.0
+	res.TempCPUC = &cpuC
+	res.TempMaxC = &maxC
+	res.TempSensors = []server.TempSensor{
+		{ID: "hwmon0:temp1", Name: "coretemp", Label: "Package id 0", Source: "hwmon", TempC: 61.5},
+		{ID: "hwmon1:temp1", Name: "nvme", Label: "Composite", Source: "hwmon", TempC: 68.0},
+	}
+
+	patch, err := BuildSnapshotPatch(21, res)
+	if err != nil {
+		t.Fatalf("BuildSnapshotPatch temperature ok: %v", err)
+	}
+	if patch.TempCPUC.Op != server.PatchSet || patch.TempCPUC.Value != 61.5 ||
+		patch.TempMaxC.Op != server.PatchSet || patch.TempMaxC.Value != 68.0 ||
+		patch.TempSensors.Op != server.PatchSet || len(patch.TempSensors.Value) != 2 {
+		t.Fatalf("unexpected temperature patch: %+v", patch)
+	}
+
+	// StateUnsupported (VPS) clears stale thermal values.
+	code := "temperature_unavailable"
+	res.CollectorStatus[string(monitoring.CollectorTemperature)] = server.CollectorResult{State: monitoring.StateUnsupported, Code: &code}
+	res.TempCPUC = nil
+	res.TempMaxC = nil
+	res.TempSensors = nil
+	unsupPatch, err := BuildSnapshotPatch(21, res)
+	if err != nil {
+		t.Fatalf("BuildSnapshotPatch unsupported temperature: %v", err)
+	}
+	if unsupPatch.TempCPUC.Op != server.PatchClear || unsupPatch.TempMaxC.Op != server.PatchClear || unsupPatch.TempSensors.Op != server.PatchClear {
+		t.Fatalf("unsupported temperature must clear stale fields: %+v", unsupPatch)
+	}
+
+	// StateNotRun keeps previous thermal values.
+	res.CollectorStatus[string(monitoring.CollectorTemperature)] = server.CollectorResult{State: monitoring.StateNotRun}
+	keepPatch, err := BuildSnapshotPatch(21, res)
+	if err != nil {
+		t.Fatalf("BuildSnapshotPatch not_run temperature: %v", err)
+	}
+	if keepPatch.TempCPUC.Op != server.PatchUnchanged || keepPatch.TempMaxC.Op != server.PatchUnchanged || keepPatch.TempSensors.Op != server.PatchUnchanged {
+		t.Fatalf("not_run temperature must keep stale fields: %+v", keepPatch)
+	}
+}

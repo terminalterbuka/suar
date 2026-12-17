@@ -19,13 +19,15 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 const (
-	defaultTelegramAPIBase = "https://api.telegram.org"
-	defaultAlertTimeout    = 10 * time.Second
-	maxErrorBodyBytes      = 1024
-	maxErrorMessageRunes   = 400
+	defaultTelegramAPIBase  = "https://api.telegram.org"
+	defaultAlertTimeout     = 10 * time.Second
+	maxErrorBodyBytes       = 1024
+	maxErrorMessageRunes    = 400
+	maxTelegramMessageRunes = 4096
 )
 
 var (
@@ -356,6 +358,50 @@ func (n *Notifier) Send(ctx context.Context, kind string, cfg ChannelSecretConfi
 	}
 }
 
+// SendDigest dispatches one combined triage digest over Telegram or Webhook.
+// Secrets, bot tokens, and full webhook URLs are stripped from all errors.
+func (n *Notifier) SendDigest(ctx context.Context, kind string, cfg ChannelSecretConfig, msg DigestMessage) SendResult {
+	switch kind {
+	case KindTelegram:
+		text := msg.Text
+		if strings.TrimSpace(text) == "" {
+			text = msg.Title
+		}
+		return n.postTelegramMessage(ctx, cfg, truncateRunes(text, maxTelegramMessageRunes))
+	case KindWebhook:
+		ts := msg.Timestamp
+		if ts.IsZero() {
+			ts = time.Now()
+		}
+		return n.postWebhookJSON(ctx, cfg, webhookDigestBody{
+			Event:   "triage_digest",
+			Title:   msg.Title,
+			Summary: msg.Text,
+			Schedule: webhookDigestSchedulePayload{
+				ID:   msg.ScheduleID,
+				Name: msg.ScheduleName,
+			},
+			Status:    msg.OverallStatus,
+			Metadata:  msg.Metadata,
+			Timestamp: ts.UTC().Format(time.RFC3339),
+		})
+	default:
+		return SendResult{
+			OK:           false,
+			Status:       DeliveryFailed,
+			ErrorMessage: "unsupported channel kind",
+		}
+	}
+}
+
+func truncateRunes(s string, max int) string {
+	if max <= 0 || utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:max])
+}
+
 type telegramSendRequest struct {
 	ChatID                string `json:"chat_id"`
 	Text                  string `json:"text"`
@@ -372,6 +418,10 @@ func formatTelegramMessage(p NotificationPayload) string {
 }
 
 func (n *Notifier) sendTelegram(ctx context.Context, cfg ChannelSecretConfig, payload NotificationPayload) SendResult {
+	return n.postTelegramMessage(ctx, cfg, formatTelegramMessage(payload))
+}
+
+func (n *Notifier) postTelegramMessage(ctx context.Context, cfg ChannelSecretConfig, text string) SendResult {
 	start := time.Now()
 	if strings.TrimSpace(cfg.BotToken) == "" || strings.TrimSpace(cfg.ChatID) == "" {
 		return SendResult{OK: false, Status: DeliveryFailed, ErrorMessage: "telegram configuration incomplete"}
@@ -386,7 +436,7 @@ func (n *Notifier) sendTelegram(ctx context.Context, cfg ChannelSecretConfig, pa
 
 	bodyBytes, err := json.Marshal(telegramSendRequest{
 		ChatID:                strings.TrimSpace(cfg.ChatID),
-		Text:                  formatTelegramMessage(payload),
+		Text:                  text,
 		DisableWebPagePreview: true,
 	})
 	if err != nil {
@@ -456,18 +506,23 @@ type webhookServerInfo struct {
 	Name string `json:"name"`
 }
 
-func (n *Notifier) sendWebhook(ctx context.Context, cfg ChannelSecretConfig, payload NotificationPayload) SendResult {
-	start := time.Now()
-	validatedURL, err := ValidateWebhookURL(cfg.URL, n.allowInsecureHTTP)
-	if err != nil {
-		return SendResult{OK: false, Status: DeliveryFailed, ErrorMessage: "invalid webhook target"}
-	}
-	headerName, headerValue, err := ValidateCustomHeader(cfg.CustomHeaderName, cfg.CustomHeaderValue)
-	if err != nil {
-		return SendResult{OK: false, Status: DeliveryFailed, ErrorMessage: "invalid webhook header configuration"}
-	}
+type webhookDigestSchedulePayload struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
 
-	bodyBytes, err := json.Marshal(webhookBody{
+type webhookDigestBody struct {
+	Event     string                       `json:"event"`
+	Title     string                       `json:"title"`
+	Summary   string                       `json:"summary"`
+	Schedule  webhookDigestSchedulePayload `json:"schedule"`
+	Status    string                       `json:"status"`
+	Metadata  map[string]any               `json:"metadata"`
+	Timestamp string                       `json:"timestamp"`
+}
+
+func (n *Notifier) sendWebhook(ctx context.Context, cfg ChannelSecretConfig, payload NotificationPayload) SendResult {
+	return n.postWebhookJSON(ctx, cfg, webhookBody{
 		Event:    payload.Event,
 		Severity: payload.Severity,
 		Rule: webhookRulePayload{
@@ -485,6 +540,20 @@ func (n *Notifier) sendWebhook(ctx context.Context, cfg ChannelSecretConfig, pay
 		Threshold: payload.Threshold,
 		Timestamp: payload.Timestamp.UTC().Format(time.RFC3339),
 	})
+}
+
+func (n *Notifier) postWebhookJSON(ctx context.Context, cfg ChannelSecretConfig, payload any) SendResult {
+	start := time.Now()
+	validatedURL, err := ValidateWebhookURL(cfg.URL, n.allowInsecureHTTP)
+	if err != nil {
+		return SendResult{OK: false, Status: DeliveryFailed, ErrorMessage: "invalid webhook target"}
+	}
+	headerName, headerValue, err := ValidateCustomHeader(cfg.CustomHeaderName, cfg.CustomHeaderValue)
+	if err != nil {
+		return SendResult{OK: false, Status: DeliveryFailed, ErrorMessage: "invalid webhook header configuration"}
+	}
+
+	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return SendResult{OK: false, Status: DeliveryFailed, LatencyMS: time.Since(start).Milliseconds(), ErrorMessage: "marshal webhook payload"}
 	}

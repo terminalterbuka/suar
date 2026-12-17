@@ -182,6 +182,8 @@ func (s *FleetService) ServerOverview(ctx context.Context, id int64) (ServerOver
 			out.PackageManager = snapshot.PackageManager
 			out.PowerWatts = snapshot.PowerWatts
 			out.PowerSource = snapshot.PowerSource
+			out.TempCPUC = snapshot.TempCPUC
+			out.TempMaxC = snapshot.TempMaxC
 			out.ErrorCode = snapshot.ErrorCode
 		}
 		energyMap, err := queryEnergySummariesExec(ctx, exec, []int64{id}, now)

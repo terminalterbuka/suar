@@ -145,6 +145,7 @@ func happyScript() map[string][]scriptStep {
 		"sh -c 'grep -H . /sys/class/hwmon/hwmon*/power*_input 2>/dev/null'":   {{code: 1}},
 		"sh -c 'grep -H . /sys/class/hwmon/hwmon*/power*_average 2>/dev/null'": {{code: 1}},
 		"cat /sys/class/powercap/intel-rapl:0/energy_uj":                       {{code: 1}},
+		"sh -c '" + temperatureProbeScript + "'":                               {{code: 1}},
 	}
 }
 
@@ -586,7 +587,7 @@ func TestRunnerAllCollectorsIncludesHostnameAndCapabilities(t *testing.T) {
 	}
 	for _, name := range AllCollectors {
 		st := res.CollectorStatus[string(name)].State
-		if name == CollectorPower {
+		if name == CollectorPower || name == CollectorTemperature {
 			if st != StateOK && st != StateUnsupported {
 				t.Fatalf("collector %s = %+v, want ok or unsupported", name, res.CollectorStatus[string(name)])
 			}

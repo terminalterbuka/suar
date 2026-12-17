@@ -316,7 +316,7 @@ func TestMCPObservabilityFieldsAndLegacyNullCompat(t *testing.T) {
 	if err := json.Unmarshal(legacyBytes, &legacyMap); err != nil {
 		t.Fatal(err)
 	}
-	for _, omitted := range []string{"cpu_breakdown", "network", "cpu_cores", "runq_size", "load_5"} {
+	for _, omitted := range []string{"cpu_breakdown", "network", "cpu_cores", "runq_size", "load_5", "temperature"} {
 		if _, exists := legacyMap[omitted]; exists {
 			t.Fatalf("legacy overview should omit null %q, got %s", omitted, string(legacyBytes))
 		}
@@ -329,7 +329,9 @@ func TestMCPObservabilityFieldsAndLegacyNullCompat(t *testing.T) {
 		    cpu_other_pct = 0.5, cpu_idle_pct = 56.5, load_5 = 1.5, load_15 = 1.2,
 		    runq_size = 3, procs_total = 160, procs_blocked = 1, cpu_cores = 8,
 		    net_interface = 'eth0', net_rx_bps = 2048.0, net_tx_bps = 1024.0,
-		    net_rx_errors = 0, net_tx_errors = 2, net_sampled_at = $2
+		    net_rx_errors = 0, net_tx_errors = 2, net_sampled_at = $2,
+		    temp_cpu_c = 59.5, temp_max_c = 66.0,
+		    temp_sensors = '[{"id":"hwmon0:temp1","name":"coretemp","label":"Package id 0","source":"hwmon","tempC":59.5}]'::jsonb
 		WHERE server_id = $1`, seed.srvOtherID, seed.now); err != nil {
 		t.Fatal(err)
 	}
@@ -338,8 +340,9 @@ func TestMCPObservabilityFieldsAndLegacyNullCompat(t *testing.T) {
 			server_id, sampled_at, status, cpu_percent, memory_percent, disk_percent, load_1, latency_ms,
 			cpu_user_pct, cpu_system_pct, cpu_iowait_pct, cpu_irq_pct, cpu_other_pct, cpu_idle_pct,
 			load_5, load_15, runq_size, procs_total, procs_blocked, cpu_cores,
-			net_interface, net_rx_bps, net_tx_bps, net_rx_errors, net_tx_errors
-		) VALUES ($1, $2, 'online', 43.5, 60.0, 40.0, 1.4, 20.0, 30.0, 10.0, 2.0, 1.0, 0.5, 56.5, 1.5, 1.2, 3, 160, 1, 8, 'eth0', 2048.0, 1024.0, 0, 2)`,
+			net_interface, net_rx_bps, net_tx_bps, net_rx_errors, net_tx_errors,
+			temp_cpu_c, temp_max_c
+		) VALUES ($1, $2, 'online', 43.5, 60.0, 40.0, 1.4, 20.0, 30.0, 10.0, 2.0, 1.0, 0.5, 56.5, 1.5, 1.2, 3, 160, 1, 8, 'eth0', 2048.0, 1024.0, 0, 2, 59.5, 66.0)`,
 		seed.srvOtherID, seed.now.Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
@@ -364,6 +367,10 @@ func TestMCPObservabilityFieldsAndLegacyNullCompat(t *testing.T) {
 	if !ok || netMap["interface"] != "eth0" || netMap["rx_bps"] != float64(2048) || netMap["tx_errors"] != float64(2) {
 		t.Fatalf("overview network = %#v", ovMap["network"])
 	}
+	tempMap, ok := ovMap["temperature"].(map[string]any)
+	if !ok || tempMap["cpu_c"] != float64(59.5) || tempMap["max_c"] != float64(66) {
+		t.Fatalf("overview temperature = %#v", ovMap["temperature"])
+	}
 
 	histRes, err := svc.CallTool(ctx, adminTok, "get_server_metrics_history", json.RawMessage(`{"server_id":`+jsonNum(seed.srvOtherID)+`,"range":"1h"}`), "127.0.0.1")
 	if err != nil {
@@ -371,7 +378,7 @@ func TestMCPObservabilityFieldsAndLegacyNullCompat(t *testing.T) {
 	}
 	histBytes, _ := json.Marshal(histRes)
 	histStr := string(histBytes)
-	for _, wantKey := range []string{`"cpu_cores":8`, `"net_interface":"eth0"`, `"cpu_user_pct_avg":30`, `"net_rx_bps_avg":2048`, `"net_tx_errors_sum":2`} {
+	for _, wantKey := range []string{`"cpu_cores":8`, `"net_interface":"eth0"`, `"cpu_user_pct_avg":30`, `"net_rx_bps_avg":2048`, `"net_tx_errors_sum":2`, `"temp_cpu_c_avg":59.5`, `"temp_max_c_max":66`} {
 		if !strings.Contains(histStr, wantKey) {
 			t.Fatalf("metrics history missing %s: %s", wantKey, histStr)
 		}

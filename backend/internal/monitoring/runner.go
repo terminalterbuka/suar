@@ -179,6 +179,8 @@ func (r *Runner) runCollector(root, ctx context.Context, name CollectorName,
 		return r.collectPower(root, ctx, session, req, res, start)
 	case CollectorNetwork:
 		return r.collectNetwork(root, ctx, session, res, start)
+	case CollectorTemperature:
+		return r.collectTemperature(root, ctx, session, res, start)
 	}
 
 	cmd, ok := fixedCommands[name]
