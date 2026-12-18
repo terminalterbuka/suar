@@ -1,5 +1,13 @@
 # Changelog
 
+## [v1.6.4] — 2026-12-18 — Duplicate Favicon Fix & Cache Busting
+
+Patch release removing the duplicated Svelte template favicon so the browser resolves a single Suar icon, without database migrations.
+
+### Fixed
+- **Duplicate Favicon Link:** Removed the leftover `$lib/assets/favicon.svg` import and its `<link rel="icon" href={favicon} />` from `frontend/src/routes/+layout.svelte` (keeping `<title>Suar</title>` intact) and deleted the bundled Svelte template asset, leaving `frontend/src/app.html` as the single source of the icon (`%sveltekit.assets%/favicon.svg?v=2`) and eliminating the template logo from the build output.
+- **Favicon Cache Busting:** Added the `?v=2` query to the `app.html` icon link so browsers holding the old template favicon refetch the Suar icon, while keeping the `/favicon.ico` → `favicon.svg` alias in `backend/internal/httpapi/spa.go` unchanged.
+
 ## [v1.6.3] — 2026-12-18 — Structured Triage Details, Favicon Fallback & Operator Guide
 
 Patch release polishing local favicon serving, structured Diagnostics & Triage check rendering, and operator documentation without database migrations.
