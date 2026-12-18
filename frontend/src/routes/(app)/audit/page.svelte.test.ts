@@ -292,4 +292,30 @@ describe('audit events page', () => {
 		expect(formattedDl.querySelector('script')).toBeNull();
 		expect(within(formattedDl).getByText(xssPayload)).toBeTruthy();
 	});
+
+	it('keeps focus on audit search input during debounced search reloads', async () => {
+		vi.useFakeTimers();
+		try {
+			render(AuditPage);
+			await vi.waitFor(() => expect(screen.getByTestId('audit-row-101')).toBeTruthy());
+
+			const searchInput = screen.getByLabelText('Search audit events') as HTMLInputElement;
+			searchInput.focus();
+			expect(document.activeElement).toBe(searchInput);
+
+			fireEvent.input(searchInput, { target: { value: 'corr-1' } });
+			await vi.advanceTimersByTimeAsync(250);
+
+			expect(vi.mocked(listAuditEvents)).toHaveBeenLastCalledWith(
+				expect.objectContaining({ q: 'corr-1', page: 1 }),
+				undefined,
+				expect.any(Object)
+			);
+			expect(screen.getByLabelText('Search audit events')).toBe(searchInput);
+			expect(document.activeElement).toBe(searchInput);
+			expect(searchInput.value).toBe('corr-1');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

@@ -1,5 +1,14 @@
 # Changelog
 
+## [v1.6.1] — 2026-12-18 — Search Focus Stability, Anti-Autofill & Manual Sign-Out Fix
+
+Patch release resolving UI focus, browser autofill, and logout notification edge cases without database migrations.
+
+### Fixed
+- **Search Input Focus Preservation During Debounce & Auto-Refresh:** Preserved cursor focus and typed text across debounced search/URL updates (`goto(..., { replaceState: true, keepFocus: true, noScroll: true })`), avoided unmounting/disabling search inputs during fetches, and added request/abort guards so background auto-refresh cycles cannot overwrite active search state on Fleet and Servers.
+- **Anti-Autofill on Server & SSH Credential Forms:** Added `autocomplete="off"`, non-login `name` attributes (`suar_ssh_user`, `suar_ssh_secret`, `suar_ssh_key_passphrase`, `suar_ssh_private_key`), and `autocomplete="new-password"` on Register Server, Edit Server, and inline Replace Credentials forms, plus global `:-webkit-autofill` / `:autofill` theme styling in `layout.css` for dark and light modes.
+- **Manual `Sign out` vs `"Your session has expired"` Banner:** Added `beginManualSignOut()` / `isManualSignOutInProgress()` guards so manual sign-out (sidebar and idle-warning modal) always redirects to `/login` without triggering `?reason=expired`, even when in-flight background/polling requests return `401 unauthorized` during logout, while genuine session expiry continues to show `"Your session has expired"`.
+
 ## [v1.6.0] — 2026-12-17 — Thermal Monitoring, Pluggable Triage, Scheduled Digest Reports & UI Polish
 
 Minor release adding `/sys`-only hardware thermal monitoring, a pluggable non-root diagnostics & security triage engine with Scheduled Digest Reports, browser-local timezone formatting across the UI, per-server telemetry card pinning, and cleaner VPS detail views.

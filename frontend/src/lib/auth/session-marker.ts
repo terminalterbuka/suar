@@ -6,6 +6,7 @@
 // is treated as an anonymous visitor, never as an expired session. This keeps
 // first-time visitors from seeing a misleading "session ended" message.
 const markerKey = 'suar:had-session';
+let manualSignOutInProgress = false;
 
 function storage(): Storage | null {
 	try {
@@ -16,6 +17,7 @@ function storage(): Storage | null {
 }
 
 export function markAuthenticatedSession(): void {
+	manualSignOutInProgress = false;
 	try {
 		storage()?.setItem(markerKey, '1');
 	} catch {
@@ -29,6 +31,23 @@ export function clearAuthenticatedSession(): void {
 	} catch {
 		// Nothing to clear when storage is unavailable.
 	}
+}
+
+export function beginManualSignOut(): void {
+	manualSignOutInProgress = true;
+	clearAuthenticatedSession();
+}
+
+export function resetManualSignOut(): void {
+	manualSignOutInProgress = false;
+}
+
+export function isManualSignOutInProgress(): boolean {
+	return manualSignOutInProgress;
+}
+
+export function getUnauthorizedRedirectPath(): '/login' | '/login?reason=expired' {
+	return manualSignOutInProgress ? '/login' : '/login?reason=expired';
 }
 
 export function hadAuthenticatedSession(): boolean {

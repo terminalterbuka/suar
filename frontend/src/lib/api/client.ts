@@ -1,6 +1,7 @@
 // Thin typed client for the Suar REST API (/api/v1).
 // Business rules live in the backend; this module only transports data.
 
+import { isManualSignOutInProgress } from '$lib/auth/session-marker';
 import type {
 	FleetOverviewResponse,
 	FleetQueryParams,
@@ -134,6 +135,7 @@ export function registerActivityHandler(handler: (() => void) | null): () => voi
 export function notifyUnauthorizedIfSessionExpired(path: string, status: number, code: string): void {
 	if (status !== 401 || code !== 'unauthorized') return;
 	if (path.startsWith('/auth/login') || path === '/auth/logout') return;
+	if (isManualSignOutInProgress()) return;
 	unauthorizedHandler?.();
 }
 
@@ -327,8 +329,13 @@ export interface TestResultResponse {
 }
 
 /** Lists all servers in the inventory. */
-export async function listServers(fetchFn: Fetch = fetch): Promise<ServerResponse[]> {
-	const res = await request<{ servers: ServerResponse[] }>('/servers', fetchFn);
+export async function listServers(
+	fetchFn: Fetch = fetch,
+	options?: RequestOptions
+): Promise<ServerResponse[]> {
+	const res = await request<{ servers: ServerResponse[] }>('/servers', fetchFn, {
+		init: initForOptions(options)
+	});
 	return res.servers;
 }
 

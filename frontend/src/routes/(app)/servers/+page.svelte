@@ -50,6 +50,9 @@
 	>({});
 	let loading = $state(true);
 	let error = $state<string | null>(null);
+	let requestSeq = 0;
+	let requestController: AbortController | null = null;
+	let destroyed = false;
 	let testingId = $state<number | null>(null);
 	let testFeedback = $state<Record<number, TestResultResponse>>({});
 	let searchQuery = $state('');
@@ -132,17 +135,27 @@
 	}
 
 	async function load() {
+		const seq = ++requestSeq;
+		requestController?.abort();
+		const controller = new AbortController();
+		requestController = controller;
+
 		loading = true;
 		error = null;
 		try {
 			const [srvList, fleetRes, groupList, tagList] = await Promise.all([
-				listServers(),
+				listServers(undefined, { signal: controller.signal }),
 				typeof getFleetOverview === 'function'
-					? getFleetOverview({ pageSize: 100 }).catch(() => null)
+					? getFleetOverview({ pageSize: 100 }, undefined, { signal: controller.signal }).catch(() => null)
 					: Promise.resolve(null),
-				typeof listGroups === 'function' ? listGroups().catch(() => []) : Promise.resolve([]),
-				typeof listTags === 'function' ? listTags().catch(() => []) : Promise.resolve([])
+				typeof listGroups === 'function'
+					? listGroups(undefined, { signal: controller.signal }).catch(() => [])
+					: Promise.resolve([]),
+				typeof listTags === 'function'
+					? listTags(undefined, { signal: controller.signal }).catch(() => [])
+					: Promise.resolve([])
 			]);
+			if (seq !== requestSeq || destroyed) return;
 			servers = srvList;
 			groups = groupList;
 			tags = tagList;
@@ -160,14 +173,17 @@
 				serverOrgMeta = meta;
 			}
 		} catch (e) {
-			servers = [];
+			if (seq !== requestSeq || destroyed) return;
+			if (e instanceof ApiError && e.code === 'aborted') return;
 			if (e instanceof ApiError && e.status === 401) {
 				await goto('/login?reason=expired');
 				return;
 			}
 			error = e instanceof ApiError ? e.message : 'Failed to load servers.';
 		} finally {
-			loading = false;
+			if (seq === requestSeq && !destroyed) {
+				loading = false;
+			}
 		}
 	}
 
@@ -230,6 +246,11 @@
 			// Ignore storage errors
 		}
 		void load();
+		return () => {
+			destroyed = true;
+			requestSeq++;
+			requestController?.abort();
+		};
 	});
 </script>
 

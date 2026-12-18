@@ -913,7 +913,7 @@ import type {
 									{server.credentialStatus === 'unset' ? 'Configure Credentials' : 'Replace Credentials'}
 								</Button>
 							{:else}
-								<form onsubmit={handleUpdateCredentials} class="space-y-3 rounded-md border border-border bg-muted/20 p-3">
+								<form onsubmit={handleUpdateCredentials} autocomplete="off" class="space-y-3 rounded-md border border-border bg-muted/20 p-3">
 									<h3 class="text-xs font-semibold uppercase text-muted-foreground">
 										{server.credentialStatus === 'unset' ? 'Set' : 'Replace'} {server.authMethod === 'vault_key'
 											? 'Vault Key'
@@ -931,7 +931,9 @@ import type {
 											<label for="update-pass" class="text-xs font-medium">New Password</label>
 											<input
 												id="update-pass"
+												name="suar_ssh_secret"
 												type="password"
+												autocomplete="new-password"
 												bind:value={credPassword}
 												placeholder="Enter password"
 												disabled={updatingCred}
@@ -985,6 +987,9 @@ import type {
 											<label for="update-key" class="text-xs font-medium">OpenSSH/PEM Private Key</label>
 											<textarea
 												id="update-key"
+												name="suar_ssh_private_key"
+												autocomplete="off"
+												spellcheck={false}
 												bind:value={credPrivateKeyPEM}
 												rows={4}
 												placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;...&#10;-----END OPENSSH PRIVATE KEY-----"
@@ -996,7 +1001,9 @@ import type {
 											<label for="update-phrase" class="text-xs font-medium">Passphrase (optional)</label>
 											<input
 												id="update-phrase"
+												name="suar_ssh_key_passphrase"
 												type="password"
+												autocomplete="new-password"
 												bind:value={credPassphrase}
 												placeholder="Passphrase if encrypted"
 												disabled={updatingCred}

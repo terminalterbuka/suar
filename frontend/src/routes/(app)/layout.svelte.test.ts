@@ -414,4 +414,40 @@ describe('global 401 session expiry handling', () => {
 		});
 		expect(sessionStorage.getItem('suar:had-session')).toBeNull();
 	});
+
+	it('does NOT redirect with ?reason=expired when manual Sign out is clicked even if an in-flight request returns 401', async () => {
+		markAuthenticatedSession();
+		let resolveLogout!: () => void;
+		vi.mocked(logout).mockImplementation(
+			() =>
+				new Promise<void>((resolve) => {
+					resolveLogout = resolve;
+				})
+		);
+		const expiredEvents: Event[] = [];
+		const onExpired = (e: Event) => expiredEvents.push(e);
+		window.addEventListener('suar:session-expired', onExpired);
+
+		try {
+			renderShell('/');
+			fireEvent.click(screen.getAllByRole('button', { name: 'Sign out' })[0]);
+
+			const fetch401 = vi.fn(async () =>
+				new Response(
+					JSON.stringify({ error: { code: 'unauthorized', message: 'authentication required' } }),
+					{ status: 401, headers: { 'Content-Type': 'application/json' } }
+				)
+			);
+			await expect(fetchApi('/fleet/overview', fetch401)).rejects.toMatchObject({ status: 401 });
+
+			resolveLogout();
+			await waitFor(() => {
+				expect(vi.mocked(goto)).toHaveBeenCalledWith('/login', { replaceState: true });
+			});
+			expect(vi.mocked(goto)).not.toHaveBeenCalledWith('/login?reason=expired', expect.anything());
+			expect(expiredEvents).toHaveLength(0);
+		} finally {
+			window.removeEventListener('suar:session-expired', onExpired);
+		}
+	});
 });

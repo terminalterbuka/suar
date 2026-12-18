@@ -265,7 +265,7 @@ describe('fleet URL contract', () => {
 		await chooseSelectOption('Direction', 'Descending');
 		expect(lastGotoUrl().searchParams.get('dir')).toBe('desc');
 		const call = vi.mocked(goto).mock.calls.at(-1);
-		expect(call?.[1]).toEqual({ noScroll: true });
+		expect(call?.[1]).toEqual({ keepFocus: true, noScroll: true });
 	});
 
 	it('resets pagination when a filter changes', async () => {
@@ -383,13 +383,57 @@ describe('D-2 debounce lifecycle', () => {
 		expect(lastGotoUrl().searchParams.get('q')).toBe('one');
 	});
 
-	it('the debounce timer still performs its own single navigation', async () => {
+	it('the debounce timer still performs its own single navigation with keepFocus', async () => {
 		render(Fleet);
 		await navigateTo();
 		fireEvent.input(screen.getByLabelText('Search servers'), { target: { value: 'debounced' } });
 		vi.advanceTimersByTime(300);
 		expect(vi.mocked(goto)).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(goto)).toHaveBeenLastCalledWith(expect.any(URL), {
+			replaceState: true,
+			keepFocus: true,
+			noScroll: true
+		});
 		expect(lastGotoUrl().searchParams.get('q')).toBe('debounced');
+	});
+
+	it('preserves search input element, focus, and typed value across debounced reload and auto-refresh', async () => {
+		render(Fleet);
+		await navigateTo();
+
+		const input = screen.getByLabelText('Search servers') as HTMLInputElement;
+		input.focus();
+		expect(document.activeElement).toBe(input);
+
+		fireEvent.input(input, { target: { value: 'web' } });
+		vi.advanceTimersByTime(300);
+		expect(vi.mocked(goto)).toHaveBeenCalledWith(expect.any(URL), {
+			replaceState: true,
+			keepFocus: true,
+			noScroll: true
+		});
+
+		// Simulate SvelteKit afterNavigate reload while fetch is in flight and user keeps typing
+		let resolveReload!: (value: FleetOverviewResponse) => void;
+		vi.mocked(getFleetOverview).mockReturnValueOnce(new Promise((r) => { resolveReload = r; }));
+		await navigateTo('?q=web');
+		expect(screen.getByLabelText('Search servers')).toBe(input);
+		expect(document.activeElement).toBe(input);
+
+		fireEvent.input(input, { target: { value: 'web-01' } });
+		resolveReload(makeResponse({ filters: { q: 'web', groupId: null, tagId: null, health: 'all', freshness: 'all', sort: 'name', dir: 'asc', page: 1, pageSize: 25 } }));
+		await tick();
+		await Promise.resolve();
+		expect(input.value).toBe('web-01');
+		expect(document.activeElement).toBe(input);
+
+		// Flush pending debounce and verify background auto-refresh also preserves focus & input
+		await vi.advanceTimersByTimeAsync(300);
+		await navigateTo('?q=web-01');
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(screen.getByLabelText('Search servers')).toBe(input);
+		expect(document.activeElement).toBe(input);
+		expect(input.value).toBe('web-01');
 	});
 });
 

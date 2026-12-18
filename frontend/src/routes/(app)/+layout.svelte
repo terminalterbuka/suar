@@ -27,7 +27,12 @@
 		registerUnauthorizedHandler
 	} from '$lib/api/client';
 	import { hasPermission } from '$lib/auth/permissions';
-	import { clearAuthenticatedSession } from '$lib/auth/session-marker';
+	import {
+		beginManualSignOut,
+		clearAuthenticatedSession,
+		isManualSignOutInProgress,
+		resetManualSignOut
+	} from '$lib/auth/session-marker';
 	import SessionIdleWarningModal from '$lib/components/auth/SessionIdleWarningModal.svelte';
 	import HelpMenu from '$lib/components/layout/HelpMenu.svelte';
 	import ThemeSwitcher from '$lib/components/ThemeSwitcher.svelte';
@@ -116,7 +121,7 @@
 	const active = (href: string) => isActive(href, page.url.pathname);
 
 	function handleSessionExpired() {
-		if (expiringRedirecting) return;
+		if (expiringRedirecting || signingOut || isManualSignOutInProgress()) return;
 		expiringRedirecting = true;
 		clearAuthenticatedSession();
 		if (typeof window !== 'undefined') {
@@ -132,6 +137,7 @@
 			sidebarCollapsed = false;
 		}
 		if (!data.user || data.bootstrapIssue) return;
+		resetManualSignOut();
 		getVersion()
 			.then((v) => (version = v.version))
 			.catch(() => (version = null));
@@ -167,7 +173,9 @@
 	}
 
 	async function signOut() {
+		if (signingOut) return;
 		signingOut = true;
+		beginManualSignOut();
 		try {
 			await logout();
 		} catch {

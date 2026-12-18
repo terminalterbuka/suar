@@ -128,12 +128,20 @@
 		const merged: FleetQueryParams = { ...current, ...patch };
 		if (!('page' in patch)) merged.page = 1;
 		current = merged;
-		goto(urlFor(merged), replace ? { replaceState: true, noScroll: true } : { noScroll: true });
+		goto(
+			urlFor(merged),
+			replace
+				? { replaceState: true, keepFocus: true, noScroll: true }
+				: { keepFocus: true, noScroll: true }
+		);
 	}
 
 	async function fetchFleet(options: { background?: boolean } = {}) {
 		const background = options.background ?? false;
-		if (background && (destroyed || loading || backgroundRefreshing || managerOpen || document.hidden)) {
+		if (
+			background &&
+			(destroyed || loading || backgroundRefreshing || managerOpen || document.hidden || searchTimer !== null)
+		) {
 			return;
 		}
 		if (!background) {
@@ -151,7 +159,6 @@
 			current = params;
 			loading = true;
 			error = null;
-			response = null;
 		}
 		try {
 			const result = await getFleetOverview(params, undefined, {
@@ -161,13 +168,18 @@
 			if (seq !== requestSeq) return;
 			response = result;
 			error = null;
-			if (!background) {
+			const searchFocused =
+				typeof document !== 'undefined' && document.activeElement?.id === 'fleet-search';
+			if (!background && searchTimer === null && !searchFocused) {
 				searchValue = result.filters.q;
 			}
 			now = new Date();
 		} catch (e) {
 			if (seq !== requestSeq) return;
 			if (e instanceof ApiError && e.code === 'aborted') return;
+			if (!background) {
+				response = null;
+			}
 			error = e instanceof ApiError ? e.message : 'Failed to load fleet overview.';
 		} finally {
 			if (seq === requestSeq) {

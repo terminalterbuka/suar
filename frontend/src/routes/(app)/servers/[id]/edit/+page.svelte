@@ -304,7 +304,7 @@
 		</Card.Root>
 	{:else if server}
 		<div class="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
-			<form onsubmit={handleSubmit} novalidate aria-busy={submitting} class="space-y-5 xl:col-span-8">
+			<form onsubmit={handleSubmit} autocomplete="off" novalidate aria-busy={submitting} class="space-y-5 xl:col-span-8">
 			<Card.Root>
 				<Card.Header>
 					<Card.Title>Server Details</Card.Title>
@@ -317,7 +317,9 @@
 						</label>
 						<input
 							id="edit-name"
+							name="suar_server_name"
 							type="text"
+							autocomplete="off"
 							bind:value={name}
 							disabled={submitting}
 							class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
@@ -335,7 +337,11 @@
 							</label>
 							<input
 								id="edit-hostname"
+								name="suar_server_host"
 								type="text"
+								autocomplete="off"
+								autocapitalize="none"
+								spellcheck={false}
 								bind:value={hostname}
 								disabled={submitting}
 								class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
@@ -352,7 +358,9 @@
 							</label>
 							<input
 								id="edit-port"
+								name="suar_server_port"
 								type="number"
+								autocomplete="off"
 								min="1"
 								max="65535"
 								bind:value={port}
@@ -372,7 +380,11 @@
 						</label>
 						<input
 							id="edit-username"
+							name="suar_ssh_user"
 							type="text"
+							autocomplete="off"
+							autocapitalize="none"
+							spellcheck={false}
 							bind:value={username}
 							disabled={submitting}
 							class="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
@@ -515,7 +527,9 @@
 							</label>
 							<input
 								id="edit-password"
+								name="suar_ssh_secret"
 								type="password"
+								autocomplete="new-password"
 								bind:value={password}
 								placeholder="Enter password"
 								disabled={submitting}
@@ -589,6 +603,9 @@
 								</label>
 								<textarea
 									id="edit-key"
+									name="suar_ssh_private_key"
+									autocomplete="off"
+									spellcheck={false}
 									bind:value={privateKeyPEM}
 									rows={4}
 									placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;...&#10;-----END OPENSSH PRIVATE KEY-----"
@@ -607,7 +624,9 @@
 								</label>
 								<input
 									id="edit-phrase"
+									name="suar_ssh_key_passphrase"
 									type="password"
+									autocomplete="new-password"
 									bind:value={passphrase}
 									placeholder="Passphrase"
 									disabled={submitting}
