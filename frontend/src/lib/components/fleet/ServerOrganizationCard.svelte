@@ -104,7 +104,7 @@
 			await onSaved();
 		} catch (e) {
 			if (destroyed || startedFor !== serverId) return;
-			errorMsg = e instanceof ApiError ? e.message : 'Failed to save server organization.';
+			errorMsg = e instanceof ApiError ? e.message : 'Failed to save groups and tags.';
 		} finally {
 			if (!destroyed && startedFor === serverId) {
 				saving = false;
@@ -118,13 +118,13 @@
 		<div>
 			<div class="flex items-center gap-2">
 				<Folder class="size-5 text-muted-foreground" aria-hidden="true" />
-				<Card.Title>Organization</Card.Title>
+				<Card.Title>Groups &amp; Tags</Card.Title>
 			</div>
 			<Card.Description>Groups and tags assigned to this server</Card.Description>
 		</div>
 		{#if canOrganize && !editing}
 			<Button type="button" variant="outline" size="sm" onclick={openEditor}>
-				Edit organization
+				Edit groups &amp; tags
 			</Button>
 		{/if}
 	</Card.Header>
@@ -200,7 +200,7 @@
 								<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
 								<span>Saving…</span>
 							{:else}
-								<span>Save organization</span>
+								<span>Save groups &amp; tags</span>
 							{/if}
 						</Button>
 						<Button

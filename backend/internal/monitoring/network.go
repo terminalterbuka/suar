@@ -55,8 +55,8 @@ func parseNetRouteDefaultInterface(out []byte) string {
 	return bestIface
 }
 
-// parseNetDev parses /proc/net/dev interface counters, combining errs+drop into
-// RXErrors and TXErrors and supporting both "eth0:123" and "eth0: 123".
+// parseNetDev parses /proc/net/dev interface counters, recording physical
+// rx/tx errors (excluding rx_drop/tx_drop) and supporting both "eth0:123" and "eth0: 123".
 func parseNetDev(out []byte) []netDevCounters {
 	var entries []netDevCounters
 	for _, line := range parseLines(out) {
@@ -75,10 +75,10 @@ func parseNetDev(out []byte) []netDevCounters {
 		}
 		rxBytes, err1 := parseCounterInt64(cols[0])
 		rxErrs, err2 := parseCounterInt64(cols[2])
-		rxDrop, err3 := parseCounterInt64(cols[3])
+		_, err3 := parseCounterInt64(cols[3])
 		txBytes, err4 := parseCounterInt64(cols[8])
 		txErrs, err5 := parseCounterInt64(cols[10])
-		txDrop, err6 := parseCounterInt64(cols[11])
+		_, err6 := parseCounterInt64(cols[11])
 		if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil || err6 != nil {
 			continue
 		}
@@ -86,8 +86,8 @@ func parseNetDev(out []byte) []netDevCounters {
 			Interface: iface,
 			RXBytes:   rxBytes,
 			TXBytes:   txBytes,
-			RXErrors:  safeAddInt64(rxErrs, rxDrop),
-			TXErrors:  safeAddInt64(txErrs, txDrop),
+			RXErrors:  rxErrs,
+			TXErrors:  txErrs,
 		})
 	}
 	return entries

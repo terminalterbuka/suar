@@ -964,9 +964,10 @@ describe('server organization card', () => {
 
 		await renderDetail();
 		const card = screen.getByTestId('server-organization-card');
+		expect(card.textContent).toContain('Groups & Tags');
 		expect(card.textContent).toContain('prod');
 		expect(card.textContent).toContain('linux');
-		expect(screen.queryByRole('button', { name: 'Edit organization' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Edit groups & tags' })).toBeNull();
 		expect(listGroups).not.toHaveBeenCalled();
 		expect(listTags).not.toHaveBeenCalled();
 	});
@@ -991,7 +992,7 @@ describe('server organization card', () => {
 		expect(listGroups).not.toHaveBeenCalled();
 		expect(listTags).not.toHaveBeenCalled();
 
-		fireEvent.click(screen.getByRole('button', { name: 'Edit organization' }));
+		fireEvent.click(screen.getByRole('button', { name: 'Edit groups & tags' }));
 		await waitFor(() => expect(screen.getByLabelText('staging')).toBeTruthy());
 		expect(listGroups).toHaveBeenCalledTimes(1);
 		expect(listTags).toHaveBeenCalledTimes(1);
@@ -1005,7 +1006,7 @@ describe('server organization card', () => {
 		updatedOv.tags = [{ id: 2, name: 'linux' }];
 		vi.mocked(getServerOverview).mockResolvedValueOnce(updatedOv);
 
-		fireEvent.click(screen.getByRole('button', { name: 'Save organization' }));
+		fireEvent.click(screen.getByRole('button', { name: 'Save groups & tags' }));
 		await waitFor(() => expect(replaceServerGroups).toHaveBeenCalledWith(42, [3]));
 		expect(replaceServerTags).toHaveBeenCalledWith(42, [2]);
 		await waitFor(() => expect(vi.mocked(getServerOverview)).toHaveBeenCalledTimes(2));
@@ -1205,5 +1206,27 @@ describe('System Updates summary on server detail', () => {
 		expect(cleanSummary).toHaveTextContent('Up to date');
 		expect(cleanSummary).toHaveTextContent('dnf');
 		expect(screen.queryByTestId('server-reboot-required-badge')).toBeNull();
+	});
+
+	it('shows Power & Energy Usage card on bare metal with thermal sensors even when powerWatts is null', async () => {
+		const monBareMetal = monitoring();
+		monBareMetal.snapshot!.powerWatts = null;
+		monBareMetal.snapshot!.powerSource = null;
+		monBareMetal.snapshot!.temperature = {
+			cpuC: 52.0,
+			maxC: 61.0,
+			sensors: [{ id: 'hwmon0/temp1', name: 'coretemp', label: 'Package id 0', source: 'hwmon', tempC: 52.0 }]
+		};
+		const ovBareMetal = overview();
+		ovBareMetal.powerWatts = null;
+		ovBareMetal.energyKwh24h = null;
+		ovBareMetal.energyKwh7d = null;
+		ovBareMetal.energyKwh30d = null;
+		vi.mocked(getMonitoring).mockResolvedValueOnce(monBareMetal);
+		vi.mocked(getServerOverview).mockResolvedValueOnce(ovBareMetal);
+
+		await renderDetail();
+		expect(screen.getByTestId('server-power-card')).toBeTruthy();
+		expect(screen.getByTestId('server-power-empty')).toHaveTextContent('Power settings');
 	});
 });

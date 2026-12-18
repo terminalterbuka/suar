@@ -198,6 +198,21 @@ import type {
 	const displayEnergy24h = $derived(monitoringData?.overview?.energyKwh24h ?? null);
 	const displayEnergy7d = $derived(monitoringData?.overview?.energyKwh7d ?? null);
 	const displayEnergy30d = $derived(monitoringData?.overview?.energyKwh30d ?? null);
+	const hasBareMetalThermal = $derived(
+		(monitoringData?.monitoring.snapshot?.temperature?.sensors?.length ?? 0) > 0 ||
+			monitoringData?.monitoring.snapshot?.temperature?.cpuC != null ||
+			monitoringData?.monitoring.snapshot?.temperature?.maxC != null ||
+			monitoringData?.overview?.tempCpuC != null ||
+			monitoringData?.overview?.tempMaxC != null
+	);
+	const showPowerCard = $derived(
+		displayPowerWatts !== null ||
+			displayEnergy24h !== null ||
+			displayEnergy7d !== null ||
+			displayEnergy30d !== null ||
+			hasBareMetalThermal ||
+			server?.powerMode === 'manual_estimate'
+	);
 
 	function abortError(): ApiError {
 		return new ApiError(0, 'aborted', 'Request cancelled');
@@ -771,7 +786,7 @@ import type {
 					</Card.Content>
 				</Card.Root>
 
-				{#if displayPowerWatts !== null || displayEnergy24h !== null || displayEnergy7d !== null || displayEnergy30d !== null}
+				{#if showPowerCard}
 					<!-- Power & Energy Usage Card -->
 					<Card.Root data-testid="server-power-card">
 					<Card.Header>
@@ -803,7 +818,7 @@ import type {
 								<span>
 									{server.powerMode === 'disabled'
 										? 'Power monitoring is disabled for this server.'
-										: 'No power sensor detected yet.'}
+										: 'No readable hardware power sensor (e.g. RAPL requires root). Configure TDP in Power settings for estimated draw.'}
 								</span>
 								<a href="/servers/{serverId}/edit" class="font-medium text-primary hover:underline">
 									Power settings

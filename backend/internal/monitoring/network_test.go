@@ -49,16 +49,16 @@ func TestParseNetDevAndSelectPrimary(t *testing.T) {
 	if len(devs) != 4 {
 		t.Fatalf("parseNetDev len = %d, want 4: %+v", len(devs), devs)
 	}
-	// Verify no-space-after-colon eth0:1048576 and errs+drop sums.
+	// Verify no-space-after-colon eth0:1048576 and errs only (excluding drop).
 	eth0 := devs[2]
-	if eth0.Interface != "eth0" || eth0.RXBytes != 1048576 || eth0.TXBytes != 524288 || eth0.RXErrors != 5 || eth0.TXErrors != 5 {
+	if eth0.Interface != "eth0" || eth0.RXBytes != 1048576 || eth0.TXBytes != 524288 || eth0.RXErrors != 2 || eth0.TXErrors != 1 {
 		t.Fatalf("eth0 = %+v", eth0)
 	}
 
 	// Default route picks ens3 even though eth0 has more bytes.
 	routeOut := []byte("Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\nens3\t00000000\t0100000A\t0003\t0\t0\t100\t00000000\t0\t0\t0\n")
 	primary, ok := selectPrimaryNetStats(routeOut, devOut)
-	if !ok || primary.Interface != "ens3" || primary.RXErrors != 1 || primary.TXErrors != 2 {
+	if !ok || primary.Interface != "ens3" || primary.RXErrors != 0 || primary.TXErrors != 2 {
 		t.Fatalf("selectPrimaryNetStats(with route) = %+v, ok=%v", primary, ok)
 	}
 

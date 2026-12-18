@@ -84,6 +84,16 @@
 		)
 	);
 
+	function formatCompactErrors(count: number): string {
+		if (count >= 1_000_000) {
+			return `${(count / 1_000_000).toFixed(count >= 10_000_000 ? 1 : 2).replace(/\.0+$/, '')}M`;
+		}
+		if (count >= 1_000) {
+			return `${(count / 1_000).toFixed(count >= 10_000 ? 1 : 2).replace(/\.0+$/, '')}K`;
+		}
+		return count.toLocaleString('en-US');
+	}
+
 	const totalErrors = $derived.by(() => {
 		let sum = 0;
 		for (const p of sortedPoints) {
@@ -238,8 +248,9 @@
 					variant="outline"
 					class="border-amber-300 bg-amber-100 text-amber-900 tabular-nums dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300"
 					data-testid="network-errors-badge"
+					title={`${totalErrors.toLocaleString('en-US')} physical interface ${totalErrors === 1 ? 'error' : 'errors'} in selected range`}
 				>
-					{totalErrors} {totalErrors === 1 ? 'error' : 'errors'}
+					{formatCompactErrors(totalErrors)} {totalErrors === 1 ? 'error' : 'errors'}
 				</Badge>
 			{/if}
 		</div>

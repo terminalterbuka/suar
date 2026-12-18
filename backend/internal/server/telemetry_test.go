@@ -475,8 +475,8 @@ func TestTelemetryObservabilityFieldsAndLegacyNulls(t *testing.T) {
 	}
 	lastPt := hist.Points[len(hist.Points)-1]
 	if lastPt.CPUUserPctAvg == nil || lastPt.Load5Avg == nil || lastPt.RunqSizeMax == nil ||
-		lastPt.ProcsBlockedMax == nil || lastPt.NetRXErrorsSum == nil || *lastPt.NetRXErrorsSum != 3 ||
-		lastPt.NetTXErrorsSum == nil || *lastPt.NetTXErrorsSum != 1 {
+		lastPt.ProcsBlockedMax == nil || lastPt.NetRXErrorsSum == nil || *lastPt.NetRXErrorsSum != 0 ||
+		lastPt.NetTXErrorsSum == nil || *lastPt.NetTXErrorsSum != 0 {
 		t.Fatalf("unexpected point observability fields: %+v", lastPt)
 	}
 }
@@ -539,5 +539,57 @@ func TestTelemetryTemperatureSummaryAndBuckets(t *testing.T) {
 	}
 	if vpsHist.Summary.TempCPUC != nil || vpsHist.Summary.TempMaxC != nil {
 		t.Fatalf("expected nil thermal summary for VPS, got cpu=%+v max=%+v", vpsHist.Summary.TempCPUC, vpsHist.Summary.TempMaxC)
+	}
+}
+
+func TestTelemetryNetworkErrorDeltaAndCounterReset(t *testing.T) {
+	ctx := context.Background()
+	_, store := testDB(t)
+	srv, err := store.Create(ctx, nil, sampleServer("net-delta-host"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	base := time.Date(2026, 12, 16, 14, 0, 0, 0, time.UTC)
+	samples := []struct {
+		at    time.Time
+		rxErr int64
+		txErr int64
+	}{
+		{base, 73607600, 100},                     // baseline: delta 0
+		{base.Add(2 * time.Minute), 73607605, 102}, // +5 rx, +2 tx
+		{base.Add(4 * time.Minute), 3, 1},          // reboot/counter reset: +3 rx, +1 tx
+	}
+	for _, s := range samples {
+		p := successPatch(srv.ID, s.at)
+		p.NetInterface = SetValue("eth0")
+		p.NetRXBps = SetValue(1000.0)
+		p.NetTXBps = SetValue(500.0)
+		p.NetRXErrors = SetValue(s.rxErr)
+		p.NetTXErrors = SetValue(s.txErr)
+		if err := store.UpsertMonitoringSnapshot(ctx, nil, p); err != nil {
+			t.Fatalf("UpsertMonitoringSnapshot: %v", err)
+		}
+	}
+
+	tr, err := ParseTelemetryRange("1h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hist, err := store.QueryTelemetryHistory(ctx, srv.ID, tr, base.Add(-time.Minute), base.Add(10*time.Minute))
+	if err != nil {
+		t.Fatalf("QueryTelemetryHistory: %v", err)
+	}
+	var totalRx, totalTx int64
+	for _, pt := range hist.Points {
+		if pt.NetRXErrorsSum != nil {
+			totalRx += *pt.NetRXErrorsSum
+		}
+		if pt.NetTXErrorsSum != nil {
+			totalTx += *pt.NetTXErrorsSum
+		}
+	}
+	if totalRx != 8 || totalTx != 3 {
+		t.Fatalf("expected delta rx=8 tx=3 (not cumulative), got rx=%d tx=%d", totalRx, totalTx)
 	}
 }

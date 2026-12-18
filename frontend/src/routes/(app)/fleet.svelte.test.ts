@@ -1222,4 +1222,50 @@ describe('fleet uptime heartbeat strip', () => {
 		const vpsRow = rows.find((r) => r.textContent?.includes('vps-01'))!;
 		expect(within(vpsRow).queryByTestId('fleet-temp-reading')).toBeNull();
 	});
+
+	it('renders Groups & Tags header and 2-row group/tag layout with relaxed tag limit and overflow tooltips', async () => {
+		const response = makeResponse({
+			servers: [
+				{
+					...makeResponse().servers[0],
+					id: 11,
+					name: 'edge-gateway-01',
+					hostname: '10.10.0.11',
+					groups: [{ id: 1, name: 'Production Core Infrastructure' }],
+					tags: [
+						{ id: 1, name: 'linux' },
+						{ id: 2, name: 'baremetal' },
+						{ id: 3, name: 'jakarta' },
+						{ id: 4, name: 'nvme' },
+						{ id: 5, name: 'critical' },
+						{ id: 6, name: 'monitored' }
+					]
+				}
+			]
+		});
+		vi.mocked(getFleetOverview).mockResolvedValueOnce(response);
+
+		render(Fleet);
+		await navigateTo();
+		await waitFor(() => expect(screen.getByText('edge-gateway-01')).toBeTruthy());
+
+		expect(screen.getByRole('columnheader', { name: 'Groups & Tags' })).toBeTruthy();
+		expect(screen.queryByRole('columnheader', { name: 'Context' })).toBeNull();
+
+		const groupsRow = screen.getByTestId('fleet-row-groups');
+		expect(within(groupsRow).getByText('Production Core Infrastructure')).toHaveAttribute(
+			'title',
+			'Production Core Infrastructure'
+		);
+
+		const tagsRow = screen.getByTestId('fleet-row-tags');
+		expect(within(tagsRow).getByText('#linux')).toBeTruthy();
+		expect(within(tagsRow).getByText('#baremetal')).toBeTruthy();
+		expect(within(tagsRow).getByText('#jakarta')).toBeTruthy();
+		expect(within(tagsRow).getByText('#nvme')).toBeTruthy();
+		expect(within(tagsRow).queryByText('#critical')).toBeNull();
+
+		const overflowBadge = within(tagsRow).getByText('+2');
+		expect(overflowBadge).toHaveAttribute('title', '#critical, #monitored');
+	});
 });

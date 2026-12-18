@@ -74,7 +74,7 @@
 				<th scope="col" class="px-4 py-2.5 align-middle font-medium whitespace-nowrap">Health</th>
 				<th scope="col" class="px-4 py-2.5 pr-6 align-middle font-medium whitespace-nowrap">Uptime</th>
 				<th scope="col" class="px-4 py-2.5 align-middle font-medium">Metrics</th>
-				<th scope="col" class="hidden px-4 py-2.5 align-middle font-medium xl:table-cell">Context</th>
+				<th scope="col" class="hidden px-4 py-2.5 align-middle font-medium xl:table-cell">Groups &amp; Tags</th>
 				<th scope="col" class="hidden w-px px-4 py-2.5 align-middle font-medium whitespace-nowrap lg:table-cell">Last check</th>
 				{#if hasRowActions}
 					<th scope="col" class="w-px px-4 py-2.5 text-right align-middle font-medium whitespace-nowrap">Actions</th>
@@ -234,36 +234,50 @@
 							{/if}
 						</div>
 					</td>
-					<td class="hidden max-w-[10rem] px-4 py-2.5 align-middle text-xs text-muted-foreground xl:table-cell 2xl:max-w-[13rem]">
+					<td class="hidden min-w-[11rem] max-w-[16rem] px-4 py-2.5 align-middle text-xs text-muted-foreground xl:table-cell 2xl:max-w-[20rem]">
 						{#if row.groups.length === 0 && row.tags.length === 0}
 							<span class="text-muted-foreground/60">—</span>
 						{:else}
-							<div class="flex flex-wrap items-center gap-1">
-								{#each row.groups.slice(0, 2) as group (group.id)}
-									<span
-										class="inline-flex max-w-[6.5rem] items-center truncate whitespace-nowrap rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground/85"
-										title={`Group: ${group.name}`}
-									>
-										{group.name}
-									</span>
-								{/each}
-								{#if row.groups.length > 2}
-									<span class="whitespace-nowrap text-[11px] text-muted-foreground" title={row.groups.map((g) => g.name).join(', ')}>
-										+{row.groups.length - 2}
-									</span>
+							<div class="flex flex-col gap-1" data-testid="fleet-row-groups-tags">
+								{#if row.groups.length > 0}
+									<div class="flex min-w-0 items-center gap-1" data-testid="fleet-row-groups">
+										{#each row.groups.slice(0, 2) as group (group.id)}
+											<span
+												class="inline-flex min-w-0 max-w-[11rem] items-center truncate whitespace-nowrap rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground/85 2xl:max-w-[14rem]"
+												title={group.name}
+											>
+												{group.name}
+											</span>
+										{/each}
+										{#if row.groups.length > 2}
+											<span
+												class="shrink-0 whitespace-nowrap rounded bg-muted/70 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+												title={row.groups.slice(2).map((g) => g.name).join(', ')}
+											>
+												+{row.groups.length - 2}
+											</span>
+										{/if}
+									</div>
 								{/if}
-								{#each row.tags.slice(0, 2) as tag (tag.id)}
-									<span
-										class="inline-flex max-w-[6.5rem] items-center truncate whitespace-nowrap rounded border border-border bg-background/60 px-1.5 py-0.5 text-[11px] text-muted-foreground"
-										title={`Tag: ${tag.name}`}
-									>
-										#{tag.name}
-									</span>
-								{/each}
-								{#if row.tags.length > 2}
-									<span class="whitespace-nowrap text-[11px] text-muted-foreground" title={row.tags.map((t) => t.name).join(', ')}>
-										+{row.tags.length - 2}
-									</span>
+								{#if row.tags.length > 0}
+									<div class="flex flex-wrap items-center gap-1" data-testid="fleet-row-tags">
+										{#each row.tags.slice(0, 4) as tag (tag.id)}
+											<span
+												class="inline-flex max-w-[8rem] items-center truncate whitespace-nowrap rounded border border-border bg-background/60 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+												title={`#${tag.name}`}
+											>
+												#{tag.name}
+											</span>
+										{/each}
+										{#if row.tags.length > 4}
+											<span
+												class="shrink-0 whitespace-nowrap rounded border border-border/70 bg-background/40 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+												title={row.tags.slice(4).map((t) => `#${t.name}`).join(', ')}
+											>
+												+{row.tags.length - 4}
+											</span>
+										{/if}
+									</div>
 								{/if}
 							</div>
 						{/if}

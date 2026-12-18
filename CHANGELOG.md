@@ -1,5 +1,14 @@
 # Changelog
 
+## [v1.6.2] — 2026-12-18 — Groups & Tags 2-Row Layout, Bare-Metal Power Card & Network Error Deltas
+
+Patch release refining Fleet table organization density, bare-metal power card visibility, and timeframe-accurate network error reporting without database migrations.
+
+### Changed & Fixed
+- **Groups & Tags Standardization & 2-Row Fleet Layout:** Unified `CONTEXT` / `Organization` labels to `Groups & Tags` across Fleet and Server Detail (`ServerOrganizationCard`), widened the Fleet cell with a compact 2-row layout (`fleet-row-groups` on row 1 with full-name `title` tooltip, `fleet-row-tags` on row 2 showing up to 4 `#tags` before `+N` with hidden-tags tooltip).
+- **Bare-Metal `Power & Energy Usage` Card Visibility:** Kept `Power & Energy Usage` visible on bare-metal hosts (detected via `/sys` thermal sensors or `manual_estimate` mode) even when non-root RAPL (`0400 root:root`) is unreadable, surfacing `Power settings` for TDP estimation while preserving least privilege.
+- **Network Errors Physical-Only Separation, Timeframe Deltas & Formatting:** Separated physical `rx_errs`/`tx_errs` from `rx_drop`/`tx_drop` in `/proc/net/dev` parsing, computed non-negative per-timeframe deltas via SQL `LAG(...)` (safe across counter resets/reboots), and added compact `K`/`M` formatting with exact thousand-separated tooltips on `network-errors-badge`.
+
 ## [v1.6.1] — 2026-12-18 — Search Focus Stability, Anti-Autofill & Manual Sign-Out Fix
 
 Patch release resolving UI focus, browser autofill, and logout notification edge cases without database migrations.

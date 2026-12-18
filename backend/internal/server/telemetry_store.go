@@ -334,6 +334,38 @@ func optionalMetricSummaryStats(minV, avgV, maxV, latestV sql.NullFloat64) *Metr
 
 func queryTelemetryPoints(ctx context.Context, exec dbExecer, serverID int64, from, to time.Time, bucketSeconds int64) ([]TelemetryPoint, error) {
 	rows, err := exec.QueryContext(ctx, `
+		WITH ordered_samples AS (
+			SELECT
+				sampled_at, status,
+				cpu_percent, cpu_user_pct, cpu_system_pct, cpu_iowait_pct, cpu_irq_pct, cpu_other_pct, cpu_idle_pct,
+				memory_percent, disk_percent, load_1, load_5, load_15,
+				runq_size, procs_total, procs_blocked, cpu_cores,
+				latency_ms, power_watts, net_rx_bps, net_tx_bps,
+				net_rx_errors,
+				LAG(net_rx_errors) OVER (ORDER BY sampled_at ASC) AS prev_rx_errors,
+				net_tx_errors,
+				LAG(net_tx_errors) OVER (ORDER BY sampled_at ASC) AS prev_tx_errors,
+				temp_cpu_c, temp_max_c
+			FROM server_metric_samples
+			WHERE server_id = $1
+			  AND sampled_at >= $2
+			  AND sampled_at <= $3
+		),
+		delta_samples AS (
+			SELECT
+				*,
+				CASE
+					WHEN prev_rx_errors IS NULL OR net_rx_errors IS NULL THEN 0::bigint
+					WHEN net_rx_errors >= prev_rx_errors THEN (net_rx_errors - prev_rx_errors)::bigint
+					ELSE net_rx_errors::bigint
+				END AS rx_err_delta,
+				CASE
+					WHEN prev_tx_errors IS NULL OR net_tx_errors IS NULL THEN 0::bigint
+					WHEN net_tx_errors >= prev_tx_errors THEN (net_tx_errors - prev_tx_errors)::bigint
+					ELSE net_tx_errors::bigint
+				END AS tx_err_delta
+			FROM ordered_samples
+		)
 		SELECT
 			to_timestamp((floor(extract(epoch from sampled_at)::numeric / $4::numeric) * $4::numeric)::double precision) AS bucket_ts,
 			COUNT(*) AS sample_count,
@@ -358,13 +390,10 @@ func queryTelemetryPoints(ctx context.Context, exec dbExecer, serverID int64, fr
 			AVG(power_watts), MAX(power_watts),
 			AVG(net_rx_bps), MAX(net_rx_bps),
 			AVG(net_tx_bps), MAX(net_tx_bps),
-			SUM(net_rx_errors)::bigint, SUM(net_tx_errors)::bigint,
+			SUM(rx_err_delta)::bigint, SUM(tx_err_delta)::bigint,
 			AVG(temp_cpu_c), MAX(temp_cpu_c),
 			AVG(temp_max_c), MAX(temp_max_c)
-		FROM server_metric_samples
-		WHERE server_id = $1
-		  AND sampled_at >= $2
-		  AND sampled_at <= $3
+		FROM delta_samples
 		GROUP BY 1
 		ORDER BY 1 ASC`,
 		serverID, from, to, bucketSeconds,

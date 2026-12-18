@@ -164,3 +164,34 @@ func TestRunnerPowerCollectorModesAndPriority(t *testing.T) {
 		}
 	})
 }
+
+func TestCollectPowerRAPLPermissionDeniedFallback(t *testing.T) {
+	// Non-root SSH user gets exit code 1 (permission denied) on RAPL energy_uj.
+	script := happyScript()
+	script["cat /sys/class/powercap/intel-rapl:0/energy_uj"] = []scriptStep{{code: 1}}
+
+	idle := 30.0
+	maxW := 130.0
+	res := runPowerTest(t, script, server.TestRequest{
+		PowerMode: server.PowerModeAuto,
+		IdleWatts: &idle,
+		MaxWatts:  &maxW,
+	})
+	if res.OperationalStatus != "online" {
+		t.Fatalf("expected online status on RAPL permission denied, got %s", res.OperationalStatus)
+	}
+	if res.PowerWatts == nil || *res.PowerWatts <= 0 || res.PowerSource == nil || *res.PowerSource != server.PowerSourceEstimated {
+		t.Fatalf("expected estimated fallback power, got watts=%v src=%v", res.PowerWatts, res.PowerSource)
+	}
+
+	// Without TDP configured, RAPL permission denied degrades gracefully to power_unavailable without failure.
+	resNoTDP := runPowerTest(t, script, server.TestRequest{
+		PowerMode: server.PowerModeAuto,
+	})
+	if resNoTDP.OperationalStatus != "online" || resNoTDP.PowerWatts != nil {
+		t.Fatalf("expected online with nil watts without TDP, got status=%s watts=%v", resNoTDP.OperationalStatus, resNoTDP.PowerWatts)
+	}
+	if resNoTDP.CollectorStatus[string(CollectorPower)].State != StateUnsupported {
+		t.Fatalf("expected unsupported power_unavailable, got %+v", resNoTDP.CollectorStatus[string(CollectorPower)])
+	}
+}

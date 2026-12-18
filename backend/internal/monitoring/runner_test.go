@@ -770,7 +770,7 @@ func TestRunnerNetworkAndObservabilityFields(t *testing.T) {
 			res.NetRXBytesRaw == nil || *res.NetRXBytesRaw != 500000 ||
 			res.NetTXBytesRaw == nil || *res.NetTXBytesRaw != 250000 ||
 			res.NetRXErrorsRaw == nil || *res.NetRXErrorsRaw != 1 ||
-			res.NetTXErrorsRaw == nil || *res.NetTXErrorsRaw != 2 ||
+			res.NetTXErrorsRaw == nil || *res.NetTXErrorsRaw != 0 ||
 			res.NetSampledAt == nil {
 			t.Fatalf("network fields = %+v", res)
 		}
