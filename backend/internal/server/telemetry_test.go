@@ -556,7 +556,7 @@ func TestTelemetryNetworkErrorDeltaAndCounterReset(t *testing.T) {
 		rxErr int64
 		txErr int64
 	}{
-		{base, 73607600, 100},                     // baseline: delta 0
+		{base, 73607600, 100},                      // baseline: delta 0
 		{base.Add(2 * time.Minute), 73607605, 102}, // +5 rx, +2 tx
 		{base.Add(4 * time.Minute), 3, 1},          // reboot/counter reset: +3 rx, +1 tx
 	}

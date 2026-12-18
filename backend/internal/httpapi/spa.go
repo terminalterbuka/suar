@@ -13,17 +13,29 @@ import (
 // routing works.
 func newSPAHandler(dir string) http.Handler {
 	fsys := os.DirFS(dir)
-	files := http.FileServerFS(fsys)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+
+		// Browsers request /favicon.ico implicitly; alias it to the SVG icon
+		// instead of letting it fall through to index.html (text/html).
+		if name == "favicon.ico" {
+			if _, err := fs.Stat(fsys, name); err != nil {
+				if _, svgErr := fs.Stat(fsys, "favicon.svg"); svgErr == nil {
+					name = "favicon.svg"
+				}
+			}
+		}
 
 		if name != "" {
 			if info, err := fs.Stat(fsys, name); err == nil && !info.IsDir() {
 				if strings.HasPrefix(name, "_app/immutable/") {
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 				}
-				files.ServeHTTP(w, r)
+				if strings.HasSuffix(name, ".svg") {
+					w.Header().Set("Content-Type", "image/svg+xml")
+				}
+				http.ServeFileFS(w, r, fsys, name)
 				return
 			}
 		}

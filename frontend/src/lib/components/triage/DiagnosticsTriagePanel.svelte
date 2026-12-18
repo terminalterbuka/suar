@@ -27,7 +27,8 @@
 		runServerTriage,
 		triageStatusBadgeClass
 	} from '$lib/triage/client';
-	import type { TriageCheckDescriptor, TriageCheckResult, TriageRun } from '$lib/triage/types';
+	import type { TriageCheckDescriptor, TriageRun } from '$lib/triage/types';
+	import TriageCheckDetails from './TriageCheckDetails.svelte';
 	import { formatLocalTime, formatUtcTime } from '$lib/utils/datetime';
 
 	let {
@@ -157,28 +158,6 @@
 				running = false;
 			}
 		}
-	}
-
-	function formatDetailValue(value: unknown): string {
-		if (value === null || value === undefined) return '—';
-		if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-			return String(value);
-		}
-		if (Array.isArray(value)) {
-			return value.map((item) => (typeof item === 'string' ? item : JSON.stringify(item))).join('\n');
-		}
-		try {
-			return JSON.stringify(value, null, 2);
-		} catch {
-			return String(value);
-		}
-	}
-
-	function detailEntries(result: TriageCheckResult): Array<{ key: string; text: string }> {
-		if (!result.details || typeof result.details !== 'object') return [];
-		return Object.entries(result.details)
-			.filter(([, val]) => val !== null && val !== undefined && !(Array.isArray(val) && val.length === 0))
-			.map(([key, val]) => ({ key, text: formatDetailValue(val) }));
 	}
 
 	onDestroy(() => {
@@ -439,7 +418,6 @@
 						{:else}
 							<div class="space-y-2.5">
 								{#each selectedRun.results as result (result.checkId)}
-									{@const entries = detailEntries(result)}
 									<article
 										class="rounded-md border border-border bg-muted/15 p-3"
 										data-testid={`triage-check-result-${result.checkId}`}
@@ -494,18 +472,7 @@
 											</div>
 										{/if}
 
-										{#if entries.length > 0}
-											<div class="mt-2 space-y-1.5 border-t border-border/70 pt-2">
-												{#each entries as entry (entry.key)}
-													<div>
-														<div class="font-mono text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-															{entry.key}
-														</div>
-														<pre class="mt-0.5 max-h-36 overflow-auto rounded bg-background/80 p-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-foreground">{entry.text}</pre>
-													</div>
-												{/each}
-											</div>
-										{/if}
+										<TriageCheckDetails {result} />
 									</article>
 								{/each}
 							</div>

@@ -155,3 +155,28 @@ func TestSPAServing(t *testing.T) {
 		t.Fatalf("api fallthrough: %d", rec.Code)
 	}
 }
+
+func TestSPAFaviconServedWithoutAuth(t *testing.T) {
+	dir := t.TempDir()
+	svg := `<svg xmlns="http://www.w3.org/2000/svg"></svg>`
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html>shell</html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "favicon.svg"), []byte(svg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := newTestHandler(t, fakeHealth{health.StatusOK}, dir)
+
+	for _, p := range []string{"/favicon.svg", "/favicon.ico"} {
+		rec := do(h, http.MethodGet, p)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status %d", p, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); ct != "image/svg+xml" {
+			t.Fatalf("%s: content-type %q, want image/svg+xml", p, ct)
+		}
+		if strings.Contains(rec.Body.String(), "shell") || rec.Body.String() != svg {
+			t.Fatalf("%s: unexpected body %q", p, rec.Body.String())
+		}
+	}
+}

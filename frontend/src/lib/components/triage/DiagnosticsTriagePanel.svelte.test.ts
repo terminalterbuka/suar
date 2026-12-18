@@ -244,4 +244,104 @@ describe('DiagnosticsTriagePanel', () => {
 			expect.objectContaining({ signal: expect.any(AbortSignal), background: true })
 		);
 	});
+
+	it('renders structured tables for failed_services, bruteforce, and dmesg with collapsed raw JSON', async () => {
+		const structuredRun: TriageRun = {
+			id: 202,
+			serverId: 42,
+			serverName: 'baremetal-01',
+			triggerSource: 'manual',
+			overallStatus: 'warning',
+			windowHours: 24,
+			checksRequested: ['failed_services', 'bruteforce', 'dmesg'],
+			summaryText: 'Structured findings',
+			startedAt: '2026-12-18T02:00:00Z',
+			completedAt: '2026-12-18T02:00:02Z',
+			durationMs: 1200,
+			results: [
+				{
+					checkId: 'failed_services',
+					label: 'Failed Services',
+					status: 'warning',
+					summary: '1 failed systemd unit(s) detected',
+					details: {
+						supported: true,
+						failedCount: 1,
+						units: [
+							{
+								unit: 'nginx.service',
+								load: 'loaded',
+								active: 'failed',
+								sub: 'failed',
+								description: 'A high performance web server'
+							}
+						]
+					},
+					findingsCount: 1,
+					windowHours: 24,
+					durationMs: 300
+				},
+				{
+					checkId: 'bruteforce',
+					label: 'SSH Brute-Force & Connection Floods',
+					status: 'warning',
+					summary: '12 failed SSH attempts',
+					details: {
+						authLog: {
+							source: 'journalctl',
+							failedAttempts: 12,
+							uniqueIPs: 1,
+							topSourceIPs: [{ ip: '203.0.113.5', count: 12 }]
+						},
+						connections: {
+							synRecvCount: 0,
+							maxConnectionsPerIP: 2,
+							topRemoteIPs: []
+						},
+						fail2ban: { available: false }
+					},
+					findingsCount: 12,
+					windowHours: 24,
+					durationMs: 450
+				},
+				{
+					checkId: 'dmesg',
+					label: 'Kernel Errors',
+					status: 'warning',
+					summary: '1 kernel error',
+					details: {
+						source: 'journalctl -k',
+						matchedLines: 1,
+						criticalMatches: 0,
+						sampleLines: ['[123.45] nvme0n1: I/O tag timeout']
+					},
+					findingsCount: 1,
+					windowHours: 24,
+					durationMs: 450
+				}
+			]
+		};
+		vi.mocked(listServerTriageRuns).mockResolvedValueOnce({
+			items: [structuredRun],
+			total: 1,
+			limit: 20,
+			offset: 0
+		});
+
+		render(DiagnosticsTriagePanel, { props: { serverId: 42, canRun: true } });
+		await waitFor(() => expect(screen.getByTestId('triage-table-failed-services')).toBeTruthy());
+
+		expect(screen.getByTestId('triage-table-failed-services')).toHaveTextContent('nginx.service');
+		expect(screen.getByTestId('triage-summary-bruteforce')).toHaveTextContent('12');
+		expect(screen.getByTestId('triage-table-bruteforce-auth')).toHaveTextContent('203.0.113.5');
+		expect(screen.getByTestId('triage-list-dmesg')).toHaveTextContent('nvme0n1: I/O tag timeout');
+
+		const rawDetails = screen.getAllByTestId('triage-raw-json');
+		expect(rawDetails.length).toBe(3);
+		for (const el of rawDetails) {
+			expect((el as HTMLDetailsElement).open).toBe(false);
+		}
+		await fireEvent.click(rawDetails[0].querySelector('summary')!);
+		expect((rawDetails[0] as HTMLDetailsElement).open).toBe(true);
+	});
 });

@@ -1,10 +1,12 @@
 <script lang="ts">
-	import { CircleHelp, ExternalLink } from '@lucide/svelte';
+	import { BookOpen, CircleHelp, ExternalLink, Link2 } from '@lucide/svelte';
 
 	interface HelpLink {
 		label: string;
 		href: string;
 	}
+
+	type HelpTab = 'links' | 'reference';
 
 	const HELP_LINKS: HelpLink[] = [
 		{
@@ -29,20 +31,42 @@
 		}
 	];
 
+	const OPERATOR_GUIDE_URL = HELP_LINKS[0].href.replace(
+		'/tree/main/docs',
+		'/blob/main/docs/OPERATOR_GUIDE.md'
+	);
+
+	const MENU_LINKS: HelpLink[] = [
+		HELP_LINKS[0],
+		{
+			label: 'Operator Guide',
+			href: OPERATOR_GUIDE_URL
+		},
+		...HELP_LINKS.slice(1)
+	];
+
 	const uid = $props.id();
 	const menuId = $derived(`${uid}-help-menu`);
+	const linksPanelId = $derived(`${uid}-help-panel-links`);
+	const referencePanelId = $derived(`${uid}-help-panel-reference`);
 
 	let open = $state(false);
+	let activeTab = $state<HelpTab>('links');
 	let containerRef = $state<HTMLDivElement | null>(null);
 	let triggerRef = $state<HTMLButtonElement | null>(null);
 
 	function toggleMenu(): void {
-		open = !open;
+		if (open) {
+			closeMenu(false);
+			return;
+		}
+		open = true;
 	}
 
 	function closeMenu(restoreFocus = false): void {
 		if (!open) return;
 		open = false;
+		activeTab = 'links';
 		if (restoreFocus) {
 			triggerRef?.focus();
 		}
@@ -102,26 +126,159 @@
 			id={menuId}
 			role="menu"
 			aria-label="Help and Support"
-			class="absolute top-full right-0 z-50 mt-1.5 w-60 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+			class="absolute top-full right-0 z-50 mt-1.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg {activeTab ===
+			'reference'
+				? 'w-[22rem] max-w-[calc(100vw-1.5rem)] sm:w-[25rem]'
+				: 'w-64'}"
 		>
-			<div class="border-b border-border px-2.5 py-2 text-xs font-semibold text-foreground">
-				Help and Support
+			<div class="border-b border-border px-2.5 pt-2 pb-1.5">
+				<div class="text-xs font-semibold text-foreground">Help and Support</div>
+				<div
+					role="tablist"
+					aria-label="Help sections"
+					class="mt-2 grid grid-cols-2 gap-1 rounded-md bg-muted/60 p-0.5"
+				>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={activeTab === 'links'}
+						aria-controls={linksPanelId}
+						onclick={() => (activeTab = 'links')}
+						class="inline-flex items-center justify-center gap-1.5 rounded px-2 py-1 text-[11px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring {activeTab ===
+						'links'
+							? 'bg-background text-foreground shadow-xs'
+							: 'text-muted-foreground hover:text-foreground'}"
+					>
+						<Link2 class="size-3 shrink-0" aria-hidden="true" />
+						<span>Links</span>
+					</button>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={activeTab === 'reference'}
+						aria-controls={referencePanelId}
+						onclick={() => (activeTab = 'reference')}
+						class="inline-flex items-center justify-center gap-1.5 rounded px-2 py-1 text-[11px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring {activeTab ===
+						'reference'
+							? 'bg-background text-foreground shadow-xs'
+							: 'text-muted-foreground hover:text-foreground'}"
+					>
+						<BookOpen class="size-3 shrink-0" aria-hidden="true" />
+						<span>Operator Reference</span>
+					</button>
+				</div>
 			</div>
-			<div class="py-1">
-				{#each HELP_LINKS as item (item.href)}
+
+			{#if activeTab === 'links'}
+				<div id={linksPanelId} role="tabpanel" class="py-1">
+					{#each MENU_LINKS as item (item.href)}
+						<a
+							href={item.href}
+							target="_blank"
+							rel="noopener noreferrer"
+							role="menuitem"
+							onclick={() => closeMenu(false)}
+							class="flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors outline-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground"
+						>
+							<span>{item.label}</span>
+							<ExternalLink class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+						</a>
+					{/each}
+				</div>
+			{:else}
+				<div
+					id={referencePanelId}
+					role="tabpanel"
+					data-testid="operator-reference-panel"
+					class="max-h-[70vh] space-y-2.5 overflow-y-auto px-2.5 py-2 text-[11px] leading-relaxed text-muted-foreground"
+				>
+					<section class="space-y-1">
+						<h3 class="text-[11px] font-semibold text-foreground">Fleet Statuses</h3>
+						<ul class="space-y-0.5">
+							<li>
+								<span class="font-medium text-foreground">Online:</span> SSH reachable and all core collectors succeeded.
+							</li>
+							<li>
+								<span class="font-medium text-foreground">Degraded:</span> SSH reachable, but a core collector failed or timed out.
+							</li>
+							<li>
+								<span class="font-medium text-foreground">Offline:</span> SSH dial, auth, or host-key verification failed.
+							</li>
+							<li>
+								<span class="font-medium text-foreground">Unknown:</span> Server has not been polled yet.
+							</li>
+							<li>
+								<span class="font-medium text-foreground">Stale:</span> Snapshot age exceeds stale threshold; last known health is retained.
+							</li>
+						</ul>
+					</section>
+
+					<section class="space-y-1 border-t border-border/70 pt-2">
+						<h3 class="text-[11px] font-semibold text-foreground">OS Update Badges</h3>
+						<p>
+							<span class="font-medium text-amber-700 dark:text-amber-300">Amber</span> badge indicates pending
+							<span class="font-medium text-foreground">security updates</span> (hover for breakdown);
+							<span class="font-medium text-foreground">gray</span> indicates regular updates only.
+							<span class="font-medium text-amber-700 dark:text-amber-300">Reboot</span> marks a pending host restart.
+						</p>
+					</section>
+
+					<section class="space-y-1 border-t border-border/70 pt-2">
+						<h3 class="text-[11px] font-semibold text-foreground">
+							Diagnostics &amp; Triage (Restricted)
+						</h3>
+						<p>
+							Suar runs read-only without <code class="font-mono text-foreground">root</code> or stored
+							<code class="font-mono text-foreground">sudo</code> passwords.
+							<span class="font-medium text-foreground">Restricted</span> means the SSH user lacks kernel/auth log read access — add the user to
+							<code class="font-mono text-foreground">systemd-journal</code> or
+							<code class="font-mono text-foreground">adm</code> on the target host.
+						</p>
+					</section>
+
+					<section class="space-y-1 border-t border-border/70 pt-2">
+						<h3 class="text-[11px] font-semibold text-foreground">Power &amp; Energy Usage</h3>
+						<p>
+							Probes <code class="font-mono text-foreground">IPMI → UPS → hwmon → RAPL</code>. Linux restricts
+							<code class="font-mono text-foreground">RAPL</code> (<code class="font-mono">0400 root:root</code>) for non-root users; configure Idle / Max TDP Watts in
+							<span class="font-medium text-foreground">Power settings</span>
+							(<code class="font-mono text-foreground">manual_estimate</code> / TDP fallback) to estimate Watt &amp; kWh.
+						</p>
+					</section>
+
+					<section class="space-y-1 border-t border-border/70 pt-2">
+						<h3 class="text-[11px] font-semibold text-foreground">Network Errors</h3>
+						<p>
+							Counts the delta of physical NIC errors (<code class="font-mono text-foreground">rx_errs + tx_errs</code>) over the selected range, safe across reboots/counter resets, and excludes
+							<code class="font-mono text-foreground">dropped</code> packets.
+						</p>
+					</section>
+
+					<section class="space-y-1 border-t border-border/70 pt-2">
+						<h3 class="text-[11px] font-semibold text-foreground">
+							Troubleshooting (wss:// Terminal)
+						</h3>
+						<p>
+							If WebSSH fails with <code class="font-mono text-foreground">0.0 kB</code> in a normal browser tab while Incognito works: flush socket pools at
+							<code class="font-mono text-foreground">chrome://net-internals/#sockets</code>, disable ad-blocker/privacy extensions for Suar, or clear site data for Suar's origin.
+						</p>
+					</section>
+				</div>
+
+				<div class="flex items-center justify-between gap-2 border-t border-border px-2.5 py-2">
+					<span class="text-[10px] text-muted-foreground">Offline-ready reference</span>
 					<a
-						href={item.href}
+						href={OPERATOR_GUIDE_URL}
 						target="_blank"
 						rel="noopener noreferrer"
-						role="menuitem"
 						onclick={() => closeMenu(false)}
-						class="flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors outline-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground"
+						class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-primary transition-colors outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
 					>
-						<span>{item.label}</span>
-						<ExternalLink class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+						<span>Full Operator Guide</span>
+						<ExternalLink class="size-3 shrink-0" aria-hidden="true" />
 					</a>
-				{/each}
-			</div>
+				</div>
+			{/if}
 		</div>
 	{/if}
 </div>

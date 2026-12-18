@@ -2,11 +2,11 @@
 
 **Observe. Access. Operate.**
 
-**Suar** (`v1.6.2`) is an agentless, SSH-based Linux fleet operations and server management web console. It lets infrastructure teams inspect host health, open interactive terminals, edit files over SFTP, stream logs, run fleet runbooks, monitor power/energy usage, and track TLS certificates from a single lightweight Go + SvelteKit container backed by PostgreSQL — with zero agents or packages installed on managed servers.
+**Suar** (`v1.6.3`) is an agentless, SSH-based Linux fleet operations and server management web console. It lets infrastructure teams inspect host health, open interactive terminals, edit files over SFTP, stream logs, run fleet runbooks, monitor power/energy usage, and track TLS certificates from a single lightweight Go + SvelteKit container backed by PostgreSQL — with zero agents or packages installed on managed servers.
 
 ---
 
-## Key Features (`v1.6.2`)
+## Key Features (`v1.6.3`)
 
 - **Agentless Power (Watt) & Energy (kWh) Monitoring:** Strictly read-only multi-source power measurement (`IPMI` DCMI/SDR, `UPS` NUT/`apcaccess`, Linux `hwmon`, Intel/AMD `RAPL`, or `estimated` TDP fallback from `Idle Watts` / `Max TDP Watts`), 24h/7d/30d `kWh` energy accumulation, Fleet active power & energy totals, and `Power Draw` trend charts.
 
@@ -67,10 +67,10 @@ podman compose up -d --build
 
 ```bash
 # Docker
-SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=1.6.2 docker compose up -d
+SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=1.6.3 docker compose up -d
 
 # Podman
-SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=1.6.2 podman compose up -d
+SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=1.6.3 podman compose up -d
 ```
 
 **Option C — Air-gapped / Offline bundle:**
@@ -153,6 +153,7 @@ server {
 - **Strictly Read-Only Collectors:** Scheduled monitoring (`/proc/stat`, `/proc/loadavg`, `/proc/net/route` + `/proc/net/dev`, and `/sys/class/hwmon` / `/sys/class/thermal` temperature probes — zero root, `sysstat`, `iproute2`, or `lm-sensors` required) and OS update/reboot checks read local kernel/package state only and never run `apt-get update`, `dnf makecache`, or `sudo`; rotated host log inspection validates against a compile-time allowlist with canonical symlink-escape checks and server-side decompression caps, and diagnostic triage modules (`dmesg`, `bruteforce`, `failed_services`) degrade gracefully to `restricted` with least-privilege hints when kernel/auth logs are access-controlled.
 - **Optional Read-Only MCP Server:** Off by default (`SUAR_MCP_ENABLED=false`). When enabled, exposes 8 strictly read-only PostgreSQL tools (`Watt` / `kWh` power telemetry, metrics, temperature, inventory, OS updates, TLS metadata, diagnostic triage summaries, and audit events) with two-way `suar_mcp_` token isolation, Scoped RBAC, per-token rate limiting, and fail-closed `source='mcp'` audit logging — see [docs/MCP.md](docs/MCP.md).
 - **SSH Security Model & Least-Privilege User:** See [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) for the agentless threat model, `suar-mon` setup (`restrict,no-pty`, granular IPMI/RAPL access, and operational profile separation), and session idle timeout (`SUAR_SESSION_TTL` / `SUAR_SESSION_IDLE_TIMEOUT`) & active session controls.
+- **Operator Guide & Troubleshooting:** See [docs/OPERATOR_GUIDE.md](docs/OPERATOR_GUIDE.md) for Fleet status/freshness definitions, OS update badges, `Restricted` triage remediation, hardware vs. TDP power monitoring, physical `Network Errors` semantics, and local/reverse-proxy WebSocket troubleshooting.
 - **Vulnerability Reporting:** See [SECURITY.md](SECURITY.md) — please report security issues via GitHub Private Vulnerability Reporting.
 
 ---

@@ -1,5 +1,16 @@
 # Changelog
 
+## [v1.6.3] — 2026-12-18 — Structured Triage Details, Favicon Fallback & Operator Guide
+
+Patch release polishing local favicon serving, structured Diagnostics & Triage check rendering, and operator documentation without database migrations.
+
+### Added
+- **Operator Guide & In-App Offline Reference:** Added [docs/OPERATOR_GUIDE.md](docs/OPERATOR_GUIDE.md) (linked from `README.md`) covering Fleet status/freshness (`Stale`) semantics, OS package update & reboot badges, `Restricted` triage remediation & least-privilege design, hardware power sensors (`RAPL`) vs TDP fallback (`Power settings`), physical `Network Errors` deltas, and local/reverse-proxy `wss://` WebSSH troubleshooting; upgraded the top-bar `?` **Help and Support** dropdown (`HelpMenu.svelte`) with `Links` and offline-ready `Operator Reference` tabs plus a `Full Operator Guide` link.
+
+### Changed & Fixed
+- **Structured Diagnostics & Triage Detail Rendering:** Added `TriageCheckDetails.svelte` inside `DiagnosticsTriagePanel.svelte` to render structured summaries, counters, tables, and sample lists for `failed_services`, `bruteforce`, and `dmesg` checks (with dedicated `unsupported` and `restricted` states) while keeping raw JSON collapsed behind an expandable `<details>` toggle by default.
+- **Local Favicon Serving (`/favicon.ico` → `favicon.svg`):** Updated `backend/internal/httpapi/spa.go` to alias implicit `/favicon.ico` requests to `favicon.svg` (when `favicon.ico` is absent) and serve `.svg` assets with explicit `Content-Type: image/svg+xml` via `http.ServeFileFS` instead of falling through to `index.html`, verified by `TestSPAFaviconServedWithoutAuth`.
+
 ## [v1.6.2] — 2026-12-18 — Groups & Tags 2-Row Layout, Bare-Metal Power Card & Network Error Deltas
 
 Patch release refining Fleet table organization density, bare-metal power card visibility, and timeframe-accurate network error reporting without database migrations.
