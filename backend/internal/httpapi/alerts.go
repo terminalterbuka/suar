@@ -218,25 +218,6 @@ func (o *optionalFloat64) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-type optionalInt64 struct {
-	Set   bool
-	Value *int64
-}
-
-func (o *optionalInt64) UnmarshalJSON(data []byte) error {
-	o.Set = true
-	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
-		o.Value = nil
-		return nil
-	}
-	var v int64
-	if err := json.Unmarshal(data, &v); err != nil {
-		return err
-	}
-	o.Value = &v
-	return nil
-}
-
 type updateRuleRequest struct {
 	Name               *string         `json:"name"`
 	Enabled            *bool           `json:"enabled"`
@@ -510,6 +491,9 @@ func handleAcknowledgeAlertState(d Deps) http.HandlerFunc {
 		}
 		serverID, ok := parsePathInt64(w, r, "serverId")
 		if !ok {
+			return
+		}
+		if !enforceServerScope(w, r, d, serverID) {
 			return
 		}
 		actorID, ok := organizationActor(w, r)

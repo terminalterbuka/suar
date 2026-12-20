@@ -7,7 +7,7 @@
 </script>
 
 <script lang="ts">
-	import { AlertCircle, Loader2, X } from '@lucide/svelte';
+	import { AlertCircle, Loader2 } from '@lucide/svelte';
 	import {
 		conditionIsNetwork,
 		conditionIsTemperature,
@@ -27,6 +27,8 @@
 	import { listGroups, listServers, listTags } from '$lib/api/client';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
+	import TargetScopePicker from '$lib/components/shared/TargetScopePicker.svelte';
 	import { Select, type SelectOption } from '$lib/components/ui/select';
 
 	let {
@@ -294,41 +296,15 @@
 		'h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 </script>
 
-<svelte:window
-	onkeydown={(event) => {
-		if (modal && event.key === 'Escape' && !busy) {
-			onClose();
-		}
-	}}
-/>
-
-{#if modal}
-	<div
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="alert-rule-modal-title"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs dark:bg-black/70"
-	>
-		<Card.Root class="w-full max-w-xl gap-0 py-0 shadow-lg">
-			<Card.Header class="flex flex-row items-start justify-between gap-4 border-b border-border px-5 py-4">
-				<div>
-					<Card.Title id="alert-rule-modal-title" class="text-base">{title}</Card.Title>
-					<Card.Description class="mt-0.5 text-xs">
-						Define threshold conditions, target scope, and delivery channels.
-					</Card.Description>
-				</div>
-				<Button
-					type="button"
-					variant="ghost"
-					size="icon-sm"
-					onclick={onClose}
-					disabled={busy}
-					aria-label="Close"
-				>
-					<X class="size-4" aria-hidden="true" />
-				</Button>
-			</Card.Header>
-
+<ModalShell
+	open={Boolean(modal)}
+	{title}
+	titleId="alert-rule-modal-title"
+	descriptionText="Define threshold conditions, target scope, and delivery channels."
+	size="lg"
+	{busy}
+	{onClose}
+>
 			<form onsubmit={handleSubmit} novalidate>
 				<Card.Content class="max-h-[75vh] space-y-3.5 overflow-y-auto px-5 py-4">
 					{#if errorMsg}
@@ -453,58 +429,22 @@
 						</div>
 					</div>
 
-					<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-						<div class="space-y-1.5">
-							<label for="rule-scope-type" class="block text-xs font-medium text-foreground">
-								Scope
-							</label>
-							<Select
-								id="rule-scope-type"
-								aria-label="Scope"
-								class="w-full"
-								options={SCOPE_TYPE_OPTIONS}
-								value={scopeType}
-								disabled={busy}
-								onchange={handleScopeTypeChange}
-							/>
-						</div>
-
-						{#if scopeType !== 'all'}
-							<div class="space-y-1.5">
-								<label for="rule-scope-target" class="block text-xs font-medium text-foreground">
-									{scopeTargetLabel}
-								</label>
-								{#if scopeLoading}
-									<div class="flex h-8 items-center gap-2 rounded-md border border-input bg-muted/30 px-2.5 text-xs text-muted-foreground">
-										<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
-										<span>Loading options…</span>
-									</div>
-								{:else if scopeError}
-									<div class="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
-										<span class="truncate">{scopeError}</span>
-										<button
-											type="button"
-											class="shrink-0 underline"
-											onclick={() => loadScopeTargets(scopeType)}
-										>
-											Retry
-										</button>
-									</div>
-								{:else}
-									<Select
-										id="rule-scope-target"
-										aria-label={scopeTargetLabel}
-										class="w-full"
-										placeholder={scopeOptions.length === 0 ? `No ${scopeTargetLabel.toLowerCase()}s available` : `Select ${scopeTargetLabel.toLowerCase()}…`}
-										options={scopeOptions}
-										value={scopeIdValue}
-										disabled={busy || scopeOptions.length === 0}
-										onchange={(val) => (scopeIdValue = val)}
-									/>
-								{/if}
-							</div>
-						{/if}
-					</div>
+					<TargetScopePicker
+						scopeTypeId="rule-scope-type"
+						scopeTargetId="rule-scope-target"
+						scopeTypeLabel="Scope"
+						scopeTypeOptions={SCOPE_TYPE_OPTIONS}
+						{scopeType}
+						targetLabel={scopeTargetLabel}
+						targetOptions={scopeOptions}
+						targetValue={scopeIdValue}
+						loading={scopeLoading}
+						error={scopeError}
+						disabled={busy}
+						onScopeTypeChange={handleScopeTypeChange}
+						onTargetChange={(val) => (scopeIdValue = val)}
+						onRetry={() => loadScopeTargets(scopeType)}
+					/>
 
 					<div class="space-y-1.5">
 						<span class="block text-xs font-medium text-foreground">Notification channels</span>
@@ -573,6 +513,4 @@
 					</Button>
 				</Card.Footer>
 			</form>
-		</Card.Root>
-	</div>
-{/if}
+</ModalShell>

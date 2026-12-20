@@ -70,7 +70,18 @@
 		term?.reset();
 		closeInfo = null;
 		status = 'connecting';
-		client = new TerminalClient(terminalUrl(serverId), {
+		let initialSize: { cols: number; rows: number } | null = null;
+		if (active && fitAddon && container && container.clientWidth > 0 && container.clientHeight > 0) {
+			try {
+				fitAddon.fit();
+				if (term && term.cols > 0 && term.rows > 0) {
+					initialSize = { cols: term.cols, rows: term.rows };
+				}
+			} catch {
+				// Container not measurable yet; fitTerminal will send size once open.
+			}
+		}
+		client = new TerminalClient(terminalUrl(serverId, initialSize), {
 			onOutput: (data) => {
 				if (!disposed) term?.write(data);
 			},
@@ -78,6 +89,9 @@
 				if (disposed) return;
 				status = next;
 				onStatusChange?.(next);
+				if (next === 'open') {
+					afterLayout(() => fitTerminal());
+				}
 			},
 			onClose: (info) => {
 				if (disposed) return;
@@ -242,6 +256,12 @@
 		window.addEventListener('pagehide', handlePageHide);
 		window.addEventListener('pageshow', handlePageShow);
 
+		if (typeof document !== 'undefined' && document.fonts?.ready) {
+			void document.fonts.ready.then(() => {
+				if (!disposed) afterLayout(() => fitTerminal());
+			});
+		}
+
 		if (autostart) start();
 		syncActivation();
 	});
@@ -277,11 +297,13 @@
 		Interactive terminal. Tab and Shift+Tab are sent to the remote shell. Press Control Shift E
 		to move focus to the terminal tab bar.
 	</p>
-	<div
-		bind:this={container}
-		class="min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-[#0d1117] p-2.5"
-		aria-label="Interactive terminal"
-		aria-describedby={hintId}
-		role="application"
-	></div>
+	<div class="min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-[#0d1117] p-2.5">
+		<div
+			bind:this={container}
+			class="h-full w-full"
+			aria-label="Interactive terminal"
+			aria-describedby={hintId}
+			role="application"
+		></div>
+	</div>
 </div>

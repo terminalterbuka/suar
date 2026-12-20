@@ -687,6 +687,8 @@ func writeTextPayload(
 ) error {
 	// Write via a sibling temporary file when safe to avoid partial truncation on crash/disconnect;
 	// symlinks fall back to direct open so the symlink itself is not replaced.
+	// Note: SFTP does not provide portable advisory file locks, so optimistic
+	// concurrency (SHA-256) protects against stale edits up to the write step.
 	if !isSymlink {
 		tmpPath := path.Join(parentDir, ".suar-edit-"+newCorrelationID()[:12]+".tmp")
 		if tf, err := cli.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL); err == nil {
@@ -694,7 +696,10 @@ func writeTextPayload(
 			cerr := tf.Close()
 			if werr == nil && cerr == nil {
 				if existed {
-					_ = cli.Chmod(tmpPath, existingMode)
+					if chmodErr := cli.Chmod(tmpPath, existingMode); chmodErr != nil {
+						_ = cli.Remove(tmpPath)
+						return chmodErr
+					}
 				}
 				var rerr error
 				if existed {
@@ -722,7 +727,9 @@ func writeTextPayload(
 		return err
 	}
 	if existed {
-		_ = cli.Chmod(cleanPath, existingMode)
+		if err := cli.Chmod(cleanPath, existingMode); err != nil {
+			return err
+		}
 	}
 	return nil
 }

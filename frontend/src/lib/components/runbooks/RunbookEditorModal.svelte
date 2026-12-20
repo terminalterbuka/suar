@@ -551,7 +551,7 @@
 													id={`param-default-${param.uid}`}
 													aria-label={`Parameter ${idx + 1} default value`}
 													type={param.secret ? 'password' : 'text'}
-													autocomplete="off"
+													autocomplete={param.secret ? 'new-password' : 'off'}
 													placeholder="Optional default"
 													bind:value={param.defaultValue}
 													disabled={busy}

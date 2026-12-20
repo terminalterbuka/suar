@@ -48,6 +48,7 @@ export class TerminalClient {
 	private status: TerminalStatus = 'connecting';
 	private closedByUser = false;
 	private disposed = false;
+	private lastSize: { cols: number; rows: number } | null = null;
 	private hooks: TerminalClientOptions;
 
 	// Named handlers so dispose() can detach every listener before the
@@ -56,6 +57,9 @@ export class TerminalClient {
 	private readonly onOpen = (): void => {
 		if (this.disposed) return;
 		this.setStatus('open');
+		if (this.lastSize && this.ws && !this.closedByUser) {
+			this.ws.send(encodeResize(this.lastSize.cols, this.lastSize.rows));
+		}
 	};
 
 	private readonly onMessage = (event: Event): void => {
@@ -110,11 +114,13 @@ export class TerminalClient {
 		this.ws.send(encodeInput(data));
 	}
 
-	/** Reports the terminal size. Never resets the server idle timer. */
+	/** Reports the terminal size. Queues until open and never resets the server idle timer. */
 	resize(cols: number, rows: number): void {
-		if (this.disposed || this.status !== 'open' || !this.ws || this.closedByUser) return;
+		if (this.disposed || this.closedByUser) return;
 		if (!Number.isInteger(cols) || !Number.isInteger(rows)) return;
 		if (cols < 2 || rows < 2 || cols > 500 || rows > 300) return;
+		this.lastSize = { cols, rows };
+		if (this.status !== 'open' || !this.ws) return;
 		this.ws.send(encodeResize(cols, rows));
 	}
 
@@ -178,9 +184,24 @@ export class TerminalClient {
 	}
 }
 
-/** Builds the terminal WebSocket URL for the current origin. */
-export function terminalUrl(serverId: number): string {
+/** Builds the terminal WebSocket URL for the current origin, optionally carrying initial PTY dimensions. */
+export function terminalUrl(
+	serverId: number,
+	initialSize?: { cols: number; rows: number } | null
+): string {
 	const secure = globalThis.location?.protocol === 'https:';
 	const scheme = secure ? 'wss' : 'ws';
-	return `${scheme}://${globalThis.location.host}/api/v1/servers/${serverId}/terminal`;
+	const base = `${scheme}://${globalThis.location.host}/api/v1/servers/${serverId}/terminal`;
+	if (
+		initialSize &&
+		Number.isInteger(initialSize.cols) &&
+		Number.isInteger(initialSize.rows) &&
+		initialSize.cols >= 2 &&
+		initialSize.cols <= 500 &&
+		initialSize.rows >= 2 &&
+		initialSize.rows <= 300
+	) {
+		return `${base}?cols=${initialSize.cols}&rows=${initialSize.rows}`;
+	}
+	return base;
 }

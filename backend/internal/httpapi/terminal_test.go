@@ -962,3 +962,35 @@ func waitForTerminal(t *testing.T, d time.Duration, what string, cond func() boo
 	}
 	t.Fatalf("timed out waiting for %s", what)
 }
+
+func TestParseTerminalInitialSize(t *testing.T) {
+	cases := []struct {
+		name     string
+		query    string
+		wantCols int
+		wantRows int
+	}{
+		{"default empty", "", 80, 24},
+		{"valid custom", "cols=132&rows=42", 132, 42},
+		{"min bounds", "cols=2&rows=2", 2, 2},
+		{"max bounds", "cols=500&rows=300", 500, 300},
+		{"below min falls back", "cols=1&rows=0", 80, 24},
+		{"above max falls back", "cols=501&rows=301", 80, 24},
+		{"non-numeric falls back", "cols=abc&rows=xyz", 80, 24},
+		{"partial valid", "cols=120&rows=invalid", 120, 24},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u := "/api/v1/servers/1/terminal"
+			if tc.query != "" {
+				u += "?" + tc.query
+			}
+			req := httptest.NewRequest(http.MethodGet, u, nil)
+			cols, rows := parseTerminalInitialSize(req)
+			if cols != tc.wantCols || rows != tc.wantRows {
+				t.Fatalf("parseTerminalInitialSize(%q) = (%d, %d), want (%d, %d)",
+					tc.query, cols, rows, tc.wantCols, tc.wantRows)
+			}
+		})
+	}
+}

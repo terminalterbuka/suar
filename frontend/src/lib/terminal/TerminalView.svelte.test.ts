@@ -248,6 +248,22 @@ describe('terminal view lifecycle', () => {
 		expect(onStale).toHaveBeenCalledTimes(1);
 	});
 
+	it('refits and resizes when the client transitions to open', async () => {
+		render(TerminalView, { serverId: 1 });
+		await waitFor(() => expect(state.clients).toHaveLength(1));
+
+		const host = document.querySelector('[role="application"]') as HTMLDivElement;
+		Object.defineProperty(host, 'clientWidth', { value: 960, configurable: true });
+		Object.defineProperty(host, 'clientHeight', { value: 480, configurable: true });
+		const before = state.fitAddons[0].fitCount;
+		state.terms[0].cols = 120;
+		state.terms[0].rows = 36;
+
+		state.clients[0].hooks.onStatusChange('open');
+		expect(state.fitAddons[0].fitCount).toBeGreaterThan(before);
+		expect(state.clients[0].resizeCalls).toContainEqual([120, 36]);
+	});
+
 	it('disposes an in-flight handshake on a normal pagehide', async () => {
 		const { unmount } = render(TerminalView, { serverId: 1 });
 

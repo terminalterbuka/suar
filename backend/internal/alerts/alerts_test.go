@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"suar/internal/audit"
+	"suar/internal/auth"
 	"suar/internal/database"
 	"suar/internal/server"
 	"suar/internal/vault"
@@ -1047,6 +1048,29 @@ func TestNotifierSendDigestAndServiceDispatch(t *testing.T) {
 		}
 		if report.Sent != 1 || report.Failed != 1 || len(report.Errors) != 1 {
 			t.Fatalf("unexpected report: %+v", report)
+		}
+
+		// Empty scope overview must not leak global channel counts.
+		emptyScopeCtx := auth.WithScopeFilter(ctx, auth.AccessScopeFilter{Unrestricted: false})
+		ov, err := svc.Overview(emptyScopeCtx)
+		if err != nil {
+			t.Fatalf("Overview empty scope: %v", err)
+		}
+		if ov.Summary.EnabledChannels != 0 || ov.Summary.TotalChannels != 0 {
+			t.Fatalf("expected zero channel counts for empty scope, got %+v", ov.Summary)
+		}
+
+		// Defense-in-depth scope checks reject out-of-scope rule mutations.
+		thr := 80.0
+		if _, err := svc.CreateRule(emptyScopeCtx, userID, CreateRuleInput{
+			Name:       "Forbidden Scope Rule",
+			Severity:   SeverityWarning,
+			Condition:  ConditionCPUHigh,
+			Threshold:  &thr,
+			ScopeType:  ScopeAll,
+			ChannelIDs: []int64{chOK.ID},
+		}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("CreateRule empty scope err = %v, want ErrNotFound", err)
 		}
 		if !strings.Contains(report.Errors[0], "Digest Fail") || strings.Contains(report.Errors[0], failSrv.URL) {
 			t.Fatalf("unexpected sanitized error: %q", report.Errors[0])

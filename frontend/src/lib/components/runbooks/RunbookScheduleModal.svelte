@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
-	import { AlertCircle, CalendarClock, Loader2, X } from '@lucide/svelte';
+	import { AlertCircle, CalendarClock, Loader2 } from '@lucide/svelte';
 	import {
 		getFleetOverview,
 		listGroups,
@@ -9,6 +9,10 @@
 		type Tag
 	} from '$lib/api/client';
 	import { Button } from '$lib/components/ui/button';
+	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
+	import TargetScopePicker from '$lib/components/shared/TargetScopePicker.svelte';
+	import type { SelectOption } from '$lib/components/ui/select';
 	import {
 		createRunbookSchedule,
 		formatRunbookApiError,
@@ -318,30 +322,43 @@
 			saving = false;
 		}
 	}
+	const OVERRIDE_SCOPE_TYPE_OPTIONS: SelectOption[] = [
+		{ value: 'all', label: 'All servers' },
+		{ value: 'group', label: 'Group' },
+		{ value: 'tag', label: 'Tag' },
+		{ value: 'server', label: 'Single server' }
+	];
+
+	const overrideTargetLabel = $derived(
+		scopeType === 'group' ? 'Group' : scopeType === 'tag' ? 'Tag' : 'Server'
+	);
+
+	const overrideTargetOptions = $derived<SelectOption[]>(
+		scopeType === 'group'
+			? groups.map((g) => ({ value: String(g.id), label: g.name }))
+			: scopeType === 'tag'
+				? tags.map((t) => ({ value: String(t.id), label: `#${t.name}` }))
+				: scopeType === 'server'
+					? servers.map((s) => ({ value: String(s.id), label: s.name }))
+					: []
+	);
 </script>
 
-{#if open}
-	<div
-		class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="schedule-modal-title"
-		data-testid="runbook-schedule-modal"
-	>
-		<div class="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-lg border border-border bg-card shadow-xl">
-			<div class="flex items-center justify-between border-b border-border px-5 py-3.5">
-				<div class="flex items-center gap-2">
-					<CalendarClock class="size-4 text-muted-foreground" aria-hidden="true" />
-					<h2 id="schedule-modal-title" class="text-sm font-semibold text-foreground">
-						{schedule ? 'Edit Runbook Schedule' : 'New Runbook Schedule'}
-					</h2>
-				</div>
-				<Button type="button" variant="ghost" size="icon-sm" onclick={onClose} aria-label="Close">
-					<X class="size-4" />
-				</Button>
-			</div>
+<ModalShell
+	{open}
+	title={schedule ? 'Edit Runbook Schedule' : 'New Runbook Schedule'}
+	titleId="schedule-modal-title"
+	size="xl"
+	busy={saving}
+	testId="runbook-schedule-modal"
+	{onClose}
+>
+	{#snippet headerIcon()}
+		<CalendarClock class="size-4" aria-hidden="true" />
+	{/snippet}
 
-			<form onsubmit={handleSubmit} autocomplete="off" class="space-y-4 p-5">
+			<form onsubmit={handleSubmit} autocomplete="off">
+				<Card.Content class="max-h-[76vh] space-y-4 overflow-y-auto px-5 py-4">
 				{#if submitError}
 					<div class="flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert">
 						<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
@@ -546,71 +563,26 @@
 						<p class="text-[10px] text-muted-foreground">
 							Replaces the runbook's default scope for this schedule only (does not merge targets).
 						</p>
-						<div class="grid gap-3 sm:grid-cols-2">
-							<div>
-								<label for="sched-scope-type" class="mb-1 block text-xs font-medium text-foreground">Override Scope</label>
-								<select
-									id="sched-scope-type"
-									bind:value={scopeType}
-									onchange={() => {
-										scopeId = null;
-										queuePreview();
-									}}
-									class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs text-foreground"
-								>
-									<option value="all">All servers</option>
-									<option value="group">Group</option>
-									<option value="tag">Tag</option>
-									<option value="server">Single server</option>
-								</select>
-							</div>
-							{#if scopeType === 'group'}
-								<div>
-									<label for="sched-scope-group" class="mb-1 block text-xs font-medium text-foreground">Group</label>
-									<select
-										id="sched-scope-group"
-										bind:value={scopeId}
-										onchange={queuePreview}
-										class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs text-foreground"
-									>
-										<option value={null}>Select group…</option>
-										{#each groups as g (g.id)}
-											<option value={g.id}>{g.name}</option>
-										{/each}
-									</select>
-								</div>
-							{:else if scopeType === 'tag'}
-								<div>
-									<label for="sched-scope-tag" class="mb-1 block text-xs font-medium text-foreground">Tag</label>
-									<select
-										id="sched-scope-tag"
-										bind:value={scopeId}
-										onchange={queuePreview}
-										class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs text-foreground"
-									>
-										<option value={null}>Select tag…</option>
-										{#each tags as t (t.id)}
-											<option value={t.id}>#{t.name}</option>
-										{/each}
-									</select>
-								</div>
-							{:else if scopeType === 'server'}
-								<div>
-									<label for="sched-scope-srv" class="mb-1 block text-xs font-medium text-foreground">Server</label>
-									<select
-										id="sched-scope-srv"
-										bind:value={scopeId}
-										onchange={queuePreview}
-										class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs text-foreground"
-									>
-										<option value={null}>Select server…</option>
-										{#each servers as s (s.id)}
-											<option value={s.id}>{s.name}</option>
-										{/each}
-									</select>
-								</div>
-							{/if}
-						</div>
+						<TargetScopePicker
+							scopeTypeId="sched-scope-type"
+							scopeTargetId={`sched-scope-${scopeType === 'server' ? 'srv' : scopeType}`}
+							scopeTypeLabel="Override Scope"
+							scopeTypeOptions={OVERRIDE_SCOPE_TYPE_OPTIONS}
+							{scopeType}
+							targetLabel={overrideTargetLabel}
+							targetOptions={overrideTargetOptions}
+							targetValue={scopeId === null ? '' : String(scopeId)}
+							disabled={saving}
+							onScopeTypeChange={(next) => {
+								scopeType = next as RunbookExecuteScopeType;
+								scopeId = null;
+								queuePreview();
+							}}
+							onTargetChange={(val) => {
+								scopeId = val ? Number(val) : null;
+								queuePreview();
+							}}
+						/>
 					{/if}
 
 					<div class="rounded border border-border/70 bg-background/70 px-2.5 py-2 text-[11px]" data-testid="schedule-effective-targets">
@@ -675,7 +647,9 @@
 					<span>Schedule enabled</span>
 				</label>
 
-				<div class="flex items-center justify-end gap-2 border-t border-border pt-3">
+				</Card.Content>
+
+				<Card.Footer class="flex items-center justify-end gap-2 border-t border-border px-5 py-3.5 [.border-t]:pt-3.5">
 					<Button type="button" variant="ghost" size="sm" onclick={onClose} disabled={saving}>Cancel</Button>
 					<Button type="submit" size="sm" disabled={saving || Boolean(previewError)}>
 						{#if saving}
@@ -683,8 +657,6 @@
 						{/if}
 						<span>{schedule ? 'Save Changes' : 'Create Schedule'}</span>
 					</Button>
-				</div>
+				</Card.Footer>
 			</form>
-		</div>
-	</div>
-{/if}
+</ModalShell>

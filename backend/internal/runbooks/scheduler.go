@@ -729,7 +729,7 @@ func (s *Store) prepareScheduledRun(
 				if disable {
 					enabled = false
 				}
-				_, _ = tx.ExecContext(ctx, `
+				if _, err := tx.ExecContext(ctx, `
 					UPDATE runbook_schedules
 					SET enabled = $2,
 					    next_run_at = $3,
@@ -740,12 +740,16 @@ func (s *Store) prepareScheduledRun(
 					    updated_at = $4
 					WHERE id = $1`,
 					schedID, enabled, nextRunAt, now, RunStatusFailed, instanceID,
-				)
-				_ = s.writeAuditTx(ctx, tx, actor, audit.ActionRunbookScheduleSkipped, audit.ResourceTypeRunbookSchedule, &schedID, audit.OutcomeDenied, map[string]any{
+				); err != nil {
+					return err
+				}
+				if err := s.writeAuditTx(ctx, tx, actor, audit.ActionRunbookScheduleSkipped, audit.ResourceTypeRunbookSchedule, &schedID, audit.OutcomeDenied, map[string]any{
 					"run_id":        skippedRun.ID,
 					"schedule_name": sc.Name,
 					"reason":        reason,
-				})
+				}); err != nil {
+					return err
+				}
 				run = skippedRun
 				skipStatus = RunStatusFailed
 				return nil

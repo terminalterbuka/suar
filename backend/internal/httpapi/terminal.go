@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -341,8 +342,10 @@ func handleTerminal(d Deps) http.HandlerFunc {
 		}
 
 		// (10) PTY allocation: one PTY per client, default shell, fixed
-		// TERM (ADR-011).
-		pty, err := client.OpenPTY(session.Context(), 80, 24)
+		// TERM (ADR-011). Optional initial ?cols=&rows= dimensions avoid
+		// starting at 80x24 before the first resize frame arrives.
+		initCols, initRows := parseTerminalInitialSize(r)
+		pty, err := client.OpenPTY(session.Context(), initCols, initRows)
 		if err != nil {
 			d.Log.Info("terminal pty allocation failed",
 				"server_id", id, "correlation_id", session.CorrelationID())
@@ -359,4 +362,31 @@ func handleTerminal(d Deps) http.HandlerFunc {
 		// The handler returns; the session runtime lives on in its own
 		// goroutines and owns the hijacked connection from here.
 	}
+}
+
+func parseTerminalInitialSize(r *http.Request) (cols, rows int) {
+	const (
+		defaultCols = 80
+		defaultRows = 24
+		minCols     = 2
+		maxCols     = 500
+		minRows     = 2
+		maxRows     = 300
+	)
+	cols, rows = defaultCols, defaultRows
+	if r == nil || r.URL == nil {
+		return cols, rows
+	}
+	q := r.URL.Query()
+	if raw := q.Get("cols"); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v >= minCols && v <= maxCols {
+			cols = v
+		}
+	}
+	if raw := q.Get("rows"); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v >= minRows && v <= maxRows {
+			rows = v
+		}
+	}
+	return cols, rows
 }

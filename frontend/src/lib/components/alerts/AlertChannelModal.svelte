@@ -7,7 +7,7 @@
 </script>
 
 <script lang="ts">
-	import { AlertCircle, Loader2, X } from '@lucide/svelte';
+	import { AlertCircle, Loader2 } from '@lucide/svelte';
 	import {
 		createAlertChannel,
 		formatAlertApiError,
@@ -18,6 +18,7 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 	import { Select } from '$lib/components/ui/select';
 
 	let {
@@ -166,49 +167,26 @@
 		'h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 </script>
 
-<svelte:window
-	onkeydown={(event) => {
-		if (modal && event.key === 'Escape' && !busy) {
-			onClose();
-		}
-	}}
-/>
+<ModalShell
+	open={Boolean(modal)}
+	{title}
+	titleId="alert-channel-modal-title"
+	size="md"
+	{busy}
+	{onClose}
+>
+	{#snippet description()}
+		{#if modal?.kind === 'edit'}
+			Updating <span class="font-medium text-foreground">{modal.channel.name}</span>
+			{#if modal.channel.targetHint}
+				<span class="font-mono text-muted-foreground">({modal.channel.targetHint})</span>
+			{/if}
+		{:else}
+			Configure a Telegram bot or HTTP webhook destination for alert notifications.
+		{/if}
+	{/snippet}
 
-{#if modal}
-	<div
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="alert-channel-modal-title"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs dark:bg-black/70"
-	>
-		<Card.Root class="w-full max-w-lg gap-0 py-0 shadow-lg">
-			<Card.Header class="flex flex-row items-start justify-between gap-4 border-b border-border px-5 py-4">
-				<div>
-					<Card.Title id="alert-channel-modal-title" class="text-base">{title}</Card.Title>
-					<Card.Description class="mt-0.5 text-xs">
-						{#if modal.kind === 'edit'}
-							Updating <span class="font-medium text-foreground">{modal.channel.name}</span>
-							{#if modal.channel.targetHint}
-								<span class="font-mono text-muted-foreground">({modal.channel.targetHint})</span>
-							{/if}
-						{:else}
-							Configure a Telegram bot or HTTP webhook destination for alert notifications.
-						{/if}
-					</Card.Description>
-				</div>
-				<Button
-					type="button"
-					variant="ghost"
-					size="icon-sm"
-					onclick={onClose}
-					disabled={busy}
-					aria-label="Close"
-				>
-					<X class="size-4" aria-hidden="true" />
-				</Button>
-			</Card.Header>
-
-			<form onsubmit={handleSubmit} novalidate>
+	<form onsubmit={handleSubmit} novalidate>
 				<Card.Content class="max-h-[75vh] space-y-3.5 overflow-y-auto px-5 py-4">
 					{#if errorMsg}
 						<div
@@ -272,7 +250,7 @@
 							<input
 								id="channel-telegram-token"
 								type="password"
-								autocomplete="off"
+								autocomplete="new-password"
 								placeholder={isEdit ? 'Leave blank to keep existing bot token' : '123456789:ABCdef...'}
 								bind:value={botToken}
 								disabled={busy}
@@ -317,7 +295,7 @@
 							<input
 								id="channel-webhook-secret"
 								type="password"
-								autocomplete="off"
+								autocomplete="new-password"
 								placeholder={isEdit ? 'Leave blank to keep existing signing secret' : 'Optional HMAC secret'}
 								bind:value={webhookSecret}
 								disabled={busy}
@@ -348,7 +326,7 @@
 								<input
 									id="channel-custom-header-value"
 									type="password"
-									autocomplete="off"
+									autocomplete="new-password"
 									placeholder={isEdit ? 'Leave blank to keep existing value' : 'Optional header value'}
 									bind:value={customHeaderValue}
 									disabled={busy}
@@ -381,6 +359,4 @@
 					</Button>
 				</Card.Footer>
 			</form>
-		</Card.Root>
-	</div>
-{/if}
+</ModalShell>

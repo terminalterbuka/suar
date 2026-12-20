@@ -8,12 +8,14 @@
 
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { AlertCircle, Loader2, Plus, Trash2, X } from '@lucide/svelte';
+	import { AlertCircle, Loader2, Plus, Trash2 } from '@lucide/svelte';
 	import { formatAlertApiError, formatChannelKind } from '$lib/alerts/client';
 	import type { AlertChannel } from '$lib/alerts/types';
 	import { listGroups, listServers, listTags } from '$lib/api/client';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
+	import TargetScopePicker from '$lib/components/shared/TargetScopePicker.svelte';
 	import { Select, type SelectOption } from '$lib/components/ui/select';
 	import {
 		DEFAULT_TRIAGE_CHECKS,
@@ -337,41 +339,15 @@
 		'h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 </script>
 
-<svelte:window
-	onkeydown={(event) => {
-		if (modal && event.key === 'Escape' && !busy) {
-			onClose();
-		}
-	}}
-/>
-
-{#if modal}
-	<div
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="triage-schedule-modal-title"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs dark:bg-black/70"
-	>
-		<Card.Root class="w-full max-w-xl gap-0 py-0 shadow-lg">
-			<Card.Header class="flex flex-row items-start justify-between gap-4 border-b border-border px-5 py-4">
-				<div>
-					<Card.Title id="triage-schedule-modal-title" class="text-base">{title}</Card.Title>
-					<Card.Description class="mt-0.5 text-xs">
-						Run diagnostics automatically across servers and send summary reports to notification channels.
-					</Card.Description>
-				</div>
-				<Button
-					type="button"
-					variant="ghost"
-					size="icon-sm"
-					onclick={onClose}
-					disabled={busy}
-					aria-label="Close"
-				>
-					<X class="size-4" aria-hidden="true" />
-				</Button>
-			</Card.Header>
-
+<ModalShell
+	open={Boolean(modal)}
+	{title}
+	titleId="triage-schedule-modal-title"
+	descriptionText="Run diagnostics automatically across servers and send summary reports to notification channels."
+	size="lg"
+	{busy}
+	{onClose}
+>
 			<form onsubmit={handleSubmit} novalidate>
 				<Card.Content class="max-h-[75vh] space-y-3.5 overflow-y-auto px-5 py-4">
 					{#if errorMsg}
@@ -515,72 +491,36 @@
 						</div>
 					{/if}
 
-					<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-						<div class="space-y-1.5">
-							<label for="schedule-scope-type" class="block text-xs font-medium text-foreground">
-								Scope
-							</label>
-							<Select
-								id="schedule-scope-type"
-								aria-label="Scope"
-								class="w-full"
-								options={SCOPE_TYPE_OPTIONS}
-								value={scopeType}
-								disabled={busy}
-								onchange={handleScopeTypeChange}
-							/>
-						</div>
+					<TargetScopePicker
+						scopeTypeId="schedule-scope-type"
+						scopeTargetId="schedule-scope-target"
+						scopeTypeLabel="Scope"
+						scopeTypeOptions={SCOPE_TYPE_OPTIONS}
+						{scopeType}
+						targetLabel={scopeTargetLabel}
+						targetOptions={scopeOptions}
+						targetValue={scopeIdValue}
+						loading={scopeLoading}
+						error={scopeError}
+						disabled={busy}
+						onScopeTypeChange={handleScopeTypeChange}
+						onTargetChange={(val) => (scopeIdValue = val)}
+						onRetry={() => loadScopeTargets(scopeType)}
+					/>
 
-						{#if scopeType !== 'all'}
-							<div class="space-y-1.5">
-								<label for="schedule-scope-target" class="block text-xs font-medium text-foreground">
-									{scopeTargetLabel}
-								</label>
-								{#if scopeLoading}
-									<div class="flex h-8 items-center gap-2 rounded-md border border-input bg-muted/30 px-2.5 text-xs text-muted-foreground">
-										<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
-										<span>Loading options…</span>
-									</div>
-								{:else if scopeError}
-									<div class="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
-										<span class="truncate">{scopeError}</span>
-										<button
-											type="button"
-											class="shrink-0 underline"
-											onclick={() => loadScopeTargets(scopeType)}
-										>
-											Retry
-										</button>
-									</div>
-								{:else}
-									<Select
-										id="schedule-scope-target"
-										aria-label={scopeTargetLabel}
-										class="w-full"
-										placeholder={scopeOptions.length === 0 ? `No ${scopeTargetLabel.toLowerCase()}s available` : `Select ${scopeTargetLabel.toLowerCase()}…`}
-										options={scopeOptions}
-										value={scopeIdValue}
-										disabled={busy || scopeOptions.length === 0}
-										onchange={(val) => (scopeIdValue = val)}
-									/>
-								{/if}
-							</div>
-						{/if}
-
-						<div class="space-y-1.5">
-							<label for="schedule-delivery-mode" class="block text-xs font-medium text-foreground">
-								Delivery mode
-							</label>
-							<Select
-								id="schedule-delivery-mode"
-								aria-label="Delivery mode"
-								class="w-full"
-								options={DELIVERY_MODE_OPTIONS}
-								value={deliveryMode}
-								disabled={busy}
-								onchange={(val) => (deliveryMode = val as TriageDeliveryMode)}
-							/>
-						</div>
+					<div class="space-y-1.5">
+						<label for="schedule-delivery-mode" class="block text-xs font-medium text-foreground">
+							Delivery mode
+						</label>
+						<Select
+							id="schedule-delivery-mode"
+							aria-label="Delivery mode"
+							class="w-full"
+							options={DELIVERY_MODE_OPTIONS}
+							value={deliveryMode}
+							disabled={busy}
+							onchange={(val) => (deliveryMode = val as TriageDeliveryMode)}
+						/>
 					</div>
 
 					<div class="space-y-1.5">
@@ -663,6 +603,4 @@
 					</Button>
 				</Card.Footer>
 			</form>
-		</Card.Root>
-	</div>
-{/if}
+</ModalShell>

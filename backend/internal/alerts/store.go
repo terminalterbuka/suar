@@ -884,6 +884,49 @@ func (s *Store) ListRules(ctx context.Context) ([]Rule, error) {
 	return out, nil
 }
 
+func validateRuleScopeFilterTx(ctx context.Context, tx *sql.Tx, filter auth.AccessScopeFilter, scopeType string, scopeID *int64) error {
+	if filter.Unrestricted {
+		return nil
+	}
+	if filter.IsEmpty() {
+		return ErrNotFound
+	}
+	switch scopeType {
+	case ScopeAll:
+		return ErrNotFound
+	case ScopeGroup:
+		if scopeID == nil || !filter.HasGroup(*scopeID) {
+			return ErrNotFound
+		}
+		return nil
+	case ScopeTag:
+		if scopeID == nil || !filter.HasTag(*scopeID) {
+			return ErrNotFound
+		}
+		return nil
+	case ScopeServer:
+		if scopeID == nil || *scopeID <= 0 {
+			return ErrNotFound
+		}
+		clause, scopeArgs, _ := auth.SQLServerScopeClause("srv", filter, 2)
+		args := append([]any{*scopeID}, scopeArgs...)
+		var one int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM servers srv WHERE srv.id = $1 AND `+clause, args...).Scan(&one); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		return nil
+	default:
+		return ErrNotFound
+	}
+}
+
+func validateServerScopeFilterTx(ctx context.Context, tx *sql.Tx, filter auth.AccessScopeFilter, serverID int64) error {
+	return validateRuleScopeFilterTx(ctx, tx, filter, ScopeServer, &serverID)
+}
+
 // CreateRule validates, persists, and audits a new alert rule.
 func (s *Store) CreateRule(ctx context.Context, actorID int64, in CreateRuleInput) (Rule, error) {
 	enabled := true
@@ -916,6 +959,9 @@ func (s *Store) CreateRule(ctx context.Context, actorID int64, in CreateRuleInpu
 	var created Rule
 
 	err = s.runTx(ctx, func(tx *sql.Tx) error {
+		if err := validateRuleScopeFilterTx(ctx, tx, auth.ScopeFilterFrom(ctx), scopeType, in.ScopeID); err != nil {
+			return err
+		}
 		if err := validateScopeTargetTx(ctx, tx, scopeType, in.ScopeID); err != nil {
 			return err
 		}
@@ -992,6 +1038,10 @@ func (s *Store) UpdateRule(ctx context.Context, actorID, id int64, in UpdateRule
 		if err != nil {
 			return err
 		}
+		filter := auth.ScopeFilterFrom(ctx)
+		if err := validateRuleScopeFilterTx(ctx, tx, filter, existing.ScopeType, existing.ScopeID); err != nil {
+			return err
+		}
 
 		name := existing.Name
 		if in.Name != nil {
@@ -1054,6 +1104,9 @@ func (s *Store) UpdateRule(ctx context.Context, actorID, id int64, in UpdateRule
 			return err
 		}
 
+		if err := validateRuleScopeFilterTx(ctx, tx, filter, scopeType, scopeID); err != nil {
+			return err
+		}
 		if err := validateScopeTargetTx(ctx, tx, scopeType, scopeID); err != nil {
 			return err
 		}
@@ -1121,12 +1174,21 @@ func (s *Store) DeleteRule(ctx context.Context, actorID, id int64) error {
 		return ErrNotFound
 	}
 	return s.runTx(ctx, func(tx *sql.Tx) error {
-		var name string
-		err := tx.QueryRowContext(ctx, `SELECT name FROM alert_rules WHERE id = $1 FOR UPDATE`, id).Scan(&name)
+		var name, scopeType string
+		var scopeID sql.NullInt64
+		err := tx.QueryRowContext(ctx, `SELECT name, scope_type, scope_id FROM alert_rules WHERE id = $1 FOR UPDATE`, id).Scan(&name, &scopeType, &scopeID)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrNotFound
 			}
+			return err
+		}
+		var sidPtr *int64
+		if scopeID.Valid {
+			v := scopeID.Int64
+			sidPtr = &v
+		}
+		if err := validateRuleScopeFilterTx(ctx, tx, auth.ScopeFilterFrom(ctx), scopeType, sidPtr); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM alert_rules WHERE id = $1`, id); err != nil {
@@ -1209,14 +1271,6 @@ func (s *Store) Overview(ctx context.Context) (Overview, error) {
 	defer func() { _ = tx.Rollback() }()
 
 	var sum OverviewSummary
-	if err := tx.QueryRowContext(ctx, `
-		SELECT
-			COUNT(*) FILTER (WHERE enabled),
-			COUNT(*)
-		FROM alert_channels`).Scan(&sum.EnabledChannels, &sum.TotalChannels); err != nil {
-		return Overview{}, classifyDBError(err)
-	}
-
 	if filter.IsEmpty() {
 		if err := tx.Commit(); err != nil {
 			return Overview{}, classifyDBError(err)
@@ -1225,6 +1279,14 @@ func (s *Store) Overview(ctx context.Context) (Overview, error) {
 			Summary: sum,
 			Firing:  []AlertStateItem{},
 		}, nil
+	}
+
+	if err := tx.QueryRowContext(ctx, `
+		SELECT
+			COUNT(*) FILTER (WHERE enabled),
+			COUNT(*)
+		FROM alert_channels`).Scan(&sum.EnabledChannels, &sum.TotalChannels); err != nil {
+		return Overview{}, classifyDBError(err)
 	}
 
 	cutoff := s.clock().Add(-24 * time.Hour)
@@ -1358,6 +1420,9 @@ func (s *Store) AcknowledgeState(ctx context.Context, actorID, ruleID, serverID 
 	}
 	var item AlertStateItem
 	err := s.runTx(ctx, func(tx *sql.Tx) error {
+		if err := validateServerScopeFilterTx(ctx, tx, auth.ScopeFilterFrom(ctx), serverID); err != nil {
+			return err
+		}
 		var status, ruleName, serverName string
 		err := tx.QueryRowContext(ctx, `
 			SELECT s.status, r.name, srv.name

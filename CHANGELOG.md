@@ -1,5 +1,24 @@
 # Changelog
 
+## [v1.9.0] — 2026-12-20 — Hardening, WebSSH Terminal Fix & Repository Standardization
+
+Hardening and bug-fix release with zero new features and zero database migrations (latest migration remains `0025_runbook_schedule_scope_mode.sql`).
+
+### Fixed
+- **WebSSH Terminal Initial Sizing & `ArrowUp`/`ArrowDown` Prompt Alignment:** `TerminalClient` now queues pre-open `resize()` calls and flushes the latest dimensions on WebSocket `open`; `TerminalView.svelte` refits on `open` and `document.fonts.ready`, passes initial `?cols=&rows=` dimensions, and moves `p-2.5` padding off the `xterm.open()` host element to an outer wrapper so `FitAddon.fit()` never clips rows/columns. The backend terminal handler validates optional `?cols=&rows=` query parameters (`[2..500]` × `[2..300]`, fallback `80×24`), and `Session` logs failed `pty.Resize` calls instead of discarding them.
+- **Anti-Autofill Secret Inputs:** Updated Telegram bot token, webhook signing secret, and custom header value inputs in `AlertChannelModal.svelte` as well as secret parameter inputs in `RunbookExecuteModal.svelte` and `RunbookEditorModal.svelte` to use `autocomplete="new-password"`.
+
+### Hardened & Optimized
+- **Alert Evaluator N+1 Elimination:** `evaluateServers` now batch-preloads existing `alert_states` via `ANY($1)` and skips `(not breaching && !existingState)` pairs without opening per-pair DB transactions.
+- **Primary Admin Protection Consistency:** `auth.UserService.DisableUser` now enforces `primaryAdminIDTx` (`ErrPrimaryAdminProtected`), matching `UpdateRole` and `DeleteUser`.
+- **Defense-in-Depth Object-Level RBAC:** Enforced `enforceServerScope` in `handleAcknowledgeAlertState` and `auth.ScopeFilterFrom(ctx)` validation across `alerts` (`AcknowledgeState`, `CreateRule`, `UpdateRule`, `DeleteRule`) and `triage` (`CreateSchedule`, `UpdateSchedule`, `DeleteSchedule`) mutations. `Alerts.Overview` now returns `0` channel counts for empty-scope callers without querying global channel totals.
+- **SFTP & Runbook Scheduler Error Hygiene:** `files.writeTextPayload` now surfaces `Chmod` failures when preserving existing permissions instead of silently ignoring them (with documented SFTP optimistic concurrency scope), and `runbooks/scheduler.go` checks errors on the RBAC-skip update and audit write.
+
+### Standardized
+- **Shared HTTP Helpers:** Consolidated duplicate `optionalInt64`, `optionalInt64Slice`, `optionalString`, and `optionalTime` JSON patch wrappers into `backend/internal/httpapi/query_helpers.go`.
+- **Standard UI Primitives:** Introduced `<ModalShell>` (`$lib/components/ui/ModalShell.svelte`) and `<TargetScopePicker>` (`$lib/components/shared/TargetScopePicker.svelte`) and adopted them across `AlertChannelModal`, `AlertRuleModal`, `TriageScheduleModal`, `RunbookExecuteModal`, and `RunbookScheduleModal` (preserving `v1.8.1` inherit/override + live effective target previews).
+- **Engineering Standards & Guardrails:** Added root `AGENTS.md`, `scripts/check-guardrails.sh` (zero-VNC/RFB and migration-cap guard), and `frontend/src/lib/guardrails.test.ts` (enforcing `autocomplete="new-password"` on all non-login password inputs).
+
 ## [v1.8.1] — 2026-12-20 — Add Server Layout Polish & Schedule Scope Clarity
 
 Patch release refining the Add Server Groups & Tags layout and making Runbook vs Schedule target scope priority explicit with live effective-target previews.

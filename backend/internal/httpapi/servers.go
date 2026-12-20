@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -175,27 +174,6 @@ type updateServerRequest struct {
 	IdleWatts   optionalFloat64    `json:"idleWatts"`
 	MaxWatts    optionalFloat64    `json:"maxWatts"`
 	Credential  *credentialRequest `json:"credential"`
-}
-
-// optionalInt64Slice distinguishes an absent jumpHostIds field from an
-// explicit null (clear the chain) or an array.
-type optionalInt64Slice struct {
-	Set   bool
-	Value []int64
-}
-
-func (o *optionalInt64Slice) UnmarshalJSON(data []byte) error {
-	o.Set = true
-	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
-		o.Value = nil
-		return nil
-	}
-	var v []int64
-	if err := json.Unmarshal(data, &v); err != nil {
-		return err
-	}
-	o.Value = v
-	return nil
 }
 
 func derefInt64Slice(v []int64) []int64 { return v }

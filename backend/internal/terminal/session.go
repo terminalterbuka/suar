@@ -475,7 +475,15 @@ func (s *Session) handleClientMessage(conn Conn, pty PTY, data []byte) bool {
 	case "resize":
 		// Best-effort; resize must never reset the terminal idle timer,
 		// though an active resize indicates operator presence in the dashboard.
-		_ = pty.Resize(msg.Cols, msg.Rows)
+		if err := pty.Resize(msg.Cols, msg.Rows); err != nil {
+			s.log.Warn("terminal pty resize failed",
+				"correlation_id", s.correlationID,
+				"server_id", s.serverID,
+				"cols", msg.Cols,
+				"rows", msg.Rows,
+				"err", err,
+			)
+		}
 		s.recordAuthActivity()
 	case "ping":
 		reply, _ := json.Marshal(pongFrame{Type: "pong"})

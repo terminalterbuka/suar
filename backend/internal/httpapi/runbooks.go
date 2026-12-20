@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"time"
 
 	"suar/internal/authz"
 	"suar/internal/runbooks"
@@ -356,44 +355,6 @@ func handleCancelRunbookRun(d Deps) http.HandlerFunc {
 		}
 		writeJSON(w, http.StatusOK, run)
 	}
-}
-
-type optionalString struct {
-	Set   bool
-	Value *string
-}
-
-func (o *optionalString) UnmarshalJSON(data []byte) error {
-	o.Set = true
-	if string(data) == "null" {
-		o.Value = nil
-		return nil
-	}
-	var s string
-	if err := json.Unmarshal(data, &s); err != nil {
-		return err
-	}
-	o.Value = &s
-	return nil
-}
-
-type optionalTime struct {
-	Set   bool
-	Value *time.Time
-}
-
-func (o *optionalTime) UnmarshalJSON(data []byte) error {
-	o.Set = true
-	if string(data) == "null" {
-		o.Value = nil
-		return nil
-	}
-	var t time.Time
-	if err := json.Unmarshal(data, &t); err != nil {
-		return err
-	}
-	o.Value = &t
-	return nil
 }
 
 type updateRunbookScheduleRequest struct {

@@ -518,6 +518,20 @@ func TestTriageSchedulerStartStopLifecycle(t *testing.T) {
 	db := database.OpenTestDB(t)
 	store := NewStore(db)
 	chID := insertScheduleTestChannel(t, db, "Lifecycle Hook")
+
+	// Defense-in-depth scope check rejects out-of-scope schedule creation.
+	emptyScopeCtx := auth.WithScopeFilter(ctx, auth.AccessScopeFilter{Unrestricted: false})
+	if _, err := store.CreateSchedule(emptyScopeCtx, nil, CreateScheduleInput{
+		Name:         "Forbidden Schedule",
+		ScopeType:    ScopeAll,
+		Checks:       []string{string(CheckDmesg)},
+		RunTimes:     []string{"07:00"},
+		Timezone:     "UTC",
+		DeliveryMode: DeliveryAlways,
+		ChannelIDs:   []int64{chID},
+	}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("CreateSchedule empty scope err = %v, want ErrNotFound", err)
+	}
 	srvID := insertTrustedServerWithTelemetry(t, db, "lc-srv", "10.30.0.1", true, true, nil, nil, nil)
 
 	sentCh := make(chan struct{}, 2)

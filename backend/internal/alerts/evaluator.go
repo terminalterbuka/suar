@@ -396,6 +396,19 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 	}
 
 	fullCycle := targetServerIDs == nil
+	ruleIDs := make([]int64, len(rules))
+	for i, r := range rules {
+		ruleIDs[i] = r.ID
+	}
+	serverIDs := make([]int64, len(servers))
+	for i, srv := range servers {
+		serverIDs[i] = srv.ID
+	}
+	existingStates, err := s.preloadAlertStates(ctx, ruleIDs, serverIDs)
+	if err != nil {
+		return err
+	}
+
 	var tasks []dispatchTask
 	var suppressed []deliveryInsert
 
@@ -413,6 +426,9 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 
 		for _, srv := range matched {
 			breaching, lastValue, summary := evaluateCondition(rule.Rule, srv.Name, srv.Snapshot)
+			if !breaching && !existingStates[alertStateKey{ruleID: rule.ID, serverID: srv.ID}] {
+				continue
+			}
 			action, eventType, err := s.applyStateTransition(ctx, rule, srv, breaching, lastValue, summary)
 			if err != nil {
 				return err
@@ -478,6 +494,39 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 		s.dispatchBatch(ctx, tasks)
 	}
 	return nil
+}
+
+type alertStateKey struct {
+	ruleID   int64
+	serverID int64
+}
+
+func (s *Service) preloadAlertStates(ctx context.Context, ruleIDs, serverIDs []int64) (map[alertStateKey]bool, error) {
+	out := make(map[alertStateKey]bool)
+	if len(ruleIDs) == 0 || len(serverIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.store.db.QueryContext(ctx, `
+		SELECT rule_id, server_id
+		FROM alert_states
+		WHERE rule_id = ANY($1) AND server_id = ANY($2)`,
+		ruleIDs, serverIDs,
+	)
+	if err != nil {
+		return nil, classifyDBError(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k alertStateKey
+		if err := rows.Scan(&k.ruleID, &k.serverID); err != nil {
+			return nil, classifyDBError(err)
+		}
+		out[k] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyDBError(err)
+	}
+	return out, nil
 }
 
 type evalAction uint8

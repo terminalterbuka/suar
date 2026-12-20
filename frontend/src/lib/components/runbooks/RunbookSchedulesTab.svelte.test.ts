@@ -146,8 +146,10 @@ describe('RunbookSchedulesTab', () => {
 		expect(screen.getByLabelText(/Override Scope/i)).toBeTruthy();
 
 		await fireEvent.input(screen.getByLabelText(/^Name$/i), { target: { value: 'Prod Group Job' } });
-		await fireEvent.change(screen.getByLabelText(/Override Scope/i), { target: { value: 'group' } });
-		await fireEvent.change(screen.getByLabelText(/^Group$/i), { target: { value: '7' } });
+		await fireEvent.click(screen.getByLabelText(/Override Scope/i));
+		await fireEvent.click(screen.getByRole('option', { name: 'Group' }));
+		await fireEvent.click(screen.getByLabelText(/^Group$/i));
+		await fireEvent.click(screen.getByRole('option', { name: 'prod-web' }));
 
 		await fireEvent.click(screen.getByRole('button', { name: /Create Schedule/i }));
 		await waitFor(() => expect(vi.mocked(createRunbookSchedule)).toHaveBeenCalled());

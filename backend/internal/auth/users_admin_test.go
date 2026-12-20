@@ -270,9 +270,12 @@ func TestUserServicePrimaryAdminProtection(t *testing.T) {
 		t.Fatalf("missing expected admins in list: %+v", listed.Users)
 	}
 
-	// Primary admin cannot be deleted or demoted even when secondary admin exists.
+	// Primary admin cannot be deleted, disabled, or demoted even when secondary admin exists.
 	if err := userSvc.DeleteUser(ctx, secondary.ID, primary.ID); !errors.Is(err, ErrPrimaryAdminProtected) {
 		t.Fatalf("DeleteUser primary err = %v, want ErrPrimaryAdminProtected", err)
+	}
+	if _, _, err := userSvc.DisableUser(ctx, secondary.ID, primary.ID); !errors.Is(err, ErrPrimaryAdminProtected) {
+		t.Fatalf("DisableUser primary err = %v, want ErrPrimaryAdminProtected", err)
 	}
 	if _, _, err := userSvc.UpdateRole(ctx, secondary.ID, primary.ID, RoleOperator); !errors.Is(err, ErrPrimaryAdminRoleProtected) {
 		t.Fatalf("UpdateRole primary err = %v, want ErrPrimaryAdminRoleProtected", err)

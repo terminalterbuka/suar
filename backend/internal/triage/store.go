@@ -420,6 +420,9 @@ func (s *Store) CreateSchedule(ctx context.Context, actorID *int64, in CreateSch
 
 	var created TriageSchedule
 	err = s.runTx(ctx, func(tx *sql.Tx) error {
+		if err := validateScheduleScopeFilterTx(ctx, tx, auth.ScopeFilterFrom(ctx), spec.ScopeType, spec.ScopeID); err != nil {
+			return err
+		}
 		if err := validateScheduleScopeTargetTx(ctx, tx, spec.ScopeType, spec.ScopeID); err != nil {
 			return err
 		}
@@ -486,6 +489,10 @@ func (s *Store) UpdateSchedule(ctx context.Context, actorID *int64, id int64, in
 			}
 			return err
 		}
+		filter := auth.ScopeFilterFrom(ctx)
+		if err := validateScheduleScopeFilterTx(ctx, tx, filter, existing.ScopeType, existing.ScopeID); err != nil {
+			return err
+		}
 
 		name := existing.Name
 		if in.Name != nil {
@@ -547,6 +554,9 @@ func (s *Store) UpdateSchedule(ctx context.Context, actorID *int64, id int64, in
 			return err
 		}
 
+		if err := validateScheduleScopeFilterTx(ctx, tx, filter, spec.ScopeType, spec.ScopeID); err != nil {
+			return err
+		}
 		if err := validateScheduleScopeTargetTx(ctx, tx, spec.ScopeType, spec.ScopeID); err != nil {
 			return err
 		}
@@ -618,12 +628,21 @@ func (s *Store) DeleteSchedule(ctx context.Context, actorID *int64, id int64) er
 		return ErrNotFound
 	}
 	return s.runTx(ctx, func(tx *sql.Tx) error {
-		var name string
-		err := tx.QueryRowContext(ctx, `SELECT name FROM triage_schedules WHERE id = $1 FOR UPDATE`, id).Scan(&name)
+		var name, scopeType string
+		var scopeID sql.NullInt64
+		err := tx.QueryRowContext(ctx, `SELECT name, scope_type, scope_id FROM triage_schedules WHERE id = $1 FOR UPDATE`, id).Scan(&name, &scopeType, &scopeID)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrNotFound
 			}
+			return err
+		}
+		var sidPtr *int64
+		if scopeID.Valid {
+			v := scopeID.Int64
+			sidPtr = &v
+		}
+		if err := validateScheduleScopeFilterTx(ctx, tx, auth.ScopeFilterFrom(ctx), scopeType, sidPtr); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM triage_schedules WHERE id = $1`, id); err != nil {
@@ -835,6 +854,45 @@ func validateScheduleChannelRefsTx(ctx context.Context, tx *sql.Tx, channelIDs [
 		return fmt.Errorf("%w: one or more alert channels do not exist", ErrInvalidReference)
 	}
 	return nil
+}
+
+func validateScheduleScopeFilterTx(ctx context.Context, tx *sql.Tx, filter auth.AccessScopeFilter, scopeType string, scopeID *int64) error {
+	if filter.Unrestricted {
+		return nil
+	}
+	if filter.IsEmpty() {
+		return ErrNotFound
+	}
+	switch scopeType {
+	case ScopeAll:
+		return ErrNotFound
+	case ScopeGroup:
+		if scopeID == nil || !filter.HasGroup(*scopeID) {
+			return ErrNotFound
+		}
+		return nil
+	case ScopeTag:
+		if scopeID == nil || !filter.HasTag(*scopeID) {
+			return ErrNotFound
+		}
+		return nil
+	case ScopeServer:
+		if scopeID == nil || *scopeID <= 0 {
+			return ErrNotFound
+		}
+		clause, scopeArgs, _ := auth.SQLServerScopeClause("srv", filter, 2)
+		args := append([]any{*scopeID}, scopeArgs...)
+		var one int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM servers srv WHERE srv.id = $1 AND `+clause, args...).Scan(&one); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		return nil
+	default:
+		return ErrNotFound
+	}
 }
 
 func filterSchedulesByScope(ctx context.Context, db *sql.DB, filter auth.AccessScopeFilter, schedules []TriageSchedule) ([]TriageSchedule, error) {

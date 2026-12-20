@@ -115,6 +115,19 @@ describe('terminal client state machine', () => {
 		]);
 	});
 
+	it('queues resize before open and flushes it automatically on open', () => {
+		const { client } = makeClient();
+		client.connect();
+		client.resize(120, 40);
+		client.resize(140, 45);
+		expect(lastSocket().sent).toEqual([]);
+
+		lastSocket().open();
+		expect(lastSocket().sent).toEqual([
+			JSON.stringify({ type: 'resize', cols: 140, rows: 45 })
+		]);
+	});
+
 	it('drops input before the session is open and after it closed', () => {
 		const { client } = makeClient();
 		client.connect();
@@ -240,6 +253,12 @@ describe('terminal url', () => {
 				configurable: true
 			});
 			expect(terminalUrl(7)).toBe('wss://suar.example.com/api/v1/servers/7/terminal');
+			expect(terminalUrl(7, { cols: 132, rows: 42 })).toBe(
+				'wss://suar.example.com/api/v1/servers/7/terminal?cols=132&rows=42'
+			);
+			expect(terminalUrl(7, { cols: 1, rows: 999 })).toBe(
+				'wss://suar.example.com/api/v1/servers/7/terminal'
+			);
 		} finally {
 			Object.defineProperty(globalThis, 'location', { value: original, configurable: true });
 		}

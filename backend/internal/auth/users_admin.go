@@ -909,6 +909,13 @@ func (s *UserService) DisableUser(ctx context.Context, actorID, targetID int64) 
 			return nil
 		}
 
+		primaryID, err := primaryAdminIDTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if primaryID > 0 && target.ID == primaryID {
+			return ErrPrimaryAdminProtected
+		}
 		if target.Role == RoleAdmin && len(activeAdminIDs) <= 1 {
 			return ErrLastAdminProtected
 		}
