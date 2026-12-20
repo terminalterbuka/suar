@@ -256,6 +256,18 @@
 
 					<section class="space-y-1 border-t border-border/70 pt-2">
 						<h3 class="text-[11px] font-semibold text-foreground">
+							Chained Jump Hosts &amp; Groups/Tags
+						</h3>
+						<p>
+							Add Server stays a single dropdown for 0–1 hop; <span class="font-medium text-foreground">+</span> adds up to 5 hops in order
+							(<code class="font-mono text-foreground">Suar → Hop 1 → Hop 2 → Target</code>, flat and explicit, no recursive expansion). No duplicates or self-reference. Failures name the hop and phase (e.g.
+							<code class="font-mono text-foreground">hop 2/2 (jump-internal)</code>) in Test Connection. With
+							<code class="font-mono text-foreground">servers.organize</code>, Groups &amp; Tags are saved atomically with the new server.
+						</p>
+					</section>
+
+					<section class="space-y-1 border-t border-border/70 pt-2">
+						<h3 class="text-[11px] font-semibold text-foreground">
 							Troubleshooting (wss:// Terminal)
 						</h3>
 						<p>

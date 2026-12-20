@@ -45,12 +45,18 @@ var (
 	ErrJumpHostForeignKey = errors.New("jump host foreign key conflict")
 	// ErrJumpHostSelf rejects configuring a server as its own jump host.
 	ErrJumpHostSelf = errors.New("server cannot use itself as a jump host")
-	// ErrJumpHostChained rejects >1-hop jump host chains.
+	// ErrJumpHostChained is retained for API compatibility; multi-hop chains
+	// up to MaxJumpHops are supported as of v1.7.0.
 	ErrJumpHostChained = errors.New("only 1-hop jump host connections are supported")
+	// ErrJumpHostDuplicate reports a duplicate hop in a jump host chain.
+	ErrJumpHostDuplicate = errors.New("duplicate jump host in chain")
 	// ErrJumpHostNotReady reports that a configured jump host lacks a
 	// trusted host key or usable credential.
 	ErrJumpHostNotReady = errors.New("jump host is not ready")
 )
+
+// MaxJumpHops is the maximum number of jump hosts in an explicit flat chain.
+const MaxJumpHops = 5
 
 // JumpHostInUseError is returned when deleting a server still referenced as a
 // jump host by other servers.
@@ -114,6 +120,8 @@ type Client interface {
 // JumpHostRequest carries the bastion connection parameters for a 1-hop
 // ProxyJump connection.
 type JumpHostRequest struct {
+	Hop            int
+	Name           string
 	Host           string
 	Port           int
 	Username       string
@@ -130,9 +138,13 @@ type TestRequest struct {
 	TrustedHostKey string
 	Credential     CredentialPayload // Type empty means scan-only
 	JumpHost       *JumpHostRequest
-	PowerMode      string
-	IdleWatts      *float64
-	MaxWatts       *float64
+	// JumpHosts is the ordered explicit jump-host chain (hop 1 first). It
+	// supersedes the single JumpHost pointer, which is kept for callers that
+	// only use the first hop.
+	JumpHosts []JumpHostRequest
+	PowerMode string
+	IdleWatts *float64
+	MaxWatts  *float64
 }
 
 // ScanResult is the outcome of a capture-only host-key handshake.
@@ -196,6 +208,9 @@ type TestResult struct {
 	// Fingerprint pair fills in only for OutcomeKeyChanged.
 	StoredFingerprint    string
 	CandidateFingerprint string
+	// Detail carries a structured failure description for chained jump-host
+	// attempts (e.g. "hop 2/2 (jump-internal): authentication: ...").
+	Detail string
 }
 
 // CredentialInput is the raw credential as submitted by a client. Either
@@ -286,6 +301,9 @@ type CreateInput struct {
 	Username    string
 	AuthMethod  string
 	JumpHostID  *int64
+	JumpHostIDs []int64
+	GroupIDs    []int64
+	TagIDs      []int64
 	PowerMode   string
 	IdleWatts   *float64
 	MaxWatts    *float64
@@ -295,20 +313,22 @@ type CreateInput struct {
 
 // UpdateInput is the PATCH form. nil pointer fields are left unchanged.
 type UpdateInput struct {
-	Name          *string
-	Hostname      *string
-	Port          *int
-	Username      *string
-	AuthMethod    *string
-	JumpHostIDSet bool
-	JumpHostID    *int64
-	PowerMode     *string
-	IdleWattsSet  bool
-	IdleWatts     *float64
-	MaxWattsSet   bool
-	MaxWatts      *float64
-	ActorUserID   *int64
-	Credential    *CredentialInput
+	Name           *string
+	Hostname       *string
+	Port           *int
+	Username       *string
+	AuthMethod     *string
+	JumpHostIDSet  bool
+	JumpHostID     *int64
+	JumpHostIDsSet bool
+	JumpHostIDs    []int64
+	PowerMode      *string
+	IdleWattsSet   bool
+	IdleWatts      *float64
+	MaxWattsSet    bool
+	MaxWatts       *float64
+	ActorUserID    *int64
+	Credential     *CredentialInput
 }
 
 // AuditRecorder persists server configuration audit events.
@@ -393,10 +413,12 @@ func (svc *Service) Create(ctx context.Context, in CreateInput) (Server, error) 
 	if err != nil {
 		return Server{}, err
 	}
-	if err := svc.validateJumpHost(ctx, 0, in.JumpHostID); err != nil {
+	chain := normalizeJumpHostChain(in.JumpHostIDs, in.JumpHostID)
+	if err := svc.validateJumpChain(ctx, 0, chain); err != nil {
 		return Server{}, err
 	}
-	base.JumpHostID = in.JumpHostID
+	base.JumpHostID = firstHop(chain)
+	base.JumpHostIDs = chain
 	powerMode, err := ValidatePowerConfig(in.PowerMode, in.IdleWatts, in.MaxWatts)
 	if err != nil {
 		return Server{}, err
@@ -405,19 +427,11 @@ func (svc *Service) Create(ctx context.Context, in CreateInput) (Server, error) 
 	base.IdleWatts = in.IdleWatts
 	base.MaxWatts = in.MaxWatts
 
-	if !in.Credential.has() {
-		created, err := svc.store.Create(ctx, nil, base)
-		if err != nil {
-			return Server{}, err
-		}
-		if created.JumpHostID != nil {
-			svc.recordJumpHostAudit(ctx, in.ActorUserID, created.ID, nil, created.JumpHostID)
-			return svc.store.GetByID(ctx, created.ID)
-		}
-		return created, nil
-	}
-
-	if in.Credential.SSHKeyID != nil {
+	// Resolve the credential material first so no database work happens
+	// when the credential or vault key is invalid.
+	var inlinePayload CredentialPayload
+	switch {
+	case in.Credential.SSHKeyID != nil:
 		if in.Credential.hasInline() {
 			return Server{}, fmt.Errorf("%w: provide either an inline credential or an sshKeyId, not both", ErrAuthMethodMismatch)
 		}
@@ -440,24 +454,22 @@ func (svc *Service) Create(ctx context.Context, in CreateInput) (Server, error) 
 		}
 		base.SSHKeyID = &keyID
 		base.Credential = ""
-		created, err := svc.store.Create(ctx, nil, base)
+	case in.Credential.has():
+		payload, err := in.Credential.payload()
 		if err != nil {
 			return Server{}, err
 		}
-		return svc.store.GetByID(ctx, created.ID)
+		if payload.AuthMethod() != base.AuthMethod {
+			return Server{}, fmt.Errorf("%w: credential does not match auth_method %q", ErrAuthMethodMismatch, base.AuthMethod)
+		}
+		if !svc.vaultAvailable() {
+			return Server{}, ErrVaultUnavailable
+		}
+		inlinePayload = payload
 	}
 
-	payload, err := in.Credential.payload()
-	if err != nil {
-		return Server{}, err
-	}
-	if payload.AuthMethod() != base.AuthMethod {
-		return Server{}, fmt.Errorf("%w: credential does not match auth_method %q", ErrAuthMethodMismatch, base.AuthMethod)
-	}
-	if !svc.vaultAvailable() {
-		return Server{}, ErrVaultUnavailable
-	}
-
+	// One atomic transaction covers servers, the jump-host chain and the
+	// group/tag memberships. Any validation or RBAC failure rolls back.
 	tx, err := svc.store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Server{}, fmt.Errorf("begin create transaction: %w", err)
@@ -468,22 +480,65 @@ func (svc *Service) Create(ctx context.Context, in CreateInput) (Server, error) 
 	if err != nil {
 		return Server{}, err
 	}
-	sealed, err := svc.vault.Encrypt(mustEncode(payload), credentialAAD(created.ID))
-	if err != nil {
-		return Server{}, svc.vaultErr(err)
+	if inlinePayload.Type != "" {
+		sealed, err := svc.vault.Encrypt(mustEncode(inlinePayload), credentialAAD(created.ID))
+		if err != nil {
+			return Server{}, svc.vaultErr(err)
+		}
+		if err := svc.store.SetCredential(ctx, tx, created.ID, sealed); err != nil {
+			return Server{}, err
+		}
+		created.Credential = sealed
 	}
-	if err := svc.store.SetCredential(ctx, tx, created.ID, sealed); err != nil {
-		return Server{}, err
+	if len(in.GroupIDs) > 0 || len(in.TagIDs) > 0 {
+		if err := svc.store.AttachOrganization(ctx, tx, created.ID, in.GroupIDs, in.TagIDs); err != nil {
+			return Server{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Server{}, fmt.Errorf("commit create transaction: %w", err)
 	}
-	if created.JumpHostID != nil {
-		svc.recordJumpHostAudit(ctx, in.ActorUserID, created.ID, nil, created.JumpHostID)
-		return svc.store.GetByID(ctx, created.ID)
+	if len(chain) > 0 {
+		svc.recordJumpHostAudit(ctx, in.ActorUserID, created.ID, nil, firstHop(chain))
 	}
-	created.Credential = sealed
-	return created, nil
+	// Re-read so the caller receives the same joined shape (credential
+	// status, SSH key metadata, ordered jump host chain) as GetByID.
+	return svc.store.GetByID(ctx, created.ID)
+}
+
+// normalizeJumpHostChain applies the input normalization rule: an explicit
+// jumpHostIds array is the source of truth; otherwise the legacy single
+// jumpHostId becomes a one-hop chain.
+func normalizeJumpHostChain(chain []int64, legacy *int64) []int64 {
+	if chain != nil {
+		out := make([]int64, len(chain))
+		copy(out, chain)
+		return out
+	}
+	if legacy != nil {
+		return []int64{*legacy}
+	}
+	return nil
+}
+
+func firstHop(chain []int64) *int64 {
+	if len(chain) == 0 {
+		return nil
+	}
+	v := chain[0]
+	return &v
+}
+
+func int64SlicesEqual(a, b []int64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // mustEncode serializes a payload already validated by its constructor.
@@ -636,13 +691,28 @@ func (svc *Service) Update(ctx context.Context, id int64, in UpdateInput) (Serve
 	if method != current.AuthMethod {
 		fields.AuthMethod = &base.AuthMethod
 	}
-	if in.JumpHostIDSet {
-		if err := svc.validateJumpHost(ctx, id, in.JumpHostID); err != nil {
+	if in.JumpHostIDsSet || in.JumpHostIDSet {
+		var chain []int64
+		if in.JumpHostIDsSet {
+			chain = normalizeJumpHostChain(in.JumpHostIDs, nil)
+			if in.JumpHostIDs == nil {
+				chain = nil
+			}
+		} else {
+			chain = normalizeJumpHostChain(nil, in.JumpHostID)
+		}
+		if err := svc.validateJumpChain(ctx, id, chain); err != nil {
 			return Server{}, err
 		}
-		if !int64PtrEqual(current.JumpHostID, in.JumpHostID) {
+		currentChain := current.JumpHostIDs
+		if len(currentChain) == 0 && current.JumpHostID != nil {
+			currentChain = []int64{*current.JumpHostID}
+		}
+		if !int64SlicesEqual(currentChain, chain) {
+			fields.JumpHostIDsSet = true
+			fields.JumpHostIDs = chain
 			fields.JumpHostIDSet = true
-			fields.JumpHostID = in.JumpHostID
+			fields.JumpHostID = firstHop(chain)
 		}
 	}
 
@@ -773,33 +843,30 @@ func (svc *Service) Delete(ctx context.Context, id int64) error {
 	return err
 }
 
-func (svc *Service) validateJumpHost(ctx context.Context, selfID int64, jumpHostID *int64) error {
-	if jumpHostID == nil {
-		return nil
+// validateJumpChain checks an explicit, flat jump-host chain: at most
+// MaxJumpHops hops, positive ids, no duplicates, no self-reference and
+// every hop must exist. Hops are not expanded recursively.
+func (svc *Service) validateJumpChain(ctx context.Context, selfID int64, chain []int64) error {
+	if len(chain) > MaxJumpHops {
+		return fmt.Errorf("%w: jump host chain supports at most %d hops", ErrInvalid, MaxJumpHops)
 	}
-	if *jumpHostID <= 0 {
-		return fmt.Errorf("%w: jumpHostId must be positive", ErrInvalid)
-	}
-	if selfID > 0 && *jumpHostID == selfID {
-		return ErrJumpHostSelf
-	}
-	jh, err := svc.store.GetByID(ctx, *jumpHostID)
-	if err != nil {
-		if errors.Is(err, ErrNoServer) {
-			return ErrJumpHostNotFound
+	seen := make(map[int64]struct{}, len(chain))
+	for _, id := range chain {
+		if id <= 0 {
+			return fmt.Errorf("%w: jumpHostId must be positive", ErrInvalid)
 		}
-		return err
-	}
-	if jh.JumpHostID != nil {
-		return fmt.Errorf("%w: %s already uses a jump host", ErrJumpHostChained, jh.Name)
-	}
-	if selfID > 0 {
-		dependents, err := svc.store.ListDependentServers(ctx, selfID)
-		if err != nil {
+		if selfID > 0 && id == selfID {
+			return ErrJumpHostSelf
+		}
+		if _, dup := seen[id]; dup {
+			return fmt.Errorf("%w: duplicate jump host in chain", ErrInvalid)
+		}
+		seen[id] = struct{}{}
+		if _, err := svc.store.GetByID(ctx, id); err != nil {
+			if errors.Is(err, ErrNoServer) {
+				return ErrJumpHostNotFound
+			}
 			return err
-		}
-		if len(dependents) > 0 {
-			return fmt.Errorf("%w: server is already used as a jump host by %s", ErrJumpHostChained, dependents[0].Name)
 		}
 	}
 	return nil
@@ -833,33 +900,53 @@ func (svc *Service) recordJumpHostAudit(ctx context.Context, actorUserID *int64,
 }
 
 func (svc *Service) resolveJumpHost(ctx context.Context, s Server) (*JumpHostRequest, error) {
-	if s.JumpHostID == nil {
-		return nil, nil
-	}
-	jh, err := svc.store.GetByID(ctx, *s.JumpHostID)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrJumpHostNotReady, err)
-	}
-	if !jh.IsTrusted() {
-		return nil, fmt.Errorf("%w: %w", ErrHostKeyUntrusted, ErrJumpHostNotReady)
-	}
-	if _, _, _, _, err := cryptossh.ParseAuthorizedKey([]byte(jh.HostKey)); err != nil {
-		return nil, fmt.Errorf("%w: stored jump host key is unreadable", ErrVaultUnavailable)
-	}
-	if !jh.HasCredential() {
-		return nil, fmt.Errorf("%w: %w", ErrCredentialMissing, ErrJumpHostNotReady)
-	}
-	payload, err := svc.resolveCredentialPayload(jh)
-	if err != nil {
+	hops, err := svc.resolveJumpHosts(ctx, s)
+	if err != nil || len(hops) == 0 {
 		return nil, err
 	}
-	return &JumpHostRequest{
-		Host:           jh.Hostname,
-		Port:           jh.Port,
-		Username:       jh.Username,
-		TrustedHostKey: jh.HostKey,
-		Credential:     payload,
-	}, nil
+	return &hops[0], nil
+}
+
+// resolveJumpHosts resolves every hop of the server's explicit flat chain in
+// order, checking each hop's host-key trust and credential.
+func (svc *Service) resolveJumpHosts(ctx context.Context, s Server) ([]JumpHostRequest, error) {
+	chain := s.JumpHostIDs
+	if len(chain) == 0 && s.JumpHostID != nil {
+		chain = []int64{*s.JumpHostID}
+	}
+	if len(chain) == 0 {
+		return nil, nil
+	}
+	hops := make([]JumpHostRequest, 0, len(chain))
+	for i, id := range chain {
+		jh, err := svc.store.GetByID(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrJumpHostNotReady, err)
+		}
+		if !jh.IsTrusted() {
+			return nil, fmt.Errorf("%w: %w", ErrHostKeyUntrusted, ErrJumpHostNotReady)
+		}
+		if _, _, _, _, err := cryptossh.ParseAuthorizedKey([]byte(jh.HostKey)); err != nil {
+			return nil, fmt.Errorf("%w: stored jump host key is unreadable", ErrVaultUnavailable)
+		}
+		if !jh.HasCredential() {
+			return nil, fmt.Errorf("%w: %w", ErrCredentialMissing, ErrJumpHostNotReady)
+		}
+		payload, err := svc.resolveCredentialPayload(jh)
+		if err != nil {
+			return nil, err
+		}
+		hops = append(hops, JumpHostRequest{
+			Hop:            i + 1,
+			Name:           jh.Name,
+			Host:           jh.Hostname,
+			Port:           jh.Port,
+			Username:       jh.Username,
+			TrustedHostKey: jh.HostKey,
+			Credential:     payload,
+		})
+	}
+	return hops, nil
 }
 
 // ScanHostKey runs a capture-only handshake and reports the candidate
@@ -874,13 +961,20 @@ func (svc *Service) ScanHostKey(ctx context.Context, id int64) (ScanResult, erro
 }
 
 func (svc *Service) scanRequest(ctx context.Context, s Server) (ScanResult, error) {
-	jh, err := svc.resolveJumpHost(ctx, s)
+	jhs, err := svc.resolveJumpHosts(ctx, s)
 	if err != nil {
 		return ScanResult{}, fmt.Errorf("%w: %v", ErrJumpHostNotReady, err)
 	}
 	return svc.scanner.ScanHostKey(ctx, TestRequest{
-		Host: s.Hostname, Port: s.Port, Username: s.Username, JumpHost: jh,
+		Host: s.Hostname, Port: s.Port, Username: s.Username, JumpHost: firstJump(jhs), JumpHosts: jhs,
 	})
+}
+
+func firstJump(jhs []JumpHostRequest) *JumpHostRequest {
+	if len(jhs) == 0 {
+		return nil
+	}
+	return &jhs[0]
 }
 
 // TrustHostKey approves a host key. The fingerprint parameter is the one
@@ -975,7 +1069,7 @@ func (svc *Service) Test(ctx context.Context, id int64) (Server, TestResult, err
 	if err != nil {
 		return Server{}, TestResult{}, err
 	}
-	jh, err := svc.resolveJumpHost(ctx, s)
+	jhs, err := svc.resolveJumpHosts(ctx, s)
 	if err != nil {
 		if errors.Is(err, ErrVaultUnavailable) {
 			return Server{}, TestResult{}, err
@@ -985,7 +1079,7 @@ func (svc *Service) Test(ctx context.Context, id int64) (Server, TestResult, err
 
 	res, err := svc.connector.Test(ctx, TestRequest{
 		Host: s.Hostname, Port: s.Port, Username: s.Username,
-		TrustedHostKey: s.HostKey, Credential: payload, JumpHost: jh,
+		TrustedHostKey: s.HostKey, Credential: payload, JumpHost: firstJump(jhs), JumpHosts: jhs,
 	})
 	if err != nil {
 		return Server{}, TestResult{}, err

@@ -118,7 +118,22 @@ Suar's network collector reads `/proc/net/route` and `/proc/net/dev` directly (n
 
 ---
 
-## 6. Troubleshooting (Local Deployments & Reverse Proxies)
+## 6. Optional Chained Jump Hosts & Groups/Tags on Create
+
+### Chained Jump Hosts (Up to 5 Hops)
+
+**Add Server** keeps the single-dropdown flow for the common 0- or 1-hop case. Use the **`+`** button to append another hop (enabled only when the last hop is selected and fewer than 5 hops exist). Each extra row shows its order (`Hop 1`, `Hop 2`, ...), with `↑` / `↓` to reorder and `×` to remove it. Reducing back to one row restores the compact single dropdown. A preview shows the full path: `Suar → Hop 1 → Hop 2 → Target`.
+
+- **Flat, explicit chain:** Suar connects to each hop in the listed order (`Suar → Hop 1 → Hop 2 → Target`) and never recursively expands a hop's own jump-host configuration.
+- **Validation:** At most 5 hops, no duplicate host in a chain, no server as its own jump host, and every host must exist and be visible under your RBAC permissions. The legacy single `jump_host_id` field stays supported: if only it is sent it becomes hop 1; if `jump_host_ids` is sent it is the source of truth and the legacy column is synced to hop 1 (or `NULL`).
+- **Applies everywhere:** Test Connection, Collector, WebSocket Terminal, SFTP, and manual Runbooks all dial through the same chain.
+- **Per-hop errors:** Failures name the hop and phase, for example `hop 2/2 (jump-internal): authentication failed`, and are shown as-is by Test Connection. Check the named hop's host reachability, credentials, and trusted host key first; earlier hops are closed automatically in reverse order when a later hop fails.
+
+### Groups & Tags on Server Create
+
+When you have the `servers.organize` permission, the Add Server form lists existing **Groups** and **Tags** as checkboxes. The server, its ordered jump-host rows (`server_jump_hosts`), and its Groups/Tags assignments are saved in one PostgreSQL transaction — if any part is rejected, nothing is created.
+
+## 7. Troubleshooting (Local Deployments & Reverse Proxies)
 
 ### WebSSH Terminal (`wss://`) Fails with `0.0 kB` / No HTTP Status in Normal Browser (Works in Incognito)
 

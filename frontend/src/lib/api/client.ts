@@ -253,6 +253,7 @@ export interface ServerResponse {
 	sshKeyFingerprint?: string | null;
 	jumpHostId?: number | null;
 	jumpHostName?: string | null;
+	jumpHostIds?: number[];
 	powerMode?: PowerMode;
 	idleWatts?: number | null;
 	maxWatts?: number | null;
@@ -282,6 +283,9 @@ export interface CreateServerInput {
 	username: string;
 	authMethod: AuthMethod;
 	jumpHostId?: number | null;
+	jumpHostIds?: number[];
+	groupIds?: number[];
+	tagIds?: number[];
 	powerMode?: PowerMode;
 	idleWatts?: number | null;
 	maxWatts?: number | null;
@@ -295,6 +299,7 @@ export interface UpdateServerInput {
 	username?: string;
 	authMethod?: AuthMethod;
 	jumpHostId?: number | null;
+	jumpHostIds?: number[] | null;
 	powerMode?: PowerMode;
 	idleWatts?: number | null;
 	maxWatts?: number | null;
@@ -326,6 +331,7 @@ export interface TestResultResponse {
 	capabilities?: Capability[];
 	storedFingerprint?: string;
 	candidateFingerprint?: string;
+	detail?: string;
 }
 
 /** Lists all servers in the inventory. */

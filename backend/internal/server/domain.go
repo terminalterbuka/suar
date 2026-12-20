@@ -44,19 +44,22 @@ type Server struct {
 	SSHKeyFingerprint string
 	JumpHostID        *int64
 	JumpHostName      string
-	PowerMode         string
-	IdleWatts         *float64
-	MaxWatts          *float64
-	HostKey           string // approved OpenSSH public key; empty when untrusted
-	HostKeyAdded      time.Time
-	OS                string
-	Kernel            string
-	Architecture      string
-	RemoteHostname    string
-	Status            string
-	LastTested        time.Time
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	// JumpHostIDs is the ordered jump-host chain (hop 1 first). It mirrors
+	// the legacy single JumpHostID at index 0 for backward compatibility.
+	JumpHostIDs    []int64
+	PowerMode      string
+	IdleWatts      *float64
+	MaxWatts       *float64
+	HostKey        string // approved OpenSSH public key; empty when untrusted
+	HostKeyAdded   time.Time
+	OS             string
+	Kernel         string
+	Architecture   string
+	RemoteHostname string
+	Status         string
+	LastTested     time.Time
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 
 	sshKeyEncryptedPrivate    []byte
 	sshKeyEncryptedPassphrase []byte

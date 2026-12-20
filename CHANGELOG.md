@@ -1,5 +1,14 @@
 # Changelog
 
+## [v1.7.0] — 2026-12-19 — Optional Chained Jump Hosts & Groups/Tags on Create
+
+Minor release adding optional multi-hop SSH jump host chains (up to 5 hops), atomic Groups & Tags assignment when creating a server, and per-hop connection errors.
+
+### Added
+- **Chained Jump Hosts (up to 5 hops):** New migration `0023_server_jump_hosts.sql` adds `server_jump_hosts (server_id, jump_host_id, position)` with `PRIMARY KEY (server_id, position)`, `UNIQUE (server_id, jump_host_id)`, `CHECK (position >= 1)`, a self-reference check, an index on `jump_host_id`, and an idempotent backfill of existing single jump hosts at position 1. The legacy `servers.jump_host_id` column is kept for compatibility and synced to hop 1. The dialer connects in listed order through a flat, explicit chain and closes intermediate connections in reverse order on failure or pool flush. Failures carry the hop number, total hops, host and phase (e.g. `hop 2/2 (jump-internal): authentication failed`) and surface in Test Connection.
+- **Groups & Tags on Server Create:** `POST /servers` accepts `group_ids` and `tag_ids`; the server, its jump-host rows and its Groups/Tags assignments are written in one PostgreSQL transaction. The Add Server form shows Groups & Tags pickers for users with `servers.organize`.
+- **Add Server UI:** Single dropdown for 0–1 hop; `+` adds hops with order labels, reorder/remove controls and a `Suar → Hop 1 → … → Target` preview. Hops already chosen are excluded from other dropdowns.
+
 ## [v1.6.4] — 2026-12-18 — Duplicate Favicon Fix & Cache Busting
 
 Patch release removing the duplicated Svelte template favicon so the browser resolves a single Suar icon, without database migrations.

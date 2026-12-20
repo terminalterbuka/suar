@@ -68,13 +68,13 @@ func (svc *Service) TerminalDialRequest(ctx context.Context, id int64) (TestRequ
 	if err != nil {
 		return TestRequest{}, "", err
 	}
-	jh, err := svc.resolveJumpHost(ctx, s)
+	jhs, err := svc.resolveJumpHosts(ctx, s)
 	if err != nil {
 		return TestRequest{}, "", fmt.Errorf("jump host: %w", err)
 	}
 	return TestRequest{
 		Host: s.Hostname, Port: s.Port, Username: s.Username,
-		TrustedHostKey: s.HostKey, Credential: payload, JumpHost: jh,
+		TrustedHostKey: s.HostKey, Credential: payload, JumpHost: firstJump(jhs), JumpHosts: jhs,
 	}, fingerprint, nil
 }
 

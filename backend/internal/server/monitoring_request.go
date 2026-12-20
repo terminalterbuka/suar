@@ -30,7 +30,7 @@ func (svc *Service) MonitorRequest(ctx context.Context, id int64) (TestRequest, 
 	if err != nil {
 		return TestRequest{}, &PrerequisiteFailure{Reason: ReasonCredentialInvalid}
 	}
-	jh, err := svc.resolveJumpHost(ctx, s)
+	jhs, err := svc.resolveJumpHosts(ctx, s)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrHostKeyUntrusted):
@@ -47,7 +47,8 @@ func (svc *Service) MonitorRequest(ctx context.Context, id int64) (TestRequest, 
 		Username:       s.Username,
 		TrustedHostKey: s.HostKey,
 		Credential:     payload,
-		JumpHost:       jh,
+		JumpHost:       firstJump(jhs),
+		JumpHosts:      jhs,
 		PowerMode:      s.PowerMode,
 		IdleWatts:      s.IdleWatts,
 		MaxWatts:       s.MaxWatts,

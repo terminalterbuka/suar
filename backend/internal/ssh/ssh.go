@@ -162,6 +162,42 @@ func (m *Manager) connect(ctx context.Context, req server.TestRequest, scanOnly 
 // connectWith owns one connection attempt with explicit budgets so a second,
 // monitoring-specific manager can reuse the exact same strict host-key and
 // cancellation discipline without sharing terminal timeouts.
+// hopError carries structured per-hop failure metadata. Hop numbers are
+// 1-based; the target of a chained attempt is hop N+1 of N+1 and named
+// "target".
+type hopError struct {
+	Hop   int
+	Total int
+	Name  string
+	Phase string
+	Err   error
+}
+
+func (e *hopError) Error() string {
+	name := e.Name
+	if name == "" {
+		name = "jump"
+	}
+	return fmt.Sprintf("hop %d/%d (%s): %s: %v", e.Hop, e.Total, name, e.Phase, e.Err)
+}
+
+func (e *hopError) Unwrap() error { return e.Err }
+
+// hopPhase classifies a failed hop attempt into a human-readable phase.
+func hopPhase(err error) string {
+	switch {
+	case errors.Is(err, errDialPhase):
+		return "connection"
+	case isAuthFailure(err):
+		return "authentication"
+	case errors.Is(err, errHandshakePhase):
+		return "handshake"
+	default:
+		return "connection"
+	}
+}
+
+// chainAddrs are the ordered addresses and names of a jump-host chain.
 func connectWith(ctx context.Context, req server.TestRequest, scanOnly bool,
 	authMethods []cryptossh.AuthMethod, connectTimeout time.Duration,
 	now func() time.Time) (*cryptossh.Client, *keyContext, context.Context, error) {
@@ -175,7 +211,11 @@ func connectWith(ctx context.Context, req server.TestRequest, scanOnly bool,
 	defer cancel()
 
 	targetAddr := net.JoinHostPort(req.Host, fmt.Sprint(req.Port))
-	if req.JumpHost == nil {
+	hops := req.JumpHosts
+	if len(hops) == 0 && req.JumpHost != nil {
+		hops = []server.JumpHostRequest{*req.JumpHost}
+	}
+	if len(hops) == 0 {
 		var d net.Dialer
 		dialFn := func(c context.Context, addr string) (net.Conn, error) {
 			return d.DialContext(c, "tcp", addr)
@@ -184,46 +224,85 @@ func connectWith(ctx context.Context, req server.TestRequest, scanOnly bool,
 		return client, kc, callerCtx, err
 	}
 
-	jumpMethods, err := authMethodsFromPayload(req.JumpHost.Credential)
-	if err != nil {
-		return nil, &keyContext{}, callerCtx, fmt.Errorf("jump host: %w", err)
-	}
 	var d net.Dialer
-	jumpDialFn := func(c context.Context, addr string) (net.Conn, error) {
+	dialFn := func(c context.Context, addr string) (net.Conn, error) {
 		return d.DialContext(c, "tcp", addr)
 	}
-	jumpAddr := net.JoinHostPort(req.JumpHost.Host, fmt.Sprint(req.JumpHost.Port))
-	jumpClient, _, err := dialSSHClient(attemptCtx, deadline, jumpDialFn, jumpAddr, req.JumpHost.Username, req.JumpHost.TrustedHostKey, false, jumpMethods, nil)
-	if err != nil {
-		return nil, &keyContext{}, callerCtx, fmt.Errorf("jump host: %w", err)
+	var prev *cryptossh.Client
+	// closeChain tears the chain down in reverse order (innermost last hop
+	// first, back to hop 1). Each chained client also cascades on Close, so
+	// closing the last hop is sufficient; the loop makes the order explicit.
+	closeChain := func() {
+		if prev != nil {
+			_ = prev.Close()
+		}
 	}
-	handedOff := false
 	defer func() {
-		if !handedOff {
-			_ = jumpClient.Close()
+		if prev != nil {
+			closeChain()
 		}
 	}()
 
-	tunnelDialFn := func(c context.Context, addr string) (net.Conn, error) {
+	for i := range hops {
+		hop := hops[i]
+		phaseName := hop.Name
+		if phaseName == "" {
+			phaseName = hop.Host
+		}
+		jumpMethods, err := authMethodsFromPayload(hop.Credential)
+		if err != nil {
+			closeChain()
+			prev = nil
+			return nil, &keyContext{}, callerCtx, fmt.Errorf("jump host: %w", &hopError{
+				Hop: i + 1, Total: len(hops), Name: phaseName, Phase: "credential", Err: err,
+			})
+		}
+		hopDialFn := dialFn
+		if prev != nil {
+			hopDialFn = tunnelDialer(prev)
+		}
+		hopClient, _, err := dialSSHClient(attemptCtx, deadline, hopDialFn,
+			net.JoinHostPort(hop.Host, fmt.Sprint(hop.Port)), hop.Username, hop.TrustedHostKey,
+			false, jumpMethods, prev)
+		if err != nil {
+			closeChain()
+			prev = nil
+			return nil, &keyContext{}, callerCtx, fmt.Errorf("jump host: %w", &hopError{
+				Hop: i + 1, Total: len(hops), Name: phaseName, Phase: hopPhase(err), Err: err,
+			})
+		}
+		prev = hopClient
+	}
+
+	tunnelDialFn := tunnelDialer(prev)
+	client, kc, err := dialSSHClient(attemptCtx, deadline, tunnelDialFn, targetAddr, req.Username, req.TrustedHostKey, scanOnly, authMethods, prev)
+	if err != nil {
+		closeChain()
+		prev = nil
+		return nil, kc, callerCtx, fmt.Errorf("target via jump host: %w", &hopError{
+			Hop: len(hops) + 1, Total: len(hops) + 1, Name: "target", Phase: hopPhase(err), Err: err,
+		})
+	}
+	prev = nil // ownership handed to the target client (jumpSSHConn)
+	return client, kc, callerCtx, nil
+}
+
+// tunnelDialer dials target addresses through an upstream ssh.Client and
+// closes that upstream client if the attempt context is cancelled mid-dial.
+func tunnelDialer(upstream *cryptossh.Client) func(context.Context, string) (net.Conn, error) {
+	return func(c context.Context, addr string) (net.Conn, error) {
 		done := make(chan struct{})
 		go func() {
 			select {
 			case <-c.Done():
-				_ = jumpClient.Close()
+				_ = upstream.Close()
 			case <-done:
 			}
 		}()
 		stop := sync.OnceFunc(func() { close(done) })
 		defer stop()
-		return jumpClient.DialContext(c, "tcp", addr)
+		return upstream.DialContext(c, "tcp", addr)
 	}
-
-	client, kc, err := dialSSHClient(attemptCtx, deadline, tunnelDialFn, targetAddr, req.Username, req.TrustedHostKey, scanOnly, authMethods, jumpClient)
-	if err != nil {
-		return nil, kc, callerCtx, fmt.Errorf("target via jump host: %w", err)
-	}
-	handedOff = true
-	return client, kc, callerCtx, nil
 }
 
 // jumpSSHConn wraps the target ssh.Conn so closing the target client also
@@ -492,6 +571,10 @@ func (m *Manager) Test(ctx context.Context, req server.TestRequest) (server.Test
 	client, _, callerCtx, err := m.connect(ctx, req, false, authMethods)
 	if err != nil {
 		if mapped, ok := m.mapConnectError(callerCtx, err); ok {
+			var he *hopError
+			if errors.As(err, &he) {
+				mapped.Detail = he.Error()
+			}
 			mapped.Latency = m.now().Sub(start)
 			return mapped, nil
 		}

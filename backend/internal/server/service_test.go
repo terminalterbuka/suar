@@ -666,24 +666,43 @@ func TestServerServiceJumpHostValidationAndAudit(t *testing.T) {
 		t.Fatalf("audit events = %+v, want 1 ActionServerJumpHostUpdated", aud.events)
 	}
 
-	if _, err := svc.Create(ctx, CreateInput{
+	// v1.7.0: multi-hop chains are supported as an explicit flat chain.
+	hop2, err := svc.Create(ctx, CreateInput{
 		Name: "hop-2", Hostname: "10.0.2.50", Port: 22, Username: "ubuntu",
-		AuthMethod: AuthMethodPassword, JumpHostID: &target.ID,
-	}); !errors.Is(err, ErrJumpHostChained) {
-		t.Fatalf("2-hop create err = %v, want ErrJumpHostChained", err)
+		AuthMethod:  AuthMethodPassword,
+		JumpHostIDs: []int64{bastion.ID, target.ID},
+	})
+	if err != nil {
+		t.Fatalf("2-hop create: %v", err)
+	}
+	if len(hop2.JumpHostIDs) != 2 || hop2.JumpHostIDs[0] != bastion.ID || hop2.JumpHostIDs[1] != target.ID {
+		t.Fatalf("hop-2 chain = %v, want [%d %d]", hop2.JumpHostIDs, bastion.ID, target.ID)
+	}
+	if hop2.JumpHostID == nil || *hop2.JumpHostID != bastion.ID {
+		t.Fatalf("hop-2 legacy jump host = %v, want %d", hop2.JumpHostID, bastion.ID)
 	}
 
+	// A flat chain is not expanded recursively: target may itself use a jump
+	// host while still serving as hop 2 for another server.
 	if _, err := svc.Update(ctx, bastion.ID, UpdateInput{
 		JumpHostIDSet: true,
 		JumpHostID:    &extra.ID,
-	}); !errors.Is(err, ErrJumpHostChained) {
-		t.Fatalf("bastion chain update err = %v, want ErrJumpHostChained", err)
+	}); err != nil {
+		t.Fatalf("bastion chain update err = %v, want nil (flat chain)", err)
+	}
+	reloaded, err := svc.Get(ctx, hop2.ID)
+	if err != nil {
+		t.Fatalf("Get hop-2: %v", err)
+	}
+	if len(reloaded.JumpHostIDs) != 2 || reloaded.JumpHostIDs[0] != bastion.ID || reloaded.JumpHostIDs[1] != target.ID {
+		t.Fatalf("hop-2 chain after bastion update = %v, want [%d %d]", reloaded.JumpHostIDs, bastion.ID, target.ID)
 	}
 
 	err = svc.Delete(ctx, bastion.ID)
 	var inUse *JumpHostInUseError
-	if !errors.As(err, &inUse) || len(inUse.Dependents) != 1 || inUse.Dependents[0].ID != target.ID {
-		t.Fatalf("Delete bastion err = %v, want *JumpHostInUseError with priv-1", err)
+	// Both priv-1 (legacy column) and hop-2 (chain hop 1) reference bastion.
+	if !errors.As(err, &inUse) || len(inUse.Dependents) != 2 {
+		t.Fatalf("Delete bastion err = %v, want *JumpHostInUseError with 2 dependents", err)
 	}
 
 	if _, err := svc.MonitorRequest(ctx, target.ID); err == nil {
@@ -699,6 +718,12 @@ func TestServerServiceJumpHostValidationAndAudit(t *testing.T) {
 	}
 	if cleared.JumpHostID != nil || cleared.JumpHostName != "" {
 		t.Fatalf("cleared jump host = (%v, %q), want nil", cleared.JumpHostID, cleared.JumpHostName)
+	}
+	if err := svc.Delete(ctx, hop2.ID); err != nil {
+		t.Fatalf("Delete hop-2: %v", err)
+	}
+	if err := svc.Delete(ctx, target.ID); err != nil {
+		t.Fatalf("Delete target: %v", err)
 	}
 	if err := svc.Delete(ctx, bastion.ID); err != nil {
 		t.Fatalf("Delete bastion after clearing: %v", err)

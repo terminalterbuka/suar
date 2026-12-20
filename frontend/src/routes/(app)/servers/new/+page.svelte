@@ -2,18 +2,34 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onDestroy, onMount } from 'svelte';
-	import { AlertCircle, ArrowLeft, CheckCircle2, Key, Loader2, Lock, ShieldCheck } from '@lucide/svelte';
+	import {
+		AlertCircle,
+		ArrowDown,
+		ArrowLeft,
+		ArrowUp,
+		CheckCircle2,
+		Key,
+		Loader2,
+		Lock,
+		Plus,
+		ShieldCheck,
+		X
+	} from '@lucide/svelte';
 	import * as Card from '$lib/components/ui/card';
 	import { Button } from '$lib/components/ui/button';
 	import { Select } from '$lib/components/ui/select';
 	import {
 		ApiError,
 		createServer,
+		listGroups,
 		listServers,
+		listTags,
 		type AuthMethod,
 		type CreateServerInput,
+		type Group,
 		type PowerMode,
-		type ServerResponse
+		type ServerResponse,
+		type Tag
 	} from '$lib/api/client';
 	import {
 		POWER_MODE_OPTIONS,
@@ -39,27 +55,80 @@
 	let privateKeyPEM = $state('');
 	let passphrase = $state('');
 	let selectedSSHKeyId = $state('');
-	let selectedJumpHostId = $state('');
+	// Ordered jump-host chain (v1.7.0). Default is a single row so the
+	// single-hop case stays as light as before; "+" adds up to 5 hops.
+	const MAX_JUMP_HOPS = 5;
+	let jumpHostIds = $state<string[]>(['']);
 	let powerMode = $state<PowerMode>('auto');
+	let selectedGroupIds = $state<number[]>([]);
+	let selectedTagIds = $state<number[]>([]);
+	let availableGroups = $state<Group[]>([]);
+	let availableTags = $state<Tag[]>([]);
+	let orgError = $state<string | null>(null);
+
+	const canOrganize = $derived(hasPermission(page.data?.user, 'servers.organize'));
 	let idleWattsInput = $state('');
 	let maxWattsInput = $state('');
 
 	let availableServers = $state<ServerResponse[]>([]);
-	const jumpHostOptions = $derived([
-		{ value: '', label: 'Direct connection (no jump host)' },
-		...availableServers
-			.filter((s) => !s.jumpHostId)
-			.map((s) => ({
-				value: String(s.id),
-				label: `${s.name} (${s.hostname}:${s.port})`
-			}))
-	]);
+
+	function hopOptions(rowIndex: number) {
+		// A hop already chosen in another row cannot be picked twice.
+		const taken = new Set(jumpHostIds.filter((v, i) => i !== rowIndex && v));
+		return [
+			{ value: '', label: 'Direct connection (no jump host)' },
+			...availableServers
+				.filter((s) => !s.jumpHostId && !taken.has(String(s.id)))
+				.map((s) => ({
+					value: String(s.id),
+					label: `${s.name} (${s.hostname}:${s.port})`
+				}))
+		];
+	}
+
+	const canAddHop = $derived(
+		jumpHostIds.length < MAX_JUMP_HOPS && jumpHostIds.every((v) => v !== '')
+	);
+	const selectedChain = $derived(jumpHostIds.filter((v) => v !== ''));
+	const jumpPreview = $derived(
+		['Suar', ...selectedChain.map((id) => availableServers.find((s) => String(s.id) === id)?.name ?? `#${id}`), 'Target'].join(
+			' → '
+		)
+	);
+
+	function addHop() {
+		if (!canAddHop) return;
+		jumpHostIds = [...jumpHostIds, ''];
+	}
+	function removeHop(index: number) {
+		const next = jumpHostIds.filter((_, i) => i !== index);
+		jumpHostIds = next.length > 0 ? next : [''];
+	}
+	function moveHop(index: number, delta: -1 | 1) {
+		const target = index + delta;
+		if (target < 0 || target >= jumpHostIds.length) return;
+		const next = [...jumpHostIds];
+		[next[index], next[target]] = [next[target], next[index]];
+		jumpHostIds = next;
+	}
+	function toggleId(list: number[], id: number): number[] {
+		return list.includes(id) ? list.filter((item) => item !== id) : [...list, id];
+	}
 
 	onMount(async () => {
 		try {
 			availableServers = await listServers();
 		} catch {
 			// Optional list: jump host remains direct-only if inventory cannot load.
+		}
+		if (canOrganize) {
+			try {
+				const [g, t] = await Promise.all([listGroups(), listTags()]);
+				availableGroups = g;
+				availableTags = t;
+			} catch (e) {
+				orgError = e instanceof ApiError ? e.message : 'Failed to load groups and tags.';
+			}
 		}
 	});
 
@@ -180,7 +249,10 @@
 			port,
 			username: username.trim(),
 			authMethod,
-			jumpHostId: selectedJumpHostId ? Number(selectedJumpHostId) : null,
+			jumpHostId: selectedChain.length > 0 ? Number(selectedChain[0]) : null,
+			jumpHostIds: selectedChain.map(Number),
+			groupIds: selectedGroupIds,
+			tagIds: selectedTagIds,
 			powerMode,
 			idleWatts: parsedIdle.value,
 			maxWatts: parsedMax.value
@@ -340,19 +412,91 @@
 				</div>
 
 				<div class="space-y-2">
-					<label for="server-jump-host" class="text-sm font-medium leading-none">
-						Jump Host (Bastion) <span class="text-xs font-normal text-muted-foreground">(optional, 1-hop)</span>
-					</label>
-					<Select
-						id="server-jump-host"
-						size="md"
-						wrapperClass="w-full"
-						options={jumpHostOptions}
-						bind:value={selectedJumpHostId}
-						disabled={submitting}
-					/>
+					<div class="flex items-center justify-between gap-2">
+						<label for="server-jump-host-0" class="text-sm font-medium leading-none">
+							Jump Host (Bastion)
+							<span class="text-xs font-normal text-muted-foreground">
+								(optional{jumpHostIds.length > 1 ? `, ${jumpHostIds.length} hops` : ', 1-hop'})
+							</span>
+						</label>
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							onclick={addHop}
+							disabled={!canAddHop || submitting}
+							aria-label="Add jump hop"
+							title={canAddHop
+								? 'Add another jump hop'
+								: `Pick the last hop first (max ${MAX_JUMP_HOPS})`}
+							data-testid="add-jump-hop"
+						>
+							<Plus class="size-3.5" aria-hidden="true" />
+							Add hop
+						</Button>
+					</div>
+					{#each jumpHostIds as _, index (index)}
+						<div class="space-y-1">
+							{#if jumpHostIds.length > 1}
+								<div class="flex items-center justify-between gap-2">
+									<span class="text-xs font-medium text-muted-foreground">Hop {index + 1}</span>
+									<div class="flex items-center gap-1">
+										<Button
+											type="button"
+											variant="ghost"
+											size="sm"
+											onclick={() => moveHop(index, -1)}
+											disabled={index === 0 || submitting}
+											aria-label="Move hop up"
+										>
+											<ArrowUp class="size-3.5" aria-hidden="true" />
+										</Button>
+										<Button
+											type="button"
+											variant="ghost"
+											size="sm"
+											onclick={() => moveHop(index, 1)}
+											disabled={index === jumpHostIds.length - 1 || submitting}
+											aria-label="Move hop down"
+										>
+											<ArrowDown class="size-3.5" aria-hidden="true" />
+										</Button>
+										<Button
+											type="button"
+											variant="ghost"
+											size="sm"
+											onclick={() => removeHop(index)}
+											disabled={submitting}
+											aria-label="Remove hop"
+										>
+											<X class="size-3.5" aria-hidden="true" />
+										</Button>
+									</div>
+								</div>
+							{/if}
+							<Select
+								id={`server-jump-host-${index}`}
+								size="md"
+								wrapperClass="w-full"
+								options={hopOptions(index)}
+								value={jumpHostIds[index]}
+								onchange={(v: string) => {
+									const next = [...jumpHostIds];
+									next[index] = v;
+									jumpHostIds = next;
+								}}
+								disabled={submitting}
+							/>
+						</div>
+					{/each}
+					{#if selectedChain.length > 1}
+						<p class="text-xs text-muted-foreground" data-testid="jump-chain-preview">
+							{jumpPreview}
+						</p>
+					{/if}
 					<p class="text-xs text-muted-foreground">
-						Route SSH, SFTP, and monitoring through an existing trusted server in Suar.
+						Route SSH, SFTP, and monitoring through up to {MAX_JUMP_HOPS} existing trusted servers,
+						in order.
 					</p>
 				</div>
 			</Card.Content>
@@ -583,6 +727,62 @@
 				<Button type="button" variant="outline" size="sm" onclick={() => goto('/servers')} disabled={submitting}>
 					Cancel
 				</Button>
+				{#if orgError}
+					<div
+						role="alert"
+						class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+					>
+						{orgError}
+					</div>
+				{/if}
+				{#if canOrganize && (availableGroups.length > 0 || availableTags.length > 0)}
+					<div class="grid grid-cols-1 gap-4 rounded-md border border-border p-3 sm:grid-cols-2">
+						<fieldset class="space-y-2">
+							<legend class="text-xs font-semibold text-foreground">Groups</legend>
+							{#if availableGroups.length === 0}
+								<p class="text-xs text-muted-foreground">No groups defined.</p>
+							{:else}
+								<div class="space-y-1.5">
+									{#each availableGroups as group (group.id)}
+										<label class="flex items-center gap-2 text-xs text-foreground">
+											<input
+												type="checkbox"
+												autocomplete="off"
+												checked={selectedGroupIds.includes(group.id)}
+												onchange={() => (selectedGroupIds = toggleId(selectedGroupIds, group.id))}
+												disabled={submitting}
+												class="size-3.5 rounded border-input"
+											/>
+											<span>{group.name}</span>
+										</label>
+									{/each}
+								</div>
+							{/if}
+						</fieldset>
+						<fieldset class="space-y-2">
+							<legend class="text-xs font-semibold text-foreground">Tags</legend>
+							{#if availableTags.length === 0}
+								<p class="text-xs text-muted-foreground">No tags defined.</p>
+							{:else}
+								<div class="space-y-1.5">
+									{#each availableTags as tag (tag.id)}
+										<label class="flex items-center gap-2 text-xs text-foreground">
+											<input
+												type="checkbox"
+												autocomplete="off"
+												checked={selectedTagIds.includes(tag.id)}
+												onchange={() => (selectedTagIds = toggleId(selectedTagIds, tag.id))}
+												disabled={submitting}
+												class="size-3.5 rounded border-input"
+											/>
+											<span>{tag.name}</span>
+										</label>
+									{/each}
+								</div>
+							{/if}
+						</fieldset>
+					</div>
+				{/if}
 				<Button type="submit" size="sm" disabled={submitting}>
 					{#if submitting}
 						<Loader2 class="size-4 animate-spin" aria-hidden="true" />

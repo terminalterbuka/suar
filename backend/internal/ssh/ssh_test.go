@@ -1122,3 +1122,106 @@ func TestJumpHostConnectionsAndCleanup(t *testing.T) {
 		waitForActiveConns(t, 2*time.Second, jump, 0, target, 0, "leaked active connections after target failure")
 	})
 }
+
+// TestMultiHopJumpChain pins the v1.7.0 flat multi-hop dialer: hop 1 -> hop 2
+// -> target succeeds, failures name the failing hop, and a failure at a later
+// hop closes the earlier hop connections.
+func TestMultiHopJumpChain(t *testing.T) {
+	hop1 := startFakeSSHServer(t, func(s *fakeSSHServer) {
+		s.passwordOK = "hop1-secret"
+		s.allowForwarding = true
+	})
+	hop2 := startFakeSSHServer(t, func(s *fakeSSHServer) {
+		s.passwordOK = "hop2-secret"
+		s.allowForwarding = true
+	})
+	target := startFakeSSHServer(t, func(s *fakeSSHServer) {
+		s.passwordOK = "target-secret"
+	})
+
+	mkHop := func(srv *fakeSSHServer, name, user, secret string) server.JumpHostRequest {
+		host, portStr, err := net.SplitHostPort(srv.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return server.JumpHostRequest{
+			Name: name, Host: host, Port: port, Username: user,
+			TrustedHostKey: publicKeyText(srv.keys.host.PublicKey()),
+			Credential:     server.CredentialPayload{Version: 1, Type: server.AuthMethodPassword, Password: secret},
+		}
+	}
+	h1 := mkHop(hop1, "edge", "bastion", "hop1-secret")
+	h2 := mkHop(hop2, "internal", "bastion2", "hop2-secret")
+	m := newManager(t, 5*time.Second, 2*time.Second)
+
+	req := target.authReq("target-secret")
+	req.JumpHosts = []server.JumpHostRequest{h1, h2}
+
+	t.Run("2-hop chain succeeds and releases every hop on Close", func(t *testing.T) {
+		client, err := m.DialSession(context.Background(), req)
+		if err != nil {
+			t.Fatalf("DialSession 2-hop: %v", err)
+		}
+		if got := hop1.activeConnCount(); got != 1 {
+			t.Fatalf("hop1 active = %d, want 1", got)
+		}
+		if err := client.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if hop1.activeConnCount() == 0 && hop2.activeConnCount() == 0 && target.activeConnCount() == 0 {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("leaked connections: hop1=%d hop2=%d target=%d", hop1.activeConnCount(), hop2.activeConnCount(), target.activeConnCount())
+	})
+
+	t.Run("failure at hop 2 names hop 2/3 and closes hop 1", func(t *testing.T) {
+		bad := req
+		bad.JumpHosts = []server.JumpHostRequest{h1, h2}
+		bad.JumpHosts[1].Credential.Password = "wrong"
+		_, _, _, err := m.connect(context.Background(), bad, false, []cryptossh.AuthMethod{cryptossh.Password("target-secret")})
+		if err == nil {
+			t.Fatal("expected hop 2 failure")
+		}
+		var he *hopError
+		if !errors.As(err, &he) || he.Hop != 2 || he.Total != 2 || he.Name != "internal" || he.Phase != "authentication" {
+			t.Fatalf("err = %v, want hop 2/2 internal authentication", err)
+		}
+		if !strings.Contains(err.Error(), "hop 2/2 (internal): authentication") {
+			t.Fatalf("err text = %q", err.Error())
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if hop1.activeConnCount() == 0 && hop2.activeConnCount() == 0 {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("leaked connections after hop 2 failure: hop1=%d hop2=%d", hop1.activeConnCount(), hop2.activeConnCount())
+	})
+
+	t.Run("failure at target names target and closes all hops", func(t *testing.T) {
+		bad := req
+		bad.JumpHosts = []server.JumpHostRequest{h1, h2}
+		_, _, _, err := m.connect(context.Background(), bad, false, []cryptossh.AuthMethod{cryptossh.Password("wrong")})
+		var he *hopError
+		if !errors.As(err, &he) || he.Hop != 3 || he.Total != 3 || he.Name != "target" {
+			t.Fatalf("err = %v, want hop 3/3 target", err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if hop1.activeConnCount() == 0 && hop2.activeConnCount() == 0 && target.activeConnCount() == 0 {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("leaked connections after target failure: hop1=%d hop2=%d target=%d", hop1.activeConnCount(), hop2.activeConnCount(), target.activeConnCount())
+	})
+}

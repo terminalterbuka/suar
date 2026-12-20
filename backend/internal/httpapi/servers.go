@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -54,6 +55,7 @@ type serverResponse struct {
 	SSHKeyFingerprint string   `json:"sshKeyFingerprint,omitempty"`
 	JumpHostID        *int64   `json:"jumpHostId"`
 	JumpHostName      string   `json:"jumpHostName,omitempty"`
+	JumpHostIDs       []int64  `json:"jumpHostIds"`
 	PowerMode         string   `json:"powerMode"`
 	IdleWatts         *float64 `json:"idleWatts"`
 	MaxWatts          *float64 `json:"maxWatts"`
@@ -101,6 +103,7 @@ func toServerResponse(s server.Server, credStatus string) serverResponse {
 		SSHKeyFingerprint: s.SSHKeyFingerprint,
 		JumpHostID:        s.JumpHostID,
 		JumpHostName:      s.JumpHostName,
+		JumpHostIDs:       jumpHostIDsOrEmpty(s),
 		PowerMode:         s.PowerMode,
 		IdleWatts:         s.IdleWatts,
 		MaxWatts:          s.MaxWatts,
@@ -133,30 +136,69 @@ func (c credentialRequest) input() server.CredentialInput {
 }
 
 type createServerRequest struct {
-	Name       string             `json:"name"`
-	Hostname   string             `json:"hostname"`
-	Port       int                `json:"port"`
-	Username   string             `json:"username"`
-	AuthMethod string             `json:"authMethod"`
-	JumpHostID *int64             `json:"jumpHostId"`
-	PowerMode  string             `json:"powerMode"`
-	IdleWatts  *float64           `json:"idleWatts"`
-	MaxWatts   *float64           `json:"maxWatts"`
-	Credential *credentialRequest `json:"credential"`
+	Name        string             `json:"name"`
+	Hostname    string             `json:"hostname"`
+	Port        int                `json:"port"`
+	Username    string             `json:"username"`
+	AuthMethod  string             `json:"authMethod"`
+	JumpHostID  *int64             `json:"jumpHostId"`
+	JumpHostIDs []int64            `json:"jumpHostIds"`
+	GroupIDs    []int64            `json:"groupIds"`
+	TagIDs      []int64            `json:"tagIds"`
+	PowerMode   string             `json:"powerMode"`
+	IdleWatts   *float64           `json:"idleWatts"`
+	MaxWatts    *float64           `json:"maxWatts"`
+	Credential  *credentialRequest `json:"credential"`
+}
+
+// jumpHostIDsOrEmpty renders the ordered chain as a JSON array, falling back
+// to the legacy single jump_host_id for rows written before v1.7.0.
+func jumpHostIDsOrEmpty(s server.Server) []int64 {
+	if len(s.JumpHostIDs) > 0 {
+		return s.JumpHostIDs
+	}
+	if s.JumpHostID != nil {
+		return []int64{*s.JumpHostID}
+	}
+	return []int64{}
 }
 
 type updateServerRequest struct {
-	Name       *string            `json:"name"`
-	Hostname   *string            `json:"hostname"`
-	Port       *int               `json:"port"`
-	Username   *string            `json:"username"`
-	AuthMethod *string            `json:"authMethod"`
-	JumpHostID optionalInt64      `json:"jumpHostId"`
-	PowerMode  *string            `json:"powerMode"`
-	IdleWatts  optionalFloat64    `json:"idleWatts"`
-	MaxWatts   optionalFloat64    `json:"maxWatts"`
-	Credential *credentialRequest `json:"credential"`
+	Name        *string            `json:"name"`
+	Hostname    *string            `json:"hostname"`
+	Port        *int               `json:"port"`
+	Username    *string            `json:"username"`
+	AuthMethod  *string            `json:"authMethod"`
+	JumpHostID  optionalInt64      `json:"jumpHostId"`
+	JumpHostIDs optionalInt64Slice `json:"jumpHostIds"`
+	PowerMode   *string            `json:"powerMode"`
+	IdleWatts   optionalFloat64    `json:"idleWatts"`
+	MaxWatts    optionalFloat64    `json:"maxWatts"`
+	Credential  *credentialRequest `json:"credential"`
 }
+
+// optionalInt64Slice distinguishes an absent jumpHostIds field from an
+// explicit null (clear the chain) or an array.
+type optionalInt64Slice struct {
+	Set   bool
+	Value []int64
+}
+
+func (o *optionalInt64Slice) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		o.Value = nil
+		return nil
+	}
+	var v []int64
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	o.Value = v
+	return nil
+}
+
+func derefInt64Slice(v []int64) []int64 { return v }
 
 type hostKeyRequest struct {
 	Fingerprint string `json:"fingerprint"`
@@ -279,18 +321,42 @@ func handleCreateServer(d Deps) http.HandlerFunc {
 		if !decodeBody(w, r, maxServersBody, &req) {
 			return
 		}
-		if req.JumpHostID != nil && *req.JumpHostID > 0 {
-			if !enforceServerScope(w, r, d, *req.JumpHostID) {
+		// jumpHostIds, when present, is the source of truth; the legacy
+		// single jumpHostId still works on its own.
+		chain := req.JumpHostIDs
+		legacy := req.JumpHostID
+		if chain != nil {
+			legacy = nil
+			for _, hopID := range chain {
+				if hopID > 0 && !enforceServerScope(w, r, d, hopID) {
+					return
+				}
+			}
+		} else if legacy != nil && *legacy > 0 {
+			if !enforceServerScope(w, r, d, *legacy) {
+				return
+			}
+		}
+		for _, gid := range req.GroupIDs {
+			if !enforceGroupScope(w, r, gid) {
+				return
+			}
+		}
+		for _, tid := range req.TagIDs {
+			if !enforceTagScope(w, r, tid) {
 				return
 			}
 		}
 		in := server.CreateInput{
 			Name: req.Name, Hostname: req.Hostname, Port: req.Port,
 			Username: req.Username, AuthMethod: req.AuthMethod,
-			JumpHostID: req.JumpHostID,
-			PowerMode:  req.PowerMode,
-			IdleWatts:  req.IdleWatts,
-			MaxWatts:   req.MaxWatts,
+			JumpHostID:  legacy,
+			JumpHostIDs: chain,
+			GroupIDs:    req.GroupIDs,
+			TagIDs:      req.TagIDs,
+			PowerMode:   req.PowerMode,
+			IdleWatts:   req.IdleWatts,
+			MaxWatts:    req.MaxWatts,
 		}
 		if id, ok := IdentityFrom(r.Context()); ok {
 			uid := id.ID
@@ -326,16 +392,25 @@ func handleUpdateServer(d Deps) http.HandlerFunc {
 				return
 			}
 		}
+		if req.JumpHostIDs.Set {
+			for _, hopID := range derefInt64Slice(req.JumpHostIDs.Value) {
+				if hopID > 0 && !enforceServerScope(w, r, d, hopID) {
+					return
+				}
+			}
+		}
 		in := server.UpdateInput{
 			Name: req.Name, Hostname: req.Hostname, Port: req.Port,
 			Username: req.Username, AuthMethod: req.AuthMethod,
-			JumpHostIDSet: req.JumpHostID.Set,
-			JumpHostID:    req.JumpHostID.Value,
-			PowerMode:     req.PowerMode,
-			IdleWattsSet:  req.IdleWatts.Set,
-			IdleWatts:     req.IdleWatts.Value,
-			MaxWattsSet:   req.MaxWatts.Set,
-			MaxWatts:      req.MaxWatts.Value,
+			JumpHostIDSet:  req.JumpHostID.Set,
+			JumpHostID:     req.JumpHostID.Value,
+			JumpHostIDsSet: req.JumpHostIDs.Set,
+			JumpHostIDs:    derefInt64Slice(req.JumpHostIDs.Value),
+			PowerMode:      req.PowerMode,
+			IdleWattsSet:   req.IdleWatts.Set,
+			IdleWatts:      req.IdleWatts.Value,
+			MaxWattsSet:    req.MaxWatts.Set,
+			MaxWatts:       req.MaxWatts.Value,
 		}
 		if identity, ok := IdentityFrom(r.Context()); ok {
 			uid := identity.ID
@@ -460,6 +535,7 @@ type testResultResponse struct {
 	Capabilities         []capabilityResponse `json:"capabilities,omitempty"`
 	StoredFingerprint    string               `json:"storedFingerprint,omitempty"`
 	CandidateFingerprint string               `json:"candidateFingerprint,omitempty"`
+	Detail               string               `json:"detail,omitempty"`
 }
 
 type systemResponse struct {
@@ -482,6 +558,7 @@ func toTestResult(res server.TestResult) testResultResponse {
 		LatencyMs:            res.Latency.Milliseconds(),
 		StoredFingerprint:    res.StoredFingerprint,
 		CandidateFingerprint: res.CandidateFingerprint,
+		Detail:               res.Detail,
 	}
 	if res.Reachable {
 		out.systemResponse = &systemResponse{

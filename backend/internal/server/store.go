@@ -126,14 +126,18 @@ func classifyConstraint(err error) error {
 		switch pgErr.ConstraintName {
 		case "servers_ssh_key_id_fkey":
 			return ErrSSHKeyNotFound
-		case "servers_jump_host_id_fkey":
+		case "servers_jump_host_id_fkey", "server_jump_hosts_jump_host_id_fkey":
 			return ErrJumpHostForeignKey
+		case "server_jump_hosts_not_self":
+			return ErrJumpHostSelf
 		}
 		return err
 	case "23505":
 		switch pgErr.ConstraintName {
 		case "servers_name_lower":
 			return ErrDuplicate{Constraint: "name"}
+		case "server_jump_hosts_server_id_jump_host_id_key", "server_jump_hosts_pkey":
+			return ErrJumpHostDuplicate
 		default:
 			return ErrDuplicate{Constraint: "hostname/port"}
 		}
@@ -180,7 +184,31 @@ func (s *Store) Create(ctx context.Context, tx *sql.Tx, in Server) (Server, erro
 	if err != nil {
 		return Server{}, classifyConstraint(err)
 	}
+	chain := in.JumpHostIDs
+	if len(chain) == 0 && in.JumpHostID != nil {
+		chain = []int64{*in.JumpHostID}
+	}
+	if len(chain) > 0 {
+		if err := insertJumpHosts(ctx, exec, in.ID, chain); err != nil {
+			return Server{}, err
+		}
+		in.JumpHostIDs = append([]int64(nil), chain...)
+	}
 	return in, nil
+}
+
+// insertJumpHosts writes the ordered jump-host chain rows for serverID.
+func insertJumpHosts(ctx context.Context, exec interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, serverID int64, chain []int64) error {
+	for i, hopID := range chain {
+		if _, err := exec.ExecContext(ctx,
+			`INSERT INTO server_jump_hosts (server_id, jump_host_id, position) VALUES ($1, $2, $3)`,
+			serverID, hopID, i+1); err != nil {
+			return classifyConstraint(err)
+		}
+	}
+	return nil
 }
 
 // SetCredential updates the credential ciphertext for a server. Used by
@@ -214,7 +242,15 @@ func (s *Store) GetByID(ctx context.Context, id int64) (Server, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return Server{}, ErrNoServer
 	}
-	return srv, err
+	if err != nil {
+		return Server{}, err
+	}
+	chain, err := s.jumpHostIDsFor(ctx, srv.ID, srv.JumpHostID)
+	if err != nil {
+		return Server{}, err
+	}
+	srv.JumpHostIDs = chain
+	return srv, nil
 }
 
 // CanAccessServer reports whether serverID exists and is visible under filter.
@@ -269,7 +305,14 @@ func (s *Store) List(ctx context.Context) ([]Server, error) {
 		}
 		out = append(out, s)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if err := s.attachJumpHostIDs(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ListAfter returns a bounded, ID-ordered batch of servers whose ID is
@@ -296,7 +339,128 @@ func (s *Store) ListAfter(ctx context.Context, afterID int64, limit int) ([]Serv
 	if err := rows.Err(); err != nil {
 		return nil, classifyDBError(err, "")
 	}
+	rows.Close()
+	if err := s.attachJumpHostIDs(ctx, out); err != nil {
+		return nil, classifyDBError(err, "")
+	}
 	return out, nil
+}
+
+// jumpHostIDsFor loads the ordered chain of one server. When the chain table
+// has no rows (data written before v1.7.0), it falls back to the legacy
+// single jump_host_id column.
+func (s *Store) jumpHostIDsFor(ctx context.Context, serverID int64, legacy *int64) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT jump_host_id FROM server_jump_hosts WHERE server_id = $1 ORDER BY position ASC`, serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var chain []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		chain = append(chain, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(chain) == 0 && legacy != nil {
+		chain = []int64{*legacy}
+	}
+	return chain, nil
+}
+
+// attachJumpHostIDs batch-loads the jump-host chains of servers with one
+// query (no N+1).
+func (s *Store) attachJumpHostIDs(ctx context.Context, servers []Server) error {
+	if len(servers) == 0 {
+		return nil
+	}
+	ids := make([]int64, len(servers))
+	for i := range servers {
+		ids[i] = servers[i].ID
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT server_id, jump_host_id FROM server_jump_hosts
+		 WHERE server_id = ANY($1) ORDER BY server_id, position ASC`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	byID := make(map[int64][]int64, len(servers))
+	for rows.Next() {
+		var sid, jid int64
+		if err := rows.Scan(&sid, &jid); err != nil {
+			return err
+		}
+		byID[sid] = append(byID[sid], jid)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range servers {
+		chain := byID[servers[i].ID]
+		if len(chain) == 0 && servers[i].JumpHostID != nil {
+			chain = []int64{*servers[i].JumpHostID}
+		}
+		servers[i].JumpHostIDs = chain
+	}
+	return nil
+}
+
+// ReplaceJumpHosts overwrites the ordered jump-host chain of one server
+// inside tx (or autocommit when tx is nil).
+func (s *Store) ReplaceJumpHosts(ctx context.Context, tx *sql.Tx, serverID int64, chain []int64) error {
+	var exec interface {
+		ExecContext(context.Context, string, ...any) (sql.Result, error)
+	} = s.db
+	if tx != nil {
+		exec = tx
+	}
+	if _, err := exec.ExecContext(ctx, `DELETE FROM server_jump_hosts WHERE server_id = $1`, serverID); err != nil {
+		return err
+	}
+	if len(chain) == 0 {
+		return nil
+	}
+	if err := insertJumpHosts(ctx, exec, serverID, chain); err != nil {
+		if errors.Is(err, ErrJumpHostDuplicate) {
+			return fmt.Errorf("%w: duplicate jump host in chain", ErrInvalid)
+		}
+		return err
+	}
+	return nil
+}
+
+// AttachOrganization inserts group and tag memberships for a newly created
+// server inside the create transaction.
+func (s *Store) AttachOrganization(ctx context.Context, tx *sql.Tx, serverID int64, groupIDs, tagIDs []int64) error {
+	exec := execFor(s.db, tx)
+	if err := s.validateReferences(ctx, exec, "server_groups", normalizedIDs(groupIDs)); err != nil {
+		return err
+	}
+	if err := s.validateReferences(ctx, exec, "server_tags", normalizedIDs(tagIDs)); err != nil {
+		return err
+	}
+	now := s.clock()
+	for _, gid := range normalizedIDs(groupIDs) {
+		if _, err := exec.ExecContext(ctx,
+			`INSERT INTO server_group_members (server_id, group_id, created_at) VALUES ($1, $2, $3)`,
+			serverID, gid, now); err != nil {
+			return err
+		}
+	}
+	for _, tid := range normalizedIDs(tagIDs) {
+		if _, err := exec.ExecContext(ctx,
+			`INSERT INTO server_tag_members (server_id, tag_id, created_at) VALUES ($1, $2, $3)`,
+			serverID, tid, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Update persists metadata changes supplied by the service. Only non-nil
@@ -346,8 +510,13 @@ func (s *Store) Update(ctx context.Context, id int64, f UpdateFields) error {
 	if f.MaxWattsSet {
 		addSet("max_watts", f.MaxWatts)
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
 	args = append(args, id)
-	res, err := s.db.ExecContext(ctx,
+	res, err := tx.ExecContext(ctx,
 		fmt.Sprintf(`UPDATE servers SET %s WHERE id = $%d`, strings.Join(sets, ", "), len(args)), args...)
 	if err != nil {
 		return classifyConstraint(err)
@@ -357,26 +526,44 @@ func (s *Store) Update(ctx context.Context, id int64, f UpdateFields) error {
 	} else if n == 0 {
 		return ErrNoServer
 	}
+	if f.JumpHostIDsSet {
+		if err := s.ReplaceJumpHosts(ctx, tx, id, f.JumpHostIDs); err != nil {
+			return err
+		}
+	} else if f.JumpHostIDSet {
+		var chain []int64
+		if f.JumpHostID != nil {
+			chain = []int64{*f.JumpHostID}
+		}
+		if err := s.ReplaceJumpHosts(ctx, tx, id, chain); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
 	return nil
 }
 
 // UpdateFields carries optional field updates for Update.
 type UpdateFields struct {
-	Name          *string
-	Hostname      *string
-	Port          *int
-	Username      *string
-	AuthMethod    *string
-	Credential    *string
-	SSHKeyIDSet   bool
-	SSHKeyID      *int64
-	JumpHostIDSet bool
-	JumpHostID    *int64
-	PowerMode     *string
-	IdleWattsSet  bool
-	IdleWatts     *float64
-	MaxWattsSet   bool
-	MaxWatts      *float64
+	Name           *string
+	Hostname       *string
+	Port           *int
+	Username       *string
+	AuthMethod     *string
+	Credential     *string
+	SSHKeyIDSet    bool
+	SSHKeyID       *int64
+	JumpHostIDSet  bool
+	JumpHostID     *int64
+	JumpHostIDsSet bool
+	JumpHostIDs    []int64
+	PowerMode      *string
+	IdleWattsSet   bool
+	IdleWatts      *float64
+	MaxWattsSet    bool
+	MaxWatts       *float64
 }
 
 // SetConnectivityResult stores the outcome of the latest connectivity
@@ -442,7 +629,10 @@ func (s *Store) Delete(ctx context.Context, id int64) error {
 // ListDependentServers returns servers that use jumpHostID as their jump host.
 func (s *Store) ListDependentServers(ctx context.Context, jumpHostID int64) ([]ServerRef, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name FROM servers WHERE jump_host_id = $1 ORDER BY LOWER(name), id`, jumpHostID)
+		`SELECT s.id, s.name FROM servers s
+		 WHERE s.jump_host_id = $1
+		    OR EXISTS (SELECT 1 FROM server_jump_hosts j WHERE j.server_id = s.id AND j.jump_host_id = $1)
+		 ORDER BY LOWER(s.name), s.id`, jumpHostID)
 	if err != nil {
 		return nil, err
 	}
