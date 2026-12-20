@@ -62,7 +62,6 @@
 		shortSSHKeyFingerprint
 	} from '$lib/ssh-keys/client';
 	import type { SSHKey } from '$lib/ssh-keys/types';
-	import ServerOrganizationCard from '$lib/components/fleet/ServerOrganizationCard.svelte';
 	import MonitoringPanel from '$lib/components/monitoring/MonitoringPanel.svelte';
 	import type { MonitoringSystem } from '$lib/fleet/types';
 	import { monitoringStateAfterFailure, monitoringStateAfterSuccess } from '$lib/monitoring/state';
@@ -80,7 +79,6 @@ import type {
 	const canConnect = $derived(hasPermission(page.data?.user, 'servers.connect'));
 	const canReadLogs = $derived(hasPermission(page.data?.user, 'logs.read'));
 	const canReadFiles = $derived(hasPermission(page.data?.user, 'files.read'));
-	const canOrganize = $derived(hasPermission(page.data?.user, 'servers.organize'));
 	const canManageRuntime = $derived(hasPermission(page.data?.user, 'runtime.manage'));
 	const canReadSSHKeys = $derived(hasPermission(page.data?.user, 'ssh_keys.read'));
 	const canReadCertificates = $derived(hasPermission(page.data?.user, 'alerts.read'));
@@ -538,6 +536,20 @@ import type {
 				<p class="truncate font-mono text-xs text-muted-foreground">
 					{server.username}@{server.hostname}:{server.port}
 				</p>
+				{#if (monitoringData?.overview.groups?.length ?? 0) > 0 || (monitoringData?.overview.tags?.length ?? 0) > 0}
+					<div class="mt-1.5 flex flex-wrap items-center gap-1.5" data-testid="server-detail-groups-tags">
+						{#each monitoringData?.overview.groups ?? [] as group (group.id)}
+							<Badge variant="outline" class="text-[11px] font-medium">
+								{group.name}
+							</Badge>
+						{/each}
+						{#each monitoringData?.overview.tags ?? [] as tag (tag.id)}
+							<Badge variant="secondary" class="text-[11px] font-normal">
+								#{tag.name}
+							</Badge>
+						{/each}
+					</div>
+				{/if}
 			</div>
 
 			<div class="flex flex-wrap items-center gap-2">
@@ -1182,16 +1194,6 @@ import type {
 						</div>
 					</Card.Content>
 				</Card.Root>
-
-				<ServerOrganizationCard
-					serverId={serverId}
-					groups={monitoringData?.overview.groups ?? []}
-					tags={monitoringData?.overview.tags ?? []}
-					overviewLoaded={Boolean(monitoringData?.overview)}
-					loadingOverview={monitoringAttempt.status === 'loading' && !monitoringData}
-					{canOrganize}
-					onSaved={onReloadMonitoring}
-				/>
 
 				{#if linkedCertificates.length > 0}
 					<Card.Root data-testid="server-certificates-card">

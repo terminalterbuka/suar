@@ -6,14 +6,23 @@
 	import * as Card from '$lib/components/ui/card';
 	import { Button } from '$lib/components/ui/button';
 	import { Select } from '$lib/components/ui/select';
+	import JumpHostChainEditor from '$lib/components/servers/JumpHostChainEditor.svelte';
+	import ServerGroupsTagsField from '$lib/components/servers/ServerGroupsTagsField.svelte';
 	import {
 		ApiError,
 		getServer,
+		getServerOverview,
+		listGroups,
 		listServers,
+		listTags,
+		replaceServerGroups,
+		replaceServerTags,
 		updateServer,
 		type AuthMethod,
+		type Group,
 		type PowerMode,
 		type ServerResponse,
+		type Tag,
 		type UpdateServerInput
 	} from '$lib/api/client';
 	import {
@@ -31,7 +40,8 @@
 	import type { SSHKey } from '$lib/ssh-keys/types';
 
 	const serverId = $derived(Number(page.params.id));
-	const canUpdate = $derived(hasPermission(page.data.user, 'servers.update'));
+	const canUpdate = $derived(hasPermission(page.data?.user, 'servers.update'));
+	const canOrganize = $derived(hasPermission(page.data?.user, 'servers.organize'));
 
 	let server = $state<ServerResponse | null>(null);
 	let loading = $state(true);
@@ -53,8 +63,8 @@
 	let passphrase = $state('');
 	let selectedSSHKeyId = $state('');
 	let originalSSHKeyId = $state<number | null>(null);
-	let selectedJumpHostId = $state('');
-	let originalJumpHostId = $state<number | null>(null);
+	let jumpHostIds = $state<string[]>(['']);
+	let originalJumpHostIds = $state<number[]>([]);
 	let powerMode = $state<PowerMode>('auto');
 	let originalPowerMode = $state<PowerMode>('auto');
 	let idleWattsInput = $state('');
@@ -62,17 +72,19 @@
 	let maxWattsInput = $state('');
 	let originalMaxWatts = $state<number | null>(null);
 	let availableServers = $state<ServerResponse[]>([]);
+	let availableGroups = $state<Group[]>([]);
+	let availableTags = $state<Tag[]>([]);
+	let selectedGroupIds = $state<number[]>([]);
+	let originalGroupIds = $state<number[]>([]);
+	let selectedTagIds = $state<number[]>([]);
+	let originalTagIds = $state<number[]>([]);
+	let orgError = $state<string | null>(null);
 
-	const isUsedAsJumpHost = $derived(availableServers.some((s) => s.jumpHostId === serverId));
-	const jumpHostOptions = $derived([
-		{ value: '', label: 'Direct connection (no jump host)' },
-		...availableServers
-			.filter((s) => s.id !== serverId && !s.jumpHostId)
-			.map((s) => ({
-				value: String(s.id),
-				label: `${s.name} (${s.hostname}:${s.port})`
-			}))
-	]);
+	const isUsedAsJumpHost = $derived(
+		availableServers.some(
+			(s) => s.jumpHostId === serverId || (s.jumpHostIds?.includes(serverId) ?? false)
+		)
+	);
 
 	const canReadSSHKeys = $derived(hasPermission(page.data?.user, 'ssh_keys.read'));
 	let vaultKeys = $state<SSHKey[]>([]);
@@ -128,12 +140,44 @@
 		loading = true;
 		formError = null;
 		try {
-			const [s, allServers] = await Promise.all([
+			const [s, allServers, overview] = await Promise.all([
 				getServer(serverId),
-				listServers().catch(() => [] as ServerResponse[])
+				listServers().catch(() => [] as ServerResponse[]),
+				getServerOverview(serverId).catch(() => null)
 			]);
 			server = s;
 			availableServers = allServers;
+			if (overview) {
+				const gIds = overview.groups.map((g) => g.id);
+				const tIds = overview.tags.map((t) => t.id);
+				selectedGroupIds = [...gIds];
+				originalGroupIds = [...gIds];
+				selectedTagIds = [...tIds];
+				originalTagIds = [...tIds];
+				if (!canOrganize) {
+					availableGroups = overview.groups.map((g) => ({
+						...g,
+						description: null,
+						serverCount: 0,
+						createdAt: '',
+						updatedAt: ''
+					}));
+					availableTags = overview.tags.map((t) => ({
+						...t,
+						serverCount: 0,
+						createdAt: ''
+					}));
+				}
+			}
+			if (canOrganize) {
+				try {
+					const [g, t] = await Promise.all([listGroups(), listTags()]);
+					availableGroups = g;
+					availableTags = t;
+				} catch (e) {
+					orgError = e instanceof ApiError ? e.message : 'Failed to load groups and tags.';
+				}
+			}
 			name = s.name;
 			hostname = s.hostname;
 			port = s.port;
@@ -142,8 +186,14 @@
 			originalAuthMethod = s.authMethod;
 			selectedSSHKeyId = s.sshKeyId ? String(s.sshKeyId) : '';
 			originalSSHKeyId = s.sshKeyId ?? null;
-			selectedJumpHostId = s.jumpHostId ? String(s.jumpHostId) : '';
-			originalJumpHostId = s.jumpHostId ?? null;
+			const initialChain =
+				s.jumpHostIds && s.jumpHostIds.length > 0
+					? s.jumpHostIds
+					: s.jumpHostId
+						? [s.jumpHostId]
+						: [];
+			jumpHostIds = initialChain.length > 0 ? initialChain.map(String) : [''];
+			originalJumpHostIds = [...initialChain];
 			powerMode = s.powerMode ?? 'auto';
 			originalPowerMode = s.powerMode ?? 'auto';
 			idleWattsInput = s.idleWatts != null ? String(s.idleWatts) : '';
@@ -217,7 +267,10 @@
 
 		submitting = true;
 
-		const nextJumpHostId = selectedJumpHostId ? Number(selectedJumpHostId) : null;
+		const nextChain = jumpHostIds.filter((v) => v !== '').map(Number);
+		const chainChanged =
+			nextChain.length !== originalJumpHostIds.length ||
+			nextChain.some((id, i) => id !== originalJumpHostIds[i]);
 		const nextIdleWatts = parseOptionalWatts(idleWattsInput).value;
 		const nextMaxWatts = parseOptionalWatts(maxWattsInput).value;
 		const patch: UpdateServerInput = {
@@ -226,7 +279,7 @@
 			port: port !== server?.port ? port : undefined,
 			username: username.trim() !== server?.username ? username.trim() : undefined,
 			authMethod: authMethod !== server?.authMethod ? authMethod : undefined,
-			jumpHostId: nextJumpHostId !== originalJumpHostId ? nextJumpHostId : undefined,
+			jumpHostIds: chainChanged ? nextChain : undefined,
 			powerMode: powerMode !== originalPowerMode ? powerMode : undefined,
 			idleWatts: nextIdleWatts !== originalIdleWatts ? nextIdleWatts : undefined,
 			maxWatts: nextMaxWatts !== originalMaxWatts ? nextMaxWatts : undefined
@@ -247,8 +300,23 @@
 			patch.credential = { sshKeyId: Number(selectedSSHKeyId) };
 		}
 
+		const sameSet = (a: number[], b: number[]) =>
+			a.length === b.length && a.every((id) => b.includes(id));
+
 		try {
 			await updateServer(serverId, patch);
+			if (canOrganize) {
+				const tasks: Promise<unknown>[] = [];
+				if (!sameSet(selectedGroupIds, originalGroupIds)) {
+					tasks.push(replaceServerGroups(serverId, selectedGroupIds));
+				}
+				if (!sameSet(selectedTagIds, originalTagIds)) {
+					tasks.push(replaceServerTags(serverId, selectedTagIds));
+				}
+				if (tasks.length > 0) {
+					await Promise.all(tasks);
+				}
+			}
 			await goto(`/servers/${serverId}`);
 		} catch (e) {
 			if (e instanceof ApiError) {
@@ -395,28 +463,25 @@
 						{/if}
 					</div>
 
-					<div class="space-y-2">
-						<label for="edit-jump-host" class="text-sm font-medium leading-none">
-							Jump Host (Bastion) <span class="text-xs font-normal text-muted-foreground">(optional, up to 5 hops)</span>
-						</label>
-						<Select
-							id="edit-jump-host"
-							size="md"
-							wrapperClass="w-full"
-							options={jumpHostOptions}
-							bind:value={selectedJumpHostId}
-							disabled={submitting || isUsedAsJumpHost}
-						/>
-						{#if isUsedAsJumpHost}
-							<p class="text-xs text-muted-foreground">
-								This server is used as a jump host by other servers and cannot itself connect through a jump host.
-							</p>
-						{:else}
-							<p class="text-xs text-muted-foreground">
-								Route SSH, SFTP, and monitoring through an existing trusted server in Suar.
-							</p>
-						{/if}
-					</div>
+					<JumpHostChainEditor
+						bind:value={jumpHostIds}
+						servers={availableServers}
+						excludeServerId={serverId}
+						idPrefix="edit-jump-host"
+						disabled={submitting || isUsedAsJumpHost}
+						disabledReason={isUsedAsJumpHost
+							? 'This server is used as a jump host by other servers and cannot itself connect through a jump host.'
+							: null}
+					/>
+					<ServerGroupsTagsField
+						{availableGroups}
+						{availableTags}
+						bind:selectedGroupIds
+						bind:selectedTagIds
+						disabled={submitting}
+						readonly={!canOrganize}
+						error={orgError}
+					/>
 				</Card.Content>
 			</Card.Root>
 

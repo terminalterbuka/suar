@@ -1,5 +1,14 @@
 # Changelog
 
+## [v2.0.1] — 2026-12-20 — Unified Edit Server Jump Host & Groups/Tags
+
+Patch release aligning **Add Server** and **Edit Server** with shared editor components and simplifying **Server Detail** without database migrations (latest migration remains `0025_runbook_schedule_scope_mode.sql`).
+
+### Fixed & Changed
+- **Shared Multi-Hop Jump Host Editor (`JumpHostChainEditor.svelte`):** Extracted the chained SSH jump host editor (up to 5 hops, `+ Add hop`, reorder up/down, remove hop, anti-duplicate filtering, chain preview, and `excludeServerId` self-hop guard) and mounted it on both `/servers/new` and `/servers/[id]/edit`. Updated `isUsedAsJumpHost` on Edit Server to check both `jumpHostId` and `jumpHostIds`, and hydrated/submitted full `jumpHostIds` chains.
+- **Unified Groups & Tags Editor (`ServerGroupsTagsField.svelte`):** Extracted the Groups & Tags selector into a shared component inside the **Server Information** card (directly below **Jump Host (Bastion)**) on both `/servers/new` and `/servers/[id]/edit`, with RBAC-aware read-only fallback when `servers.organize` is missing.
+- **Simplified Server Detail Header:** Removed the separate `ServerOrganizationCard` edit card from `/servers/[id]` and replaced it with compact read-only **Groups & Tags** badges in the server detail header.
+
 ## [v2.0.0] — 2026-12-20 — Fleet Radar (`/radar`)
 
 Major release introducing the real-time, pure-CSS **Fleet Radar** operational topology view (`/radar`) backed by a single-CTE snapshot endpoint — with zero new database migrations (latest migration remains `0025_runbook_schedule_scope_mode.sql`) and zero new npm/Go dependencies.

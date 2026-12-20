@@ -120,8 +120,8 @@ describe('server forms anti-autofill attributes', () => {
 			}
 		});
 
-		await waitFor(() => expect(screen.getByTestId('server-create-groups-tags')).toBeTruthy());
-		const groupsTagsEl = screen.getByTestId('server-create-groups-tags');
+		await waitFor(() => expect(screen.getByTestId('server-groups-tags-field')).toBeTruthy());
+		const groupsTagsEl = screen.getByTestId('server-groups-tags-field');
 		const footer = container.querySelector('[data-slot="card-footer"]');
 		expect(footer).not.toBeNull();
 		expect(footer?.contains(groupsTagsEl)).toBe(false);

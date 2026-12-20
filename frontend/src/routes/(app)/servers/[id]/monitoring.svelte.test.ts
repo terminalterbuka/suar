@@ -963,54 +963,30 @@ describe('server organization card', () => {
 		vi.mocked(getServerOverview).mockResolvedValueOnce(ov);
 
 		await renderDetail();
-		const card = screen.getByTestId('server-organization-card');
-		expect(card.textContent).toContain('Groups & Tags');
-		expect(card.textContent).toContain('prod');
-		expect(card.textContent).toContain('linux');
+		const badges = screen.getByTestId('server-detail-groups-tags');
+		expect(badges.textContent).toContain('prod');
+		expect(badges.textContent).toContain('linux');
+		expect(screen.queryByTestId('server-organization-card')).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Edit groups & tags' })).toBeNull();
 		expect(listGroups).not.toHaveBeenCalled();
 		expect(listTags).not.toHaveBeenCalled();
 	});
 
-	it('lazily loads options, saves group/tag membership, and reloads monitoring', async () => {
+	it('renders read-only groups and tags badges without the removed edit card', async () => {
 		setPermissions(['servers.read', 'servers.organize']);
 		const ov = overview();
 		ov.groups = [{ id: 1, name: 'prod' }];
-		ov.tags = [];
+		ov.tags = [{ id: 2, name: 'linux' }];
 		vi.mocked(getServerOverview).mockResolvedValueOnce(ov);
-		vi.mocked(listGroups).mockResolvedValueOnce([
-			{ id: 1, name: 'prod', description: null, createdAt: 't', updatedAt: 't' },
-			{ id: 3, name: 'staging', description: null, createdAt: 't', updatedAt: 't' }
-		]);
-		vi.mocked(listTags).mockResolvedValueOnce([
-			{ id: 2, name: 'linux', createdAt: 't' }
-		]);
-		vi.mocked(replaceServerGroups).mockResolvedValueOnce([3]);
-		vi.mocked(replaceServerTags).mockResolvedValueOnce([2]);
 
 		await renderDetail();
+		const badges = await waitFor(() => screen.getByTestId('server-detail-groups-tags'));
+		expect(badges.textContent).toContain('prod');
+		expect(badges.textContent).toContain('linux');
 		expect(listGroups).not.toHaveBeenCalled();
 		expect(listTags).not.toHaveBeenCalled();
-
-		fireEvent.click(screen.getByRole('button', { name: 'Edit groups & tags' }));
-		await waitFor(() => expect(screen.getByLabelText('staging')).toBeTruthy());
-		expect(listGroups).toHaveBeenCalledTimes(1);
-		expect(listTags).toHaveBeenCalledTimes(1);
-
-		fireEvent.click(screen.getByLabelText('prod'));
-		fireEvent.click(screen.getByLabelText('staging'));
-		fireEvent.click(screen.getByLabelText('linux'));
-
-		const updatedOv = overview();
-		updatedOv.groups = [{ id: 3, name: 'staging' }];
-		updatedOv.tags = [{ id: 2, name: 'linux' }];
-		vi.mocked(getServerOverview).mockResolvedValueOnce(updatedOv);
-
-		fireEvent.click(screen.getByRole('button', { name: 'Save groups & tags' }));
-		await waitFor(() => expect(replaceServerGroups).toHaveBeenCalledWith(42, [3]));
-		expect(replaceServerTags).toHaveBeenCalledWith(42, [2]);
-		await waitFor(() => expect(vi.mocked(getServerOverview)).toHaveBeenCalledTimes(2));
-		await waitFor(() => expect(screen.getByTestId('server-organization-card').textContent).toContain('staging'));
+		expect(screen.queryByRole('button', { name: 'Edit groups & tags' })).toBeNull();
+		expect(screen.queryByTestId('server-organization-card')).toBeNull();
 	});
 });
 
