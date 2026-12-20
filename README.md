@@ -2,22 +2,23 @@
 
 **Observe. Access. Operate.**
 
-**Suar** (`v1.9.0`) is an agentless, SSH-based Linux fleet operations and server management web console. It lets infrastructure teams inspect host health, open interactive terminals, edit files over SFTP, stream logs, run fleet runbooks, monitor power/energy usage, and track TLS certificates from a single lightweight Go + SvelteKit container backed by PostgreSQL — with zero agents or packages installed on managed servers.
+**Suar** is an agentless, SSH-based Linux fleet operations and server management web console. It lets infrastructure teams inspect host health, open interactive terminals, edit files over SFTP, stream logs, run fleet runbooks, monitor power/energy usage, and track TLS certificates from a single lightweight Go + SvelteKit container backed by PostgreSQL — with zero agents or packages installed on managed servers.
 
 ---
 
-## Key Features (`v1.9.0`)
+## Key Features
 
+- **Fleet Radar (`/radar`):** Real-time polar SVG radar topology view powered by a single-CTE `GET /api/v1/radar/snapshot` endpoint (zero N+1, `ScopeFilter`-isolated), with `Latency` (logarithmic) & `Pressure` concentric rings, dynamic group sectors, deterministic anti-overlap, auto-clustering for dense fleets, pure-CSS sweep beam & phosphor afterglow, Quick Inspector (lazy-fetched 15m SSH latency sparkline & active alerts via `AbortController`), clickable summary pills, **NOC Fullscreen** mode, and Light/Dark mode parity.
 - **Agentless Power (Watt) & Energy (kWh) Monitoring:** Strictly read-only multi-source power measurement (`IPMI` DCMI/SDR, `UPS` NUT/`apcaccess`, Linux `hwmon`, Intel/AMD `RAPL`, or `estimated` TDP fallback from `Idle Watts` / `Max TDP Watts`), 24h/7d/30d `kWh` energy accumulation, Fleet active power & energy totals, and `Power Draw` trend charts.
-
-- **1-Hop SSH Jump Host (Bastion):** Reach private-network servers transparently through any trusted bastion server in Suar across monitoring, WebSSH, SFTP, runtime control, logs, runbooks, and host-key scans (1-hop enforced, `ON DELETE RESTRICT` dependency protection, anti-leak connection lifecycle).
+- **Optional Chained SSH Jump Hosts (up to 5 Hops):** Reach private-network servers transparently through a flat, explicit jump host chain across monitoring, WebSSH, SFTP, runtime control, logs, runbooks, and host-key scans — with per-hop error reporting, reverse teardown, and `ON DELETE RESTRICT` dependency protection.
+- **Server Organization & Scoped RBAC:** Organize servers with Groups & Tags (including atomic assignment when adding a server) and restrict operator/viewer visibility with group/tag-based `ScopeFilter` across every endpoint and view.
 - **Fleet Overview & Deep `/proc` Observability:** Real-time CPU breakdown (`User`, `System`, `Iowait`, `IRQ`, `Other`), RAM, Disk, Load Averages with `sar -q` queue metrics (`runq-sz`, `plist-sz`, `blocked`) vs vCPU count, primary-interface Network `RX`/`TX` throughput and errors, `/sys` hardware thermal monitoring (`hwmon` / `thermal_zone` with `<= 0°C` zero-channel filtering, `TemperatureCard` `Chart | Sensors` tabs, and graceful VPS degradation), auto-hidden `Power & Energy Usage` card on VPS without power sensors, per-server `Pin` to top (`lg:col-span-2`, persisted in `localStorage`) & expandable full-screen charts, browser-local timestamp formatting with UTC hover tooltips, `List`/`Grid` inventory view with group/tag/status filters on Servers, and URL-synced Fleet filters.
 - **Pluggable Diagnostics & Security Triage + Scheduled Digests:** Run non-root read-only checks (`dmesg` kernel errors, SSH `bruteforce` & connection anomalies, `failed_services` systemd units) on demand from each server's **Diagnostics & Triage** tab or via **Scheduled Reports** (`/alerts`) with multi-time daily IANA timezone schedules, bounded parallel host execution, and consolidated Telegram/Webhook digests.
 - **Interactive WebSSH Terminal:** Multi-tab xterm.js PTY terminal over WebSocket with strict `Origin` enforcement, session limits, keepalives, and fail-closed audit open/close pairs.
 - **SFTP File Manager & Inline Editor:** Directory browser, upload/download, mkdir/rename/delete, and a built-in inline text/config editor (1 MiB cap, binary/UTF-8 guard, conflict check).
 - **Runtime Inspector & Logs (> 7 Days):** Inspect and control `systemd` units and Docker/Podman containers, browse/live-tail `journald` and container logs, query `14d`/`30d` or custom `since`/`until` `journalctl` ranges, and inspect allowlisted rotated host log archives (plain & `.gz`, including system, web, DB, and mail logs) directly on target servers.
 - **OS Package Updates & Reboot Badge:** Strictly read-only detection of pending updates, security updates, and reboot-required status across `apt`, `dnf`/`yum`, and `apk` without mutating remote package caches.
-- **Fleet Runbooks:** Parameterized multi-server script execution with live status and bounded output.
+- **Fleet Runbooks & Scheduling:** Parameterized multi-server script execution with live status and bounded output, plus one-time and recurring 5-field cron schedules (`tzdata` IANA timezones), PostgreSQL lease locking, anti-overlap & misfire policies, and explicit `inherit`/`override` scope modes with live effective target previews.
 - **SSL/TLS Certificate Monitoring & Alerting:** Agentless `crypto/tls` expiry and chain health polling with Telegram and Webhook alerting across server health, CPU, memory, disk, primary-interface Network `RX`/`TX` (`MB/s`), and hardware `Temperature high (°C)` thresholds.
 - **Security & Access Control:** Argon2id authentication, TOTP 2FA with recovery codes, configurable session idle timeout (`SUAR_SESSION_IDLE_TIMEOUT`) with self-service Active Session Management, Scoped RBAC (`AccessScopeFilter` by groups/tags), primary bootstrap admin delete/demote protection, AES-256-GCM SSH credential vault, explicit host-key trust, and searchable audit log.
 
@@ -25,13 +26,17 @@
 
 ## Screenshots
 
-| Fleet Overview & Jump Host | Server Detail & Telemetry |
+| Fleet Radar (`/radar`) | Fleet Overview & Jump Host |
 |---|---|
-| ![Fleet Overview](docs/screenshots/fleet-overview.png) | ![Server Detail](docs/screenshots/server-detail.png) |
+| ![Fleet Radar](docs/screenshots/fleet-radar.png) | ![Fleet Overview](docs/screenshots/fleet-overview.png) |
 
-| Interactive WebSSH Terminal | SFTP Inline Config Editor |
+| Server Detail & Telemetry | Interactive WebSSH Terminal |
 |---|---|
-| ![WebSSH Terminal](docs/screenshots/webssh-terminal.png) | ![SFTP Inline Editor](docs/screenshots/sftp-editor.png) |
+| ![Server Detail](docs/screenshots/server-detail.png) | ![WebSSH Terminal](docs/screenshots/webssh-terminal.png) |
+
+| SFTP Inline Config Editor | |
+|---|---|
+| ![SFTP Inline Editor](docs/screenshots/sftp-editor.png) | |
 
 ---
 
@@ -67,10 +72,10 @@ podman compose up -d --build
 
 ```bash
 # Docker
-SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=1.9.0 docker compose up -d
+SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=latest docker compose up -d
 
 # Podman
-SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=1.9.0 podman compose up -d
+SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=latest podman compose up -d
 ```
 
 **Option C — Air-gapped / Offline bundle:**
@@ -185,7 +190,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/DEVELOPMENT.md](docs/DEVELOPMEN
 <details>
 <summary>Isn't monitoring over SSH riskier than deploying an agent?</summary>
 
-No — in most environments it reduces attack surface. Traditional agents run a third-party daemon 24/7 (frequently as `root`) and open an extra listening port or persistent outbound tunnel that must be patched separately. Suar reuses your hardened OpenSSH daemon (behind your firewall, VPN, or a 1-hop SSH Jump Host), encrypts credentials with AES-256-GCM in its vault, requires explicit host-key trust (no auto-TOFU), and enforces Scoped RBAC, optional TOTP 2FA, and a fail-closed Audit Log. See [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) for details.
+No — in most environments it reduces attack surface. Traditional agents run a third-party daemon 24/7 (frequently as `root`) and open an extra listening port or persistent outbound tunnel that must be patched separately. Suar reuses your hardened OpenSSH daemon (behind your firewall, VPN, or an optional chained SSH jump host of up to 5 hops), encrypts credentials with AES-256-GCM in its vault, requires explicit host-key trust (no auto-TOFU), and enforces Scoped RBAC, optional TOTP 2FA, and a fail-closed Audit Log. See [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) for details.
 
 </details>
 

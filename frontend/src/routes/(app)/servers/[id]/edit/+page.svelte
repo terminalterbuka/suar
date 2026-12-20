@@ -397,7 +397,7 @@
 
 					<div class="space-y-2">
 						<label for="edit-jump-host" class="text-sm font-medium leading-none">
-							Jump Host (Bastion) <span class="text-xs font-normal text-muted-foreground">(optional, 1-hop)</span>
+							Jump Host (Bastion) <span class="text-xs font-normal text-muted-foreground">(optional, up to 5 hops)</span>
 						</label>
 						<Select
 							id="edit-jump-host"

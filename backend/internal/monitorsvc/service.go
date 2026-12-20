@@ -152,6 +152,35 @@ func (s *Service) InflightCount() int {
 	defer s.mu.Unlock()
 	return len(s.inflight)
 }
+
+// PollerStatus describes the collector's runtime state and configured cadence.
+type PollerStatus struct {
+	Enabled           bool
+	Status            string
+	IntervalSeconds   int
+	StaleAfterSeconds int
+	Inflight          int
+}
+
+// PollerStatus returns the current collector state and polling cadence.
+func (s *Service) PollerStatus() PollerStatus {
+	s.mu.Lock()
+	shuttingDown := s.shuttingDown
+	inflight := len(s.inflight)
+	s.mu.Unlock()
+
+	status := "running"
+	if shuttingDown || s.producerStarts.Load() == 0 {
+		status = "stopped"
+	}
+	return PollerStatus{
+		Enabled:           true,
+		Status:            status,
+		IntervalSeconds:   int(s.opts.Interval / time.Second),
+		StaleAfterSeconds: int(s.opts.StaleAfter / time.Second),
+		Inflight:          inflight,
+	}
+}
 func (s *Service) beginWorker() { s.workerWG.Add(1) }
 func (s *Service) endWorker()   { s.workerWG.Done() }
 

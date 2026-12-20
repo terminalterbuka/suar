@@ -416,7 +416,7 @@
 						<label for="server-jump-host-0" class="text-sm font-medium leading-none">
 							Jump Host (Bastion)
 							<span class="text-xs font-normal text-muted-foreground">
-								(optional{jumpHostIds.length > 1 ? `, ${jumpHostIds.length} hops` : ', 1-hop'})
+								(optional, up to {MAX_JUMP_HOPS} hops)
 							</span>
 						</label>
 						<Button
@@ -499,6 +499,68 @@
 						in order.
 					</p>
 				</div>
+				{#if orgError}
+					<div
+						role="alert"
+						class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+					>
+						{orgError}
+					</div>
+				{/if}
+				{#if canOrganize && (availableGroups.length > 0 || availableTags.length > 0)}
+					<div
+						class="space-y-2 border-t border-border pt-4"
+						data-testid="server-create-groups-tags"
+					>
+						<div class="text-xs font-semibold text-foreground">Groups &amp; Tags</div>
+						<div class="grid grid-cols-1 gap-4 rounded-md border border-border bg-muted/15 p-3 sm:grid-cols-2">
+							<fieldset class="space-y-2">
+								<legend class="text-xs font-medium text-muted-foreground">Groups</legend>
+								{#if availableGroups.length === 0}
+									<p class="text-xs text-muted-foreground">No groups defined.</p>
+								{:else}
+									<div class="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+										{#each availableGroups as group (group.id)}
+											<label class="flex items-center gap-2 text-xs text-foreground">
+												<input
+													type="checkbox"
+													autocomplete="off"
+													checked={selectedGroupIds.includes(group.id)}
+													onchange={() => (selectedGroupIds = toggleId(selectedGroupIds, group.id))}
+													disabled={submitting}
+													class="size-3.5 rounded border-input"
+												/>
+												<span>{group.name}</span>
+											</label>
+										{/each}
+									</div>
+								{/if}
+							</fieldset>
+							<fieldset class="space-y-2">
+								<legend class="text-xs font-medium text-muted-foreground">Tags</legend>
+								{#if availableTags.length === 0}
+									<p class="text-xs text-muted-foreground">No tags defined.</p>
+								{:else}
+									<div class="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+										{#each availableTags as tag (tag.id)}
+											<label class="flex items-center gap-2 text-xs text-foreground">
+												<input
+													type="checkbox"
+													autocomplete="off"
+													checked={selectedTagIds.includes(tag.id)}
+													onchange={() => (selectedTagIds = toggleId(selectedTagIds, tag.id))}
+													disabled={submitting}
+													class="size-3.5 rounded border-input"
+												/>
+												<span>{tag.name}</span>
+											</label>
+										{/each}
+									</div>
+								{/if}
+							</fieldset>
+						</div>
+					</div>
+				{/if}
 			</Card.Content>
 		</Card.Root>
 
@@ -719,68 +781,6 @@
 							{#if fieldErrors.passphrase}
 								<p class="text-xs text-destructive">{fieldErrors.passphrase}</p>
 							{/if}
-						</div>
-					</div>
-				{/if}
-				{#if orgError}
-					<div
-						role="alert"
-						class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-					>
-						{orgError}
-					</div>
-				{/if}
-				{#if canOrganize && (availableGroups.length > 0 || availableTags.length > 0)}
-					<div
-						class="space-y-2 border-t border-border pt-4"
-						data-testid="server-create-groups-tags"
-					>
-						<div class="text-xs font-semibold text-foreground">Groups &amp; Tags</div>
-						<div class="grid grid-cols-1 gap-4 rounded-md border border-border bg-muted/15 p-3 sm:grid-cols-2">
-							<fieldset class="space-y-2">
-								<legend class="text-xs font-medium text-muted-foreground">Groups</legend>
-								{#if availableGroups.length === 0}
-									<p class="text-xs text-muted-foreground">No groups defined.</p>
-								{:else}
-									<div class="max-h-48 space-y-1.5 overflow-y-auto pr-1">
-										{#each availableGroups as group (group.id)}
-											<label class="flex items-center gap-2 text-xs text-foreground">
-												<input
-													type="checkbox"
-													autocomplete="off"
-													checked={selectedGroupIds.includes(group.id)}
-													onchange={() => (selectedGroupIds = toggleId(selectedGroupIds, group.id))}
-													disabled={submitting}
-													class="size-3.5 rounded border-input"
-												/>
-												<span>{group.name}</span>
-											</label>
-										{/each}
-									</div>
-								{/if}
-							</fieldset>
-							<fieldset class="space-y-2">
-								<legend class="text-xs font-medium text-muted-foreground">Tags</legend>
-								{#if availableTags.length === 0}
-									<p class="text-xs text-muted-foreground">No tags defined.</p>
-								{:else}
-									<div class="max-h-48 space-y-1.5 overflow-y-auto pr-1">
-										{#each availableTags as tag (tag.id)}
-											<label class="flex items-center gap-2 text-xs text-foreground">
-												<input
-													type="checkbox"
-													autocomplete="off"
-													checked={selectedTagIds.includes(tag.id)}
-													onchange={() => (selectedTagIds = toggleId(selectedTagIds, tag.id))}
-													disabled={submitting}
-													class="size-3.5 rounded border-input"
-												/>
-												<span>{tag.name}</span>
-											</label>
-										{/each}
-									</div>
-								{/if}
-							</fieldset>
 						</div>
 					</div>
 				{/if}

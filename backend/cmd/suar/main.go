@@ -263,6 +263,7 @@ func serve() error {
 		Servers:      serverSvc,
 		Organization: organizationSvc,
 		Monitoring:   monRuntime.HTTPService(),
+		PollerStatus: monRuntime.PollerStatus,
 		Fleet:        fleetSvc,
 		Terminal:     &httpapi.TerminalDeps{Registry: registry, Dialer: terminalDialer, TrustedOrigin: cfg.TrustedOrigin, Development: cfg.IsDevelopment()},
 		Logs:         &httpapi.LogsDeps{Service: logsSvc, Registry: logsRegistry, Dialer: logsDialer, TrustedOrigin: cfg.TrustedOrigin, Development: cfg.IsDevelopment()},

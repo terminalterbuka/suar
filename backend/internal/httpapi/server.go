@@ -43,6 +43,9 @@ type Deps struct {
 	// Monitoring, if non-nil (and Auth is set), enables the on-demand
 	// monitoring refresh endpoint.
 	Monitoring MonitoringService
+	// PollerStatus, if non-nil, supplies actual collector status and polling
+	// cadence for GET /api/v1/radar/snapshot.
+	PollerStatus func() RadarPollerStatus
 	// Fleet, if non-nil (and Auth is set), enables the fleet, server
 	// overview and monitoring read endpoints.
 	Fleet FleetService

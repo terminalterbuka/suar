@@ -19,6 +19,7 @@ type FleetService interface {
 	ServerOverview(ctx context.Context, id int64) (server.ServerOverview, error)
 	Monitoring(ctx context.Context, id int64) (server.MonitoringView, error)
 	TelemetryHistory(ctx context.Context, id int64, rawRange string) (server.TelemetryHistory, error)
+	RadarSnapshot(ctx context.Context, q server.RadarQuery) (server.RadarSnapshot, error)
 }
 
 type orgRefDTO struct {
@@ -273,6 +274,7 @@ func registerFleetRoutes(mux *http.ServeMux, d Deps) {
 		return requirePermission(authz.ServersRead, d.Auth, h)
 	}
 	mux.HandleFunc("GET /api/v1/fleet/overview", read(handleFleetOverview(d)))
+	mux.HandleFunc("GET /api/v1/radar/snapshot", read(handleRadarSnapshot(d)))
 	mux.HandleFunc("GET /api/v1/servers/{id}/overview", read(handleServerOverview(d)))
 	mux.HandleFunc("GET /api/v1/servers/{id}/monitoring", read(handleServerMonitoring(d)))
 	mux.HandleFunc("GET /api/v1/servers/{id}/telemetry/history", read(handleServerTelemetryHistory(d)))

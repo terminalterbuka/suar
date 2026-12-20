@@ -11,6 +11,7 @@
 		LogOut,
 		Menu,
 		PanelLeft,
+		Radar,
 		RadioTower,
 		ScrollText,
 		Server,
@@ -56,7 +57,10 @@
 						items: [
 							{ href: '/', label: 'Fleet', icon: LayoutDashboard },
 							...(hasPermission(data.user, 'servers.read')
-								? [{ href: '/servers', label: 'Servers', icon: Server }]
+								? [
+										{ href: '/radar', label: 'Radar', icon: Radar },
+										{ href: '/servers', label: 'Servers', icon: Server }
+									]
 								: []),
 							...(hasPermission(data.user, 'alerts.read')
 								? [{ href: '/alerts', label: 'Alerts', icon: Bell }]

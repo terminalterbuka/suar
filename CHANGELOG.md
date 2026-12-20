@@ -1,5 +1,18 @@
 # Changelog
 
+## [v2.0.0] — 2026-12-20 — Fleet Radar (`/radar`)
+
+Major release introducing the real-time, pure-CSS **Fleet Radar** operational topology view (`/radar`) backed by a single-CTE snapshot endpoint — with zero new database migrations (latest migration remains `0025_runbook_schedule_scope_mode.sql`) and zero new npm/Go dependencies.
+
+### Added
+- **Read-Only Radar Snapshot API (`GET /api/v1/radar/snapshot`):** Single-CTE PostgreSQL query ($O(1)$, zero N+1) returning `generatedAt`, live collector `poller` status/cadence (`monitorsvc.Service.PollerStatus`), `ScopeFilter`-isolated `summary` and `groups`, and secret-free server `nodes` (`sshLatencyMs`, CPU/RAM/Disk, Network RX/TX in B/s, active alert count & max severity, `jumpHopCount`, `lastSeenAt`). Supports optional `groupId`, `tag`, and `status` (`all` | `online` | `warning` | `offline` | `paused` | `unknown` | `issues`) filters.
+- **Pure Polar Layout & Clustering Engine (`frontend/src/lib/radar/`, `$lib/api/radar`):** Zero-DOM deterministic engine supporting `'latency'` (linear `0–30 ms` / `30–100 ms`, logarithmic clamped `100–5000+ ms`) and `'pressure'` (`< 50%` / `50–80%` / `> 80%`) concentric rings, dynamic group sectoring (0..6+ with Top 5 + `Other`), FNV-1a angular seeding with bounded micro-repulsion locked inside ring/sector bounds, zoom-aware auto-clustering for dense fleets (`> 60` nodes at `zoom < 1.6`), auto label visibility caps, and clockwise sweep phase delay calculation.
+- **SVG Radar Canvas (`RadarCanvas.svelte`):** Pure radar visualization with zero permanent connection lines, pure-CSS rotating sweep beam and phosphor afterglow rings, severity pulses for `warning`/`critical`/`offline`, single radial bearing hairline and target-lock brackets only for hovered/selected nodes, `>= 36px` transparent hit targets, pointer drag pan / wheel zoom / 2-finger pinch-zoom, keyboard navigation (`Enter`/`Space`/`Escape`/`+`/`-`/`0`), `visibilitychange` auto-pause, `prefers-reduced-motion` support, and full Light/Dark mode parity.
+- **Fleet Radar Page (`/radar`), Toolbar & Quick Inspector:** Added `Radar` sidebar link (gated by `servers.read`), responsive `RadarToolbar.svelte` (Group/Ring Mode/Status dropdowns, clickable summary pills, Live/Pause toggle, Labels mode, zoom/reset controls, and NOC Fullscreen with full-viewport overlay fallback), and `RadarInspector.svelte` (floating desktop drawer / scrollable mobile bottom sheet with instant metrics, `Direct` / `via N hop(s)` route badge, `formatBytesPerSec` RX/TX, lazy-fetched 15m SVG SSH latency sparkline and active alerts guarded by `AbortController`, and RBAC-gated **Open Server** / **SSH Terminal** actions). Persists `ringMode` and `labelMode` in `localStorage` (`suar.radar.prefs.v1`) with non-blocking stale/error refresh banner.
+
+### Fixed
+- **Add/Edit Server Form Layout & Labels:** Moved **Groups & Tags** inside the **Server Information** card (directly below **Jump Host (Bastion)**) on `/servers/new` and updated stale `(optional, 1-hop)` labels to `(optional, up to 5 hops)` on both `/servers/new` and `/servers/[id]/edit`.
+
 ## [v1.9.0] — 2026-12-20 — Hardening, WebSSH Terminal Fix & Repository Standardization
 
 Hardening and bug-fix release with zero new features and zero database migrations (latest migration remains `0025_runbook_schedule_scope_mode.sql`).

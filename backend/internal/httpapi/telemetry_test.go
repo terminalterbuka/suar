@@ -39,6 +39,10 @@ func (f *fakeFleetService) TelemetryHistory(ctx context.Context, id int64, rawRa
 	return server.TelemetryHistory{}, nil
 }
 
+func (f *fakeFleetService) RadarSnapshot(context.Context, server.RadarQuery) (server.RadarSnapshot, error) {
+	return server.RadarSnapshot{}, nil
+}
+
 func newTelemetryHTTPHandler(role auth.Role, fleet FleetService) http.Handler {
 	return NewHandler(Deps{
 		Log:   slog.New(slog.NewTextHandler(bytes.NewBuffer(nil), nil)),

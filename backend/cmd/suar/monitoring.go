@@ -166,6 +166,23 @@ func (a monitoringHTTPReservation) WriteRequestedAudit(actor int64) error {
 
 func (r *monitoringRuntime) Enabled() bool { return r.runner != nil }
 
+func (r *monitoringRuntime) PollerStatus() httpapi.RadarPollerStatus {
+	if r.svc == nil {
+		return httpapi.RadarPollerStatus{
+			Enabled: false,
+			Status:  "disabled",
+		}
+	}
+	st := r.svc.PollerStatus()
+	return httpapi.RadarPollerStatus{
+		Enabled:           st.Enabled,
+		Status:            st.Status,
+		IntervalSeconds:   st.IntervalSeconds,
+		StaleAfterSeconds: st.StaleAfterSeconds,
+		Inflight:          st.Inflight,
+	}
+}
+
 func (r *monitoringRuntime) Context() context.Context { return r.ctx }
 
 func (r *monitoringRuntime) SchedulerStarted() bool {
