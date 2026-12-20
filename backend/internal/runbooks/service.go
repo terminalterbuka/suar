@@ -168,7 +168,8 @@ func (s *Service) DeleteSchedule(ctx context.Context, actor Actor, id int64) err
 }
 
 // PreviewSchedule validates a schedule spec and computes upcoming execution times.
-func (s *Service) PreviewSchedule(_ context.Context, req SchedulePreviewRequest) (SchedulePreviewResponse, error) {
+// When RunbookID is provided, it also resolves effective target servers under caller RBAC.
+func (s *Service) PreviewSchedule(ctx context.Context, req SchedulePreviewRequest) (SchedulePreviewResponse, error) {
 	tz := strings.TrimSpace(req.Timezone)
 	if tz == "" {
 		tz = DefaultScheduleTimezone
@@ -182,10 +183,56 @@ func (s *Service) PreviewSchedule(_ context.Context, req SchedulePreviewRequest)
 	if err != nil {
 		return SchedulePreviewResponse{}, err
 	}
-	return SchedulePreviewResponse{
+	resp := SchedulePreviewResponse{
 		Timezone: tz,
 		NextRuns: runs,
-	}, nil
+	}
+	if req.RunbookID != nil && *req.RunbookID > 0 {
+		rb, rbErr := s.store.Get(ctx, *req.RunbookID)
+		if rbErr == nil {
+			sm := strings.TrimSpace(req.ScopeMode)
+			if sm == "" {
+				sm = ScopeModeInherit
+			}
+			effType := req.ScopeType
+			effID := req.ScopeID
+			effServerIDs := req.ServerIDs
+			if sm == ScopeModeInherit {
+				effType = rb.DefaultScopeType
+				effID = rb.DefaultScopeID
+				effServerIDs = nil
+			}
+			resp.EffectiveScopeType = effType
+			resp.EffectiveScopeID = effID
+			vExec, vErr := validateExecuteRequest(rb, ExecuteRequest{
+				ScopeType: effType,
+				ScopeID:   effID,
+				ServerIDs: effServerIDs,
+			})
+			if vErr != nil {
+				zero := 0
+				resp.EffectiveTargetCount = &zero
+				resp.TargetError = vErr.Error()
+			} else if targets, tErr := resolveTargetsTx(ctx, s.store.db, vExec); tErr != nil {
+				zero := 0
+				resp.EffectiveTargetCount = &zero
+				resp.TargetError = tErr.Error()
+			} else {
+				cnt := len(targets)
+				resp.EffectiveTargetCount = &cnt
+				limit := cnt
+				if limit > 10 {
+					limit = 10
+				}
+				names := make([]string, 0, limit)
+				for i := 0; i < limit; i++ {
+					names = append(names, targets[i].ServerName)
+				}
+				resp.EffectiveTargets = names
+			}
+		}
+	}
+	return resp, nil
 }
 
 // Execute validates parameters and target scope, persists the running runbook

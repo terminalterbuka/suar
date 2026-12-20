@@ -15,6 +15,7 @@ export type RunbookRunStatus =
 	| 'skipped_misfire';
 
 export type RunbookScheduleType = 'once' | 'recurring';
+export type RunbookScheduleScopeMode = 'inherit' | 'override';
 export type RunbookOverlapPolicy = 'skip' | 'allow';
 export type RunbookMisfirePolicy = 'skip' | 'run_once';
 export type RunbookTriggerType = 'manual' | 'scheduled' | 'schedule_manual_now';
@@ -171,6 +172,7 @@ export interface RunbookSchedule {
 	cronExpr: string | null;
 	runAt: string | null;
 	timezone: string;
+	scopeMode: RunbookScheduleScopeMode;
 	scopeType: RunbookExecuteScopeType;
 	scopeId: number | null;
 	serverIds: number[];
@@ -200,6 +202,7 @@ export interface RunbookScheduleInput {
 	cronExpr?: string | null;
 	runAt?: string | null;
 	timezone: string;
+	scopeMode: RunbookScheduleScopeMode;
 	scopeType: RunbookExecuteScopeType;
 	scopeId?: number | null;
 	serverIds?: number[];
@@ -217,6 +220,11 @@ export interface RunbookSchedulePreviewTime {
 export interface RunbookSchedulePreviewResponse {
 	timezone: string;
 	nextRuns: RunbookSchedulePreviewTime[];
+	effectiveTargetCount?: number;
+	effectiveTargets?: string[];
+	effectiveScopeType?: string;
+	effectiveScopeId?: number | null;
+	targetError?: string;
 }
 
 export interface RunbookSchedulesListResponse {

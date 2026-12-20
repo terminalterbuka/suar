@@ -404,6 +404,7 @@ type updateRunbookScheduleRequest struct {
 	CronExpr        optionalString     `json:"cronExpr"`
 	RunAt           optionalTime       `json:"runAt"`
 	Timezone        *string            `json:"timezone"`
+	ScopeMode       *string            `json:"scopeMode"`
 	ScopeType       *string            `json:"scopeType"`
 	ScopeID         optionalInt64      `json:"scopeId"`
 	ServerIDs       *[]int64           `json:"serverIds"`
@@ -497,6 +498,7 @@ func handleUpdateRunbookSchedule(d Deps) http.HandlerFunc {
 			RunAtSet:        body.RunAt.Set,
 			RunAt:           body.RunAt.Value,
 			Timezone:        body.Timezone,
+			ScopeMode:       body.ScopeMode,
 			ScopeType:       body.ScopeType,
 			ScopeIDSet:      body.ScopeID.Set,
 			ScopeID:         body.ScopeID.Value,

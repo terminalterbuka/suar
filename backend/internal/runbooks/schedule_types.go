@@ -23,6 +23,9 @@ const (
 	DefaultScheduleTimezone = "UTC"
 	MaxScheduleNameRunes    = 120
 	MaxPreviewCount         = 5
+
+	ScopeModeInherit  = "inherit"
+	ScopeModeOverride = "override"
 )
 
 // RunbookSchedule represents a persisted one-time or recurring runbook schedule.
@@ -36,6 +39,7 @@ type RunbookSchedule struct {
 	CronExpr        *string           `json:"cronExpr"`
 	RunAt           *time.Time        `json:"runAt"`
 	Timezone        string            `json:"timezone"`
+	ScopeMode       string            `json:"scopeMode"`
 	ScopeType       string            `json:"scopeType"`
 	ScopeID         *int64            `json:"scopeId"`
 	ServerIDs       []int64           `json:"serverIds"`
@@ -73,6 +77,7 @@ type ScheduleCreateRequest struct {
 	CronExpr        *string           `json:"cronExpr"`
 	RunAt           *time.Time        `json:"runAt"`
 	Timezone        string            `json:"timezone"`
+	ScopeMode       string            `json:"scopeMode"`
 	ScopeType       string            `json:"scopeType"`
 	ScopeID         *int64            `json:"scopeId"`
 	ServerIDs       []int64           `json:"serverIds"`
@@ -93,6 +98,7 @@ type ScheduleUpdateRequest struct {
 	RunAtSet        bool
 	RunAt           *time.Time
 	Timezone        *string
+	ScopeMode       *string
 	ScopeType       *string
 	ScopeIDSet      bool
 	ScopeID         *int64
@@ -110,10 +116,21 @@ type SchedulePreviewRequest struct {
 	RunAt        *time.Time `json:"runAt"`
 	Timezone     string     `json:"timezone"`
 	Count        int        `json:"count"`
+	RunbookID    *int64     `json:"runbookId,omitempty"`
+	ScopeMode    string     `json:"scopeMode,omitempty"`
+	ScopeType    string     `json:"scopeType,omitempty"`
+	ScopeID      *int64     `json:"scopeId,omitempty"`
+	ServerIDs    []int64    `json:"serverIds,omitempty"`
 }
 
-// SchedulePreviewResponse returns upcoming execution times in UTC and local timezone.
+// SchedulePreviewResponse returns upcoming execution times in UTC and local timezone,
+// plus optional effective target summary when runbookId is provided.
 type SchedulePreviewResponse struct {
-	Timezone string           `json:"timezone"`
-	NextRuns []PreviewRunTime `json:"nextRuns"`
+	Timezone             string           `json:"timezone"`
+	NextRuns             []PreviewRunTime `json:"nextRuns"`
+	EffectiveTargetCount *int             `json:"effectiveTargetCount,omitempty"`
+	EffectiveTargets     []string         `json:"effectiveTargets,omitempty"`
+	EffectiveScopeType   string           `json:"effectiveScopeType,omitempty"`
+	EffectiveScopeID     *int64           `json:"effectiveScopeId,omitempty"`
+	TargetError          string           `json:"targetError,omitempty"`
 }

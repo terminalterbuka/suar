@@ -12,6 +12,7 @@
 	import {
 		createRunbookSchedule,
 		formatRunbookApiError,
+		formatRunbookScope,
 		previewRunbookSchedule,
 		updateRunbookSchedule
 	} from '$lib/runbooks/client';
@@ -23,6 +24,7 @@
 		RunbookSchedule,
 		RunbookScheduleInput,
 		RunbookSchedulePreviewTime,
+		RunbookScheduleScopeMode,
 		RunbookScheduleType
 	} from '$lib/runbooks/types';
 	import { formatUtcTime, getBrowserTimeZone } from '$lib/utils/datetime';
@@ -71,6 +73,7 @@
 	let runAtLocal = $state('');
 	let timezone = $state('UTC');
 	let tzFilter = $state('');
+	let scopeMode = $state<RunbookScheduleScopeMode>('inherit');
 	let scopeType = $state<RunbookExecuteScopeType>('all');
 	let scopeId = $state<number | null>(null);
 	let selectedServerIds = $state<number[]>([]);
@@ -83,7 +86,12 @@
 	let servers = $state<Array<{ id: number; name: string }>>([]);
 
 	let previewRuns = $state<RunbookSchedulePreviewTime[]>([]);
+	let effectiveTargetCount = $state<number | null>(null);
+	let effectiveTargets = $state<string[]>([]);
+	let targetError = $state<string | null>(null);
 	let previewError = $state<string | null>(null);
+
+	const selectedRunbook = $derived(runbooks.find((r) => r.id === runbookId) ?? null);
 	let previewLoading = $state(false);
 	let submitError = $state<string | null>(null);
 	let saving = $state(false);
@@ -122,6 +130,9 @@
 		submitError = null;
 		previewError = null;
 		previewRuns = [];
+		effectiveTargetCount = null;
+		effectiveTargets = [];
+		targetError = null;
 		tzFilter = '';
 		if (schedule) {
 			name = schedule.name;
@@ -131,6 +142,7 @@
 			cronExpr = schedule.cronExpr ?? '0 2 * * *';
 			runAtLocal = toLocalDateTimeInput(schedule.runAt);
 			timezone = schedule.timezone || getBrowserTimeZone() || 'UTC';
+			scopeMode = schedule.scopeMode || 'override';
 			scopeType = schedule.scopeType;
 			scopeId = schedule.scopeId ?? null;
 			selectedServerIds = [...(schedule.serverIds ?? [])];
@@ -145,6 +157,7 @@
 			cronExpr = '0 2 * * *';
 			runAtLocal = toLocalDateTimeInput(null);
 			timezone = getBrowserTimeZone() || 'Asia/Jakarta';
+			scopeMode = 'inherit';
 			scopeType = 'all';
 			scopeId = null;
 			selectedServerIds = [];
@@ -204,12 +217,20 @@
 					cronExpr: scheduleType === 'recurring' ? cronExpr.trim() : undefined,
 					runAt: runAtIso,
 					timezone: timezone.trim(),
-					count: 5
+					count: 5,
+					runbookId: runbookId || undefined,
+					scopeMode,
+					scopeType: scopeMode === 'override' ? scopeType : undefined,
+					scopeId: scopeMode === 'override' && scopeType !== 'all' && scopeType !== 'custom' ? scopeId : undefined,
+					serverIds: scopeMode === 'override' && scopeType === 'custom' ? selectedServerIds : undefined
 				},
 				fetch,
 				{ signal: previewAbort.signal }
 			);
 			previewRuns = res.nextRuns ?? [];
+			effectiveTargetCount = res.effectiveTargetCount ?? null;
+			effectiveTargets = res.effectiveTargets ?? [];
+			targetError = res.targetError ?? null;
 		} catch (err) {
 			if (previewAbort?.signal.aborted) return;
 			previewRuns = [];
@@ -258,9 +279,15 @@
 			enabled,
 			scheduleType,
 			timezone: timezone.trim(),
-			scopeType,
-			scopeId: scopeType === 'all' || scopeType === 'custom' ? null : scopeId,
-			serverIds: scopeType === 'custom' ? selectedServerIds : undefined,
+			scopeMode,
+			scopeType: scopeMode === 'override' ? scopeType : (selectedRunbook?.defaultScopeType ?? 'all'),
+			scopeId:
+				scopeMode === 'override'
+					? scopeType === 'all' || scopeType === 'custom'
+						? null
+						: scopeId
+					: (selectedRunbook?.defaultScopeId ?? null),
+			serverIds: scopeMode === 'override' && scopeType === 'custom' ? selectedServerIds : undefined,
 			overlapPolicy,
 			misfirePolicy,
 			timeoutSeconds: Number(timeoutSeconds) || 60
@@ -340,6 +367,7 @@
 						<select
 							id="sched-runbook"
 							bind:value={runbookId}
+							onchange={queuePreview}
 							class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs text-foreground"
 						>
 							{#each runbooks as rb (rb.id)}
@@ -480,64 +508,127 @@
 					</div>
 				</div>
 
-				<div class="grid gap-3 sm:grid-cols-2">
-					<div>
-						<label for="sched-scope-type" class="mb-1 block text-xs font-medium text-foreground">Target Scope</label>
-						<select
-							id="sched-scope-type"
-							bind:value={scopeType}
-							onchange={() => (scopeId = null)}
-							class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs text-foreground"
-						>
-							<option value="all">All servers</option>
-							<option value="group">Group</option>
-							<option value="tag">Tag</option>
-							<option value="server">Single server</option>
-						</select>
+				<div class="space-y-2.5 rounded-md border border-border bg-muted/20 p-3" data-testid="schedule-scope-section">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<span class="text-xs font-medium text-foreground">Target Scope</span>
+						{#if selectedRunbook}
+							<span class="text-[11px] text-muted-foreground" data-testid="runbook-default-scope-summary">
+								Runbook default: <strong class="text-foreground">{formatRunbookScope(selectedRunbook.defaultScopeType, selectedRunbook.defaultScopeId)}</strong>
+							</span>
+						{/if}
 					</div>
-					{#if scopeType === 'group'}
-						<div>
-							<label for="sched-scope-group" class="mb-1 block text-xs font-medium text-foreground">Group</label>
-							<select
-								id="sched-scope-group"
-								bind:value={scopeId}
-								class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs text-foreground"
-							>
-								<option value={null}>Select group…</option>
-								{#each groups as g (g.id)}
-									<option value={g.id}>{g.name}</option>
-								{/each}
-							</select>
-						</div>
-					{:else if scopeType === 'tag'}
-						<div>
-							<label for="sched-scope-tag" class="mb-1 block text-xs font-medium text-foreground">Tag</label>
-							<select
-								id="sched-scope-tag"
-								bind:value={scopeId}
-								class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs text-foreground"
-							>
-								<option value={null}>Select tag…</option>
-								{#each tags as t (t.id)}
-									<option value={t.id}>#{t.name}</option>
-								{/each}
-							</select>
-						</div>
-					{:else if scopeType === 'server'}
-						<div>
-							<label for="sched-scope-srv" class="mb-1 block text-xs font-medium text-foreground">Server</label>
-							<select
-								id="sched-scope-srv"
-								bind:value={scopeId}
-								class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs text-foreground"
-							>
-								<option value={null}>Select server…</option>
-								{#each servers as s (s.id)}
-									<option value={s.id}>{s.name}</option>
-								{/each}
-							</select>
+					<div class="flex flex-col gap-1.5 text-xs">
+						<label class="flex items-center gap-2 text-foreground">
+							<input
+								type="radio"
+								name="suar_schedule_scope_mode"
+								value="inherit"
+								bind:group={scopeMode}
+								onchange={queuePreview}
+								class="size-3.5"
+							/>
+							<span>Follow runbook default scope</span>
+						</label>
+						<label class="flex items-center gap-2 text-foreground">
+							<input
+								type="radio"
+								name="suar_schedule_scope_mode"
+								value="override"
+								bind:group={scopeMode}
+								onchange={queuePreview}
+								class="size-3.5"
+							/>
+							<span>Override target scope for this schedule</span>
+						</label>
+					</div>
+
+					{#if scopeMode === 'override'}
+						<p class="text-[10px] text-muted-foreground">
+							Replaces the runbook's default scope for this schedule only (does not merge targets).
+						</p>
+						<div class="grid gap-3 sm:grid-cols-2">
+							<div>
+								<label for="sched-scope-type" class="mb-1 block text-xs font-medium text-foreground">Override Scope</label>
+								<select
+									id="sched-scope-type"
+									bind:value={scopeType}
+									onchange={() => {
+										scopeId = null;
+										queuePreview();
+									}}
+									class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs text-foreground"
+								>
+									<option value="all">All servers</option>
+									<option value="group">Group</option>
+									<option value="tag">Tag</option>
+									<option value="server">Single server</option>
+								</select>
+							</div>
+							{#if scopeType === 'group'}
+								<div>
+									<label for="sched-scope-group" class="mb-1 block text-xs font-medium text-foreground">Group</label>
+									<select
+										id="sched-scope-group"
+										bind:value={scopeId}
+										onchange={queuePreview}
+										class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs text-foreground"
+									>
+										<option value={null}>Select group…</option>
+										{#each groups as g (g.id)}
+											<option value={g.id}>{g.name}</option>
+										{/each}
+									</select>
+								</div>
+							{:else if scopeType === 'tag'}
+								<div>
+									<label for="sched-scope-tag" class="mb-1 block text-xs font-medium text-foreground">Tag</label>
+									<select
+										id="sched-scope-tag"
+										bind:value={scopeId}
+										onchange={queuePreview}
+										class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs text-foreground"
+									>
+										<option value={null}>Select tag…</option>
+										{#each tags as t (t.id)}
+											<option value={t.id}>#{t.name}</option>
+										{/each}
+									</select>
+								</div>
+							{:else if scopeType === 'server'}
+								<div>
+									<label for="sched-scope-srv" class="mb-1 block text-xs font-medium text-foreground">Server</label>
+									<select
+										id="sched-scope-srv"
+										bind:value={scopeId}
+										onchange={queuePreview}
+										class="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs text-foreground"
+									>
+										<option value={null}>Select server…</option>
+										{#each servers as s (s.id)}
+											<option value={s.id}>{s.name}</option>
+										{/each}
+									</select>
+								</div>
+							{/if}
 						</div>
 					{/if}
+
+					<div class="rounded border border-border/70 bg-background/70 px-2.5 py-2 text-[11px]" data-testid="schedule-effective-targets">
+						{#if targetError}
+							<span class="text-destructive">{targetError}</span>
+						{:else if effectiveTargetCount === null}
+							<span class="text-muted-foreground">Effective targets: pending preview…</span>
+						{:else if effectiveTargetCount === 0}
+							<span class="text-amber-700 dark:text-amber-300">Effective targets: 0 servers</span>
+						{:else}
+							<span class="text-foreground">
+								Effective targets: <strong>{effectiveTargetCount} {effectiveTargetCount === 1 ? 'server' : 'servers'}</strong>
+								{#if effectiveTargets.length > 0}
+									<span class="text-muted-foreground"> ({effectiveTargets.join(', ')}{effectiveTargetCount > effectiveTargets.length ? ', …' : ''})</span>
+								{/if}
+							</span>
+						{/if}
+					</div>
 				</div>
 
 				<div class="grid gap-3 sm:grid-cols-3">

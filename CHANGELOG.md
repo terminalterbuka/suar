@@ -1,5 +1,14 @@
 # Changelog
 
+## [v1.8.1] — 2026-12-20 — Add Server Layout Polish & Schedule Scope Clarity
+
+Patch release refining the Add Server Groups & Tags layout and making Runbook vs Schedule target scope priority explicit with live effective-target previews.
+
+### Changed & Fixed
+- **Add Server Groups & Tags Layout:** Moved the Groups & Tags selector out of the footer into the **Server Information** card body with a scrollable 2-column grid (`max-h-48 overflow-y-auto`), leaving the card footer cleanly containing only **Cancel** and **Register Server**.
+- **Explicit Schedule Scope Mode (`0025_runbook_schedule_scope_mode.sql`):** Added `scope_mode` (`inherit` | `override`) on `runbook_schedules`. Existing `v1.8.0` schedules remain `override` for backward compatibility; new schedules default to `inherit` (dynamically resolving the parent runbook's default scope without unioning targets).
+- **Effective Target Preview & Tab Badges:** Extended `POST /api/v1/runbook-schedules/preview` to return `effectiveTargetCount` / `effectiveTargets` under caller RBAC, updated `RunbookScheduleModal.svelte` with explicit Inherit/Override radio controls + live target preview, and added `Default` / `Override` badges to `RunbookSchedulesTab.svelte`.
+
 ## [v1.8.0] — 2026-12-20 — Runbook Scheduling
 
 Minor release adding scheduled runbook execution (one-time and recurring 5-field cron with IANA timezones), PostgreSQL lease locking, anti-overlap and misfire policies, live preview UI, and full audit trail integration.

@@ -239,9 +239,18 @@
 								<div class="text-[10px] text-muted-foreground">{sc.timezone}</div>
 							</td>
 							<td class="px-4 py-2.5 text-muted-foreground">
-								{sc.scopeType === 'custom'
-									? `${sc.serverIds.length} servers`
-									: formatRunbookScope(sc.scopeType, sc.scopeId)}
+								<div class="flex flex-wrap items-center gap-1.5">
+									<Badge variant="outline" class="h-4 px-1 text-[9px]">
+										{sc.scopeMode === 'inherit' ? 'Default' : 'Override'}
+									</Badge>
+									<span>
+										{sc.scopeMode === 'inherit'
+											? 'Runbook scope'
+											: sc.scopeType === 'custom'
+												? `${sc.serverIds.length} servers`
+												: formatRunbookScope(sc.scopeType, sc.scopeId)}
+									</span>
+								</div>
 							</td>
 							<td class="px-4 py-2.5 whitespace-nowrap">
 								{#if sc.nextRunAt}

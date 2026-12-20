@@ -490,10 +490,25 @@ func (s *Store) finishScheduleSkipped(
 }
 
 func (s *Store) checkScopeForRunNow(ctx context.Context, sc RunbookSchedule) ([]resolvedTarget, error) {
+	scopeType := sc.ScopeType
+	scopeID := sc.ScopeID
+	serverIDs := sc.ServerIDs
+	if sc.ScopeMode == ScopeModeInherit {
+		rb, err := scanRunbook(s.db.QueryRowContext(ctx, `SELECT `+runbookSelectCols+` FROM runbooks WHERE id = $1`, sc.RunbookID))
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, ErrNotFound
+			}
+			return nil, classifyDBError(err)
+		}
+		scopeType = rb.DefaultScopeType
+		scopeID = rb.DefaultScopeID
+		serverIDs = nil
+	}
 	return resolveTargetsTx(ctx, s.db, validatedExecute{
-		ScopeType: sc.ScopeType,
-		ScopeID:   sc.ScopeID,
-		ServerIDs: sc.ServerIDs,
+		ScopeType: scopeType,
+		ScopeID:   scopeID,
+		ServerIDs: serverIDs,
 	})
 }
 
@@ -738,10 +753,19 @@ func (s *Store) prepareScheduledRun(
 			return err
 		}
 
+		effScopeType := sc.ScopeType
+		effScopeID := sc.ScopeID
+		effServerIDs := sc.ServerIDs
+		if sc.ScopeMode == ScopeModeInherit {
+			effScopeType = rb.DefaultScopeType
+			effScopeID = rb.DefaultScopeID
+			effServerIDs = nil
+		}
+
 		vExec, err := validateExecuteRequest(rb, ExecuteRequest{
-			ScopeType:       sc.ScopeType,
-			ScopeID:         sc.ScopeID,
-			ServerIDs:       sc.ServerIDs,
+			ScopeType:       effScopeType,
+			ScopeID:         effScopeID,
+			ServerIDs:       effServerIDs,
 			ParameterValues: sc.ParameterValues,
 		})
 		if err != nil {

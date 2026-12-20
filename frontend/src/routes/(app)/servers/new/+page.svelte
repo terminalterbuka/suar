@@ -722,11 +722,6 @@
 						</div>
 					</div>
 				{/if}
-			</Card.Content>
-			<Card.Footer class="flex items-center justify-between border-t border-border px-6 py-4">
-				<Button type="button" variant="outline" size="sm" onclick={() => goto('/servers')} disabled={submitting}>
-					Cancel
-				</Button>
 				{#if orgError}
 					<div
 						role="alert"
@@ -736,53 +731,64 @@
 					</div>
 				{/if}
 				{#if canOrganize && (availableGroups.length > 0 || availableTags.length > 0)}
-					<div class="grid grid-cols-1 gap-4 rounded-md border border-border p-3 sm:grid-cols-2">
-						<fieldset class="space-y-2">
-							<legend class="text-xs font-semibold text-foreground">Groups</legend>
-							{#if availableGroups.length === 0}
-								<p class="text-xs text-muted-foreground">No groups defined.</p>
-							{:else}
-								<div class="space-y-1.5">
-									{#each availableGroups as group (group.id)}
-										<label class="flex items-center gap-2 text-xs text-foreground">
-											<input
-												type="checkbox"
-												autocomplete="off"
-												checked={selectedGroupIds.includes(group.id)}
-												onchange={() => (selectedGroupIds = toggleId(selectedGroupIds, group.id))}
-												disabled={submitting}
-												class="size-3.5 rounded border-input"
-											/>
-											<span>{group.name}</span>
-										</label>
-									{/each}
-								</div>
-							{/if}
-						</fieldset>
-						<fieldset class="space-y-2">
-							<legend class="text-xs font-semibold text-foreground">Tags</legend>
-							{#if availableTags.length === 0}
-								<p class="text-xs text-muted-foreground">No tags defined.</p>
-							{:else}
-								<div class="space-y-1.5">
-									{#each availableTags as tag (tag.id)}
-										<label class="flex items-center gap-2 text-xs text-foreground">
-											<input
-												type="checkbox"
-												autocomplete="off"
-												checked={selectedTagIds.includes(tag.id)}
-												onchange={() => (selectedTagIds = toggleId(selectedTagIds, tag.id))}
-												disabled={submitting}
-												class="size-3.5 rounded border-input"
-											/>
-											<span>{tag.name}</span>
-										</label>
-									{/each}
-								</div>
-							{/if}
-						</fieldset>
+					<div
+						class="space-y-2 border-t border-border pt-4"
+						data-testid="server-create-groups-tags"
+					>
+						<div class="text-xs font-semibold text-foreground">Groups &amp; Tags</div>
+						<div class="grid grid-cols-1 gap-4 rounded-md border border-border bg-muted/15 p-3 sm:grid-cols-2">
+							<fieldset class="space-y-2">
+								<legend class="text-xs font-medium text-muted-foreground">Groups</legend>
+								{#if availableGroups.length === 0}
+									<p class="text-xs text-muted-foreground">No groups defined.</p>
+								{:else}
+									<div class="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+										{#each availableGroups as group (group.id)}
+											<label class="flex items-center gap-2 text-xs text-foreground">
+												<input
+													type="checkbox"
+													autocomplete="off"
+													checked={selectedGroupIds.includes(group.id)}
+													onchange={() => (selectedGroupIds = toggleId(selectedGroupIds, group.id))}
+													disabled={submitting}
+													class="size-3.5 rounded border-input"
+												/>
+												<span>{group.name}</span>
+											</label>
+										{/each}
+									</div>
+								{/if}
+							</fieldset>
+							<fieldset class="space-y-2">
+								<legend class="text-xs font-medium text-muted-foreground">Tags</legend>
+								{#if availableTags.length === 0}
+									<p class="text-xs text-muted-foreground">No tags defined.</p>
+								{:else}
+									<div class="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+										{#each availableTags as tag (tag.id)}
+											<label class="flex items-center gap-2 text-xs text-foreground">
+												<input
+													type="checkbox"
+													autocomplete="off"
+													checked={selectedTagIds.includes(tag.id)}
+													onchange={() => (selectedTagIds = toggleId(selectedTagIds, tag.id))}
+													disabled={submitting}
+													class="size-3.5 rounded border-input"
+												/>
+												<span>{tag.name}</span>
+											</label>
+										{/each}
+									</div>
+								{/if}
+							</fieldset>
+						</div>
 					</div>
 				{/if}
+			</Card.Content>
+			<Card.Footer class="flex items-center justify-between border-t border-border px-6 py-4">
+				<Button type="button" variant="outline" size="sm" onclick={() => goto('/servers')} disabled={submitting}>
+					Cancel
+				</Button>
 				<Button type="submit" size="sm" disabled={submitting}>
 					{#if submitting}
 						<Loader2 class="size-4 animate-spin" aria-hidden="true" />

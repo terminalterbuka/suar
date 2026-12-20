@@ -14,6 +14,7 @@ import type {
 	RunbookScheduleDetail,
 	RunbookScheduleInput,
 	RunbookSchedulePreviewResponse,
+	RunbookScheduleScopeMode,
 	RunbookScheduleType,
 	RunbookSchedulesListResponse,
 	RunbookTriggerType
@@ -195,6 +196,11 @@ export function previewRunbookSchedule(
 		runAt?: string | null;
 		timezone: string;
 		count?: number;
+		runbookId?: number;
+		scopeMode?: RunbookScheduleScopeMode;
+		scopeType?: RunbookExecuteScopeType;
+		scopeId?: number | null;
+		serverIds?: number[];
 	},
 	fetchFn: Fetch = fetch,
 	options?: RequestOptions

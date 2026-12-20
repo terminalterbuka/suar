@@ -138,6 +138,7 @@ When you have the `servers.organize` permission, the Add Server form lists exist
 Suar supports **One-time** and **Recurring** scheduled runbook execution from the **Schedules** tab on `/runbooks`.
 
 - **Timing & Timezone:** Recurring schedules use strict **5-field cron** (`minute hour dom month dow`) evaluated in an explicit **IANA timezone** (for example `Asia/Jakarta`, `UTC`, `America/New_York`) with embedded `time/tzdata` and DST-safe next-run calculation (spring-forward gaps are skipped; fall-back repeated hours fire only once). One-time schedules run once at `run_at` and automatically pause (`enabled = false`).
+- **Target Scope Priority (`Inherit` vs `Override`):** New schedules default to **`inherit`** (following the parent runbook's default scope dynamically at execution time). Selecting **`override`** replaces the runbook default scope for that schedule only (targets are never unioned). Existing schedules from `v1.8.0` stay on `override` automatically.
 - **DB Locking & Multi-Instance Safety:** Background workers claim due schedules using PostgreSQL `FOR UPDATE SKIP LOCKED` with expiring leases (`locked_by` / `locked_until`), preventing double-firing across concurrent instances and automatically recovering stale leases after crashes.
 - **Anti-Overlap & Misfire Policies:**
   - `overlap_policy = skip` (default): if a previous run for the same schedule is still `running`, the new tick records `skipped_overlap` without spawning SSH and advances `next_run_at`.

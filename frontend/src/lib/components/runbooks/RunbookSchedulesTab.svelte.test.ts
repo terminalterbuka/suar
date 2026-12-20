@@ -60,6 +60,7 @@ const SAMPLE_SCHEDULE: RunbookSchedule = {
 	cronExpr: '0 2 * * *',
 	runAt: null,
 	timezone: 'Asia/Jakarta',
+	scopeMode: 'override',
 	scopeType: 'all',
 	scopeId: null,
 	serverIds: [],
@@ -80,7 +81,9 @@ beforeEach(() => {
 	vi.mocked(listRunbookSchedules).mockReset().mockResolvedValue({ items: [SAMPLE_SCHEDULE] });
 	vi.mocked(previewRunbookSchedule).mockReset().mockResolvedValue({
 		timezone: 'Asia/Jakarta',
-		nextRuns: [{ utc: '2026-12-20T19:00:00Z', local: '2026-12-21T02:00:00+07:00' }]
+		nextRuns: [{ utc: '2026-12-20T19:00:00Z', local: '2026-12-21T02:00:00+07:00' }],
+		effectiveTargetCount: 2,
+		effectiveTargets: ['web-01', 'web-02']
 	});
 	vi.mocked(createRunbookSchedule).mockReset().mockResolvedValue(SAMPLE_SCHEDULE);
 	vi.mocked(runNowRunbookSchedule).mockReset();
@@ -96,6 +99,7 @@ describe('RunbookSchedulesTab', () => {
 		});
 		await waitFor(() => expect(screen.getByTestId('schedule-row-1')).toBeTruthy());
 		expect(screen.getByTestId('schedule-row-1')).toHaveTextContent('Skipped (overlap)');
+		expect(screen.getByTestId('schedule-row-1')).toHaveTextContent('Override');
 		expect(screen.queryByTestId('new-schedule-btn')).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Run Nightly Cleanup now' })).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Edit Nightly Cleanup' })).toBeNull();
@@ -120,5 +124,51 @@ describe('RunbookSchedulesTab', () => {
 
 		await waitFor(() => expect(vi.mocked(previewRunbookSchedule)).toHaveBeenCalled());
 		expect(screen.getByTestId('schedule-preview-box')).toHaveTextContent('2026-12-21T02:00:00+07:00');
+		expect(screen.getByTestId('schedule-effective-targets')).toHaveTextContent('2 servers');
+		expect(screen.getByTestId('schedule-effective-targets')).toHaveTextContent('web-01, web-02');
+	});
+
+	it('defaults modal to inherit scope, switches to override, and submits override payload', async () => {
+		vi.mocked(listGroups).mockResolvedValue([{ id: 7, name: 'prod-web', serverCount: 2 } as never]);
+		render(RunbookSchedulesTab, {
+			props: { runbooks: [SAMPLE_RUNBOOK], canManage: true, canExecute: true }
+		});
+		await waitFor(() => expect(screen.getByTestId('new-schedule-btn')).toBeTruthy());
+		await fireEvent.click(screen.getByTestId('new-schedule-btn'));
+
+		const inheritRadio = screen.getByLabelText(/Follow runbook default scope/i) as HTMLInputElement;
+		expect(inheritRadio.checked).toBe(true);
+		expect(screen.queryByLabelText(/Override Scope/i)).toBeNull();
+		expect(screen.getByTestId('runbook-default-scope-summary')).toHaveTextContent('All servers');
+
+		// Switch to override and select Group scope
+		await fireEvent.click(screen.getByLabelText(/Override target scope for this schedule/i));
+		expect(screen.getByLabelText(/Override Scope/i)).toBeTruthy();
+
+		await fireEvent.input(screen.getByLabelText(/^Name$/i), { target: { value: 'Prod Group Job' } });
+		await fireEvent.change(screen.getByLabelText(/Override Scope/i), { target: { value: 'group' } });
+		await fireEvent.change(screen.getByLabelText(/^Group$/i), { target: { value: '7' } });
+
+		await fireEvent.click(screen.getByRole('button', { name: /Create Schedule/i }));
+		await waitFor(() => expect(vi.mocked(createRunbookSchedule)).toHaveBeenCalled());
+		const submitted = vi.mocked(createRunbookSchedule).mock.calls[0]?.[0];
+		expect(submitted?.scopeMode).toBe('override');
+		expect(submitted?.scopeType).toBe('group');
+		expect(submitted?.scopeId).toBe(7);
+	});
+
+	it('displays Default badge for inherit schedules alongside Override badge', async () => {
+		vi.mocked(listRunbookSchedules).mockResolvedValueOnce({
+			items: [
+				SAMPLE_SCHEDULE,
+				{ ...SAMPLE_SCHEDULE, id: 2, name: 'Inherited Job', scopeMode: 'inherit' }
+			]
+		});
+		render(RunbookSchedulesTab, {
+			props: { runbooks: [SAMPLE_RUNBOOK], canManage: false, canExecute: false }
+		});
+		await waitFor(() => expect(screen.getByTestId('schedule-row-2')).toBeTruthy());
+		expect(screen.getByTestId('schedule-row-1')).toHaveTextContent('Override');
+		expect(screen.getByTestId('schedule-row-2')).toHaveTextContent('Default');
 	});
 });

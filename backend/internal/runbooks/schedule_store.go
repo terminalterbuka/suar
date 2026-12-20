@@ -17,7 +17,7 @@ import (
 const scheduleSelectCols = `
 	s.id, s.name, s.runbook_id, rb.name, s.enabled,
 	s.schedule_type, s.cron_expr, s.run_at, s.timezone,
-	s.scope_type, s.scope_id, s.server_ids, s.parameter_values,
+	s.scope_mode, s.scope_type, s.scope_id, s.server_ids, s.parameter_values,
 	s.overlap_policy, s.misfire_policy, s.timeout_seconds,
 	s.next_run_at, s.last_run_at, s.last_status,
 	s.created_by, s.updated_by, s.created_at, s.updated_at`
@@ -41,7 +41,7 @@ func scanRunbookSchedule(row rowScanner) (RunbookSchedule, error) {
 	if err := row.Scan(
 		&sc.ID, &sc.Name, &sc.RunbookID, &sc.RunbookName, &sc.Enabled,
 		&sc.ScheduleType, &cronExpr, &runAt, &sc.Timezone,
-		&sc.ScopeType, &scopeID, &serverIDs, &pvRaw,
+		&sc.ScopeMode, &sc.ScopeType, &scopeID, &serverIDs, &pvRaw,
 		&sc.OverlapPolicy, &sc.MisfirePolicy, &sc.TimeoutSeconds,
 		&nextRunAt, &lastRunAt, &lastStatus,
 		&createdBy, &updatedBy, &createdAt, &updatedAt,
@@ -105,6 +105,7 @@ type validatedSchedule struct {
 	CronExpr       *string
 	RunAt          *time.Time
 	Timezone       string
+	ScopeMode      string
 	ScopeType      string
 	ScopeID        *int64
 	ServerIDs      []int64
@@ -124,6 +125,7 @@ func validateScheduleFields(
 	cronExpr *string,
 	runAt *time.Time,
 	timezone string,
+	scopeMode string,
 	scopeType string,
 	scopeID *int64,
 	serverIDs []int64,
@@ -211,10 +213,27 @@ func validateScheduleFields(
 		return validatedSchedule{}, fmt.Errorf("%w: timeoutSeconds must be between %d and %d", ErrInvalidInput, MinTimeoutSeconds, MaxTimeoutSeconds)
 	}
 
+	sm := strings.TrimSpace(scopeMode)
+	if sm == "" {
+		sm = ScopeModeInherit
+	}
+	if sm != ScopeModeInherit && sm != ScopeModeOverride {
+		return validatedSchedule{}, fmt.Errorf("%w: scopeMode must be 'inherit' or 'override'", ErrInvalidInput)
+	}
+
+	effScopeType := scopeType
+	effScopeID := scopeID
+	effServerIDs := serverIDs
+	if sm == ScopeModeInherit {
+		effScopeType = rb.DefaultScopeType
+		effScopeID = rb.DefaultScopeID
+		effServerIDs = nil
+	}
+
 	execReq := ExecuteRequest{
-		ScopeType:       scopeType,
-		ScopeID:         scopeID,
-		ServerIDs:       serverIDs,
+		ScopeType:       effScopeType,
+		ScopeID:         effScopeID,
+		ServerIDs:       effServerIDs,
 		ParameterValues: paramValues,
 	}
 	vExec, err := validateExecuteRequest(rb, execReq)
@@ -265,6 +284,7 @@ func validateScheduleFields(
 		CronExpr:       normCron,
 		RunAt:          normRunAt,
 		Timezone:       tz,
+		ScopeMode:      sm,
 		ScopeType:      vExec.ScopeType,
 		ScopeID:        vExec.ScopeID,
 		ServerIDs:      normServerIDs,
@@ -369,7 +389,7 @@ func (s *Store) CreateSchedule(ctx context.Context, actor Actor, req ScheduleCre
 		now := s.clock()
 		v, err := validateScheduleFields(
 			rb, req.Name, enabled, req.ScheduleType, req.CronExpr, req.RunAt, req.Timezone,
-			req.ScopeType, req.ScopeID, req.ServerIDs, req.ParameterValues,
+			req.ScopeMode, req.ScopeType, req.ScopeID, req.ServerIDs, req.ParameterValues,
 			req.OverlapPolicy, req.MisfirePolicy, req.TimeoutSeconds,
 			enabled, now,
 		)
@@ -400,17 +420,17 @@ func (s *Store) CreateSchedule(ctx context.Context, actor Actor, req ScheduleCre
 		if err := tx.QueryRowContext(ctx, `
 			INSERT INTO runbook_schedules (
 				name, runbook_id, enabled, schedule_type, cron_expr, run_at, timezone,
-				scope_type, scope_id, server_ids, parameter_values,
+				scope_mode, scope_type, scope_id, server_ids, parameter_values,
 				overlap_policy, misfire_policy, timeout_seconds, next_run_at,
 				created_by, updated_by, created_at, updated_at
 			) VALUES (
 				$1, $2, $3, $4, $5, $6, $7,
-				$8, $9, $10, $11,
-				$12, $13, $14, $15,
-				$16, $16, $17, $17
+				$8, $9, $10, $11, $12,
+				$13, $14, $15, $16,
+				$17, $17, $18, $18
 			) RETURNING id`,
 			v.Name, v.RunbookID, v.Enabled, v.ScheduleType, v.CronExpr, v.RunAt, v.Timezone,
-			v.ScopeType, v.ScopeID, v.ServerIDs, paramsJSON,
+			v.ScopeMode, v.ScopeType, v.ScopeID, v.ServerIDs, paramsJSON,
 			v.OverlapPolicy, v.MisfirePolicy, v.TimeoutSeconds, v.NextRunAt,
 			actorID, now,
 		).Scan(&id); err != nil {
@@ -498,6 +518,10 @@ func (s *Store) UpdateSchedule(ctx context.Context, actor Actor, id int64, req S
 		if req.Timezone != nil {
 			timezone = *req.Timezone
 		}
+		scopeMode := cur.ScopeMode
+		if req.ScopeMode != nil {
+			scopeMode = *req.ScopeMode
+		}
 		scopeType := cur.ScopeType
 		if req.ScopeType != nil {
 			scopeType = *req.ScopeType
@@ -536,7 +560,7 @@ func (s *Store) UpdateSchedule(ctx context.Context, actor Actor, id int64, req S
 		requireFuture := enabled && scheduleType == ScheduleTypeOnce && (!cur.Enabled || req.RunAtSet || req.ScheduleType != nil)
 		v, err := validateScheduleFields(
 			rb, name, enabled, scheduleType, cronExpr, runAt, timezone,
-			scopeType, scopeID, serverIDs, params,
+			scopeMode, scopeType, scopeID, serverIDs, params,
 			overlapPolicy, misfirePolicy, timeoutSeconds,
 			requireFuture, now,
 		)
@@ -571,19 +595,20 @@ func (s *Store) UpdateSchedule(ctx context.Context, actor Actor, id int64, req S
 				cron_expr = $6,
 				run_at = $7,
 				timezone = $8,
-				scope_type = $9,
-				scope_id = $10,
-				server_ids = $11,
-				parameter_values = $12,
-				overlap_policy = $13,
-				misfire_policy = $14,
-				timeout_seconds = $15,
-				next_run_at = $16,
-				updated_by = $17,
-				updated_at = $18
+				scope_mode = $9,
+				scope_type = $10,
+				scope_id = $11,
+				server_ids = $12,
+				parameter_values = $13,
+				overlap_policy = $14,
+				misfire_policy = $15,
+				timeout_seconds = $16,
+				next_run_at = $17,
+				updated_by = $18,
+				updated_at = $19
 			WHERE id = $1`,
 			id, v.Name, v.RunbookID, v.Enabled, v.ScheduleType, v.CronExpr, v.RunAt, v.Timezone,
-			v.ScopeType, v.ScopeID, v.ServerIDs, paramsJSON,
+			v.ScopeMode, v.ScopeType, v.ScopeID, v.ServerIDs, paramsJSON,
 			v.OverlapPolicy, v.MisfirePolicy, v.TimeoutSeconds, v.NextRunAt,
 			actorID, now,
 		); err != nil {

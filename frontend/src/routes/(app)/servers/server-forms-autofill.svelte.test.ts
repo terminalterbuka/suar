@@ -18,6 +18,8 @@ vi.mock('$lib/api/client', async () => {
 		...actual,
 		getServer: vi.fn(),
 		listServers: vi.fn().mockResolvedValue([]),
+		listGroups: vi.fn().mockResolvedValue([{ id: 1, name: 'production' }]),
+		listTags: vi.fn().mockResolvedValue([{ id: 2, name: 'linux' }]),
 		createServer: vi.fn(),
 		updateServer: vi.fn()
 	};
@@ -102,5 +104,29 @@ describe('server forms anti-autofill attributes', () => {
 		const sshPass = screen.getByLabelText(/New Password/i) as HTMLInputElement;
 		expect(sshPass.getAttribute('autocomplete')).toBe('new-password');
 		expect(sshPass.getAttribute('name')).toBe('suar_ssh_secret');
+	});
+
+	it('Register Server places Groups & Tags inside Server Information card body, not inside footer', async () => {
+		const { container } = render(NewServerPage, {
+			props: {
+				data: {
+					user: {
+						id: 1,
+						username: 'admin',
+						role: 'admin',
+						permissions: ['servers.create', 'servers.organize', 'ssh_keys.read']
+					}
+				} as never
+			}
+		});
+
+		await waitFor(() => expect(screen.getByTestId('server-create-groups-tags')).toBeTruthy());
+		const groupsTagsEl = screen.getByTestId('server-create-groups-tags');
+		const footer = container.querySelector('[data-slot="card-footer"]');
+		expect(footer).not.toBeNull();
+		expect(footer?.contains(groupsTagsEl)).toBe(false);
+		expect(footer?.textContent).toContain('Cancel');
+		expect(footer?.textContent).toContain('Register Server');
+		expect(footer?.querySelectorAll('button').length).toBe(2);
 	});
 });

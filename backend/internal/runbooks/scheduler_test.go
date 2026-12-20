@@ -406,3 +406,121 @@ func TestSchedulerStaleLeaseRecovery(t *testing.T) {
 		t.Fatalf("expected stale lease to be reclaimed and executed once, got %d", got)
 	}
 }
+
+func TestScheduleScopeModeInheritVsOverrideAndPreview(t *testing.T) {
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	var mu sync.Mutex
+	var executedHosts []string
+	runner := &fakeRunner{fn: func(_ context.Context, req server.TestRequest, _ ssh.RunbookCommandOptions) (ssh.RunbookCommandResult, error) {
+		mu.Lock()
+		executedHosts = append(executedHosts, req.Host)
+		mu.Unlock()
+		return ssh.RunbookCommandResult{ExitCode: 0}, nil
+	}}
+
+	svc, _, actor, rbID, srv1ID := setupScheduleTestFixture(t, clock, runner)
+	defer func() { _ = svc.Shutdown(context.Background()) }()
+
+	srv2ID := insertTestServer(t, svc.store.db, "sched-node-2", "10.0.0.2")
+	svc.resolver.(*fakeResolver).mu.Lock()
+	svc.resolver.(*fakeResolver).hostMap[srv2ID] = "10.0.0.2"
+	svc.resolver.(*fakeResolver).mu.Unlock()
+
+	ctx := auth.WithScopeFilter(context.Background(), auth.AccessScopeFilter{Unrestricted: true})
+	cron := "0 * * * *"
+
+	// 1. Inherit schedule follows parent runbook default scope dynamically.
+	scInherit, err := svc.CreateSchedule(ctx, actor, ScheduleCreateRequest{
+		Name:         "Inherit Scope Job",
+		RunbookID:    rbID,
+		ScheduleType: ScheduleTypeRecurring,
+		CronExpr:     &cron,
+		Timezone:     "UTC",
+		ScopeMode:    ScopeModeInherit,
+	})
+	if err != nil {
+		t.Fatalf("CreateSchedule inherit: %v", err)
+	}
+	if scInherit.ScopeMode != ScopeModeInherit {
+		t.Fatalf("expected scopeMode=inherit, got %q", scInherit.ScopeMode)
+	}
+
+	// Update parent runbook default scope from srv1 -> srv2.
+	newScopeType := ScopeServer
+	if _, err := svc.Update(ctx, actor, rbID, UpdateRequest{
+		DefaultScopeType:  &newScopeType,
+		DefaultScopeIDSet: true,
+		DefaultScopeID:    &srv2ID,
+	}); err != nil {
+		t.Fatalf("Update runbook default scope: %v", err)
+	}
+
+	prev, err := svc.PreviewSchedule(ctx, SchedulePreviewRequest{
+		ScheduleType: ScheduleTypeRecurring,
+		CronExpr:     cron,
+		Timezone:     "UTC",
+		RunbookID:    &rbID,
+		ScopeMode:    ScopeModeInherit,
+	})
+	if err != nil {
+		t.Fatalf("PreviewSchedule inherit: %v", err)
+	}
+	if prev.EffectiveTargetCount == nil || *prev.EffectiveTargetCount != 1 || len(prev.EffectiveTargets) != 1 || prev.EffectiveTargets[0] != "sched-node-2" {
+		t.Fatalf("unexpected inherit preview: %+v", prev)
+	}
+
+	if _, err := svc.RunNowSchedule(ctx, actor, scInherit.ID); err != nil {
+		t.Fatalf("RunNowSchedule inherit: %v", err)
+	}
+	time.Sleep(120 * time.Millisecond)
+
+	mu.Lock()
+	gotInherit := append([]string(nil), executedHosts...)
+	executedHosts = nil
+	mu.Unlock()
+	if len(gotInherit) != 1 || gotInherit[0] != "10.0.0.2" {
+		t.Fatalf("expected inherit run on 10.0.0.2 only, got %v", gotInherit)
+	}
+
+	// 2. Override schedule runs strictly its own target (srv1), ignoring runbook's srv2 (no union).
+	scOverride, err := svc.CreateSchedule(ctx, actor, ScheduleCreateRequest{
+		Name:         "Override Scope Job",
+		RunbookID:    rbID,
+		ScheduleType: ScheduleTypeRecurring,
+		CronExpr:     &cron,
+		Timezone:     "UTC",
+		ScopeMode:    ScopeModeOverride,
+		ScopeType:    ScopeServer,
+		ScopeID:      &srv1ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateSchedule override: %v", err)
+	}
+	if _, err := svc.RunNowSchedule(ctx, actor, scOverride.ID); err != nil {
+		t.Fatalf("RunNowSchedule override: %v", err)
+	}
+	time.Sleep(120 * time.Millisecond)
+
+	mu.Lock()
+	gotOverride := append([]string(nil), executedHosts...)
+	mu.Unlock()
+	if len(gotOverride) != 1 || gotOverride[0] != "10.0.0.1" {
+		t.Fatalf("expected override run on 10.0.0.1 only, got %v", gotOverride)
+	}
+
+	// 3. Override with empty target is rejected.
+	if _, err := svc.CreateSchedule(ctx, actor, ScheduleCreateRequest{
+		Name:         "Bad Override",
+		RunbookID:    rbID,
+		ScheduleType: ScheduleTypeRecurring,
+		CronExpr:     &cron,
+		Timezone:     "UTC",
+		ScopeMode:    ScopeModeOverride,
+		ScopeType:    ScopeServer,
+		ScopeID:      nil,
+	}); err == nil {
+		t.Fatal("expected error for override with missing scopeId")
+	}
+}

@@ -271,7 +271,7 @@
 							Runbook Scheduling
 						</h3>
 						<p>
-							Under <span class="font-medium text-foreground">Runbooks → Schedules</span>, configure One-time or Recurring (strict 5-field cron + IANA timezone, DST-safe) jobs. Workers coordinate via PostgreSQL <code class="font-mono text-foreground">FOR UPDATE SKIP LOCKED</code> leases. Default <code class="font-mono text-foreground">skip</code> policies prevent overlapping SSH runs and post-downtime bursts; every mutation, run, and skip is audited, reusing the standard multi-hop runbook executor and least-privilege scope checks.
+							Under <span class="font-medium text-foreground">Runbooks → Schedules</span>, configure One-time or Recurring (strict 5-field cron + IANA timezone, DST-safe) jobs with explicit scope priority (<code class="font-mono text-foreground">inherit</code> follows the runbook default; <code class="font-mono text-foreground">override</code> replaces it without merging). Workers coordinate via PostgreSQL <code class="font-mono text-foreground">FOR UPDATE SKIP LOCKED</code> leases. Default <code class="font-mono text-foreground">skip</code> policies prevent overlapping SSH runs and post-downtime bursts; every mutation, run, and skip is audited, reusing the standard multi-hop runbook executor and least-privilege scope checks.
 						</p>
 					</section>
 

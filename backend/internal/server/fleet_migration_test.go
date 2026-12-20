@@ -16,7 +16,7 @@ func TestFleetMigrationFreshDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	want := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24}
+	want := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25}
 	if len(applied) != len(want) {
 		t.Fatalf("applied = %v, want %v", applied, want)
 	}
@@ -25,8 +25,8 @@ func TestFleetMigrationFreshDatabase(t *testing.T) {
 			t.Fatalf("applied = %v, want %v", applied, want)
 		}
 	}
-	if v, _ := database.CurrentVersion(ctx, db); v != 24 {
-		t.Fatalf("version = %d, want 24", v)
+	if v, _ := database.CurrentVersion(ctx, db); v != 25 {
+		t.Fatalf("version = %d, want 25", v)
 	}
 
 	for _, table := range []string{
@@ -102,11 +102,11 @@ func TestFleetMigrationUpgradeFromV4PreservesData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 20 || applied[0] != 5 || applied[19] != 24 {
-		t.Fatalf("applied = %v, want [5..24]", applied)
+	if len(applied) != 21 || applied[0] != 5 || applied[20] != 25 {
+		t.Fatalf("applied = %v, want [5..25]", applied)
 	}
-	if v, _ := database.CurrentVersion(ctx, db); v != 24 {
-		t.Fatalf("version = %d, want 24", v)
+	if v, _ := database.CurrentVersion(ctx, db); v != 25 {
+		t.Fatalf("version = %d, want 25", v)
 	}
 	var name string
 	if err := db.QueryRowContext(ctx, `SELECT name FROM servers WHERE id = 1`).Scan(&name); err != nil || name != "web-01" {
