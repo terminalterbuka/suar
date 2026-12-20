@@ -1,0 +1,124 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import {
+	createRunbookSchedule,
+	listRunbookSchedules,
+	previewRunbookSchedule,
+	runNowRunbookSchedule
+} from '$lib/runbooks/client';
+import { getFleetOverview, listGroups, listTags } from '$lib/api/client';
+import type { Runbook, RunbookSchedule } from '$lib/runbooks/types';
+import RunbookSchedulesTab from './RunbookSchedulesTab.svelte';
+
+vi.mock('$lib/runbooks/client', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/runbooks/client')>();
+	return {
+		...actual,
+		listRunbookSchedules: vi.fn(),
+		createRunbookSchedule: vi.fn(),
+		updateRunbookSchedule: vi.fn(),
+		deleteRunbookSchedule: vi.fn(),
+		previewRunbookSchedule: vi.fn(),
+		runNowRunbookSchedule: vi.fn()
+	};
+});
+
+vi.mock('$lib/api/client', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/api/client')>();
+	return {
+		...actual,
+		listGroups: vi.fn().mockResolvedValue([]),
+		listTags: vi.fn().mockResolvedValue([]),
+		getFleetOverview: vi.fn().mockResolvedValue({ servers: [] })
+	};
+});
+
+const SAMPLE_RUNBOOK: Runbook = {
+	id: 10,
+	name: 'Disk Cleanup',
+	description: 'Clean tmp',
+	script: 'echo ok',
+	interpreter: 'sh',
+	timeoutSeconds: 60,
+	maxConcurrency: 5,
+	defaultScopeType: 'all',
+	defaultScopeId: null,
+	parameters: [],
+	createdBy: 1,
+	updatedBy: 1,
+	createdAt: '2026-12-20T00:00:00Z',
+	updatedAt: '2026-12-20T00:00:00Z'
+};
+
+const SAMPLE_SCHEDULE: RunbookSchedule = {
+	id: 1,
+	name: 'Nightly Cleanup',
+	runbookId: 10,
+	runbookName: 'Disk Cleanup',
+	enabled: true,
+	scheduleType: 'recurring',
+	cronExpr: '0 2 * * *',
+	runAt: null,
+	timezone: 'Asia/Jakarta',
+	scopeType: 'all',
+	scopeId: null,
+	serverIds: [],
+	parameterValues: {},
+	overlapPolicy: 'skip',
+	misfirePolicy: 'skip',
+	timeoutSeconds: 60,
+	nextRunAt: '2026-12-20T19:00:00Z',
+	lastRunAt: '2026-12-19T19:00:00Z',
+	lastStatus: 'skipped_overlap',
+	createdBy: 1,
+	updatedBy: 1,
+	createdAt: '2026-12-01T00:00:00Z',
+	updatedAt: '2026-12-19T19:00:00Z'
+};
+
+beforeEach(() => {
+	vi.mocked(listRunbookSchedules).mockReset().mockResolvedValue({ items: [SAMPLE_SCHEDULE] });
+	vi.mocked(previewRunbookSchedule).mockReset().mockResolvedValue({
+		timezone: 'Asia/Jakarta',
+		nextRuns: [{ utc: '2026-12-20T19:00:00Z', local: '2026-12-21T02:00:00+07:00' }]
+	});
+	vi.mocked(createRunbookSchedule).mockReset().mockResolvedValue(SAMPLE_SCHEDULE);
+	vi.mocked(runNowRunbookSchedule).mockReset();
+	vi.mocked(listGroups).mockResolvedValue([]);
+	vi.mocked(listTags).mockResolvedValue([]);
+	vi.mocked(getFleetOverview).mockResolvedValue({ servers: [] } as never);
+});
+
+describe('RunbookSchedulesTab', () => {
+	it('renders schedule list with skipped_overlap badge and enforces RBAC gating', async () => {
+		const viewer = render(RunbookSchedulesTab, {
+			props: { runbooks: [SAMPLE_RUNBOOK], canManage: false, canExecute: false }
+		});
+		await waitFor(() => expect(screen.getByTestId('schedule-row-1')).toBeTruthy());
+		expect(screen.getByTestId('schedule-row-1')).toHaveTextContent('Skipped (overlap)');
+		expect(screen.queryByTestId('new-schedule-btn')).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Run Nightly Cleanup now' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Edit Nightly Cleanup' })).toBeNull();
+		viewer.unmount();
+
+		render(RunbookSchedulesTab, {
+			props: { runbooks: [SAMPLE_RUNBOOK], canManage: false, canExecute: true }
+		});
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Run Nightly Cleanup now' })).toBeTruthy());
+		expect(screen.queryByTestId('new-schedule-btn')).toBeNull();
+	});
+
+	it('opens builder modal with autocomplete=off and fetches live preview next runs', async () => {
+		render(RunbookSchedulesTab, {
+			props: { runbooks: [SAMPLE_RUNBOOK], canManage: true, canExecute: true }
+		});
+		await waitFor(() => expect(screen.getByTestId('new-schedule-btn')).toBeTruthy());
+
+		await fireEvent.click(screen.getByTestId('new-schedule-btn'));
+		const modal = screen.getByTestId('runbook-schedule-modal');
+		expect(modal.querySelector('form')?.getAttribute('autocomplete')).toBe('off');
+
+		await waitFor(() => expect(vi.mocked(previewRunbookSchedule)).toHaveBeenCalled());
+		expect(screen.getByTestId('schedule-preview-box')).toHaveTextContent('2026-12-21T02:00:00+07:00');
+	});
+});

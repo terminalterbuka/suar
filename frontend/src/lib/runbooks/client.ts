@@ -9,7 +9,14 @@ import type {
 	RunbookRunsListResponse,
 	RunbookRunsQueryParams,
 	RunbookTargetStatus,
-	RunbooksListResponse
+	RunbooksListResponse,
+	RunbookSchedule,
+	RunbookScheduleDetail,
+	RunbookScheduleInput,
+	RunbookSchedulePreviewResponse,
+	RunbookScheduleType,
+	RunbookSchedulesListResponse,
+	RunbookTriggerType
 } from './types';
 
 type Fetch = typeof fetch;
@@ -24,7 +31,8 @@ function buildRunsQuery(params: RunbookRunsQueryParams): string {
 		['page', params.page],
 		['pageSize', params.pageSize],
 		['status', params.status || undefined],
-		['runbookId', params.runbookId]
+		['runbookId', params.runbookId],
+		['scheduleId', params.scheduleId]
 	];
 	for (const [key, value] of values) {
 		if (value === undefined || value === '') continue;
@@ -123,6 +131,102 @@ export function cancelRunbookRun(runId: number, fetchFn: Fetch = fetch): Promise
 	});
 }
 
+export function listRunbookSchedules(
+	params: { runbookId?: number; enabled?: boolean } = {},
+	fetchFn: Fetch = fetch,
+	options?: RequestOptions
+): Promise<RunbookSchedulesListResponse> {
+	const query = new URLSearchParams();
+	if (params.runbookId) query.set('runbookId', String(params.runbookId));
+	if (params.enabled !== undefined) query.set('enabled', String(params.enabled));
+	const suffix = query.toString() ? `?${query.toString()}` : '';
+	return fetchApi<RunbookSchedulesListResponse>(`/runbook-schedules${suffix}`, fetchFn, {
+		init: signalInit(options)
+	});
+}
+
+export function getRunbookSchedule(
+	id: number,
+	fetchFn: Fetch = fetch,
+	options?: RequestOptions
+): Promise<RunbookScheduleDetail> {
+	return fetchApi<RunbookScheduleDetail>(`/runbook-schedules/${encodeURIComponent(id)}`, fetchFn, {
+		init: signalInit(options)
+	});
+}
+
+export function createRunbookSchedule(
+	input: RunbookScheduleInput,
+	fetchFn: Fetch = fetch
+): Promise<RunbookSchedule> {
+	return fetchApi<RunbookSchedule>('/runbook-schedules', fetchFn, {
+		init: {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(input)
+		}
+	});
+}
+
+export function updateRunbookSchedule(
+	id: number,
+	input: Partial<RunbookScheduleInput>,
+	fetchFn: Fetch = fetch
+): Promise<RunbookSchedule> {
+	return fetchApi<RunbookSchedule>(`/runbook-schedules/${encodeURIComponent(id)}`, fetchFn, {
+		init: {
+			method: 'PATCH',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(input)
+		}
+	});
+}
+
+export async function deleteRunbookSchedule(id: number, fetchFn: Fetch = fetch): Promise<void> {
+	await fetchApi<void>(`/runbook-schedules/${encodeURIComponent(id)}`, fetchFn, {
+		init: { method: 'DELETE' }
+	});
+}
+
+export function previewRunbookSchedule(
+	input: {
+		scheduleType: RunbookScheduleType;
+		cronExpr?: string;
+		runAt?: string | null;
+		timezone: string;
+		count?: number;
+	},
+	fetchFn: Fetch = fetch,
+	options?: RequestOptions
+): Promise<RunbookSchedulePreviewResponse> {
+	return fetchApi<RunbookSchedulePreviewResponse>('/runbook-schedules/preview', fetchFn, {
+		init: {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(input),
+			signal: options?.signal
+		}
+	});
+}
+
+export function runNowRunbookSchedule(id: number, fetchFn: Fetch = fetch): Promise<RunDetail> {
+	return fetchApi<RunDetail>(`/runbook-schedules/${encodeURIComponent(id)}/run-now`, fetchFn, {
+		init: { method: 'POST' }
+	});
+}
+
+export function formatTriggerType(trigger?: RunbookTriggerType | string): string {
+	switch (trigger) {
+		case 'scheduled':
+			return 'Scheduled';
+		case 'schedule_manual_now':
+			return 'Run Now';
+		case 'manual':
+		default:
+			return 'Manual';
+	}
+}
+
 export function isRunTerminal(status: RunbookRunStatus | string): boolean {
 	return status !== 'running';
 }
@@ -157,6 +261,12 @@ export function formatRunStatus(status: RunbookRunStatus | string): string {
 			return 'Failed';
 		case 'canceled':
 			return 'Canceled';
+		case 'timed_out':
+			return 'Timed out';
+		case 'skipped_overlap':
+			return 'Skipped (overlap)';
+		case 'skipped_misfire':
+			return 'Skipped (misfire)';
 		default:
 			return status;
 	}

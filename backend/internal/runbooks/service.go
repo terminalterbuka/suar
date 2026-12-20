@@ -28,21 +28,34 @@ type ScriptRunner interface {
 
 // ServiceOptions configures the runbooks Service.
 type ServiceOptions struct {
-	DB       *sql.DB
-	Audit    auditWriter
-	Resolver ServerResolver
-	Runner   ScriptRunner
-	Log      *slog.Logger
-	Clock    func() time.Time
+	DB                         *sql.DB
+	Audit                      auditWriter
+	Resolver                   ServerResolver
+	Runner                     ScriptRunner
+	Log                        *slog.Logger
+	Clock                      func() time.Time
+	SchedulePollInterval       time.Duration
+	ScheduleLeaseDuration      time.Duration
+	MaxConcurrentScheduledRuns int
+	MisfireGraceWindow         time.Duration
+	InstanceID                 string
 }
 
 // Service coordinates runbook CRUD, parameterized fleet execution, live
-// concurrent SSH tracking, cancellation, and graceful shutdown.
+// concurrent SSH tracking, cancellation, scheduling, and graceful shutdown.
 type Service struct {
 	store    *Store
 	resolver ServerResolver
 	runner   ScriptRunner
 	log      *slog.Logger
+
+	pollInterval  time.Duration
+	leaseDuration time.Duration
+	misfireGrace  time.Duration
+	instanceID    string
+	schedSem      chan struct{}
+	schedCancel   context.CancelFunc
+	schedDone     chan struct{}
 
 	mu         sync.Mutex
 	stopped    bool
@@ -60,12 +73,37 @@ func NewService(opts ServiceOptions) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
+	pollInterval := opts.SchedulePollInterval
+	if pollInterval <= 0 {
+		pollInterval = DefaultSchedulePollInterval
+	}
+	leaseDuration := opts.ScheduleLeaseDuration
+	if leaseDuration <= 0 {
+		leaseDuration = DefaultScheduleLeaseDuration
+	}
+	maxConc := opts.MaxConcurrentScheduledRuns
+	if maxConc <= 0 {
+		maxConc = DefaultMaxConcurrentScheduledRuns
+	}
+	misfireGrace := opts.MisfireGraceWindow
+	if misfireGrace <= 0 {
+		misfireGrace = DefaultMisfireGraceWindow
+	}
+	instanceID := opts.InstanceID
+	if instanceID == "" {
+		instanceID = defaultInstanceID()
+	}
 	return &Service{
-		store:      store,
-		resolver:   opts.Resolver,
-		runner:     opts.Runner,
-		log:        log,
-		activeRuns: make(map[int64]context.CancelFunc),
+		store:         store,
+		resolver:      opts.Resolver,
+		runner:        opts.Runner,
+		log:           log,
+		pollInterval:  pollInterval,
+		leaseDuration: leaseDuration,
+		misfireGrace:  misfireGrace,
+		instanceID:    instanceID,
+		schedSem:      make(chan struct{}, maxConc),
+		activeRuns:    make(map[int64]context.CancelFunc),
 	}
 }
 
@@ -102,6 +140,52 @@ func (s *Service) ListRuns(ctx context.Context, filter RunListFilter) (RunListPa
 // GetRun returns one runbook execution and all per-target results.
 func (s *Service) GetRun(ctx context.Context, runID int64) (RunDetail, error) {
 	return s.store.GetRun(ctx, runID)
+}
+
+// ListSchedules returns persisted runbook schedules matching filter.
+func (s *Service) ListSchedules(ctx context.Context, filter ScheduleListFilter) ([]RunbookSchedule, error) {
+	return s.store.ListSchedules(ctx, filter)
+}
+
+// GetSchedule returns one schedule and its recent executions.
+func (s *Service) GetSchedule(ctx context.Context, id int64) (ScheduleDetail, error) {
+	return s.store.GetSchedule(ctx, id)
+}
+
+// CreateSchedule creates and audits a new runbook schedule.
+func (s *Service) CreateSchedule(ctx context.Context, actor Actor, req ScheduleCreateRequest) (RunbookSchedule, error) {
+	return s.store.CreateSchedule(ctx, actor, req)
+}
+
+// UpdateSchedule updates and audits an existing runbook schedule.
+func (s *Service) UpdateSchedule(ctx context.Context, actor Actor, id int64, req ScheduleUpdateRequest) (RunbookSchedule, error) {
+	return s.store.UpdateSchedule(ctx, actor, id, req)
+}
+
+// DeleteSchedule deletes and audits a runbook schedule while preserving run history.
+func (s *Service) DeleteSchedule(ctx context.Context, actor Actor, id int64) error {
+	return s.store.DeleteSchedule(ctx, actor, id)
+}
+
+// PreviewSchedule validates a schedule spec and computes upcoming execution times.
+func (s *Service) PreviewSchedule(_ context.Context, req SchedulePreviewRequest) (SchedulePreviewResponse, error) {
+	tz := strings.TrimSpace(req.Timezone)
+	if tz == "" {
+		tz = DefaultScheduleTimezone
+	}
+	runs, err := PreviewNextRuns(ScheduleSpec{
+		ScheduleType: req.ScheduleType,
+		CronExpr:     req.CronExpr,
+		RunAt:        req.RunAt,
+		Timezone:     tz,
+	}, s.store.clock(), req.Count)
+	if err != nil {
+		return SchedulePreviewResponse{}, err
+	}
+	return SchedulePreviewResponse{
+		Timezone: tz,
+		NextRuns: runs,
+	}, nil
 }
 
 // Execute validates parameters and target scope, persists the running runbook
@@ -179,19 +263,32 @@ func (s *Service) CancelRun(ctx context.Context, actor Actor, runID int64) (RunD
 	return det, nil
 }
 
-// Shutdown rejects new executions, cancels all active runs, and waits for all
-// background runbook goroutines to finalize up to ctx.Done().
+// Shutdown stops the schedule worker, rejects new executions, cancels all active
+// runs, and waits for all background runbook goroutines to finalize up to ctx.Done().
 func (s *Service) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	s.stopped = true
+	schedCancel := s.schedCancel
+	schedDone := s.schedDone
 	cancels := make([]context.CancelFunc, 0, len(s.activeRuns))
 	for _, cancel := range s.activeRuns {
 		cancels = append(cancels, cancel)
 	}
 	s.mu.Unlock()
 
+	if schedCancel != nil {
+		schedCancel()
+	}
 	for _, cancel := range cancels {
 		cancel()
+	}
+
+	if schedDone != nil {
+		select {
+		case <-schedDone:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 
 	done := make(chan struct{})
@@ -220,9 +317,25 @@ func (s *Service) executeRun(
 	targets []runTargetInsert,
 	execEnv map[string]string,
 ) {
+	s.executeRunWithHook(runCtx, runCancel, run, targets, execEnv, nil)
+}
+
+func (s *Service) executeRunWithHook(
+	runCtx context.Context,
+	runCancel context.CancelFunc,
+	run RunbookRun,
+	targets []runTargetInsert,
+	execEnv map[string]string,
+	afterFinalize func(),
+) {
 	defer s.wg.Done()
 	defer runCancel()
 	defer s.unregisterActiveRun(run.ID)
+	defer func() {
+		if afterFinalize != nil {
+			afterFinalize()
+		}
+	}()
 
 	concurrency := run.MaxConcurrency
 	if concurrency < MinMaxConcurrency {

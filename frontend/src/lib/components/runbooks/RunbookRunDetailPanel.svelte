@@ -26,6 +26,7 @@
 		formatRunbookApiError,
 		formatRunbookScope,
 		formatTargetStatus,
+		formatTriggerType,
 		getRunbookRun
 	} from '$lib/runbooks/client';
 	import type {
@@ -278,8 +279,18 @@
 						</Badge>
 					</div>
 					<p class="text-xs tabular-nums text-muted-foreground">
-						Run #{detail.run.id} · Triggered by {detail.run.triggeredByUsername || 'System'}
+						Run #{detail.run.id} · {formatTriggerType(detail.run.triggerType)} · Triggered by {detail.run.triggeredByUsername || 'System'}
 					</p>
+					{#if detail.run.scheduledFor}
+						<p class="text-[11px] text-muted-foreground" title={formatUtcTime(detail.run.scheduledFor) ?? undefined}>
+							Scheduled for: {formatAbsoluteTime(detail.run.scheduledFor) ?? detail.run.scheduledFor}
+						</p>
+					{/if}
+					{#if detail.run.skipReason}
+						<p class="mt-1 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-800 dark:text-amber-300">
+							{detail.run.skipReason}
+						</p>
+					{/if}
 				{:else}
 					<h2 class="text-sm font-semibold text-foreground">Run #{runId}</h2>
 					<p class="text-xs text-muted-foreground">Loading execution telemetry…</p>

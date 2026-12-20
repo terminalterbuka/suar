@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
 	"suar/internal/authz"
 	"suar/internal/runbooks"
@@ -25,6 +26,13 @@ type RunbooksService interface {
 	ListRuns(ctx context.Context, filter runbooks.RunListFilter) (runbooks.RunListPage, error)
 	GetRun(ctx context.Context, runID int64) (runbooks.RunDetail, error)
 	CancelRun(ctx context.Context, actor runbooks.Actor, runID int64) (runbooks.RunDetail, error)
+	ListSchedules(ctx context.Context, filter runbooks.ScheduleListFilter) ([]runbooks.RunbookSchedule, error)
+	GetSchedule(ctx context.Context, id int64) (runbooks.ScheduleDetail, error)
+	CreateSchedule(ctx context.Context, actor runbooks.Actor, req runbooks.ScheduleCreateRequest) (runbooks.RunbookSchedule, error)
+	UpdateSchedule(ctx context.Context, actor runbooks.Actor, id int64, req runbooks.ScheduleUpdateRequest) (runbooks.RunbookSchedule, error)
+	DeleteSchedule(ctx context.Context, actor runbooks.Actor, id int64) error
+	PreviewSchedule(ctx context.Context, req runbooks.SchedulePreviewRequest) (runbooks.SchedulePreviewResponse, error)
+	RunNowSchedule(ctx context.Context, actor runbooks.Actor, id int64) (runbooks.RunDetail, error)
 }
 
 const maxRunbooksBody = 256 << 10
@@ -61,6 +69,15 @@ func registerRunbookRoutes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("PATCH /api/v1/runbooks/{id}", manage(handleUpdateRunbook(d)))
 	mux.HandleFunc("DELETE /api/v1/runbooks/{id}", manage(handleDeleteRunbook(d)))
 	mux.HandleFunc("POST /api/v1/runbooks/{id}/execute", execPerm(handleExecuteRunbook(d)))
+
+	mux.HandleFunc("GET /api/v1/runbook-schedules", read(handleListRunbookSchedules(d)))
+	mux.HandleFunc("POST /api/v1/runbook-schedules", manage(handleCreateRunbookSchedule(d)))
+	mux.HandleFunc("POST /api/v1/runbook-schedules/preview", read(handlePreviewRunbookSchedule(d)))
+	mux.HandleFunc("GET /api/v1/runbook-schedules/{id}", read(handleGetRunbookSchedule(d)))
+	mux.HandleFunc("PUT /api/v1/runbook-schedules/{id}", manage(handleUpdateRunbookSchedule(d)))
+	mux.HandleFunc("PATCH /api/v1/runbook-schedules/{id}", manage(handleUpdateRunbookSchedule(d)))
+	mux.HandleFunc("DELETE /api/v1/runbook-schedules/{id}", manage(handleDeleteRunbookSchedule(d)))
+	mux.HandleFunc("POST /api/v1/runbook-schedules/{id}/run-now", execPerm(handleRunNowRunbookSchedule(d)))
 }
 
 func decodeRunbookJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
@@ -244,7 +261,7 @@ func handleExecuteRunbook(d Deps) http.HandlerFunc {
 }
 
 var runQueryParams = map[string]struct{}{
-	"page": {}, "pageSize": {}, "status": {}, "runbookId": {},
+	"page": {}, "pageSize": {}, "status": {}, "runbookId": {}, "scheduleId": {},
 }
 
 func parseRunListFilter(r *http.Request) (runbooks.RunListFilter, error) {
@@ -278,6 +295,13 @@ func parseRunListFilter(r *http.Request) (runbooks.RunListFilter, error) {
 			return runbooks.RunListFilter{}, runbooks.ErrInvalidInput
 		}
 		f.RunbookID = v
+	}
+	if raw := values.Get("scheduleId"); raw != "" {
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || v <= 0 {
+			return runbooks.RunListFilter{}, runbooks.ErrInvalidInput
+		}
+		f.ScheduleID = v
 	}
 
 	f = runbooks.NormalizeRunListFilter(f)
@@ -331,5 +355,214 @@ func handleCancelRunbookRun(d Deps) http.HandlerFunc {
 			return
 		}
 		writeJSON(w, http.StatusOK, run)
+	}
+}
+
+type optionalString struct {
+	Set   bool
+	Value *string
+}
+
+func (o *optionalString) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	if string(data) == "null" {
+		o.Value = nil
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return err
+	}
+	o.Value = &s
+	return nil
+}
+
+type optionalTime struct {
+	Set   bool
+	Value *time.Time
+}
+
+func (o *optionalTime) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	if string(data) == "null" {
+		o.Value = nil
+		return nil
+	}
+	var t time.Time
+	if err := json.Unmarshal(data, &t); err != nil {
+		return err
+	}
+	o.Value = &t
+	return nil
+}
+
+type updateRunbookScheduleRequest struct {
+	Name            *string            `json:"name"`
+	RunbookID       *int64             `json:"runbookId"`
+	Enabled         *bool              `json:"enabled"`
+	ScheduleType    *string            `json:"scheduleType"`
+	CronExpr        optionalString     `json:"cronExpr"`
+	RunAt           optionalTime       `json:"runAt"`
+	Timezone        *string            `json:"timezone"`
+	ScopeType       *string            `json:"scopeType"`
+	ScopeID         optionalInt64      `json:"scopeId"`
+	ServerIDs       *[]int64           `json:"serverIds"`
+	ParameterValues *map[string]string `json:"parameterValues"`
+	OverlapPolicy   *string            `json:"overlapPolicy"`
+	MisfirePolicy   *string            `json:"misfirePolicy"`
+	TimeoutSeconds  *int               `json:"timeoutSeconds"`
+}
+
+func handleListRunbookSchedules(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		var filter runbooks.ScheduleListFilter
+		if raw := q.Get("runbookId"); raw != "" {
+			v, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || v <= 0 {
+				writeError(w, http.StatusBadRequest, "invalid_request", "invalid runbookId")
+				return
+			}
+			filter.RunbookID = v
+		}
+		if raw := q.Get("enabled"); raw != "" {
+			v, err := strconv.ParseBool(raw)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "invalid_request", "invalid enabled parameter")
+				return
+			}
+			filter.Enabled = &v
+		}
+		items, err := d.Runbooks.ListSchedules(r.Context(), filter)
+		if writeRunbooksError(w, d.Log, err) {
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	}
+}
+
+func handleGetRunbookSchedule(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parseRunbookPathID(w, r, "id")
+		if !ok {
+			return
+		}
+		det, err := d.Runbooks.GetSchedule(r.Context(), id)
+		if writeRunbooksError(w, d.Log, err) {
+			return
+		}
+		writeJSON(w, http.StatusOK, det)
+	}
+}
+
+func handleCreateRunbookSchedule(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req runbooks.ScheduleCreateRequest
+		if !decodeRunbookJSON(w, r, &req) {
+			return
+		}
+		actor, ok := runbookActor(w, r)
+		if !ok {
+			return
+		}
+		sc, err := d.Runbooks.CreateSchedule(r.Context(), actor, req)
+		if writeRunbooksError(w, d.Log, err) {
+			return
+		}
+		writeJSON(w, http.StatusCreated, sc)
+	}
+}
+
+func handleUpdateRunbookSchedule(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parseRunbookPathID(w, r, "id")
+		if !ok {
+			return
+		}
+		var body updateRunbookScheduleRequest
+		if !decodeRunbookJSON(w, r, &body) {
+			return
+		}
+		actor, ok := runbookActor(w, r)
+		if !ok {
+			return
+		}
+		req := runbooks.ScheduleUpdateRequest{
+			Name:            body.Name,
+			RunbookID:       body.RunbookID,
+			Enabled:         body.Enabled,
+			ScheduleType:    body.ScheduleType,
+			CronExprSet:     body.CronExpr.Set,
+			CronExpr:        body.CronExpr.Value,
+			RunAtSet:        body.RunAt.Set,
+			RunAt:           body.RunAt.Value,
+			Timezone:        body.Timezone,
+			ScopeType:       body.ScopeType,
+			ScopeIDSet:      body.ScopeID.Set,
+			ScopeID:         body.ScopeID.Value,
+			ServerIDs:       body.ServerIDs,
+			ParameterValues: body.ParameterValues,
+			OverlapPolicy:   body.OverlapPolicy,
+			MisfirePolicy:   body.MisfirePolicy,
+			TimeoutSeconds:  body.TimeoutSeconds,
+		}
+		sc, err := d.Runbooks.UpdateSchedule(r.Context(), actor, id, req)
+		if writeRunbooksError(w, d.Log, err) {
+			return
+		}
+		writeJSON(w, http.StatusOK, sc)
+	}
+}
+
+func handleDeleteRunbookSchedule(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parseRunbookPathID(w, r, "id")
+		if !ok {
+			return
+		}
+		actor, ok := runbookActor(w, r)
+		if !ok {
+			return
+		}
+		if err := d.Runbooks.DeleteSchedule(r.Context(), actor, id); writeRunbooksError(w, d.Log, err) {
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func handlePreviewRunbookSchedule(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req runbooks.SchedulePreviewRequest
+		if !decodeRunbookJSON(w, r, &req) {
+			return
+		}
+		resp, err := d.Runbooks.PreviewSchedule(r.Context(), req)
+		if writeRunbooksError(w, d.Log, err) {
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+	}
+}
+
+func handleRunNowRunbookSchedule(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parseRunbookPathID(w, r, "id")
+		if !ok {
+			return
+		}
+		actor, ok := runbookActor(w, r)
+		if !ok {
+			return
+		}
+		det, err := d.Runbooks.RunNowSchedule(r.Context(), actor, id)
+		if writeRunbooksError(w, d.Log, err) {
+			return
+		}
+		status := http.StatusAccepted
+		if det.Run.Status == runbooks.RunStatusSkippedOverlap {
+			status = http.StatusOK
+		}
+		writeJSON(w, status, det)
 	}
 }

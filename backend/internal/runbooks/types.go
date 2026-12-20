@@ -182,6 +182,10 @@ type RunbookRun struct {
 	ParameterValues     map[string]string `json:"parameterValues"`
 	TriggeredBy         *int64            `json:"triggeredBy"`
 	TriggeredByUsername string            `json:"triggeredByUsername"`
+	ScheduleID          *int64            `json:"scheduleId"`
+	TriggerType         string            `json:"triggerType"`
+	ScheduledFor        *time.Time        `json:"scheduledFor"`
+	SkipReason          string            `json:"skipReason"`
 	StartedAt           time.Time         `json:"startedAt"`
 	FinishedAt          *time.Time        `json:"finishedAt"`
 }
@@ -217,10 +221,11 @@ type Pagination struct {
 
 // RunListFilter filters and paginates run history queries.
 type RunListFilter struct {
-	Page      int
-	PageSize  int
-	Status    string
-	RunbookID int64
+	Page       int
+	PageSize   int
+	Status     string
+	RunbookID  int64
+	ScheduleID int64
 }
 
 // RunListPage is the paginated response for GET /api/v1/runbooks/runs.

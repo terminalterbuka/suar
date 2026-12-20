@@ -238,6 +238,7 @@ func serve() error {
 		Log:           log,
 	})
 	triageSvc.Start()
+	runbooksSvc.StartScheduler()
 	mcpSvc := mcp.NewService(mcp.Options{
 		DB:            db,
 		AuthStore:     authStore,

@@ -133,6 +133,17 @@ Suar's network collector reads `/proc/net/route` and `/proc/net/dev` directly (n
 
 When you have the `servers.organize` permission, the Add Server form lists existing **Groups** and **Tags** as checkboxes. The server, its ordered jump-host rows (`server_jump_hosts`), and its Groups/Tags assignments are saved in one PostgreSQL transaction — if any part is rejected, nothing is created.
 
+## 6a. Runbook Scheduling
+
+Suar supports **One-time** and **Recurring** scheduled runbook execution from the **Schedules** tab on `/runbooks`.
+
+- **Timing & Timezone:** Recurring schedules use strict **5-field cron** (`minute hour dom month dow`) evaluated in an explicit **IANA timezone** (for example `Asia/Jakarta`, `UTC`, `America/New_York`) with embedded `time/tzdata` and DST-safe next-run calculation (spring-forward gaps are skipped; fall-back repeated hours fire only once). One-time schedules run once at `run_at` and automatically pause (`enabled = false`).
+- **DB Locking & Multi-Instance Safety:** Background workers claim due schedules using PostgreSQL `FOR UPDATE SKIP LOCKED` with expiring leases (`locked_by` / `locked_until`), preventing double-firing across concurrent instances and automatically recovering stale leases after crashes.
+- **Anti-Overlap & Misfire Policies:**
+  - `overlap_policy = skip` (default): if a previous run for the same schedule is still `running`, the new tick records `skipped_overlap` without spawning SSH and advances `next_run_at`.
+  - `misfire_policy = skip` (default): after downtime covering multiple missed cycles, Suar logs `skipped_misfire` and jumps directly to the next future tick without bursting old runs. `run_once` executes at most once before advancing.
+- **Audit Trail & Least Privilege:** All schedule mutations, executions, and skips write fail-closed audit events (`runbooks.schedule.*`). Scheduled runs reuse the standard runbook executor (inheriting multi-hop SSH chains and host-key trust) and re-check the schedule owner's status and server scope before running. Deleting a schedule preserves historical `runbook_runs` (`schedule_id` becomes `NULL`).
+
 ## 7. Troubleshooting (Local Deployments & Reverse Proxies)
 
 ### WebSSH Terminal (`wss://`) Fails with `0.0 kB` / No HTTP Status in Normal Browser (Works in Incognito)

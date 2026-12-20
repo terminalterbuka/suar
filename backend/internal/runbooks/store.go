@@ -156,19 +156,23 @@ func scanRunbook(row rowScanner) (Runbook, error) {
 
 func scanRunbookRun(row rowScanner) (RunbookRun, error) {
 	var (
-		run         RunbookRun
-		runbookID   sql.NullInt64
-		scopeID     sql.NullInt64
-		pvRaw       []byte
-		triggeredBy sql.NullInt64
-		startedAt   time.Time
-		finishedAt  sql.NullTime
+		run          RunbookRun
+		runbookID    sql.NullInt64
+		scopeID      sql.NullInt64
+		pvRaw        []byte
+		triggeredBy  sql.NullInt64
+		scheduleID   sql.NullInt64
+		scheduledFor sql.NullTime
+		startedAt    time.Time
+		finishedAt   sql.NullTime
 	)
 	if err := row.Scan(
 		&run.ID, &runbookID, &run.RunbookName, &run.ScriptSnapshot, &run.Interpreter,
 		&run.TimeoutSeconds, &run.MaxConcurrency, &run.ScopeType, &scopeID,
 		&run.TargetCount, &run.SucceededCount, &run.FailedCount, &run.CanceledCount,
-		&run.Status, &pvRaw, &triggeredBy, &run.TriggeredByUsername, &startedAt, &finishedAt,
+		&run.Status, &pvRaw, &triggeredBy, &run.TriggeredByUsername,
+		&scheduleID, &run.TriggerType, &scheduledFor, &run.SkipReason,
+		&startedAt, &finishedAt,
 	); err != nil {
 		return RunbookRun{}, err
 	}
@@ -183,6 +187,14 @@ func scanRunbookRun(row rowScanner) (RunbookRun, error) {
 	if triggeredBy.Valid {
 		v := triggeredBy.Int64
 		run.TriggeredBy = &v
+	}
+	if scheduleID.Valid {
+		v := scheduleID.Int64
+		run.ScheduleID = &v
+	}
+	if scheduledFor.Valid {
+		t := scheduledFor.Time.UTC()
+		run.ScheduledFor = &t
 	}
 	if len(pvRaw) > 0 {
 		if err := json.Unmarshal(pvRaw, &run.ParameterValues); err != nil {
@@ -301,6 +313,7 @@ const runSelectCols = `
 	timeout_seconds, max_concurrency, scope_type, scope_id,
 	target_count, succeeded_count, failed_count, canceled_count,
 	status, parameter_values, triggered_by, triggered_by_username,
+	schedule_id, trigger_type, scheduled_for, skip_reason,
 	started_at, finished_at`
 
 // List returns all runbooks with their latest run summary and 24h fleet stats.
@@ -995,6 +1008,7 @@ func (s *Store) ListRuns(ctx context.Context, filter RunListFilter) (RunListPage
 			r.timeout_seconds, r.max_concurrency, r.scope_type, r.scope_id,
 			agg.target_count, agg.succeeded_count, agg.failed_count, agg.canceled_count,
 			r.status, r.parameter_values, r.triggered_by, r.triggered_by_username,
+			r.schedule_id, r.trigger_type, r.scheduled_for, r.skip_reason,
 			r.started_at, r.finished_at`
 	} else {
 		fromClause = ` FROM runbook_runs r`
@@ -1003,6 +1017,7 @@ func (s *Store) ListRuns(ctx context.Context, filter RunListFilter) (RunListPage
 			r.timeout_seconds, r.max_concurrency, r.scope_type, r.scope_id,
 			r.target_count, r.succeeded_count, r.failed_count, r.canceled_count,
 			r.status, r.parameter_values, r.triggered_by, r.triggered_by_username,
+			r.schedule_id, r.trigger_type, r.scheduled_for, r.skip_reason,
 			r.started_at, r.finished_at`
 	}
 
@@ -1017,6 +1032,9 @@ func (s *Store) ListRuns(ctx context.Context, filter RunListFilter) (RunListPage
 	}
 	if f.RunbookID > 0 {
 		clauses = append(clauses, "r.runbook_id = "+nextParam(f.RunbookID))
+	}
+	if f.ScheduleID > 0 {
+		clauses = append(clauses, "r.schedule_id = "+nextParam(f.ScheduleID))
 	}
 
 	where := ""

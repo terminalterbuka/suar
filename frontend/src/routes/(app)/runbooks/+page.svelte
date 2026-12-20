@@ -23,6 +23,7 @@
 	} from '$lib/components/runbooks/RunbookEditorModal.svelte';
 	import RunbookExecuteModal from '$lib/components/runbooks/RunbookExecuteModal.svelte';
 	import RunbookRunDetailPanel from '$lib/components/runbooks/RunbookRunDetailPanel.svelte';
+	import RunbookSchedulesTab from '$lib/components/runbooks/RunbookSchedulesTab.svelte';
 	import { ActionMenu, type ActionMenuItem } from '$lib/components/ui/action-menu';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -42,6 +43,7 @@
 		formatRunStatus,
 		formatRunbookApiError,
 		formatRunbookScope,
+		formatTriggerType,
 		listRunbookRuns,
 		listRunbooks
 	} from '$lib/runbooks/client';
@@ -54,7 +56,7 @@
 		RunbooksSummary
 	} from '$lib/runbooks/types';
 
-	type RunbookTab = 'library' | 'history';
+	type RunbookTab = 'library' | 'schedules' | 'history';
 	const HISTORY_POLL_MS = 2000;
 
 	const RUN_STATUS_OPTIONS: SelectOption[] = [
@@ -63,6 +65,9 @@
 		{ value: 'completed', label: 'Completed' },
 		{ value: 'partial_failed', label: 'Partial Failed' },
 		{ value: 'failed', label: 'Failed' },
+		{ value: 'timed_out', label: 'Timed Out' },
+		{ value: 'skipped_overlap', label: 'Skipped (overlap)' },
+		{ value: 'skipped_misfire', label: 'Skipped (misfire)' },
 		{ value: 'canceled', label: 'Canceled' }
 	];
 
@@ -555,6 +560,19 @@
 			<button
 				type="button"
 				role="tab"
+				id="tab-schedules"
+				aria-selected={activeTab === 'schedules'}
+				aria-controls="panel-schedules"
+				onclick={() => switchTab('schedules')}
+				class="inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring {activeTab === 'schedules'
+					? 'border-primary text-foreground'
+					: 'border-transparent text-muted-foreground hover:text-foreground'}"
+			>
+				<span>Schedules</span>
+			</button>
+			<button
+				type="button"
+				role="tab"
 				id="tab-history"
 				aria-selected={activeTab === 'history'}
 				aria-controls="panel-history"
@@ -734,7 +752,7 @@
 					</div>
 				{/if}
 			</div>
-		{:else}
+		{:else if activeTab === 'history'}
 			<div id="panel-history" role="tabpanel" aria-labelledby="tab-history" class="space-y-3">
 				<div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
 					<div>
@@ -847,9 +865,17 @@
 											>
 												<td class="px-4 py-2.5 align-middle">
 													<div class="text-xs font-medium text-foreground">{run.runbookName}</div>
-													<div class="text-[11px] tabular-nums text-muted-foreground">
-														#{run.id} · {run.triggeredByUsername || 'System'}
+													<div class="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums text-muted-foreground">
+														<span>#{run.id} · {run.triggeredByUsername || 'System'}</span>
+														{#if run.triggerType && run.triggerType !== 'manual'}
+															<Badge variant="outline" class="h-4 px-1 text-[9px]">
+																{formatTriggerType(run.triggerType)}
+															</Badge>
+														{/if}
 													</div>
+													{#if run.skipReason}
+														<div class="mt-0.5 text-[10px] text-amber-700 dark:text-amber-300">{run.skipReason}</div>
+													{/if}
 												</td>
 												<td class="px-3 py-2.5 align-middle whitespace-nowrap">
 													<Badge
@@ -987,6 +1013,23 @@
 						{/if}
 					</div>
 				{/if}
+			</div>
+		{:else if activeTab === 'schedules'}
+			<div id="panel-schedules" role="tabpanel" aria-labelledby="tab-schedules">
+				<RunbookSchedulesTab
+					{runbooks}
+					canManage={canManageRunbooks}
+					canExecute={canExecuteRunbooks}
+					onViewHistory={() => {
+						switchTab('history');
+					}}
+					onRunTriggered={(runId) => {
+						selectedRunId = runId;
+						selectedRunDetail = null;
+						switchTab('history');
+						void loadWorkspace();
+					}}
+				/>
 			</div>
 		{/if}
 	{/if}

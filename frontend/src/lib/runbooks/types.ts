@@ -4,7 +4,20 @@ export type RunbookDefaultScopeType = 'all' | 'group' | 'tag' | 'server';
 
 export type RunbookExecuteScopeType = RunbookDefaultScopeType | 'custom';
 
-export type RunbookRunStatus = 'running' | 'completed' | 'partial_failed' | 'failed' | 'canceled';
+export type RunbookRunStatus =
+	| 'running'
+	| 'completed'
+	| 'partial_failed'
+	| 'failed'
+	| 'canceled'
+	| 'timed_out'
+	| 'skipped_overlap'
+	| 'skipped_misfire';
+
+export type RunbookScheduleType = 'once' | 'recurring';
+export type RunbookOverlapPolicy = 'skip' | 'allow';
+export type RunbookMisfirePolicy = 'skip' | 'run_once';
+export type RunbookTriggerType = 'manual' | 'scheduled' | 'schedule_manual_now';
 
 export type RunbookTargetStatus =
 	| 'pending'
@@ -101,6 +114,10 @@ export interface RunbookRun {
 	parameterValues: Record<string, string>;
 	triggeredBy: number | null;
 	triggeredByUsername: string;
+	scheduleId?: number | null;
+	triggerType?: RunbookTriggerType;
+	scheduledFor?: string | null;
+	skipReason?: string;
 	startedAt: string;
 	finishedAt: string | null;
 }
@@ -129,6 +146,7 @@ export interface RunbookRunsQueryParams {
 	pageSize?: number;
 	status?: RunbookRunStatus | '';
 	runbookId?: number;
+	scheduleId?: number;
 }
 
 export interface RunbookRunsPagination {
@@ -141,4 +159,66 @@ export interface RunbookRunsPagination {
 export interface RunbookRunsListResponse {
 	items: RunbookRun[];
 	pagination: RunbookRunsPagination;
+}
+
+export interface RunbookSchedule {
+	id: number;
+	name: string;
+	runbookId: number;
+	runbookName: string;
+	enabled: boolean;
+	scheduleType: RunbookScheduleType;
+	cronExpr: string | null;
+	runAt: string | null;
+	timezone: string;
+	scopeType: RunbookExecuteScopeType;
+	scopeId: number | null;
+	serverIds: number[];
+	parameterValues: Record<string, string>;
+	overlapPolicy: RunbookOverlapPolicy;
+	misfirePolicy: RunbookMisfirePolicy;
+	timeoutSeconds: number;
+	nextRunAt: string | null;
+	lastRunAt: string | null;
+	lastStatus: string | null;
+	createdBy: number | null;
+	updatedBy: number | null;
+	createdAt: string;
+	updatedAt: string;
+}
+
+export interface RunbookScheduleDetail {
+	schedule: RunbookSchedule;
+	recentRuns: RunbookRun[];
+}
+
+export interface RunbookScheduleInput {
+	name: string;
+	runbookId: number;
+	enabled?: boolean;
+	scheduleType: RunbookScheduleType;
+	cronExpr?: string | null;
+	runAt?: string | null;
+	timezone: string;
+	scopeType: RunbookExecuteScopeType;
+	scopeId?: number | null;
+	serverIds?: number[];
+	parameterValues?: Record<string, string>;
+	overlapPolicy: RunbookOverlapPolicy;
+	misfirePolicy: RunbookMisfirePolicy;
+	timeoutSeconds: number;
+}
+
+export interface RunbookSchedulePreviewTime {
+	utc: string;
+	local: string;
+}
+
+export interface RunbookSchedulePreviewResponse {
+	timezone: string;
+	nextRuns: RunbookSchedulePreviewTime[];
+}
+
+export interface RunbookSchedulesListResponse {
+	items: RunbookSchedule[];
 }

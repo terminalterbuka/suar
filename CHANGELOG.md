@@ -1,5 +1,15 @@
 # Changelog
 
+## [v1.8.0] — 2026-12-20 — Runbook Scheduling
+
+Minor release adding scheduled runbook execution (one-time and recurring 5-field cron with IANA timezones), PostgreSQL lease locking, anti-overlap and misfire policies, live preview UI, and full audit trail integration.
+
+### Added
+- **Database Schema (`0024_runbook_schedules.sql`):** Added `runbook_schedules` (timing, IANA timezone, target scope, overlap/misfire policies, timeout, lease lock columns, and partial due-index) and extended `runbook_runs` with `schedule_id` (`ON DELETE SET NULL`), `trigger_type` (`manual` | `scheduled` | `schedule_manual_now`), `scheduled_for`, `skip_reason`, and statuses `timed_out`, `skipped_overlap`, `skipped_misfire`.
+- **Cron & Timezone Engine (`backend/internal/runbooks/cron.go`):** Strict stdlib-only 5-field cron parser with embedded `time/tzdata`, DST-safe `ComputeNextRun` (skips spring-forward gaps, prevents fall-back double-fires), and `PreviewNextRuns`.
+- **Scheduler Worker & API (`scheduler.go`, `schedule_store.go`, `httpapi/runbooks.go`):** Added `GET/POST/PUT/PATCH/DELETE /api/v1/runbook-schedules`, `POST /api/v1/runbook-schedules/preview`, and `POST /api/v1/runbook-schedules/{id}/run-now` with RBAC enforcement (`runbooks.read`/`runbooks.execute`/`runbooks.manage`) and fail-closed audit events (`runbooks.schedule.created/updated/deleted/executed/skipped`). Background worker uses `FOR UPDATE SKIP LOCKED` lease locking with stale-lease recovery, bounded concurrency semaphore, anti-overlap (`skip`), misfire handling (`skip` / `run_once`), one-time auto-disable, least-privilege owner re-check, and reuses the existing runbook executor (supporting multi-hop SSH `v1.7.0`).
+- **SvelteKit Schedules UI:** Added the **Schedules** tab on `/runbooks` (`RunbookSchedulesTab.svelte`, `RunbookScheduleModal.svelte`) with One-time/Recurring builder, cron presets, searchable IANA timezone picker, debounced live next-runs preview, `autocomplete="off"` anti-autofill, RBAC gating, and trigger/skip badges in Execution History and `RunbookRunDetailPanel.svelte`.
+
 ## [v1.7.0] — 2026-12-19 — Optional Chained Jump Hosts & Groups/Tags on Create
 
 Minor release adding optional multi-hop SSH jump host chains (up to 5 hops), atomic Groups & Tags assignment when creating a server, and per-hop connection errors.

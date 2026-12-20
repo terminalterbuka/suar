@@ -242,7 +242,8 @@ func NormalizeRunListFilter(f RunListFilter) RunListFilter {
 func ValidateRunListFilter(f RunListFilter) error {
 	if f.Status != "" {
 		switch f.Status {
-		case RunStatusRunning, RunStatusCompleted, RunStatusPartialFailed, RunStatusFailed, RunStatusCanceled:
+		case RunStatusRunning, RunStatusCompleted, RunStatusPartialFailed, RunStatusFailed, RunStatusCanceled,
+			RunStatusTimedOut, RunStatusSkippedOverlap, RunStatusSkippedMisfire:
 		default:
 			return fmt.Errorf("%w: invalid status filter", ErrInvalidInput)
 		}

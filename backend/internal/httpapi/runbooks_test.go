@@ -92,6 +92,79 @@ func (f *fakeRunbooksService) CancelRun(_ context.Context, actor runbooks.Actor,
 	return f.cancelRunResult, f.cancelRunErr
 }
 
+func (f *fakeRunbooksService) ListSchedules(context.Context, runbooks.ScheduleListFilter) ([]runbooks.RunbookSchedule, error) {
+	return []runbooks.RunbookSchedule{}, nil
+}
+
+func (f *fakeRunbooksService) GetSchedule(context.Context, int64) (runbooks.ScheduleDetail, error) {
+	return runbooks.ScheduleDetail{}, runbooks.ErrNotFound
+}
+
+func (f *fakeRunbooksService) CreateSchedule(_ context.Context, actor runbooks.Actor, req runbooks.ScheduleCreateRequest) (runbooks.RunbookSchedule, error) {
+	f.lastActor = actor
+	return runbooks.RunbookSchedule{ID: 1, Name: req.Name, RunbookID: req.RunbookID, ScheduleType: req.ScheduleType, Timezone: req.Timezone}, nil
+}
+
+func (f *fakeRunbooksService) UpdateSchedule(_ context.Context, actor runbooks.Actor, id int64, _ runbooks.ScheduleUpdateRequest) (runbooks.RunbookSchedule, error) {
+	f.lastActor = actor
+	return runbooks.RunbookSchedule{ID: id}, nil
+}
+
+func (f *fakeRunbooksService) DeleteSchedule(_ context.Context, actor runbooks.Actor, _ int64) error {
+	f.lastActor = actor
+	return nil
+}
+
+func (f *fakeRunbooksService) PreviewSchedule(_ context.Context, req runbooks.SchedulePreviewRequest) (runbooks.SchedulePreviewResponse, error) {
+	return runbooks.SchedulePreviewResponse{Timezone: req.Timezone, NextRuns: []runbooks.PreviewRunTime{}}, nil
+}
+
+func (f *fakeRunbooksService) RunNowSchedule(_ context.Context, actor runbooks.Actor, _ int64) (runbooks.RunDetail, error) {
+	f.lastActor = actor
+	return f.executeResult, f.executeErr
+}
+
+func TestRunbookScheduleRBACAndPreview(t *testing.T) {
+	svc := &fakeRunbooksService{
+		executeResult: runbooks.RunDetail{
+			Run: runbooks.RunbookRun{ID: 77, Status: runbooks.RunStatusRunning, TriggerType: runbooks.TriggerScheduleManualNow},
+		},
+	}
+
+	viewer := newRunbooksHandler(auth.RoleViewer, svc)
+	if rec := doAuthReq(viewer, http.MethodGet, "/api/v1/runbook-schedules", "", "", false); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated list schedules = %d, want 401", rec.Code)
+	}
+	if rec := doAuthReq(viewer, http.MethodGet, "/api/v1/runbook-schedules", "", "", true); rec.Code != http.StatusOK {
+		t.Fatalf("viewer list schedules = %d, want 200", rec.Code)
+	}
+	if rec := doAuthReq(viewer, http.MethodPost, "/api/v1/runbook-schedules/preview", `{"scheduleType":"recurring","cronExpr":"0 * * * *","timezone":"UTC"}`, "", true); rec.Code != http.StatusOK {
+		t.Fatalf("viewer preview = %d, want 200", rec.Code)
+	}
+	if rec := doAuthReq(viewer, http.MethodPost, "/api/v1/runbook-schedules", `{"name":"x","runbookId":1,"scheduleType":"recurring","cronExpr":"0 * * * *","timezone":"UTC","scopeType":"all"}`, "", true); rec.Code != http.StatusForbidden {
+		t.Fatalf("viewer create schedule = %d, want 403", rec.Code)
+	}
+	if rec := doAuthReq(viewer, http.MethodPost, "/api/v1/runbook-schedules/1/run-now", "", "", true); rec.Code != http.StatusForbidden {
+		t.Fatalf("viewer run-now = %d, want 403", rec.Code)
+	}
+
+	op := newRunbooksHandler(auth.RoleOperator, svc)
+	if rec := doAuthReq(op, http.MethodPost, "/api/v1/runbook-schedules/1/run-now", "", "", true); rec.Code != http.StatusAccepted {
+		t.Fatalf("operator run-now = %d, want 202", rec.Code)
+	}
+	if rec := doAuthReq(op, http.MethodDelete, "/api/v1/runbook-schedules/1", "", "", true); rec.Code != http.StatusForbidden {
+		t.Fatalf("operator delete schedule = %d, want 403", rec.Code)
+	}
+
+	admin := newRunbooksHandler(auth.RoleAdmin, svc)
+	if rec := doAuthReq(admin, http.MethodPost, "/api/v1/runbook-schedules", `{"name":"Daily","runbookId":1,"scheduleType":"recurring","cronExpr":"0 2 * * *","timezone":"Asia/Jakarta","scopeType":"all"}`, "", true); rec.Code != http.StatusCreated {
+		t.Fatalf("admin create schedule = %d, want 201", rec.Code)
+	}
+	if rec := doAuthReq(admin, http.MethodDelete, "/api/v1/runbook-schedules/1", "", "", true); rec.Code != http.StatusNoContent {
+		t.Fatalf("admin delete schedule = %d, want 204", rec.Code)
+	}
+}
+
 func newRunbooksHandler(role auth.Role, svc RunbooksService) http.Handler {
 	authSvc := &fakeAuth{
 		loginUser: auth.Identity{ID: 11, Username: "rb-actor", Role: role},

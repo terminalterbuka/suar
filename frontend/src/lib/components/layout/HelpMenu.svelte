@@ -268,6 +268,15 @@
 
 					<section class="space-y-1 border-t border-border/70 pt-2">
 						<h3 class="text-[11px] font-semibold text-foreground">
+							Runbook Scheduling
+						</h3>
+						<p>
+							Under <span class="font-medium text-foreground">Runbooks → Schedules</span>, configure One-time or Recurring (strict 5-field cron + IANA timezone, DST-safe) jobs. Workers coordinate via PostgreSQL <code class="font-mono text-foreground">FOR UPDATE SKIP LOCKED</code> leases. Default <code class="font-mono text-foreground">skip</code> policies prevent overlapping SSH runs and post-downtime bursts; every mutation, run, and skip is audited, reusing the standard multi-hop runbook executor and least-privilege scope checks.
+						</p>
+					</section>
+
+					<section class="space-y-1 border-t border-border/70 pt-2">
+						<h3 class="text-[11px] font-semibold text-foreground">
 							Troubleshooting (wss:// Terminal)
 						</h3>
 						<p>
