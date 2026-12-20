@@ -561,8 +561,8 @@ describe('edit server page', () => {
 
 		await fireEvent.click(screen.getByLabelText(/Jump Host/));
 		expect(screen.getByRole('option', { name: /bastion-01/ })).toBeTruthy();
-		// Chained target already has a jump host, so it must be excluded from 1-hop options.
-		expect(screen.queryByRole('option', { name: /priv-db-01/ })).toBeNull();
+		// Non-direct server (priv-db-01) is now allowed as a jump host candidate in multi-hop chains.
+		expect(screen.getByRole('option', { name: /priv-db-01/ })).toBeTruthy();
 		await fireEvent.click(screen.getByRole('option', { name: /bastion-01/ }));
 
 		await fireEvent.input(screen.getByLabelText(/Server Name/), { target: { value: 'priv-app-01' } });
@@ -595,13 +595,14 @@ describe('edit server page', () => {
 		});
 		detailView.unmount();
 
-		// Edit page for bastion disables Jump Host selector because priv-db-01 depends on it
+		// Edit page for bastion no longer locks the Jump Host editor in multi-hop mode.
 		mockParams = { id: '10' };
 		vi.mocked(getServer).mockResolvedValue(bastion);
 		render(EditServer);
 		await waitFor(() => {
-			expect(screen.getByText(/used as a jump host by other servers/i)).toBeTruthy();
+			expect(screen.getByTestId('jump-host-chain-editor')).toBeTruthy();
 		});
+		expect(screen.queryByText(/used as a jump host by other servers/i)).toBeNull();
 	});
 
 	it('filters by status and toggles between List and Grid views with localStorage persistence', async () => {

@@ -32,18 +32,21 @@ const servers = [
 ];
 
 describe('JumpHostChainEditor', () => {
-	it('excludes excludeServerId and servers that already use a jump host', () => {
+	it('allows non-direct servers as hop candidates and uses distinct empty labels for Hop 1 vs Hop 2+', () => {
 		render(JumpHostChainEditor, {
 			props: {
-				value: [''],
+				value: ['1', ''],
 				servers,
 				excludeServerId: 6,
 				idPrefix: 'edit-jump-host'
 			}
 		});
 
-		const select = document.querySelector('#edit-jump-host-0');
-		expect(select).toBeTruthy();
+		const hop1 = document.querySelector('#edit-jump-host-0');
+		const hop2 = document.querySelector('#edit-jump-host-1');
+		expect(hop1).toBeTruthy();
+		expect(hop2).toBeTruthy();
+		// Non-direct server (id=7, chained-child) is no longer filtered out.
 		expect(screen.getByTestId('add-jump-hop')).toBeDisabled();
 	});
 

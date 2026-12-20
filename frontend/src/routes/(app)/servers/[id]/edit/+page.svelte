@@ -80,12 +80,6 @@
 	let originalTagIds = $state<number[]>([]);
 	let orgError = $state<string | null>(null);
 
-	const isUsedAsJumpHost = $derived(
-		availableServers.some(
-			(s) => s.jumpHostId === serverId || (s.jumpHostIds?.includes(serverId) ?? false)
-		)
-	);
-
 	const canReadSSHKeys = $derived(hasPermission(page.data?.user, 'ssh_keys.read'));
 	let vaultKeys = $state<SSHKey[]>([]);
 	let vaultKeysLoaded = $state(false);
@@ -468,10 +462,7 @@
 						servers={availableServers}
 						excludeServerId={serverId}
 						idPrefix="edit-jump-host"
-						disabled={submitting || isUsedAsJumpHost}
-						disabledReason={isUsedAsJumpHost
-							? 'This server is used as a jump host by other servers and cannot itself connect through a jump host.'
-							: null}
+						disabled={submitting}
 					/>
 					<ServerGroupsTagsField
 						{availableGroups}

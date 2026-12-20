@@ -26,12 +26,13 @@
 
 	function hopOptions(rowIndex: number) {
 		const taken = new Set(value.filter((v, i) => i !== rowIndex && v));
+		const emptyLabel =
+			rowIndex === 0 ? 'Direct connection (no jump host)' : 'Select jump host...';
 		return [
-			{ value: '', label: 'Direct connection (no jump host)' },
+			{ value: '', label: emptyLabel },
 			...servers
 				.filter((s) => {
 					if (excludeServerId !== undefined && s.id === excludeServerId) return false;
-					if (s.jumpHostId) return false;
 					if (taken.has(String(s.id))) return false;
 					return true;
 				})

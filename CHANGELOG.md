@@ -1,5 +1,14 @@
 # Changelog
 
+## [v2.0.2] — 2026-12-20 — Allow Any Server as Multi-Hop Jump Host
+
+Patch release removing the last legacy 1-hop direct-only restrictions from the multi-hop jump host editor without database migrations (latest migration remains `0025_runbook_schedule_scope_mode.sql`).
+
+### Fixed
+- **Allow Non-Direct Jump Host Candidates (`JumpHostChainEditor.svelte`):** Removed the legacy direct-only filter (`if (s.jumpHostId) return false`) so any valid server can be selected in any hop slot (excluding self and duplicates within the same chain).
+- **Unlock Bastion Jump Host Editing:** Removed the `isUsedAsJumpHost` lock on `/servers/[id]/edit` so servers used as jump hosts can configure their own explicit flat jump-host chain.
+- **Hop Slot Empty Label Polish:** Updated Hop 2+ empty dropdown option text to `Select jump host...` (Hop 1 remains `Direct connection (no jump host)`).
+
 ## [v2.0.1] — 2026-12-20 — Unified Edit Server Jump Host & Groups/Tags
 
 Patch release aligning **Add Server** and **Edit Server** with shared editor components and simplifying **Server Detail** without database migrations (latest migration remains `0025_runbook_schedule_scope_mode.sql`).
