@@ -82,7 +82,7 @@ func NewService(opts Options, monitorCtx context.Context, cancelMonitor context.
 	if monitorCtx == nil {
 		monitorCtx = context.Background()
 	}
-	schedCtx, cancelSched := context.WithCancel(context.Background())
+	schedCtx, cancelSched := context.WithCancel(context.WithoutCancel(monitorCtx))
 
 	onDemand := opts.QueueSize / 4
 	if onDemand < 1 {

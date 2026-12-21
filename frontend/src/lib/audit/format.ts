@@ -135,7 +135,7 @@ function formatMetadataKeyLabel(key: string): string {
 		.replace(/2[fF][aA]/g, ' 2fa ')
 		.replace(/IDs(?=[A-Z_.\-\s]|$)/g, ' Ids ')
 		.replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-		.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+		.replace(/(?<=[A-Z])([A-Z][a-z])/g, ' $1')
 		.replace(/[._-]+/g, ' ')
 		.trim()
 		.split(/\s+/)

@@ -110,7 +110,7 @@ func shutdownHTTP(ctx context.Context, srv *http.Server, tracker *handlerTracker
 			err = errors.Join(err, fmt.Errorf("force close http: %w", e))
 		}
 	}
-	waitCtx, cancel := context.WithTimeout(context.Background(), forceTimeout)
+	waitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), forceTimeout)
 	defer cancel()
 	if e := tracker.wait(waitCtx); e != nil {
 		return false, errors.Join(err, fmt.Errorf("wait for http handlers: %w", e))

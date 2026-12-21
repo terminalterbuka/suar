@@ -30,7 +30,11 @@ export function joinRemotePath(dirPath: string, name: string): string {
 	if (!dirPath || dirPath === '/') {
 		return `/${cleanName}`;
 	}
-	return `${dirPath.replace(/\/+$/, '')}/${cleanName}`;
+	let end = dirPath.length;
+	while (end > 0 && dirPath.charCodeAt(end - 1) === 47) {
+		end--;
+	}
+	return `${dirPath.slice(0, end)}/${cleanName}`;
 }
 
 /** Validates a single folder name (not a nested path) for New folder creation. */

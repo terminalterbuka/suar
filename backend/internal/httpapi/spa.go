@@ -15,7 +15,11 @@ func newSPAHandler(dir string) http.Handler {
 	fsys := os.DirFS(dir)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		rawPath := r.URL.Path
+		name := strings.TrimPrefix(path.Clean("/"+rawPath), "/")
+		if strings.ContainsRune(rawPath, '\\') || strings.Contains(rawPath, "..") || !fs.ValidPath(name) {
+			name = ""
+		}
 
 		// Browsers request /favicon.ico implicitly; alias it to the SVG icon
 		// instead of letting it fall through to index.html (text/html).

@@ -126,7 +126,7 @@ func serve() error {
 	}
 
 	// Periodically purge expired sessions so they do not accumulate.
-	cleanupCtx, cancelCleanup := context.WithCancel(context.Background())
+	cleanupCtx, cancelCleanup := context.WithCancel(context.WithoutCancel(startupCtx))
 	defer cancelCleanup()
 	go cleanupExpiredSessions(cleanupCtx, log, authSvc)
 

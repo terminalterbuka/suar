@@ -271,7 +271,7 @@ func (s *Service) Execute(ctx context.Context, actor Actor, runbookID int64, req
 		})
 	}
 
-	runCtx, runCancel := context.WithCancel(context.Background())
+	runCtx, runCancel := context.WithCancel(context.WithoutCancel(ctx))
 
 	s.mu.Lock()
 	if s.stopped {
@@ -427,7 +427,7 @@ func (s *Service) executeRunWithHook(
 
 	targetsWG.Wait()
 
-	dbCtx, cancelDB := context.WithTimeout(context.Background(), dbOpTimeout)
+	dbCtx, cancelDB := context.WithTimeout(context.WithoutCancel(runCtx), dbOpTimeout)
 	defer cancelDB()
 	if err := s.store.finalizeRun(dbCtx, run.ID, runCtx.Err() != nil); err != nil {
 		s.log.Error("finalize runbook run failed", "run_id", run.ID, "error", err)
@@ -448,7 +448,7 @@ func (s *Service) runTarget(
 	tgt runTargetInsert,
 	execEnv map[string]string,
 ) {
-	dbCtx, cancelStart := context.WithTimeout(context.Background(), dbOpTimeout)
+	dbCtx, cancelStart := context.WithTimeout(context.WithoutCancel(runCtx), dbOpTimeout)
 	if err := s.store.markTargetRunning(dbCtx, tgt.TargetID); err != nil {
 		s.log.Error("mark runbook target running failed", "run_id", run.ID, "target_id", tgt.TargetID, "error", err)
 	}
@@ -462,7 +462,7 @@ func (s *Service) runTarget(
 			status = TargetStatusCanceled
 			errMsg = "execution canceled"
 		}
-		finCtx, cancelFin := context.WithTimeout(context.Background(), dbOpTimeout)
+		finCtx, cancelFin := context.WithTimeout(context.WithoutCancel(runCtx), dbOpTimeout)
 		defer cancelFin()
 		if fErr := s.store.finishTarget(finCtx, run.ID, tgt.TargetID, status, nil, "", false, errMsg); fErr != nil {
 			s.log.Error("finish runbook target failed", "run_id", run.ID, "target_id", tgt.TargetID, "error", fErr)
@@ -508,7 +508,7 @@ func (s *Service) runTarget(
 		exitCode = &code
 	}
 
-	finCtx, cancelFin := context.WithTimeout(context.Background(), dbOpTimeout)
+	finCtx, cancelFin := context.WithTimeout(context.WithoutCancel(runCtx), dbOpTimeout)
 	defer cancelFin()
 	if fErr := s.store.finishTarget(finCtx, run.ID, tgt.TargetID, status, exitCode, output, res.Truncated, errMsg); fErr != nil {
 		s.log.Error("finish runbook target failed", "run_id", run.ID, "target_id", tgt.TargetID, "error", fErr)

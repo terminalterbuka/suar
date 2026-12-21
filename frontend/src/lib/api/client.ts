@@ -254,7 +254,7 @@ export function getCurrentUser(
 		if (cachedCurrentUser && Date.now() < cachedCurrentUser.expiresAt) {
 			return Promise.resolve(cachedCurrentUser.value);
 		}
-		if (pendingCurrentUser) {
+		if (pendingCurrentUser !== null) {
 			return pendingCurrentUser;
 		}
 	}

@@ -92,7 +92,7 @@ func (s *Service) runSchedulerTick(ctx context.Context) {
 
 	for _, sc := range claimed {
 		if ctx.Err() != nil {
-			relCtx, cancel := context.WithTimeout(context.Background(), dbOpTimeout)
+			relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbOpTimeout)
 			_ = s.store.releaseScheduleLock(relCtx, sc.ID, s.instanceID)
 			cancel()
 			continue
@@ -102,7 +102,7 @@ func (s *Service) runSchedulerTick(ctx context.Context) {
 		select {
 		case s.schedSem <- struct{}{}:
 		case <-ctx.Done():
-			relCtx, cancel := context.WithTimeout(context.Background(), dbOpTimeout)
+			relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbOpTimeout)
 			_ = s.store.releaseScheduleLock(relCtx, sc.ID, s.instanceID)
 			cancel()
 			return
@@ -112,7 +112,7 @@ func (s *Service) runSchedulerTick(ctx context.Context) {
 		if s.stopped {
 			s.mu.Unlock()
 			<-s.schedSem
-			relCtx, cancel := context.WithTimeout(context.Background(), dbOpTimeout)
+			relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbOpTimeout)
 			_ = s.store.releaseScheduleLock(relCtx, sc.ID, s.instanceID)
 			cancel()
 			return
@@ -164,7 +164,7 @@ func (s *Service) processClaimedSchedule(ctx context.Context, sc claimedSchedule
 		nr, err := ComputeNextRun(spec, now)
 		if err != nil {
 			s.log.Error("compute next run for schedule failed", "schedule_id", sc.ID, "error", err)
-			relCtx, cancel := context.WithTimeout(context.Background(), dbOpTimeout)
+			relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbOpTimeout)
 			_ = s.store.finishScheduleSkipped(relCtx, sc, TriggerScheduled, scheduledFor, RunStatusFailed, "invalid schedule configuration: "+err.Error(), nil, true, s.instanceID)
 			cancel()
 			return
@@ -190,7 +190,7 @@ func (s *Service) processClaimedSchedule(ctx context.Context, sc claimedSchedule
 	}
 
 	if isMisfire && sc.MisfirePolicy == MisfirePolicySkip {
-		skipCtx, cancel := context.WithTimeout(context.Background(), dbOpTimeout)
+		skipCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbOpTimeout)
 		defer cancel()
 		reason := fmt.Sprintf("missed schedule window (scheduled for %s)", scheduledFor.UTC().Format(time.RFC3339))
 		if err := s.store.finishScheduleSkipped(skipCtx, sc, TriggerScheduled, scheduledFor, RunStatusSkippedMisfire, reason, nextRunAt, disable, s.instanceID); err != nil {
@@ -200,14 +200,14 @@ func (s *Service) processClaimedSchedule(ctx context.Context, sc claimedSchedule
 	}
 
 	// Launch execution with least-privilege re-check and atomic anti-overlap.
-	execCtx, cancelExec := context.WithTimeout(context.Background(), dbOpTimeout)
+	execCtx, cancelExec := context.WithTimeout(context.WithoutCancel(ctx), dbOpTimeout)
 	run, targets, execEnv, skipStatus, err := s.store.prepareScheduledRun(execCtx, sc, Actor{
 		Username: systemScheduledUsername,
 	}, TriggerScheduled, scheduledFor, nextRunAt, disable, s.instanceID)
 	cancelExec()
 	if err != nil {
 		s.log.Error("prepare scheduled run failed", "schedule_id", sc.ID, "error", err)
-		relCtx, cancel := context.WithTimeout(context.Background(), dbOpTimeout)
+		relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbOpTimeout)
 		_ = s.store.releaseScheduleLock(relCtx, sc.ID, s.instanceID)
 		cancel()
 		return
@@ -217,7 +217,7 @@ func (s *Service) processClaimedSchedule(ctx context.Context, sc claimedSchedule
 		return
 	}
 
-	runCtx, runCancel := context.WithCancel(context.Background())
+	runCtx, runCancel := context.WithCancel(context.WithoutCancel(ctx))
 	s.mu.Lock()
 	if s.stopped || ctx.Err() != nil {
 		runCancel()
@@ -297,7 +297,7 @@ func (s *Service) RunNowSchedule(ctx context.Context, actor Actor, id int64) (Ru
 		})
 	}
 
-	runCtx, runCancel := context.WithCancel(context.Background())
+	runCtx, runCancel := context.WithCancel(context.WithoutCancel(ctx))
 	s.mu.Lock()
 	if s.stopped {
 		runCancel()
