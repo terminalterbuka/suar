@@ -1,0 +1,53 @@
+name: SonarCloud
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  sonarcloud:
+    name: SonarCloud Analysis
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: suar_test
+          POSTGRES_USER: suar_test
+          POSTGRES_PASSWORD: suar_test_password
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd="pg_isready -U suar_test -d suar_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Run Go tests with coverage
+        working-directory: backend
+        run: go test -coverprofile=coverage.out ./...
+        env:
+          SUAR_TEST_DATABASE_URL: postgres://suar_test:suar_test_password@127.0.0.1:5432/suar_test?sslmode=disable
+
+      - name: SonarCloud Scan
+        uses: SonarSource/sonarqube-scan-action@v5
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

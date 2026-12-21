@@ -13,6 +13,10 @@ backend/data/
 backend/suar
 dist/
 
+# Test coverage
+coverage.out
+backend/coverage.out
+
 # Editors / OS
 .idea/
 .DS_Store
