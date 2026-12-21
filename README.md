@@ -1,5 +1,9 @@
 # Suar
 
+[![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=terminalterbuka_suar&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=terminalterbuka_suar)
+[![Security Rating](https://sonarcloud.io/api/project_badges/measure?project=terminalterbuka_suar&metric=security_rating)](https://sonarcloud.io/summary/new_code?id=terminalterbuka_suar)
+[![Coverage](https://sonarcloud.io/api/project_badges/measure?project=terminalterbuka_suar&metric=coverage)](https://sonarcloud.io/summary/new_code?id=terminalterbuka_suar)
+
 **Observe. Access. Operate.**
 
 **Suar** is an agentless, SSH-based Linux fleet operations and server management web console. It lets infrastructure teams inspect host health, open interactive terminals, edit files over SFTP, stream logs, run fleet runbooks, monitor power/energy usage, and track TLS certificates from a single lightweight Go + SvelteKit container backed by PostgreSQL — with zero agents or packages installed on managed servers.
