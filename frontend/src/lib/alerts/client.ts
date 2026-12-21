@@ -187,6 +187,7 @@ export function conditionUsesThreshold(condition: AlertCondition): boolean {
 		condition === 'cpu_high' ||
 		condition === 'memory_high' ||
 		condition === 'disk_high' ||
+		condition === 'disk_inode' ||
 		condition === 'net_rx_high' ||
 		condition === 'net_tx_high' ||
 		condition === 'temp_high'
@@ -217,6 +218,8 @@ export function formatAlertCondition(
 			return hasThreshold ? `Memory usage >= ${threshold}%` : 'High memory usage';
 		case 'disk_high':
 			return hasThreshold ? `Disk usage >= ${threshold}%` : 'High disk usage';
+		case 'disk_inode':
+			return hasThreshold ? `Disk inode usage >= ${threshold}%` : 'High disk inode usage';
 		case 'net_rx_high':
 			return hasThreshold ? `Network RX >= ${threshold} MB/s` : 'High network RX';
 		case 'net_tx_high':

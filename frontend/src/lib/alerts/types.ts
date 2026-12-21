@@ -6,6 +6,7 @@ export type AlertCondition =
 	| 'cpu_high'
 	| 'memory_high'
 	| 'disk_high'
+	| 'disk_inode'
 	| 'net_rx_high'
 	| 'net_tx_high'
 	| 'temp_high';

@@ -1092,6 +1092,19 @@ func evaluateCondition(rule Rule, serverName string, snap *evalSnapshot) (breach
 		}
 		return false, &v, fmt.Sprintf("Disk usage recovered (%.1f%% < %.1f%%)", v, *rule.Threshold)
 
+	case ConditionDiskInode:
+		if snap == nil || snap.OperationalStatus == "offline" || rule.Threshold == nil {
+			return false, nil, fmt.Sprintf("Disk inode usage unavailable (status: %s)", statusLabel(snap))
+		}
+		v, mount, ok := server.ExtractMaxInodePercent(snap.DiskData)
+		if !ok {
+			return false, nil, fmt.Sprintf("Disk inode usage unavailable (status: %s)", statusLabel(snap))
+		}
+		if v >= *rule.Threshold {
+			return true, &v, fmt.Sprintf("Disk inode usage %.1f%% on %s >= %.1f%%", v, mount, *rule.Threshold)
+		}
+		return false, &v, fmt.Sprintf("Disk inode usage recovered on %s (%.1f%% < %.1f%%)", mount, v, *rule.Threshold)
+
 	case ConditionNetRXHigh:
 		if snap == nil || snap.OperationalStatus == "offline" || snap.NetRXBps == nil || !isFinite(*snap.NetRXBps) || rule.Threshold == nil {
 			return false, nil, fmt.Sprintf("Network RX unavailable (status: %s)", statusLabel(snap))

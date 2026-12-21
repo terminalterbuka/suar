@@ -225,6 +225,7 @@ func (r *Runner) collectDisk(root, ctx context.Context, session server.MonitorSe
 			// Accept partial df warnings (exit 1 on inaccessible pseudo/FUSE mount)
 			// as long as we parsed at least one usable filesystem (or root).
 			if !failed || disk.Root != nil {
+				r.collectDiskInodes(root, ctx, session, disk)
 				res.DiskData = disk
 				return durationOf(r.now, start), classifiedFailure{kind: failureNone}
 			}
@@ -246,6 +247,7 @@ func (r *Runner) collectDisk(root, ctx context.Context, session server.MonitorSe
 			}
 		} else if !fbResult.ExitStatusMissing && fbResult.ExitCode == 0 {
 			if disk, perr := parseDisk(fbResult.Stdout); perr == nil {
+				r.collectDiskInodes(root, ctx, session, disk)
 				res.DiskData = disk
 				return durationOf(r.now, start), classifiedFailure{kind: failureNone}
 			}

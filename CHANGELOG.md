@@ -1,5 +1,17 @@
 # Changelog
 
+## [v2.3.0] — 2026-12-21 — Disk Inode Monitoring, Uptime SLA & Incident History
+
+Minor release adding **Disk Inode Monitoring** (`df -iP` / fallback `df -i` + alert rule `disk_inode`) and **Uptime History, Incident Log, & SLA (`24h` / `7d` / `30d`)** — with additive PostgreSQL migration `0026_inode_and_uptime_incidents.sql` and zero new npm/Go dependencies.
+
+### Added
+- **Migration `0026_inode_and_uptime_incidents.sql`:** Added nullable `max_inode_percent DOUBLE PRECISION` on `server_monitoring_snapshots` and `server_metric_samples`, extended `alert_rules_condition_check` with `'disk_inode'`, and created `server_uptime_incidents` with `idx_server_uptime_incidents_server_started` and partial unique index `uq_server_uptime_incidents_open` (`WHERE ended_at IS NULL`). Updated `scripts/check-guardrails.sh` migration cap from `0025` → `0026`.
+- **Disk Inode Collector & Alerting (`backend/internal/monitoring/inode.go`, `alerts/`):** Collects `df -iP` (with safe fallback to `df -i`) inside the existing disk SSH session (zero new handshakes), handles wrapped lines (Debian 8), skips pseudo-filesystems (`tmpfs`, `devtmpfs`, `overlay`, `squashfs`, `proc`, `sysfs`, `cgroup*`, `udev`), leaves `Percent == nil` for `0` / `-` (`vfat`/EFI) to prevent false positives, adds the `disk_inode` alert condition (mountpoint + percentage summary, safe on `nil`), and renders an **Inodes** column (`>= 85%` warning, `>= 95%` critical, `—` for `null`) in `MonitoringPanel.svelte`.
+- **Uptime Incident Recorder, SLA Calculator, & API (`backend/internal/server/uptime.go`, `httpapi/uptime.go`):** Atomically opens/closes downtime incidents in `SaveSnapshot` (`ON CONFLICT DO NOTHING` on open partial unique index, sanitized reason), computes `sla_24h` / `sla_7d` / `sla_30d` (clamped to `server.created_at`, open incidents counted through `now`) and `mttr_seconds`, exposes `GET /api/v1/servers/{id}/uptime` (`servers.read` + `enforceServerScope`, `days` `1..90`, `limit` `1..200`), and adds the non-blocking `ServerUptimePanel.svelte` on Server Detail.
+
+### Changed
+- **Documentation:** Added the **Inspiration** section (`kalaksi/lightkeeper`) to `README.md` (keeping `README.md` evergreen with no hardcoded version numbers).
+
 ## [v2.2.0] — 2026-12-21 — Performance Optimizations & Terminal SFTP Drawer
 
 Minor release improving HTTP/SFTP loading performance and adding a collapsible **SFTP Drawer** inside **Terminal Workspace (`/terminal`)** — with zero database migrations (latest migration remains `0025_runbook_schedule_scope_mode.sql`) and zero new npm/Go dependencies.

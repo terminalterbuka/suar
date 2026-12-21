@@ -473,8 +473,9 @@
 												<tr>
 													<th scope="col" class="w-[42%] px-2.5 py-1.5 text-left font-medium sm:w-[36%] md:w-[28%]">Mount</th>
 													<th scope="col" class="hidden px-2.5 py-1.5 text-left font-medium md:table-cell md:w-[24%]">Source</th>
-													<th scope="col" class="w-[36%] px-2.5 py-1.5 text-right font-medium sm:w-[30%] md:w-[24%]">Used / Total</th>
-													<th scope="col" class="hidden px-2.5 py-1.5 text-right font-medium sm:table-cell sm:w-[20%] md:w-[14%]">Available</th>
+													<th scope="col" class="w-[36%] px-2.5 py-1.5 text-right font-medium sm:w-[26%] md:w-[20%]">Used / Total</th>
+													<th scope="col" class="hidden px-2.5 py-1.5 text-right font-medium sm:table-cell sm:w-[16%] md:w-[12%]">Available</th>
+													<th scope="col" class="hidden px-2.5 py-1.5 text-right font-medium md:table-cell md:w-[10%]">Inodes</th>
 													<th scope="col" class="w-[22%] px-2.5 py-1.5 text-right font-medium sm:w-[14%] md:w-[10%]">Use</th>
 												</tr>
 											</thead>
@@ -502,6 +503,24 @@
 														</td>
 														<td class="hidden px-2.5 py-1.5 text-right align-middle font-mono tabular-nums whitespace-nowrap text-muted-foreground sm:table-cell">
 															{formatBytes(disk.availableBytes) ?? '—'}
+														</td>
+														<td class="hidden px-2.5 py-1.5 text-right align-middle font-mono tabular-nums whitespace-nowrap md:table-cell">
+															{#if disk.inodesPercent != null && Number.isFinite(disk.inodesPercent)}
+																<span
+																	class={disk.inodesPercent >= 95
+																		? 'font-medium text-red-700 dark:text-red-400'
+																		: disk.inodesPercent >= 85
+																			? 'font-medium text-amber-700 dark:text-amber-400'
+																			: 'text-muted-foreground'}
+																	title={disk.inodesUsed != null && disk.inodesTotal != null
+																		? `${disk.inodesUsed.toLocaleString()} / ${disk.inodesTotal.toLocaleString()} inodes`
+																		: undefined}
+																>
+																	{formatPercent(disk.inodesPercent) ?? '—'}
+																</span>
+															{:else}
+																<span class="text-muted-foreground">—</span>
+															{/if}
 														</td>
 														<td class="px-2.5 py-1.5 text-right align-middle font-mono font-medium tabular-nums whitespace-nowrap">
 															{formatPercent(disk.usedPercent) ?? '—'}

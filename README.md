@@ -19,7 +19,8 @@
 - **Runtime Inspector & Logs (> 7 Days):** Inspect and control `systemd` units and Docker/Podman containers, browse/live-tail `journald` and container logs, query `14d`/`30d` or custom `since`/`until` `journalctl` ranges, and inspect allowlisted rotated host log archives (plain & `.gz`, including system, web, DB, and mail logs) directly on target servers.
 - **OS Package Updates & Reboot Badge:** Strictly read-only detection of pending updates, security updates, and reboot-required status across `apt`, `dnf`/`yum`, and `apk` without mutating remote package caches.
 - **Fleet Runbooks & Scheduling:** Parameterized multi-server script execution with live status and bounded output, plus one-time and recurring 5-field cron schedules (`tzdata` IANA timezones), PostgreSQL lease locking, anti-overlap & misfire policies, and explicit `inherit`/`override` scope modes with live effective target previews.
-- **SSL/TLS Certificate Monitoring & Alerting:** Agentless `crypto/tls` expiry and chain health polling with Telegram and Webhook alerting across server health, CPU, memory, disk, primary-interface Network `RX`/`TX` (`MB/s`), and hardware `Temperature high (°C)` thresholds.
+- **SSL/TLS Certificate Monitoring & Alerting:** Agentless `crypto/tls` expiry and chain health polling with Telegram and Webhook alerting across server health, CPU, memory, disk, disk inode usage (`disk_inode`), primary-interface Network `RX`/`TX` (`MB/s`), and hardware `Temperature high (°C)` thresholds.
+- **Disk Inode Monitoring & Uptime SLA (`24h` / `7d` / `30d`):** Zero extra SSH round-trip `df -iP` / fallback `df -i` inode tracking (skipping pseudo-filesystems and `vfat`/`0`-inode mounts to avoid false positives) with `disk_inode` alerting, plus automatic downtime incident recording, rolling `24h`/`7d`/`30d` SLA calculation, MTTR, and an interactive incident history panel on Server Detail.
 - **Security & Access Control:** Argon2id authentication, TOTP 2FA with recovery codes, configurable session idle timeout (`SUAR_SESSION_IDLE_TIMEOUT`) with self-service Active Session Management, Scoped RBAC (`AccessScopeFilter` by groups/tags), primary bootstrap admin delete/demote protection, AES-256-GCM SSH credential vault, explicit host-key trust, and searchable audit log.
 
 ---
@@ -229,6 +230,12 @@ AGPLv3 guarantees that Suar remains free to self-host, inspect, and modify for p
 If Suar saves you time managing your servers, consider supporting ongoing development:
 
 [![☕ Support on Saweria](https://img.shields.io/badge/☕_Support_on_Saweria-10b981?style=flat-square&labelColor=0f172a)](https://saweria.co/terminalterbuka)
+
+---
+
+## Inspiration
+
+Suar's agentless, SSH-first approach to Linux server monitoring and operations was conceptually inspired by [Lightkeeper](https://github.com/kalaksi/lightkeeper). Suar is built independently from scratch as a self-hosted, multi-user web platform with RBAC, Fleet Radar, multi-hop jump hosts, and an integrated WebSSH/SFTP workspace.
 
 ---
 

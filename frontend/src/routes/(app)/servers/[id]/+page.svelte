@@ -63,6 +63,7 @@
 	} from '$lib/ssh-keys/client';
 	import type { SSHKey } from '$lib/ssh-keys/types';
 	import MonitoringPanel from '$lib/components/monitoring/MonitoringPanel.svelte';
+	import ServerUptimePanel from '$lib/components/monitoring/ServerUptimePanel.svelte';
 	import type { MonitoringSystem } from '$lib/fleet/types';
 	import { monitoringStateAfterFailure, monitoringStateAfterSuccess } from '$lib/monitoring/state';
 import type {
@@ -654,6 +655,10 @@ import type {
 				{onRetryMonitoring}
 				{onDeactivate}
 			/>
+
+			{#if serverId > 0}
+				<ServerUptimePanel {serverId} />
+			{/if}
 
 			{#if loading && !server}
 				<Card.Root>

@@ -253,7 +253,8 @@
 		if (
 			incident.condition === 'cpu_high' ||
 			incident.condition === 'memory_high' ||
-			incident.condition === 'disk_high'
+			incident.condition === 'disk_high' ||
+			incident.condition === 'disk_inode'
 		) {
 			return formatPercent(incident.lastValue) ?? `${incident.lastValue}%`;
 		}

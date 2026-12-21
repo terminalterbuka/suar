@@ -171,12 +171,17 @@ export interface DiskRoot {
 	usedPercent: number;
 }
 
-export type DiskEntry = DiskRoot;
+export interface DiskEntry extends DiskRoot {
+	inodesTotal?: number | null;
+	inodesUsed?: number | null;
+	inodesPercent?: number | null;
+}
 
 export interface MonitoringDisk {
 	root: DiskRoot | null;
 	primary?: DiskRoot | null;
 	filesystems?: DiskEntry[];
+	maxInodePercent?: number | null;
 }
 
 export interface MonitoringCapabilityEntry {

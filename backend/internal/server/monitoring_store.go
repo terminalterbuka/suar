@@ -151,9 +151,34 @@ var operationalStatuses = map[string]struct{}{
 // main persistent capacity filesystem; it is never substituted for a missing
 // Root. Filesystems carries every relevant mounted filesystem.
 type DiskData struct {
-	Root        *DiskRoot   `json:"root"`
-	Primary     *DiskRoot   `json:"primary,omitempty"`
-	Filesystems []DiskEntry `json:"filesystems,omitempty"`
+	Root            *DiskRoot   `json:"root"`
+	Primary         *DiskRoot   `json:"primary,omitempty"`
+	Filesystems     []DiskEntry `json:"filesystems,omitempty"`
+	MaxInodePercent *float64    `json:"maxInodePercent,omitempty"`
+}
+
+// ExtractMaxInodePercent returns the highest valid inode usage percentage and
+// its mountpoint from a DiskData snapshot. Returns ok=false when no valid inode
+// percentage is present (preventing false positives on legacy snapshots or vfat).
+func ExtractMaxInodePercent(d *DiskData) (pct float64, mount string, ok bool) {
+	if d == nil {
+		return 0, "", false
+	}
+	for _, e := range d.Filesystems {
+		if e.InodesPercent == nil {
+			continue
+		}
+		v := *e.InodesPercent
+		if !ok || v > pct {
+			pct = v
+			mount = e.MountPoint
+			ok = true
+		}
+	}
+	if !ok && d.MaxInodePercent != nil {
+		return *d.MaxInodePercent, "/", true
+	}
+	return pct, mount, ok
 }
 
 // DiskRoot is one filesystem measurement.
@@ -169,13 +194,16 @@ type DiskRoot struct {
 
 // DiskEntry is one retained mounted filesystem.
 type DiskEntry struct {
-	Filesystem     string  `json:"filesystem"`
-	Type           string  `json:"type,omitempty"`
-	MountPoint     string  `json:"mountPoint"`
-	TotalBytes     int64   `json:"totalBytes"`
-	UsedBytes      int64   `json:"usedBytes"`
-	AvailableBytes int64   `json:"availableBytes"`
-	UsedPercent    float64 `json:"usedPercent"`
+	Filesystem     string   `json:"filesystem"`
+	Type           string   `json:"type,omitempty"`
+	MountPoint     string   `json:"mountPoint"`
+	TotalBytes     int64    `json:"totalBytes"`
+	UsedBytes      int64    `json:"usedBytes"`
+	AvailableBytes int64    `json:"availableBytes"`
+	UsedPercent    float64  `json:"usedPercent"`
+	InodesTotal    *int64   `json:"inodesTotal,omitempty"`
+	InodesUsed     *int64   `json:"inodesUsed,omitempty"`
+	InodesPercent  *float64 `json:"inodesPercent,omitempty"`
 }
 
 // CapabilityEntry is one detected capability.
@@ -1117,8 +1145,8 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			runq_size, procs_total, procs_blocked, cpu_cores,
 			net_interface, net_rx_bps, net_tx_bps, net_rx_errors, net_tx_errors,
 			net_rx_bytes_raw, net_tx_bytes_raw, net_sampled_at,
-			temp_cpu_c, temp_max_c, temp_sensors)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51)
+			temp_cpu_c, temp_max_c, temp_sensors, max_inode_percent)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52)
 			ON CONFLICT(server_id) DO UPDATE SET
 			operational_status = excluded.operational_status,
 			checked_at = excluded.checked_at,
@@ -1169,7 +1197,8 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			net_sampled_at = excluded.net_sampled_at,
 			temp_cpu_c = excluded.temp_cpu_c,
 			temp_max_c = excluded.temp_max_c,
-			temp_sensors = excluded.temp_sensors`,
+			temp_sensors = excluded.temp_sensors,
+			max_inode_percent = excluded.max_inode_percent`,
 			current.ServerID, current.OperationalStatus, nullTime(*current.CheckedAt),
 			nullTimePtr(current.LastSuccessAt), nullIntPtr(current.LatencyMS),
 			nullStringPtr(current.DetectedHostname), nullStringPtr(current.OSID),
@@ -1193,7 +1222,8 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			nullFloatPtr(current.NetTXBps), nullIntPtr(current.NetRXErrors),
 			nullIntPtr(current.NetTXErrors), nullIntPtr(current.NetRXBytesRaw),
 			nullIntPtr(current.NetTXBytesRaw), nullMicroTimePtr(current.NetSampledAt),
-			nullFloatPtr(current.TempCPUC), nullFloatPtr(current.TempMaxC), tempSensorsJSON)
+			nullFloatPtr(current.TempCPUC), nullFloatPtr(current.TempMaxC), tempSensorsJSON,
+			nullFloatPtr(extractMaxInodePtr(current.DiskData)))
 		if err != nil {
 			return err
 		}
@@ -1207,6 +1237,11 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			}
 		}
 
+		// Record uptime incident transitions atomically with the snapshot.
+		if err := recordUptimeIncidentTx(ctx, exec, current.ServerID, current.OperationalStatus, current.ErrorCode, current.CheckedAt.UTC()); err != nil {
+			return err
+		}
+
 		sampledAt := current.CheckedAt.UTC().Truncate(time.Second)
 		var cpuPercent, memoryPercent, diskPercent, load1, latencyMS, powerWatts *float64
 		var powerSource *string
@@ -1217,10 +1252,12 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 		var netRXBps, netTXBps *float64
 		var netRXErrors, netTXErrors *int64
 		var tempCPUC, tempMaxC *float64
+		var maxInodePercent *float64
 		if current.OperationalStatus == "online" || current.OperationalStatus == "degraded" {
 			cpuPercent = current.CPUPercent
 			memoryPercent = current.MemoryUsedPercent
 			diskPercent = extractDiskPercent(current.DiskData)
+			maxInodePercent = extractMaxInodePtr(current.DiskData)
 			load1 = current.Load1
 			if current.LatencyMS != nil {
 				v := float64(*current.LatencyMS)
@@ -1258,8 +1295,8 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			cpu_user_pct, cpu_system_pct, cpu_iowait_pct, cpu_irq_pct, cpu_other_pct, cpu_idle_pct,
 			load_5, load_15, runq_size, procs_total, procs_blocked, cpu_cores,
 			net_interface, net_rx_bps, net_tx_bps, net_rx_errors, net_tx_errors,
-			temp_cpu_c, temp_max_c
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)`,
+			temp_cpu_c, temp_max_c, max_inode_percent
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)`,
 			current.ServerID, sampledAt, current.OperationalStatus,
 			nullFloatPtr(cpuPercent), nullFloatPtr(memoryPercent),
 			nullFloatPtr(diskPercent), nullFloatPtr(load1), nullFloatPtr(latencyMS),
@@ -1272,7 +1309,7 @@ func (s *Store) UpsertMonitoringSnapshot(ctx context.Context, tx *sql.Tx, patch 
 			nullIntValPtr(procsBlocked), nullIntValPtr(cpuCores),
 			nullStringPtr(netInterface), nullFloatPtr(netRXBps),
 			nullFloatPtr(netTXBps), nullIntPtr(netRXErrors), nullIntPtr(netTXErrors),
-			nullFloatPtr(tempCPUC), nullFloatPtr(tempMaxC))
+			nullFloatPtr(tempCPUC), nullFloatPtr(tempMaxC), nullFloatPtr(maxInodePercent))
 		return err
 	})
 }

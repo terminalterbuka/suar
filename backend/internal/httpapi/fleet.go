@@ -278,6 +278,7 @@ func registerFleetRoutes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("GET /api/v1/servers/{id}/overview", read(handleServerOverview(d)))
 	mux.HandleFunc("GET /api/v1/servers/{id}/monitoring", read(handleServerMonitoring(d)))
 	mux.HandleFunc("GET /api/v1/servers/{id}/telemetry/history", read(handleServerTelemetryHistory(d)))
+	mux.HandleFunc("GET /api/v1/servers/{id}/uptime", read(handleServerUptime(d)))
 }
 
 func handleFleetOverview(d Deps) http.HandlerFunc {

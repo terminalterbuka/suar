@@ -571,7 +571,7 @@ func validateRuleFields(
 		if threshold != nil {
 			return "", "", "", "", fmt.Errorf("%w: threshold must be omitted for %s", ErrInvalidInput, condition)
 		}
-	case ConditionCPUHigh, ConditionMemoryHigh, ConditionDiskHigh:
+	case ConditionCPUHigh, ConditionMemoryHigh, ConditionDiskHigh, ConditionDiskInode:
 		if threshold == nil || math.IsNaN(*threshold) || math.IsInf(*threshold, 0) || *threshold < 0 || *threshold > 100 {
 			return "", "", "", "", fmt.Errorf("%w: threshold must be between 0 and 100 for %s", ErrInvalidInput, condition)
 		}

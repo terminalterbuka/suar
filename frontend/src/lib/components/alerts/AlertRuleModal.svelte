@@ -49,6 +49,7 @@
 		{ value: 'cpu_high', label: 'CPU usage high (%)' },
 		{ value: 'memory_high', label: 'Memory usage high (%)' },
 		{ value: 'disk_high', label: 'Disk usage high (%)' },
+		{ value: 'disk_inode', label: 'Disk inode usage high (%)' },
 		{ value: 'net_rx_high', label: 'Network RX high (MB/s)' },
 		{ value: 'net_tx_high', label: 'Network TX high (MB/s)' },
 		{ value: 'temp_high', label: 'Temperature high (°C)' }
