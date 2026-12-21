@@ -16,6 +16,7 @@ dist/
 # Test coverage
 coverage.out
 backend/coverage.out
+frontend/coverage/
 
 # Editors / OS
 .idea/

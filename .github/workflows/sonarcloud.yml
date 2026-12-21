@@ -46,6 +46,20 @@ jobs:
         env:
           SUAR_TEST_DATABASE_URL: postgres://suar_test:suar_test_password@127.0.0.1:5432/suar_test?sslmode=disable
 
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Run Frontend tests with coverage
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npx vitest run --coverage
+          sed -i 's|^SF:src/|SF:frontend/src/|' coverage/lcov.info
+
       - name: SonarCloud Scan
         uses: SonarSource/sonarqube-scan-action@v5
         env:

@@ -135,6 +135,30 @@ describe('api client', () => {
 			await expect(getCurrentUser(fetchFn)).rejects.toMatchObject({ status: 401, code: 'unauthorized' });
 		});
 
+		it('getCurrentUser deduplicates concurrent default-fetch calls', async () => {
+			const originalFetch = globalThis.fetch;
+			let resolveFetch!: (res: Response) => void;
+			const spy = vi.fn(
+				() =>
+					new Promise<Response>((resolve) => {
+						resolveFetch = resolve;
+					})
+			);
+			globalThis.fetch = spy as unknown as typeof globalThis.fetch;
+			try {
+				const p1 = getCurrentUser(globalThis.fetch, { force: false });
+				const p2 = getCurrentUser(globalThis.fetch, { force: false });
+				expect(p1).toBe(p2);
+				expect(spy).toHaveBeenCalledTimes(1);
+				resolveFetch(jsonResponse(200, me));
+				const [r1, r2] = await Promise.all([p1, p2]);
+				expect(r1).toEqual(me);
+				expect(r2).toEqual(me);
+			} finally {
+				globalThis.fetch = originalFetch;
+			}
+		});
+
 		it('logout posts to /auth/logout and resolves to void', async () => {
 			const fetchFn = vi.fn(async () => jsonResponse(200, { ok: true }));
 			await expect(logout(fetchFn as unknown as Fetch)).resolves.toBeUndefined();
