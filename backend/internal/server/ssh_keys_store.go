@@ -195,7 +195,7 @@ func (s *Store) GetSSHKeyDetail(ctx context.Context, id int64) (SSHKeyDetail, er
 				args = append(args, scopeArgs...)
 			}
 		}
-		query += ` ORDER BY LOWER(s.name) ASC, s.id ASC`
+		query += ` ORDER BY ` + NaturalSortExpr("s.name") + `, LOWER(s.name) ASC, s.id ASC`
 
 		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {

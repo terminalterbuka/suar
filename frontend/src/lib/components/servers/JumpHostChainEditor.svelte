@@ -3,6 +3,7 @@
 	import type { ServerResponse } from '$lib/api/client';
 	import { Button } from '$lib/components/ui/button';
 	import { Select } from '$lib/components/ui/select';
+	import { compareNatural } from '$lib/utils/naturalSort';
 
 	interface Props {
 		value: string[];
@@ -36,6 +37,7 @@
 					if (taken.has(String(s.id))) return false;
 					return true;
 				})
+				.sort((a, b) => compareNatural(a.name, b.name) || a.id - b.id)
 				.map((s) => ({
 					value: String(s.id),
 					label: `${s.name} (${s.hostname}:${s.port})`

@@ -291,7 +291,7 @@ func (s *Store) List(ctx context.Context) ([]Server, error) {
 			args = append(args, scopeArgs...)
 		}
 	}
-	query += ` ORDER BY LOWER(s.name)`
+	query += ` ORDER BY ` + NaturalSortExpr("s.name") + `, LOWER(s.name) ASC, s.id ASC`
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -632,7 +632,7 @@ func (s *Store) ListDependentServers(ctx context.Context, jumpHostID int64) ([]S
 		`SELECT s.id, s.name FROM servers s
 		 WHERE s.jump_host_id = $1
 		    OR EXISTS (SELECT 1 FROM server_jump_hosts j WHERE j.server_id = s.id AND j.jump_host_id = $1)
-		 ORDER BY LOWER(s.name), s.id`, jumpHostID)
+		 ORDER BY `+NaturalSortExpr("s.name")+`, LOWER(s.name) ASC, s.id ASC`, jumpHostID)
 	if err != nil {
 		return nil, err
 	}

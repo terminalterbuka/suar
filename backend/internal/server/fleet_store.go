@@ -104,7 +104,7 @@ func fleetOrderBy(q FleetQuery) string {
 	case SortCheckedAt:
 		return `(m.checked_at IS NULL) ASC, m.checked_at ` + dir + `, s.id ASC`
 	default:
-		return `LOWER(s.name) ` + dir + `, s.id ASC`
+		return NaturalSortExpr("s.name") + ` ` + dir + `, LOWER(s.name) ` + dir + `, s.id ASC`
 	}
 }
 

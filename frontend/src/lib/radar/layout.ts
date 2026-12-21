@@ -7,6 +7,7 @@ import type {
 	RadarRingMode,
 	RadarVisualState
 } from '$lib/api/radar';
+import { compareNatural } from '$lib/utils/naturalSort';
 
 export interface RadarRingDefinition {
 	index: 0 | 1 | 2 | 3;
@@ -311,7 +312,7 @@ function compareCategoryOrder(
 	b: { label: string; groupId: number | null; count: number }
 ): number {
 	if (b.count !== a.count) return b.count - a.count;
-	const nameCmp = a.label.localeCompare(b.label, 'en', { sensitivity: 'base' });
+	const nameCmp = compareNatural(a.label, b.label);
 	if (nameCmp !== 0) return nameCmp;
 	const aId = a.groupId ?? Number.MAX_SAFE_INTEGER;
 	const bId = b.groupId ?? Number.MAX_SAFE_INTEGER;

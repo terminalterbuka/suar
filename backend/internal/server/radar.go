@@ -239,7 +239,7 @@ func radarSnapshotSQL(scopeClause string) string {
 	LEFT JOIN tag_agg ta ON ta.server_id = ss.id
 	LEFT JOIN jump_agg ja ON ja.server_id = ss.id
 	LEFT JOIN alert_agg aa ON aa.server_id = ss.id
-	ORDER BY LOWER(ss.name) ASC, ss.id ASC`
+	ORDER BY ` + NaturalSortExpr("ss.name") + `, LOWER(ss.name) ASC, ss.id ASC`
 }
 
 func severityFromRank(rank int) *string {

@@ -1,5 +1,13 @@
 # Changelog
 
+## [v2.0.3] — 2026-12-21 — Natural Sorting for Server Names & IPs
+
+Patch release switching server name and IP ordering from lexicographical to natural numeric sorting without database migrations (latest migration remains `0025_runbook_schedule_scope_mode.sql`).
+
+### Fixed
+- **Backend Natural Sort (`NaturalSortExpr` / `CompareNatural`):** Added a shared PostgreSQL 20-digit zero-padding expression (`regexp_replace`) and Go comparator in `backend/internal/server/natural_sort.go`, applied across Fleet Overview (`ASC`/`DESC`), Servers list, `ListByJumpHost`, Fleet Radar snapshot, and SSH key attached server listings so IPv4 addresses (`10.8.50.2` → `10.8.50.4` → `10.8.50.16`) and numbered hostnames (`web-1` → `web-2` → `web-10`) sort naturally.
+- **Frontend Natural Sort (`compareNatural`):** Added `frontend/src/lib/utils/naturalSort.ts` using `Intl.Collator` (`numeric: true, sensitivity: 'base'`) and applied it to the `JumpHostChainEditor.svelte` dropdown and Radar sector tie-breaking in `frontend/src/lib/radar/layout.ts`.
+
 ## [v2.0.2] — 2026-12-20 — Allow Any Server as Multi-Hop Jump Host
 
 Patch release removing the last legacy 1-hop direct-only restrictions from the multi-hop jump host editor without database migrations (latest migration remains `0025_runbook_schedule_scope_mode.sql`).
