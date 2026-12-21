@@ -16,8 +16,8 @@ func TestReserveLimits(t *testing.T) {
 	env := newTestEnv(t, nil)
 	ctx := context.Background()
 
-	// Per-user limit: 4.
-	for i := 0; i < 4; i++ {
+	// Per-user limit: 8.
+	for i := 0; i < 8; i++ {
 		hash := fmtHash(i)
 		env.resolver.add(hash, Identity{UserID: 1})
 		if _, err := env.registry.Reserve(ctx, hash, 1, "fp"); err != nil {
@@ -44,9 +44,9 @@ func TestReserveLimits(t *testing.T) {
 		t.Fatalf("per-server limit: %v, want ErrServerSessionLimit", err)
 	}
 
-	// Global limit: 32 total (4 + 8 used so far; add 20 more on fresh
+	// Global limit: 32 total (8 + 8 used so far; add 16 more on fresh
 	// servers to stay under the per-server bound).
-	for i := 0; i < 20; i++ {
+	for i := 0; i < 16; i++ {
 		hash := fmt.Sprintf("hash-g%d", i)
 		env.resolver.add(hash, Identity{UserID: int64(200 + i)})
 		if _, err := env.registry.Reserve(ctx, hash, int64(10+i), "fp"); err != nil {

@@ -108,6 +108,7 @@ describe('authenticated application shell', () => {
 		expect(within(nav).getByRole('link', { name: /Fleet/i })).toHaveAttribute('href', '/');
 		expect(within(nav).getByRole('link', { name: /Servers/i })).toHaveAttribute('href', '/servers');
 		expect(within(nav).getByRole('link', { name: /Alerts/i })).toHaveAttribute('href', '/alerts');
+		expect(within(nav).getByRole('link', { name: /Terminal/i })).toHaveAttribute('href', '/terminal');
 		expect(within(nav).getByRole('link', { name: /Radar/i })).toHaveAttribute('href', '/radar');
 		expect(within(nav).getByRole('link', { name: /Certificates/i })).toHaveAttribute('href', '/certificates');
 		expect(within(nav).getByRole('link', { name: /Runbooks/i })).toHaveAttribute('href', '/runbooks');
@@ -121,6 +122,7 @@ describe('authenticated application shell', () => {
 		renderShell('/', ['servers.read', 'servers.connect', 'alerts.read', 'logs.read', 'files.read', 'ssh_keys.read']);
 		const nav = mainNav();
 		expect(within(nav).getByRole('link', { name: /Alerts/i })).toHaveAttribute('href', '/alerts');
+		expect(within(nav).getByRole('link', { name: /Terminal/i })).toHaveAttribute('href', '/terminal');
 		expect(within(nav).getByRole('link', { name: /Radar/i })).toHaveAttribute('href', '/radar');
 		expect(within(nav).getByRole('link', { name: /SSH Keys/i })).toHaveAttribute('href', '/ssh-keys');
 		expect(within(nav).queryByRole('link', { name: /Users/i })).toBeNull();
@@ -161,6 +163,7 @@ describe('authenticated application shell', () => {
 		renderShell('/', []);
 		const nav = mainNav();
 		expect(within(nav).queryByRole('link', { name: /Radar/i })).toBeNull();
+		expect(within(nav).queryByRole('link', { name: /Terminal/i })).toBeNull();
 		expect(within(nav).queryByRole('link', { name: /Servers/i })).toBeNull();
 		expect(within(nav).queryByRole('link', { name: /Alerts/i })).toBeNull();
 		expect(within(nav).queryByRole('link', { name: /Certificates/i })).toBeNull();

@@ -1,5 +1,17 @@
 # Changelog
 
+## [v2.1.0] — 2026-12-21 — Terminal Workspace (`/terminal`)
+
+Minor release introducing the multi-server **Terminal Workspace (`/terminal`)** with up to 8 concurrent WebSSH sessions, desktop split 2-pane layout, collapsible Server Picker, and Quick Connect modal — with zero database migrations (latest migration remains `0025_runbook_schedule_scope_mode.sql`) and zero new npm/Go dependencies.
+
+### Added
+- **Terminal Workspace (`/terminal`) & Sidebar Navigation:** Added the `Terminal` navigation link (gated by `servers.connect`) with a collapsible `TerminalServerPicker.svelte` (desktop left panel / mobile drawer with auto-close on select, `autocomplete="off"`, natural sort, status dot, jump hop indicator, and open session badge), `TerminalTabBar.svelte`, and `TerminalQuickConnectModal.svelte` (`Ctrl+Shift+K` / `Cmd+Shift+K`).
+- **DOM-Persistent Multi-Tab & Split 2-Pane:** All open `<TerminalSession>` instances remain mounted in the DOM (switched via CSS visibility so scrollback and connections stay live), with explicit `lg:col-start-1` / `lg:col-start-2` grid placement in split mode, `Alt+1..8` tab switching (never intercepting `Ctrl+C`/`W`/`T`/`R`/`A`/`D`/`L`), `beforeunload` active-session guard, and `/terminal?server={id}` deep linking.
+- **Standalone Handoff & Shared Components:** Extracted `TerminalSession.svelte` and headless `$lib/terminal/workspace.ts` (zero Broadcast Input) and added an **"Open in Workspace"** button on `/servers/[id]/terminal`.
+
+### Changed
+- **Backend Concurrent Session Limit:** Raised default `MaxSessionsPerUser` in `backend/internal/terminal/terminal.go` from `4` to `8` to align with `MAX_TERMINAL_TABS = 8` (keeping `MaxSessionsPerServer: 8` and `MaxSessionsTotal: 32`).
+
 ## [v2.0.3] — 2026-12-21 — Natural Sorting for Server Names & IPs
 
 Patch release switching server name and IP ordering from lexicographical to natural numeric sorting without database migrations (latest migration remains `0025_runbook_schedule_scope_mode.sql`).

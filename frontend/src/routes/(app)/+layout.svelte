@@ -17,6 +17,7 @@
 		Server,
 		Settings,
 		ShieldCheck,
+		Terminal,
 		TerminalSquare,
 		Users,
 		X
@@ -61,6 +62,9 @@
 										{ href: '/radar', label: 'Radar', icon: Radar },
 										{ href: '/servers', label: 'Servers', icon: Server }
 									]
+								: []),
+							...(hasPermission(data.user, 'servers.connect')
+								? [{ href: '/terminal', label: 'Terminal', icon: Terminal }]
 								: []),
 							...(hasPermission(data.user, 'alerts.read')
 								? [{ href: '/alerts', label: 'Alerts', icon: Bell }]

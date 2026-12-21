@@ -56,7 +56,7 @@ type Limits struct {
 // DefaultLimits are the v0.4.0 defaults.
 func DefaultLimits() Limits {
 	return Limits{
-		MaxSessionsPerUser:   4,
+		MaxSessionsPerUser:   8,
 		MaxSessionsPerServer: 8,
 		MaxSessionsTotal:     32,
 		IdleTimeout:          10 * time.Minute,

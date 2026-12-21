@@ -451,7 +451,7 @@ func TestFourSessionsLimitPairingAndLogout(t *testing.T) {
 		pty     *fakePTY
 	}
 	var live []resources
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 8; i++ {
 		conn := newFakeConn()
 		client := &fakeClient{}
 		pty := newFakePTY()
@@ -462,18 +462,18 @@ func TestFourSessionsLimitPairingAndLogout(t *testing.T) {
 			pty:     pty,
 		})
 	}
-	if n := env.registry.Count(); n != 4 {
-		t.Fatalf("registry count = %d, want 4", n)
+	if n := env.registry.Count(); n != 8 {
+		t.Fatalf("registry count = %d, want 8", n)
 	}
 
-	overHash := "five"
+	overHash := "nine"
 	env.resolver.add(overHash, Identity{UserID: 7})
 	if _, err := env.registry.Reserve(context.Background(), overHash, 1, "fp"); err != ErrUserSessionLimit {
-		t.Fatalf("5th reservation = %v, want ErrUserSessionLimit", err)
+		t.Fatalf("9th reservation = %v, want ErrUserSessionLimit", err)
 	}
 
 	env.registry.KillUser(7)
-	waitFor(t, 5*time.Second, "four sessions reaped", func() bool {
+	waitFor(t, 5*time.Second, "eight sessions reaped", func() bool {
 		for _, item := range live {
 			select {
 			case <-item.session.teardownDone:
@@ -481,12 +481,12 @@ func TestFourSessionsLimitPairingAndLogout(t *testing.T) {
 				return false
 			}
 		}
-		return env.registry.Count() == 0 && len(env.audit.closes()) == 4
+		return env.registry.Count() == 0 && len(env.audit.closes()) == 8
 	})
 
 	opens, closes := env.audit.opens(), env.audit.closes()
-	if len(opens) != 4 || len(closes) != 4 {
-		t.Fatalf("audit events: opens=%d closes=%d, want 4/4", len(opens), len(closes))
+	if len(opens) != 8 || len(closes) != 8 {
+		t.Fatalf("audit events: opens=%d closes=%d, want 8/8", len(opens), len(closes))
 	}
 	pairs := map[string]int{}
 	for _, close := range closes {

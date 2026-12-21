@@ -74,6 +74,14 @@
 				<span class="hidden truncate font-mono sm:inline">
 					{server.username}@{server.hostname}:{server.port}
 				</span>
+				<Button
+					variant="outline"
+					size="sm"
+					class="h-7 px-2 text-xs"
+					href="/terminal?server={server.id}"
+				>
+					Open in Workspace
+				</Button>
 			</div>
 		{/if}
 	</div>
