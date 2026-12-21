@@ -1,6 +1,7 @@
 <script lang="ts">
 	import {
 		Columns2,
+		FolderOpen,
 		PanelLeft,
 		RotateCw,
 		Search,
@@ -18,11 +19,15 @@
 		primaryTabId: string | null;
 		secondaryTabId: string | null;
 		pickerOpen: boolean;
+		canReadFiles?: boolean;
+		sftpOpen?: boolean;
+		hasActiveTab?: boolean;
 		activeTabStatus?: TerminalTab['status'] | null;
 		onSelectTab: (tabId: string) => void;
 		onCloseTab: (tabId: string) => void;
 		onToggleSplit: () => void;
 		onTogglePicker: () => void;
+		onToggleSftp?: () => void;
 		onOpenQuickConnect: () => void;
 		onReconnectActive?: () => void;
 	}
@@ -33,11 +38,15 @@
 		primaryTabId,
 		secondaryTabId,
 		pickerOpen,
+		canReadFiles = false,
+		sftpOpen = false,
+		hasActiveTab = false,
 		activeTabStatus = null,
 		onSelectTab,
 		onCloseTab,
 		onToggleSplit,
 		onTogglePicker,
+		onToggleSftp,
 		onOpenQuickConnect,
 		onReconnectActive
 	}: Props = $props();
@@ -118,6 +127,22 @@
 			>
 				<RotateCw class="size-3" aria-hidden="true" />
 				<span class="hidden sm:inline">Reconnect</span>
+			</button>
+		{/if}
+
+		{#if canReadFiles}
+			<button
+				type="button"
+				class="inline-flex h-7 items-center gap-1 rounded-md border border-input bg-background px-2 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-45 {sftpOpen
+					? 'border-primary/40 bg-muted'
+					: ''}"
+				data-testid="toggle-sftp-drawer"
+				aria-pressed={sftpOpen}
+				disabled={!hasActiveTab}
+				onclick={() => onToggleSftp?.()}
+			>
+				<FolderOpen class="size-3.5" aria-hidden="true" />
+				<span class="hidden sm:inline">SFTP</span>
 			</button>
 		{/if}
 

@@ -193,6 +193,7 @@ func serve() error {
 		Opener:   filesSFTPOpener{mgr: sshMgr},
 		Audit:    auditStore,
 	})
+	defer filesSvc.Close()
 	runtimeSvc := runtime.NewService(runtime.ServiceOptions{
 		Resolver: runtimeServerResolver{servers: serverSvc},
 		Opener:   runtimeSessionOpener{mgr: sshMgr},

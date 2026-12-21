@@ -183,6 +183,9 @@ export async function fetchApi<T>(
 			err && 'message' in err && typeof err.message === 'string' ? err.message : `HTTP ${res.status}`;
 		const retry =
 			err && 'retryAfterSeconds' in err ? parseRetryAfter(err.retryAfterSeconds) : undefined;
+		if (res.status === 401) {
+			invalidateCurrentUserCache();
+		}
 		notifyUnauthorizedIfSessionExpired(path, res.status, code);
 		throw new ApiError(res.status, code, message, retry);
 	}
@@ -203,12 +206,23 @@ export function getVersion(fetchFn: Fetch = fetch): Promise<VersionInfo> {
 	return request<VersionInfo>('/version', fetchFn);
 }
 
+const CURRENT_USER_CACHE_TTL_MS = 30_000;
+let cachedCurrentUser: { value: CurrentUserWithPermissions; expiresAt: number } | null = null;
+let pendingCurrentUser: Promise<CurrentUserWithPermissions> | null = null;
+
+/** Clears the short-lived in-memory /auth/me cache. */
+export function invalidateCurrentUserCache(): void {
+	cachedCurrentUser = null;
+	pendingCurrentUser = null;
+}
+
 /** Authenticates and establishes the HttpOnly session cookie, or returns a 2FA challenge. */
 export function login(
 	username: string,
 	password: string,
 	fetchFn: Fetch = fetch
 ): Promise<LoginResponse> {
+	invalidateCurrentUserCache();
 	return request<LoginResponse>('/auth/login', fetchFn, {
 		init: {
 			method: 'POST',
@@ -220,6 +234,7 @@ export function login(
 
 /** Invalidates the server-side session. */
 export function logout(fetchFn: Fetch = fetch): Promise<void> {
+	invalidateCurrentUserCache();
 	return request<{ ok: boolean }>('/auth/logout', fetchFn, { init: { method: 'POST' } }).then(
 		() => undefined
 	);
@@ -227,10 +242,35 @@ export function logout(fetchFn: Fetch = fetch): Promise<void> {
 
 /**
  * Returns the current identity with its effective permissions; rejects with
- * ApiError 401 when unauthenticated.
+ * ApiError 401 when unauthenticated. Uses a 30s in-memory cache for the
+ * default `fetch` so in-app navigation avoids redundant /auth/me waterfalls.
  */
-export function getCurrentUser(fetchFn: Fetch = fetch): Promise<CurrentUserWithPermissions> {
-	return request<CurrentUserWithPermissions>('/auth/me', fetchFn);
+export function getCurrentUser(
+	fetchFn: Fetch = fetch,
+	options?: { force?: boolean }
+): Promise<CurrentUserWithPermissions> {
+	const useCache = !options?.force && fetchFn === globalThis.fetch;
+	if (useCache) {
+		if (cachedCurrentUser && Date.now() < cachedCurrentUser.expiresAt) {
+			return Promise.resolve(cachedCurrentUser.value);
+		}
+		if (pendingCurrentUser) {
+			return pendingCurrentUser;
+		}
+	}
+	const req = request<CurrentUserWithPermissions>('/auth/me', fetchFn).then((user) => {
+		if (useCache) {
+			cachedCurrentUser = { value: user, expiresAt: Date.now() + CURRENT_USER_CACHE_TTL_MS };
+		}
+		return user;
+	});
+	if (useCache) {
+		pendingCurrentUser = req.finally(() => {
+			pendingCurrentUser = null;
+		});
+		return pendingCurrentUser;
+	}
+	return req;
 }
 
 export type AuthMethod = 'password' | 'ssh_key' | 'vault_key';

@@ -122,7 +122,7 @@ Suar's network collector reads `/proc/net/route` and `/proc/net/dev` directly (n
 
 ### Chained Jump Hosts (Up to 5 Hops)
 
-**Add Server** keeps the single-dropdown flow for the common 0- or 1-hop case. Use the **`+`** button to append another hop (enabled only when the last hop is selected and fewer than 5 hops exist). Each extra row shows its order (`Hop 1`, `Hop 2`, ...), with `↑` / `↓` to reorder and `×` to remove it. Reducing back to one row restores the compact single dropdown. A preview shows the full path: `Suar → Hop 1 → Hop 2 → Target`.
+Both **Add Server** and **Edit Server** share `JumpHostChainEditor` for 0- to 5-hop chains. Any registered server (including non-direct hosts) can be selected as a hop. Use the **`+`** button to append another hop (enabled only when the last hop is selected and fewer than 5 hops exist). Each extra row shows its order (`Hop 1`, `Hop 2`, ...), with `↑` / `↓` to reorder and `×` to remove it. A preview shows the full path: `Suar → Hop 1 → Hop 2 → Target`.
 
 - **Flat, explicit chain:** Suar connects to each hop in the listed order (`Suar → Hop 1 → Hop 2 → Target`) and never recursively expands a hop's own jump-host configuration.
 - **Validation:** At most 5 hops, no duplicate host in a chain, no server as its own jump host, and every host must exist and be visible under your RBAC permissions. The legacy single `jump_host_id` field stays supported: if only it is sent it becomes hop 1; if `jump_host_ids` is sent it is the source of truth and the legacy column is synced to hop 1 (or `NULL`).

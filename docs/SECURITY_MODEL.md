@@ -8,7 +8,7 @@ Suar operates without installing any agent or daemon on managed Linux servers. E
 
 | Dimension | Hardened OpenSSH (Suar) | Traditional Persistent Agent |
 |---|---|---|
-| **Network attack surface** | Reuses existing `sshd` (often already restricted to VPN, Tailscale, or a 1-hop bastion) | Opens an extra listening port or maintains outbound control-plane tunnels 24/7 |
+| **Network attack surface** | Reuses existing `sshd` (often already restricted to VPN, Tailscale, or a chained bastion up to 5 hops) | Opens an extra listening port or maintains outbound control-plane tunnels 24/7 |
 | **Remote privilege footprint** | Runs as an unprivileged user (`suar-mon`) for monitoring; elevated access is optional and scoped | Commonly runs continuously as `root` or a privileged service account |
 | **Remote code & supply chain** | Zero extra binaries, runtimes, or auto-update daemons on managed hosts | Adds a third-party binary that must be patched, monitored, and audited across every host |
 | **Blast radius on compromise** | Limited by target OS user permissions and `authorized_keys` restrictions | Compromise of the agent daemon or control plane grants direct `root` execution |
@@ -22,7 +22,7 @@ Suar pairs OS-level least privilege on target servers with internal controls ins
 
 - **Encrypted SSH Credential Vault:** Inline passwords/keys and central vault SSH keys are encrypted at rest with **AES-256-GCM** (`SUAR_CREDENTIAL_KEY` / `SUAR_CREDENTIAL_KEY_FILE`), bound with server/key-specific Additional Authenticated Data (AAD), and never returned in API responses or logs.
 - **Explicit Host-Key Verification:** Suar rejects automatic Trust-On-First-Use (TOFU). Operators must scan, verify the SHA-256 fingerprint out-of-band, and explicitly trust the host key before any authenticated connection or monitoring poll runs.
-- **1-Hop SSH Jump Host (Bastion):** Private-network servers can be reached through any trusted bastion registered in Suar, keeping internal hosts off the public internet while enforcing strict 1-hop limits and `ON DELETE RESTRICT` dependency guards.
+- **Chained SSH Jump Hosts (Up to 5 Hops):** Private-network servers can be reached through an explicit flat chain of up to 5 trusted bastions registered in Suar (any server, including non-direct hosts, can be used as a hop), with reverse teardown on failure and `ON DELETE RESTRICT` dependency guards.
 - **Scoped RBAC & TOTP 2FA:** Access is deny-by-default (`requirePermission`), further narrowed by per-user group/tag scope (`AccessScopeFilter`), with optional TOTP two-factor authentication and recovery codes.
 - **Fail-Closed Audit Log:** Interactive WebSSH session open/close pairs, SFTP writes/edits, runbook executions, credential/key rotations, and user/RBAC mutations are recorded in a searchable audit trail.
 

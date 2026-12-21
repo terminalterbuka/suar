@@ -166,6 +166,7 @@ func NewHandler(d Deps) http.Handler {
 	}
 
 	var h http.Handler = mux
+	h = gzipMiddleware(h)
 	if d.Auth != nil {
 		h = checkOrigin(h)
 	}

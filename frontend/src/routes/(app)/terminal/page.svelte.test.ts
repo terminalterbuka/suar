@@ -10,7 +10,8 @@ const mocks = vi.hoisted(() => ({
 	} as { id: number; username: string; role: string; permissions: string[] } | null,
 	url: new URL('http://localhost/terminal'),
 	getFleetOverview: vi.fn(),
-	listServers: vi.fn()
+	listServers: vi.fn(),
+	listFiles: vi.fn()
 }));
 
 vi.mock('$app/state', () => ({
@@ -30,6 +31,14 @@ vi.mock('$lib/api/client', async (importOriginal) => {
 		...actual,
 		getFleetOverview: mocks.getFleetOverview,
 		listServers: mocks.listServers
+	};
+});
+
+vi.mock('$lib/files/client', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/files/client')>();
+	return {
+		...actual,
+		listFiles: mocks.listFiles
 	};
 });
 
@@ -62,8 +71,10 @@ describe('Terminal Workspace Page (/terminal)', () => {
 		mocks.url = new URL('http://localhost/terminal');
 		mocks.getFleetOverview.mockReset();
 		mocks.listServers.mockReset();
+		mocks.listFiles.mockReset();
 		mocks.getFleetOverview.mockResolvedValue(mockFleet);
 		mocks.listServers.mockResolvedValue([]);
+		mocks.listFiles.mockResolvedValue({ path: '/', entries: [{ name: 'etc', type: 'dir', size: 0, mode: 'drwxr-xr-x', modTime: '' }] });
 	});
 
 	it('denies access without calling API when servers.connect is missing', () => {
@@ -144,5 +155,100 @@ describe('Terminal Workspace Page (/terminal)', () => {
 		const activeEvt = new Event('beforeunload', { cancelable: true });
 		window.dispatchEvent(activeEvt);
 		expect(activeEvt.defaultPrevented).toBe(true);
+	});
+
+	it('gates SFTP drawer by files.read, keeps it closed by default, follows active tab, and auto-closes', async () => {
+		// Without files.read -> SFTP toggle hidden
+		mocks.user = { id: 1, username: 'op', role: 'operator', permissions: ['servers.read', 'servers.connect'] };
+		const noPerm = render(TerminalWorkspacePage);
+		await waitFor(() => expect(screen.getByTestId('picker-server-2')).toBeInTheDocument());
+		expect(screen.queryByTestId('toggle-sftp-drawer')).toBeNull();
+		noPerm.unmount();
+
+		// With files.read -> default closed, lazy load on open
+		mocks.user = { id: 1, username: 'admin', role: 'admin', permissions: ['servers.read', 'servers.connect', 'files.read'] };
+		render(TerminalWorkspacePage);
+		await waitFor(() => expect(screen.getByTestId('picker-server-2')).toBeInTheDocument());
+		expect(mocks.listFiles).not.toHaveBeenCalled();
+
+		await fireEvent.click(screen.getByTestId('picker-server-2'));
+		await fireEvent.click(screen.getByTestId('toggle-sftp-drawer'));
+		await waitFor(() => expect(mocks.listFiles).toHaveBeenCalledWith(2, '/', expect.anything(), expect.anything()));
+		expect(screen.getByTestId('terminal-sftp-drawer')).toHaveAttribute('data-server-id', '2');
+
+		// Switch tab to server 3 -> SFTP drawer follows active tab
+		await fireEvent.click(screen.getByTestId('picker-server-3'));
+		await waitFor(() => expect(screen.getByTestId('terminal-sftp-drawer')).toHaveAttribute('data-server-id', '3'));
+
+		// Close both tabs -> SFTP drawer auto-closes
+		const closeButtons = screen.getAllByRole('button', { name: /^Close / });
+		await fireEvent.click(closeButtons[0]);
+		const remaining = screen.getAllByRole('button', { name: /^Close / });
+		await fireEvent.click(remaining[0]);
+		expect(screen.queryByTestId('terminal-sftp-drawer')).toBeNull();
+	});
+
+	it('shows Upload button only when user has files.write', async () => {
+		mocks.user = {
+			id: 1,
+			username: 'viewer',
+			role: 'viewer',
+			permissions: ['servers.connect', 'servers.read', 'files.read']
+		};
+		const { unmount } = render(TerminalWorkspacePage);
+		await waitFor(() => expect(screen.getByTestId('picker-server-2')).toBeInTheDocument());
+		await fireEvent.click(screen.getByTestId('picker-server-2'));
+		await fireEvent.click(screen.getByTestId('toggle-sftp-drawer'));
+		await waitFor(() => expect(screen.getByTestId('terminal-sftp-drawer')).toBeInTheDocument());
+		expect(screen.queryByTestId('sftp-upload')).toBeNull();
+		unmount();
+
+		mocks.user = {
+			id: 1,
+			username: 'admin',
+			role: 'admin',
+			permissions: ['servers.connect', 'servers.read', 'files.read', 'files.write']
+		};
+		render(TerminalWorkspacePage);
+		await waitFor(() => expect(screen.getByTestId('picker-server-2')).toBeInTheDocument());
+		await fireEvent.click(screen.getByTestId('picker-server-2'));
+		await fireEvent.click(screen.getByTestId('toggle-sftp-drawer'));
+		await waitFor(() => expect(screen.getByTestId('sftp-upload')).toBeInTheDocument());
+	});
+
+	it('opens FileEditorModal when clicking a file and closes it on server switch', async () => {
+		mocks.user = {
+			id: 1,
+			username: 'admin',
+			role: 'admin',
+			permissions: ['servers.connect', 'servers.read', 'files.read', 'files.write']
+		};
+		mocks.listFiles.mockResolvedValue({
+			path: '/',
+			entries: [
+				{
+					name: 'app.conf',
+					path: '/app.conf',
+					type: 'file',
+					size: 12,
+					mode: '0644',
+					modTime: '2026-12-21T00:00:00Z'
+				}
+			],
+			truncated: false
+		});
+
+		render(TerminalWorkspacePage);
+		await waitFor(() => expect(screen.getByTestId('picker-server-2')).toBeInTheDocument());
+		await fireEvent.click(screen.getByTestId('picker-server-2'));
+		await fireEvent.click(screen.getByTestId('toggle-sftp-drawer'));
+		await waitFor(() => expect(screen.getByTestId('sftp-file-entry')).toBeInTheDocument());
+
+		await fireEvent.click(screen.getByTestId('sftp-file-entry'));
+		await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+
+		// Switch active tab to server 3 -> editor modal must close
+		await fireEvent.click(screen.getByTestId('picker-server-3'));
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 	});
 });

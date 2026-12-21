@@ -9,6 +9,7 @@
 		type PickerServer
 	} from '$lib/components/terminal/TerminalServerPicker.svelte';
 	import TerminalSession from '$lib/components/terminal/TerminalSession.svelte';
+	import TerminalSftpDrawer from '$lib/components/terminal/TerminalSftpDrawer.svelte';
 	import TerminalTabBar from '$lib/components/terminal/TerminalTabBar.svelte';
 	import {
 		MAX_TERMINAL_TABS,
@@ -27,12 +28,15 @@
 		(page.data?.user as CurrentUserWithPermissions | null | undefined) ?? null
 	);
 	const canConnect = $derived(hasPermission(currentUser, 'servers.connect'));
+	const canReadFiles = $derived(hasPermission(currentUser, 'files.read'));
+	const canWriteFiles = $derived(hasPermission(currentUser, 'files.write'));
 
 	let ws = $state(createInitialWorkspaceState());
 	let servers = $state<PickerServer[]>([]);
 	let loadingServers = $state(false);
 	let serversError = $state<string | null>(null);
 	let pickerOpen = $state(true);
+	let sftpOpen = $state(false);
 	let quickConnectOpen = $state(false);
 	let limitNotice = $state<string | null>(null);
 
@@ -122,6 +126,15 @@
 		limitNotice = null;
 		delete sessionRefs[tabId];
 		ws = closeTab(ws, tabId);
+		if (ws.tabs.length === 0) {
+			sftpOpen = false;
+		}
+		void syncVisibleLayouts();
+	}
+
+	function handleToggleSftp() {
+		if (!activeTab) return;
+		sftpOpen = !sftpOpen;
 		void syncVisibleLayouts();
 	}
 
@@ -228,11 +241,15 @@
 			primaryTabId={ws.primaryTabId}
 			secondaryTabId={ws.secondaryTabId}
 			{pickerOpen}
+			{canReadFiles}
+			{sftpOpen}
+			hasActiveTab={activeTab !== null}
 			activeTabStatus={activeTab?.status ?? null}
 			onSelectTab={handleSelectTab}
 			onCloseTab={handleCloseTab}
 			onToggleSplit={handleToggleSplit}
 			onTogglePicker={handleTogglePicker}
+			onToggleSftp={handleToggleSftp}
 			onOpenQuickConnect={() => (quickConnectOpen = true)}
 			onReconnectActive={handleReconnectActive}
 		/>
@@ -351,6 +368,19 @@
 					</div>
 				{/if}
 			</div>
+
+			{#if canReadFiles && activeTab}
+				<TerminalSftpDrawer
+					serverId={activeTab.serverId}
+					serverName={activeTab.serverName}
+					open={sftpOpen}
+					canWrite={canWriteFiles}
+					onClose={() => {
+						sftpOpen = false;
+						void syncVisibleLayouts();
+					}}
+				/>
+			{/if}
 		</div>
 
 		<TerminalQuickConnectModal

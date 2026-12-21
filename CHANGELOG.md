@@ -1,5 +1,18 @@
 # Changelog
 
+## [v2.2.0] — 2026-12-21 — Performance Optimizations & Terminal SFTP Drawer
+
+Minor release improving HTTP/SFTP loading performance and adding a collapsible **SFTP Drawer** inside **Terminal Workspace (`/terminal`)** — with zero database migrations (latest migration remains `0025_runbook_schedule_scope_mode.sql`) and zero new npm/Go dependencies.
+
+### Added
+- **HTTP Gzip Compression Middleware (`backend/internal/httpapi/gzip.go`):** Stdlib `compress/gzip` middleware backed by `sync.Pool`, stripping raw `Content-Length`, adding `Vary: Accept-Encoding`, preserving `Unwrap()` / `Flush()`, and strictly bypassing `HEAD`, WebSocket upgrades, SSE streams, and binary file downloads.
+- **Bounded SFTP Session Reuse Pool (`backend/internal/files/pool.go`):** Caches authenticated SFTP sessions keyed by `(userID, serverID, dialFingerprint)` (SHA-256 of target host/port/user/host-key/credentials and ordered jump-host chain), with `75s` idle TTL, `30s` reaper, limits of `4` per user / `24` global (LRU eviction), per-entry mutex serialization, transparent 1× retry on stale connection errors for read operations (`List`, `Preview`, `ReadTextFile`), and graceful `Close()` teardown in `cmd/suar/main.go`. `OpenDownload` retains a dedicated connection so large streams never hold pool locks.
+- **In-Memory `getCurrentUser()` Cache & Deduplication (`frontend/src/lib/api/client.ts`):** Added a `30s` in-memory TTL cache and in-flight request deduplication for default-`fetch` `/api/v1/auth/me` calls to eliminate redundant auth round-trips during in-app navigation, with automatic invalidation on `login()`, `logout()`, and `401` responses.
+- **Collapsible SFTP Drawer in `/terminal` (`TerminalSftpDrawer.svelte`):** Toggleable right-side drawer (default closed, RBAC `files.read`) that lazy-loads the active tab's server directory with `AbortController`, integrates inline `FileEditorModal.svelte` (SHA-256, `409`/`413`/`415`, `≤ 1 MiB`), adds RBAC-gated **Upload** (`files.write`), closes the editor automatically when switching active servers, auto-closes when all tabs close, and triggers terminal `fit()` on toggle.
+
+### Changed
+- **Documentation Sync:** Updated `docs/SECURITY_MODEL.md` and `docs/OPERATOR_GUIDE.md` to replace stale 1-hop bastion / Add-Server-only wording with the current chained multi-hop jump host model (up to 5 hops, any server eligible, shared `JumpHostChainEditor` on Add & Edit Server).
+
 ## [v2.1.0] — 2026-12-21 — Terminal Workspace (`/terminal`)
 
 Minor release introducing the multi-server **Terminal Workspace (`/terminal`)** with up to 8 concurrent WebSSH sessions, desktop split 2-pane layout, collapsible Server Picker, and Quick Connect modal — with zero database migrations (latest migration remains `0025_runbook_schedule_scope_mode.sql`) and zero new npm/Go dependencies.

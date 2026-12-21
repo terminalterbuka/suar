@@ -52,6 +52,7 @@ type ServiceOptions struct {
 	OpTimeout       time.Duration
 	TransferTimeout time.Duration
 	Now             func() time.Time
+	Pool            *SessionPool
 }
 
 // Service implements pure-SFTP remote file management operations.
@@ -62,6 +63,7 @@ type Service struct {
 	opTimeout       time.Duration
 	transferTimeout time.Duration
 	now             func() time.Time
+	pool            *SessionPool
 }
 
 // NewService builds a files Service with sensible default timeouts.
@@ -78,6 +80,10 @@ func NewService(opts ServiceOptions) *Service {
 	if now == nil {
 		now = time.Now
 	}
+	pool := opts.Pool
+	if pool == nil {
+		pool = NewSessionPool(PoolOptions{Now: now})
+	}
 	return &Service{
 		resolver:        opts.Resolver,
 		opener:          opts.Opener,
@@ -85,7 +91,70 @@ func NewService(opts ServiceOptions) *Service {
 		opTimeout:       opTimeout,
 		transferTimeout: transferTimeout,
 		now:             now,
+		pool:            pool,
 	}
+}
+
+// Close shuts down the underlying SFTP session pool.
+func (s *Service) Close() {
+	if s.pool != nil {
+		s.pool.Close()
+	}
+}
+
+// InvalidateServer evicts pooled SFTP sessions for the given server ID.
+func (s *Service) InvalidateServer(serverID int64) {
+	if s.pool != nil {
+		s.pool.InvalidateServer(serverID)
+	}
+}
+
+// InvalidateUser evicts pooled SFTP sessions for the given user ID.
+func (s *Service) InvalidateUser(userID int64) {
+	if s.pool != nil {
+		s.pool.InvalidateUser(userID)
+	}
+}
+
+func (s *Service) openPooledSession(ctx context.Context, userID, serverID int64, timeout time.Duration) (context.Context, context.CancelFunc, *sftp.Client, func(discard bool), bool, error) {
+	dialReq, _, err := s.resolver.ResolveDialRequest(ctx, serverID)
+	if err != nil {
+		return nil, nil, nil, nil, false, err
+	}
+	opCtx, cancel := context.WithTimeout(ctx, timeout)
+	key := poolKey{
+		userID:      userID,
+		serverID:    serverID,
+		fingerprint: dialFingerprint(dialReq),
+	}
+	cli, release, reused, err := s.pool.Acquire(opCtx, key, func(dctx context.Context) (*sftp.Client, func() error, error) {
+		return s.opener.OpenSFTP(dctx, dialReq)
+	})
+	if err != nil {
+		cancel()
+		return nil, nil, nil, nil, false, err
+	}
+	return opCtx, cancel, cli, release, reused, nil
+}
+
+func (s *Service) withPooledRead(ctx context.Context, userID, serverID int64, timeout time.Duration, fn func(opCtx context.Context, cli *sftp.Client) error) error {
+	opCtx, cancel, cli, release, reused, err := s.openPooledSession(ctx, userID, serverID, timeout)
+	if err != nil {
+		return err
+	}
+	err = fn(opCtx, cli)
+	if err != nil && reused && isStaleConnError(err) {
+		release(true)
+		cancel()
+		opCtx, cancel, cli, release, _, err = s.openPooledSession(ctx, userID, serverID, timeout)
+		if err != nil {
+			return err
+		}
+		err = fn(opCtx, cli)
+	}
+	release(isStaleConnError(err))
+	cancel()
+	return err
 }
 
 func (s *Service) openSession(ctx context.Context, serverID int64, timeout time.Duration) (context.Context, context.CancelFunc, *sftp.Client, func() error, error) {
@@ -114,81 +183,103 @@ func (s *Service) List(ctx context.Context, userID, serverID int64, rawPath stri
 		}
 	}
 
-	opCtx, cancel, cli, closer, err := s.openSession(ctx, serverID, s.opTimeout)
+	opCtx, cancel, cli, release, reused, err := s.openPooledSession(ctx, userID, serverID, s.opTimeout)
 	if err != nil {
 		return ListResult{}, err
 	}
-	defer func() {
-		_ = closer()
-		cancel()
-	}()
 
-	if cleanPath == "" {
-		wd, err := cli.Getwd()
-		if err != nil {
-			return ListResult{}, mapSFTPError(opCtx, err)
-		}
-		cleanPath, err = CleanAbsolutePath(wd)
-		if err != nil {
-			return ListResult{}, mapSFTPError(opCtx, err)
-		}
-	}
-
-	dirInfo, err := cli.Stat(cleanPath)
-	if err != nil {
-		return ListResult{}, mapSFTPError(opCtx, err)
-	}
-	if !dirInfo.IsDir() {
-		return ListResult{}, ErrInvalidPath
-	}
-
-	rawEntries, err := cli.ReadDir(cleanPath)
-	if err != nil {
-		return ListResult{}, mapSFTPError(opCtx, err)
-	}
-
-	entries := make([]FileEntry, 0, len(rawEntries))
-	for _, info := range rawEntries {
-		name := info.Name()
-		if name == "." || name == ".." {
-			continue
-		}
-		entryPath := path.Join(cleanPath, name)
-		entryType := classifyFileType(info)
-		linkTarget := ""
-		if entryType == "symlink" {
-			if target, lerr := cli.ReadLink(entryPath); lerr == nil {
-				linkTarget = target
+	listWithClient := func(c context.Context, client *sftp.Client, p string) (string, []FileEntry, bool, error) {
+		if p == "" {
+			wd, werr := client.Getwd()
+			if werr != nil {
+				return "", nil, false, werr
+			}
+			var cerr error
+			p, cerr = CleanAbsolutePath(wd)
+			if cerr != nil {
+				return "", nil, false, cerr
 			}
 		}
-		entries = append(entries, FileEntry{
-			Name:       name,
-			Path:       entryPath,
-			Type:       entryType,
-			Size:       info.Size(),
-			Mode:       formatMode(uint32(info.Mode().Perm())),
-			ModTime:    info.ModTime().UTC().Format(time.RFC3339),
-			LinkTarget: linkTarget,
+
+		dirInfo, serr := client.Stat(p)
+		if serr != nil {
+			return "", nil, false, serr
+		}
+		if !dirInfo.IsDir() {
+			return "", nil, false, ErrInvalidPath
+		}
+
+		rawEntries, rerr := client.ReadDir(p)
+		if rerr != nil {
+			return "", nil, false, rerr
+		}
+
+		entries := make([]FileEntry, 0, len(rawEntries))
+		for _, info := range rawEntries {
+			name := info.Name()
+			if name == "." || name == ".." {
+				continue
+			}
+			entryPath := path.Join(p, name)
+			entryType := classifyFileType(info)
+			linkTarget := ""
+			if entryType == "symlink" {
+				if target, lerr := client.ReadLink(entryPath); lerr == nil {
+					linkTarget = target
+				}
+			}
+			entries = append(entries, FileEntry{
+				Name:       name,
+				Path:       entryPath,
+				Type:       entryType,
+				Size:       info.Size(),
+				Mode:       formatMode(uint32(info.Mode().Perm())),
+				ModTime:    info.ModTime().UTC().Format(time.RFC3339),
+				LinkTarget: linkTarget,
+			})
+		}
+
+		slices.SortFunc(entries, func(a, b FileEntry) int {
+			aDir := a.Type == "dir"
+			bDir := b.Type == "dir"
+			if aDir != bDir {
+				if aDir {
+					return -1
+				}
+				return 1
+			}
+			return cmp.Compare(a.Name, b.Name)
 		})
-	}
 
-	slices.SortFunc(entries, func(a, b FileEntry) int {
-		aDir := a.Type == "dir"
-		bDir := b.Type == "dir"
-		if aDir != bDir {
-			if aDir {
-				return -1
-			}
-			return 1
+		truncated := false
+		if len(entries) > MaxListEntries {
+			entries = entries[:MaxListEntries]
+			truncated = true
 		}
-		return cmp.Compare(a.Name, b.Name)
-	})
-
-	truncated := false
-	if len(entries) > MaxListEntries {
-		entries = entries[:MaxListEntries]
-		truncated = true
+		return p, entries, truncated, nil
 	}
+
+	resolvedPath, entries, truncated, err := listWithClient(opCtx, cli, cleanPath)
+	if err != nil && reused && isStaleConnError(err) {
+		release(true)
+		cancel()
+		opCtx, cancel, cli, release, _, err = s.openPooledSession(ctx, userID, serverID, s.opTimeout)
+		if err != nil {
+			return ListResult{}, err
+		}
+		resolvedPath, entries, truncated, err = listWithClient(opCtx, cli, cleanPath)
+	}
+	if err != nil {
+		release(isStaleConnError(err))
+		cancel()
+		if errors.Is(err, ErrInvalidPath) {
+			return ListResult{}, err
+		}
+		return ListResult{}, mapSFTPError(opCtx, err)
+	}
+	release(false)
+	cancel()
+	cleanPath = resolvedPath
 
 	if err := s.writeAudit(userID, serverID, audit.ActionFilesList, map[string]any{
 		"path": cleanPath,
@@ -212,32 +303,34 @@ func (s *Service) Preview(ctx context.Context, userID, serverID int64, rawPath s
 		return PreviewResult{}, err
 	}
 
-	opCtx, cancel, cli, closer, err := s.openSession(ctx, serverID, s.opTimeout)
+	var info os.FileInfo
+	var data []byte
+	err = s.withPooledRead(ctx, userID, serverID, s.opTimeout, func(opCtx context.Context, cli *sftp.Client) error {
+		st, serr := cli.Stat(cleanPath)
+		if serr != nil {
+			return serr
+		}
+		if st.IsDir() {
+			return ErrIsDirectory
+		}
+		f, oerr := cli.Open(cleanPath)
+		if oerr != nil {
+			return oerr
+		}
+		defer func() { _ = f.Close() }()
+		buf, rerr := io.ReadAll(io.LimitReader(f, MaxPreviewBytes+1))
+		if rerr != nil {
+			return rerr
+		}
+		info = st
+		data = buf
+		return nil
+	})
 	if err != nil {
-		return PreviewResult{}, err
-	}
-	defer func() {
-		_ = closer()
-		cancel()
-	}()
-
-	info, err := cli.Stat(cleanPath)
-	if err != nil {
-		return PreviewResult{}, mapSFTPError(opCtx, err)
-	}
-	if info.IsDir() {
-		return PreviewResult{}, ErrIsDirectory
-	}
-
-	f, err := cli.Open(cleanPath)
-	if err != nil {
-		return PreviewResult{}, mapSFTPError(opCtx, err)
-	}
-	defer func() { _ = f.Close() }()
-
-	data, err := io.ReadAll(io.LimitReader(f, MaxPreviewBytes+1))
-	if err != nil {
-		return PreviewResult{}, mapSFTPError(opCtx, err)
+		if errors.Is(err, ErrIsDirectory) {
+			return PreviewResult{}, err
+		}
+		return PreviewResult{}, mapSFTPError(ctx, err)
 	}
 
 	truncated := false
@@ -476,44 +569,48 @@ func (s *Service) ReadTextFile(ctx context.Context, userID, serverID int64, rawP
 		return TextFileContent{}, err
 	}
 
-	opCtx, cancel, cli, closer, err := s.openSession(ctx, serverID, s.opTimeout)
+	var info os.FileInfo
+	var data []byte
+	err = s.withPooledRead(ctx, userID, serverID, s.opTimeout, func(opCtx context.Context, cli *sftp.Client) error {
+		st, serr := cli.Stat(cleanPath)
+		if serr != nil {
+			return serr
+		}
+		if st.IsDir() {
+			return ErrIsDirectory
+		}
+		if !st.Mode().IsRegular() {
+			return ErrInvalidRequest
+		}
+		if st.Size() > MaxEditBytes {
+			return ErrFileTooLarge
+		}
+		f, oerr := cli.Open(cleanPath)
+		if oerr != nil {
+			return oerr
+		}
+		defer func() { _ = f.Close() }()
+		buf, rerr := io.ReadAll(io.LimitReader(f, MaxEditBytes+1))
+		if rerr != nil {
+			return rerr
+		}
+		if int64(len(buf)) > MaxEditBytes {
+			return ErrFileTooLarge
+		}
+		if bytes.IndexByte(buf, 0) >= 0 || !utf8.Valid(buf) {
+			return ErrBinaryFile
+		}
+		info = st
+		data = buf
+		return nil
+	})
 	if err != nil {
-		return TextFileContent{}, err
-	}
-	defer func() {
-		_ = closer()
-		cancel()
-	}()
-
-	info, err := cli.Stat(cleanPath)
-	if err != nil {
-		return TextFileContent{}, mapSFTPError(opCtx, err)
-	}
-	if info.IsDir() {
-		return TextFileContent{}, ErrIsDirectory
-	}
-	if !info.Mode().IsRegular() {
-		return TextFileContent{}, ErrInvalidRequest
-	}
-	if info.Size() > MaxEditBytes {
-		return TextFileContent{}, ErrFileTooLarge
-	}
-
-	f, err := cli.Open(cleanPath)
-	if err != nil {
-		return TextFileContent{}, mapSFTPError(opCtx, err)
-	}
-	defer func() { _ = f.Close() }()
-
-	data, err := io.ReadAll(io.LimitReader(f, MaxEditBytes+1))
-	if err != nil {
-		return TextFileContent{}, mapSFTPError(opCtx, err)
-	}
-	if int64(len(data)) > MaxEditBytes {
-		return TextFileContent{}, ErrFileTooLarge
-	}
-	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
-		return TextFileContent{}, ErrBinaryFile
+		switch {
+		case errors.Is(err, ErrIsDirectory), errors.Is(err, ErrInvalidRequest), errors.Is(err, ErrFileTooLarge), errors.Is(err, ErrBinaryFile):
+			return TextFileContent{}, err
+		default:
+			return TextFileContent{}, mapSFTPError(ctx, err)
+		}
 	}
 
 	sum := sha256.Sum256(data)
