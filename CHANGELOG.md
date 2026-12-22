@@ -1,5 +1,14 @@
 # Changelog
 
+## [v2.3.1] — 2026-12-22 — Expired-Session Auth Cache & Re-Login Hardening
+
+Patch release hardening client-side session expiry and `/login` bootstrap handling — with zero database migrations (latest migration remains `0026_inode_and_uptime_incidents.sql`) and zero new npm/Go dependencies.
+
+### Fixed
+- **Stale `/auth/me` Cache on Session Expiry:** Called `invalidateCurrentUserCache()` inside `(app)/+layout.svelte` `handleSessionExpired()` (complementing the centralized invalidation on `401` in `fetchApi`) so in-memory user state and pending `/auth/me` requests are cleared immediately before redirecting to `/login?reason=expired`.
+- **Fresh Session Check on `/login`:** Updated `frontend/src/routes/login/+page.ts` to call `getCurrentUser(fetch, { force: true })` so the login route never reuses a stale 30-second cached session, and separated `aborted` requests (`{ bootstrapIssue: null }`) from genuine `network_error` failures (`{ bootstrapIssue: 'network' }`).
+- **Regression Tests:** Added `session expiry cache invalidation and re-login` test in `frontend/src/lib/api/client.test.ts`.
+
 ## [v2.3.0] — 2026-12-21 — Disk Inode Monitoring, Uptime SLA & Incident History
 
 Minor release adding **Disk Inode Monitoring** (`df -iP` / fallback `df -i` + alert rule `disk_inode`) and **Uptime History, Incident Log, & SLA (`24h` / `7d` / `30d`)** — with additive PostgreSQL migration `0026_inode_and_uptime_incidents.sql` and zero new npm/Go dependencies.

@@ -24,6 +24,7 @@
 	} from '@lucide/svelte';
 	import {
 		getVersion,
+		invalidateCurrentUserCache,
 		logout,
 		registerActivityHandler,
 		registerUnauthorizedHandler
@@ -131,6 +132,7 @@
 	function handleSessionExpired() {
 		if (expiringRedirecting || signingOut || isManualSignOutInProgress()) return;
 		expiringRedirecting = true;
+		invalidateCurrentUserCache();
 		clearAuthenticatedSession();
 		if (typeof window !== 'undefined') {
 			window.dispatchEvent(new CustomEvent('suar:session-expired'));

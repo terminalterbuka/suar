@@ -18,15 +18,15 @@ export interface LoginPageData {
 // reported to the user instead of being silently treated as "not logged in".
 export const load = async (): Promise<LoginPageData> => {
 	try {
-		await getCurrentUser();
+		await getCurrentUser(fetch, { force: true });
 		// A valid session proves prior authentication, so a later 401 may
 		// legitimately be labelled as expired. The marker is UX-only.
 		markAuthenticatedSession();
 		redirect(302, '/');
 	} catch (err) {
 		if (err instanceof ApiError) {
-			if (err.status === 401) return { bootstrapIssue: null };
-			if (err.status === 0) return { bootstrapIssue: 'network' };
+			if (err.status === 401 || err.code === 'aborted') return { bootstrapIssue: null };
+			if (err.status === 0 && err.code === 'network_error') return { bootstrapIssue: 'network' };
 			if (err.status >= 500) return { bootstrapIssue: 'service' };
 			return { bootstrapIssue: 'unexpected' };
 		}

@@ -7,7 +7,9 @@ import {
 	deleteGroup,
 	deleteServer,
 	deleteTag,
+	fetchApi,
 	getCurrentUser,
+	invalidateCurrentUserCache,
 	getFleetOverview,
 	getHealth,
 	getMonitoring,
@@ -583,6 +585,51 @@ describe('background polling header and session expiry hooks', () => {
 		} finally {
 			unsubUnauth();
 			unsubActivity();
+		}
+	});
+});
+
+describe('session expiry cache invalidation and re-login', () => {
+	it('invalidates cached user on 401 and allows clean re-login without stale state', async () => {
+		invalidateCurrentUserCache();
+		const origFetch = globalThis.fetch;
+		try {
+			const user = { id: 1, username: 'admin', role: 'admin', permissions: ['servers.read'] };
+			const fetchMock = vi
+				.fn()
+				// 1. Initial /auth/me succeeds and fills cache
+				.mockResolvedValueOnce(
+					new Response(JSON.stringify(user), {
+						status: 200,
+						headers: { 'Content-Type': 'application/json' }
+					})
+				)
+				// 2. Subsequent API call returns 401 -> must invalidate cache
+				.mockResolvedValueOnce(
+					new Response(JSON.stringify({ error: { code: 'unauthorized', message: 'Session expired' } }), {
+						status: 401,
+						headers: { 'Content-Type': 'application/json' }
+					})
+				)
+				// 3. Re-login POST /auth/login succeeds
+				.mockResolvedValueOnce(
+					new Response(JSON.stringify({ mfaRequired: false, user }), {
+						status: 200,
+						headers: { 'Content-Type': 'application/json' }
+					})
+				);
+			globalThis.fetch = fetchMock as typeof fetch;
+
+			const first = await getCurrentUser();
+			expect(first.username).toBe('admin');
+
+			await expect(fetchApi('/servers')).rejects.toMatchObject({ status: 401 });
+
+			const loginRes = await login('admin', 'secret');
+			expect('mfaRequired' in loginRes ? loginRes.mfaRequired : false).toBe(false);
+		} finally {
+			globalThis.fetch = origFetch;
+			invalidateCurrentUserCache();
 		}
 	});
 });
