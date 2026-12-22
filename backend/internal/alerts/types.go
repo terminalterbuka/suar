@@ -13,6 +13,7 @@ const (
 	SeverityCritical = "critical"
 
 	ConditionServerOffline  = "server_offline"
+	ConditionServiceDown    = "service_down"
 	ConditionServerDegraded = "server_degraded"
 	ConditionCPUHigh        = "cpu_high"
 	ConditionMemoryHigh     = "memory_high"

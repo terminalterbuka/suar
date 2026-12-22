@@ -140,6 +140,20 @@
 										Snoozed
 									</Badge>
 								{/if}
+								{#if row.watchlistSummary && row.watchlistSummary.total > 0}
+									<Badge
+										variant="outline"
+										data-testid="fleet-watchlist-badge"
+										title={`${row.watchlistSummary.active}/${row.watchlistSummary.total} watched services active, ${row.watchlistSummary.down} down`}
+										class="shrink-0 px-1.5 py-0 text-[10px] font-medium {row.watchlistSummary.down > 0
+											? 'border-destructive/30 bg-destructive/10 text-destructive'
+											: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'}"
+									>
+										{row.watchlistSummary.down > 0
+											? `${row.watchlistSummary.down} svc down`
+											: `${row.watchlistSummary.active}/${row.watchlistSummary.total} svc`}
+									</Badge>
+								{/if}
 							</div>
 							<div
 								title={`${row.username}@${row.hostname}:${row.port}`}

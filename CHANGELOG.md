@@ -1,5 +1,24 @@
 # Changelog
 
+## [v2.4.0] — 2026-12-23 — Service & Container Watchlist, Quick Alert Snooze, & Hide from Fleet
+
+Minor release adding **Service & Container Health Watchlist (`systemd`, Docker, Podman)**, **Quick Alert Snooze / Maintenance**, and **Hide from Fleet** — with consolidated additive PostgreSQL migration `0027_v240_fleet_visibility_watchlist_snooze.sql` and zero new npm/Go dependencies.
+
+### Added
+- **Migration `0027_v240_fleet_visibility_watchlist_snooze.sql`:** Added `servers.hidden_from_fleet BOOLEAN NOT NULL DEFAULT FALSE`, `servers.watchlist_mode TEXT NOT NULL DEFAULT 'inherit'` (`CHECK IN ('inherit','override')`), `alert_snoozes` (`expires_at` nullable for manual *Until cleared* snoozes, `CHECK (expires_at IS NULL OR expires_at > starts_at)`, partial active-lookup index), `service_watchlist_items` (`UNIQUE (scope_type, target_id, runtime, unit_name)`), `server_service_statuses`, and extended `alert_rules_condition_check` with `'service_down'`. Updated `scripts/check-guardrails.sh` migration cap from `0026` → `0027`.
+- **Service & Container Health Watchlist (`backend/internal/watchlist/`, `monitorsvc`, `httpapi/watchlist.go`, `frontend/src/lib/components/watchlist/`):**
+  - Strictly read-only SSH collection piggybacking on the polling runtime with strict unit/container allowlist regex (`^[A-Za-z0-9][A-Za-z0-9@._:-]{0,127}$`, max 30 items/target), zero overhead when a server has 0 watched items, `7s` per-runtime timeout, and non-fatal `unavailable` fallback.
+  - Group inheritance (`inherit` merges group + server items with server `display_name` winning; `override` uses server items only), transactional CRUD with fail-closed audit events (`server.watchlist.updated`, `group.watchlist.updated`), and `changed_at` tracking.
+  - New `service_down` alert condition firing with failing unit names (`nginx.service (failed), redis (inactive)`), ignoring `unknown` before first poll, and respecting Alert Snooze.
+  - Endpoints `GET`/`PUT /api/v1/servers/{id}/watchlist` and `GET`/`PUT /api/v1/groups/{id}/watchlist`, batch `watchlistSummary` pills on Fleet overview/table, `Services & Containers` card (`ServerWatchlistCard.svelte`) on Server Detail, and Group Watchlist modal in `OrganizationManager.svelte`.
+- **Quick Alert Snooze / Maintenance (`backend/internal/alerts/snooze.go`, `httpapi/alert_snoozes.go`, `AlertSnoozeModal.svelte`, `ActiveSnoozesPanel.svelte`):**
+  - Per-server and per-group alert snoozes with quick presets (`30m`, `1h`, `4h`, `24h`, *Until cleared*) and optional reason, superseding prior active snoozes for the same target transactionally with fail-closed audit events (`alert.snooze.created`, `alert.snooze.cleared`).
+  - Batch suppression in `alerts/evaluator.go` (`ActiveSnoozesByServerIDs`) suppressing outgoing notifications while keeping metric polling active; `GET`/`POST`/`DELETE /api/v1/alerts/snoozes` with RBAC and scope enforcement.
+  - `Snoozed` badges and `Snooze`/`Unsnooze` actions across Fleet, Server Detail, Organization Manager (group snooze), and the `Active Snoozes` panel in `/alerts`.
+- **Hide from Fleet (`PATCH /api/v1/servers/{id}/visibility`, Fleet/Radar/Detail/Terminal/Alerts):**
+  - Hides bastion/standby nodes from default Fleet rows, summary counts, Terminal picker, and Fleet Radar while keeping monitoring, alerting, uptime SLA, and jump-host chains intact (with `(Hidden)` label in `JumpHostChainEditor`).
+  - Adds `Show hidden (N)` toggle (with red indicator dot when any hidden server is offline/degraded), `Hidden` badges in Fleet, Server Detail (with quick `Unhide`), and `/alerts`, plus `Hide from fleet` checkbox on Add/Edit Server forms and fail-closed `server.visibility.updated` auditing.
+
 ## [v2.3.1] — 2026-12-22 — Expired-Session Auth Cache & Re-Login Hardening
 
 Patch release hardening client-side session expiry and `/login` bootstrap handling — with zero database migrations (latest migration remains `0026_inode_and_uptime_incidents.sql`) and zero new npm/Go dependencies.

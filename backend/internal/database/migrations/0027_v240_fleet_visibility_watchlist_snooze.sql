@@ -60,3 +60,22 @@ CREATE TABLE IF NOT EXISTS server_service_statuses (
     changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (server_id, runtime, unit_name)
 );
+
+-- 4. Allow service_down alert rule condition
+ALTER TABLE alert_rules
+    DROP CONSTRAINT IF EXISTS alert_rules_condition_check;
+
+ALTER TABLE alert_rules
+    ADD CONSTRAINT alert_rules_condition_check
+    CHECK (condition IN (
+        'server_offline',
+        'server_degraded',
+        'cpu_high',
+        'memory_high',
+        'disk_high',
+        'disk_inode',
+        'net_rx_high',
+        'net_tx_high',
+        'temp_high',
+        'service_down'
+    ));

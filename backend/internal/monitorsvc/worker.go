@@ -73,6 +73,7 @@ func (p *WorkerPool) worker() {
 			if state == stateCompleted {
 				persisted = true
 				p.svc.recordCapabilitiesCollected(j.serverID, res)
+				p.collectAndPersistWatchlist(jobCtx, j.serverID)
 			}
 		}
 
@@ -112,6 +113,37 @@ func (p *WorkerPool) persist(j *job, ctx context.Context, res monitoring.Evaluat
 		}
 	}
 	return stateCompleted, "", res.OperationalStatus
+}
+
+// collectAndPersistWatchlist runs optional read-only service/container checks
+// after the primary monitoring snapshot is persisted. Failures are logged and
+// never fail the main telemetry poll.
+func (p *WorkerPool) collectAndPersistWatchlist(ctx context.Context, serverID int64) {
+	store := p.svc.opts.WatchlistStore
+	factory := p.svc.opts.WatchlistRunnerFactory
+	if store == nil || factory == nil {
+		return
+	}
+	itemsMap, err := store.ResolveEffectiveItemsByServerIDs(ctx, []int64{serverID})
+	if err != nil {
+		slog.Default().Warn("watchlist resolve failed", "server_id", serverID, "error", err)
+		return
+	}
+	items := itemsMap[serverID]
+	if len(items) == 0 {
+		return
+	}
+	run := factory(ctx, serverID)
+	if run == nil {
+		return
+	}
+	statuses := CollectWatchlistStatuses(ctx, items, run, p.svc.now().UTC())
+	if len(statuses) == 0 {
+		return
+	}
+	if err := store.UpsertStatuses(ctx, serverID, statuses); err != nil {
+		slog.Default().Warn("watchlist status persist failed", "server_id", serverID, "error", err)
+	}
 }
 
 // collectSafely isolates a panic at the per-job boundary. The recovery keeps

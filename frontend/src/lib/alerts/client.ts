@@ -212,6 +212,8 @@ export function formatAlertCondition(
 			return 'Server offline';
 		case 'server_degraded':
 			return 'Server degraded';
+		case 'service_down':
+			return 'Service / container down';
 		case 'cpu_high':
 			return hasThreshold ? `CPU usage >= ${threshold}%` : 'High CPU usage';
 		case 'memory_high':

@@ -46,6 +46,7 @@
 	const CONDITION_OPTIONS: SelectOption[] = [
 		{ value: 'server_offline', label: 'Server offline' },
 		{ value: 'server_degraded', label: 'Server degraded' },
+		{ value: 'service_down', label: 'Service / container down' },
 		{ value: 'cpu_high', label: 'CPU usage high (%)' },
 		{ value: 'memory_high', label: 'Memory usage high (%)' },
 		{ value: 'disk_high', label: 'Disk usage high (%)' },

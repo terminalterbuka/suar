@@ -567,7 +567,7 @@ func validateRuleFields(
 
 	condition = strings.TrimSpace(conditionRaw)
 	switch condition {
-	case ConditionServerOffline, ConditionServerDegraded:
+	case ConditionServerOffline, ConditionServerDegraded, ConditionServiceDown:
 		if threshold != nil {
 			return "", "", "", "", fmt.Errorf("%w: threshold must be omitted for %s", ErrInvalidInput, condition)
 		}
@@ -1063,7 +1063,7 @@ func (s *Store) UpdateRule(ctx context.Context, actorID, id int64, in UpdateRule
 		threshold := existing.Threshold
 		if in.ThresholdSet {
 			threshold = in.Threshold
-		} else if in.Condition != nil && (strings.TrimSpace(condition) == ConditionServerOffline || strings.TrimSpace(condition) == ConditionServerDegraded) {
+		} else if in.Condition != nil && (strings.TrimSpace(condition) == ConditionServerOffline || strings.TrimSpace(condition) == ConditionServerDegraded || strings.TrimSpace(condition) == ConditionServiceDown) {
 			threshold = nil
 		}
 

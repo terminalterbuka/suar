@@ -199,6 +199,8 @@ type Options struct {
 	Retry                  RetrySource
 	Jitter                 JitterSource
 	OnSnapshotPersisted    func(context.Context, int64)
+	WatchlistStore         WatchlistStore
+	WatchlistRunnerFactory func(context.Context, int64) WatchlistRunner
 }
 
 type Reservation struct {

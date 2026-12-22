@@ -721,6 +721,12 @@
 
 		{#if activeTab === 'history'}
 			<div id="panel-history" role="tabpanel" aria-labelledby="tab-history" class="space-y-6">
+				<ActiveSnoozesPanel
+					snoozes={activeSnoozes}
+					canManage={canManageAlerts}
+					busyId={snoozeBusyId}
+					onUnsnooze={(id) => void handleUnsnooze(id)}
+				/>
 				<section class="space-y-2.5" aria-label="Firing incidents">
 					<div class="flex items-center justify-between gap-2">
 						<h2 class="text-sm font-semibold text-foreground">Firing Incidents</h2>

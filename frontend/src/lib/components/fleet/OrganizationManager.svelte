@@ -1,6 +1,17 @@
 <script lang="ts">
 	import { AlertCircle, Folder, Pencil, Plus, Tag as TagIcon, Trash2, X } from '@lucide/svelte';
 	import { Button } from '$lib/components/ui/button';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
+	import WatchlistEditor from '$lib/components/watchlist/WatchlistEditor.svelte';
+	import { page } from '$app/state';
+	import { hasPermission } from '$lib/auth/permissions';
+	import AlertSnoozeModal from '$lib/components/alerts/AlertSnoozeModal.svelte';
+	import { createAlertSnooze } from '$lib/api/snooze';
+	import {
+		getGroupWatchlist,
+		putGroupWatchlist,
+		type WatchlistItemInput
+	} from '$lib/api/watchlist';
 	import * as Card from '$lib/components/ui/card';
 	import {
 		ApiError,
@@ -36,6 +47,68 @@
 	let editingGroupId = $state<number | null>(null);
 	let editGroupName = $state('');
 	let editGroupDescription = $state('');
+	let watchlistGroup = $state<Group | null>(null);
+	let watchlistItems = $state<WatchlistItemInput[]>([]);
+	let watchlistSaving = $state(false);
+	let watchlistError = $state<string | null>(null);
+	const canManageAlerts = $derived(hasPermission(page.data?.user, 'alerts.manage'));
+	let snoozeGroup = $state<Group | null>(null);
+	let snoozeBusy = $state(false);
+
+	async function handleGroupSnoozeSubmit(payload: {
+		scopeType: 'server' | 'group';
+		targetId: number;
+		durationMinutes: number | null;
+		reason: string;
+	}) {
+		snoozeBusy = true;
+		errorMsg = null;
+		try {
+			await createAlertSnooze(payload);
+			snoozeGroup = null;
+		} catch (err) {
+			errorMsg = err instanceof Error ? err.message : 'Unable to snooze group alerts.';
+		} finally {
+			snoozeBusy = false;
+		}
+	}
+
+	async function openGroupWatchlist(group: Group) {
+		watchlistGroup = group;
+		watchlistItems = [];
+		watchlistError = null;
+		try {
+			const res = await getGroupWatchlist(group.id);
+			watchlistItems = res.items.map((it) => ({
+				runtime: it.runtime,
+				unitName: it.unitName,
+				displayName: it.displayName,
+				enabled: it.enabled
+			}));
+		} catch (err) {
+			watchlistError = err instanceof Error ? err.message : 'Unable to load group watchlist.';
+		}
+	}
+
+	async function saveGroupWatchlist(payload: { items: WatchlistItemInput[] }) {
+		if (!watchlistGroup) return;
+		watchlistSaving = true;
+		watchlistError = null;
+		try {
+			const res = await putGroupWatchlist(watchlistGroup.id, { items: payload.items });
+			watchlistItems = res.items.map((it) => ({
+				runtime: it.runtime,
+				unitName: it.unitName,
+				displayName: it.displayName,
+				enabled: it.enabled
+			}));
+			watchlistGroup = null;
+		} catch (err) {
+			watchlistError = err instanceof Error ? err.message : 'Unable to save group watchlist.';
+		} finally {
+			watchlistSaving = false;
+		}
+	}
 	let confirmDeleteGroupId = $state<number | null>(null);
 
 	let newTagName = $state('');
@@ -311,6 +384,28 @@
 													{/if}
 												</div>
 												<div class="flex shrink-0 items-center gap-1">
+													{#if canManageAlerts}
+														<Button
+															type="button"
+															variant="outline"
+															size="sm"
+															data-testid={`group-snooze-btn-${group.id}`}
+															onclick={() => (snoozeGroup = group)}
+															disabled={busy}
+														>
+															Snooze
+														</Button>
+													{/if}
+													<Button
+														type="button"
+														variant="outline"
+														size="sm"
+														data-testid={`group-watchlist-btn-${group.id}`}
+														onclick={() => void openGroupWatchlist(group)}
+														disabled={busy}
+													>
+														Watchlist
+													</Button>
 													<Button
 														type="button"
 														variant="ghost"
@@ -458,4 +553,37 @@
 			</Card.Content>
 		</Card.Root>
 	</div>
+{/if}
+
+{#if watchlistGroup}
+	<ModalShell
+		open={true}
+		title="Group Watchlist — {watchlistGroup.name}"
+		descriptionText="Watched services and containers inherited by servers in this group."
+		size="lg"
+		busy={watchlistSaving}
+		testId="group-watchlist-modal"
+		onClose={() => (watchlistGroup = null)}
+	>
+		<WatchlistEditor
+			scope="group"
+			items={watchlistItems}
+			canEdit={true}
+			saving={watchlistSaving}
+			error={watchlistError}
+			onSave={saveGroupWatchlist}
+		/>
+	</ModalShell>
+{/if}
+
+{#if snoozeGroup}
+	<AlertSnoozeModal
+		open={true}
+		scopeType="group"
+		targetId={snoozeGroup.id}
+		targetName={snoozeGroup.name}
+		busy={snoozeBusy}
+		onClose={() => (snoozeGroup = null)}
+		onSubmit={handleGroupSnoozeSubmit}
+	/>
 {/if}

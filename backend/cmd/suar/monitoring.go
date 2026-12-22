@@ -29,11 +29,13 @@ type monitoringRuntime struct {
 // runtimeOverrides are optional test seams. Production passes the zero value;
 // tests inject deterministic collaborators without changing startup order.
 type runtimeOverrides struct {
-	enumerator          monitorsvc.ServerEnumerator
-	collector           monitorsvc.Collector
-	snapshotStore       monitorsvc.SnapshotStore
-	auditWriter         monitorsvc.AuditWriter
-	onSnapshotPersisted func(context.Context, int64)
+	enumerator             monitorsvc.ServerEnumerator
+	collector              monitorsvc.Collector
+	snapshotStore          monitorsvc.SnapshotStore
+	auditWriter            monitorsvc.AuditWriter
+	onSnapshotPersisted    func(context.Context, int64)
+	watchlistStore         monitorsvc.WatchlistStore
+	watchlistRunnerFactory func(context.Context, int64) monitorsvc.WatchlistRunner
 }
 
 func newMonitoringRuntime(cfg config.Config, svc *server.Service, store *server.Store, auditStore *audit.Store) *monitoringRuntime {
@@ -96,6 +98,8 @@ func newMonitoringRuntimeWith(cfg config.Config, svc *server.Service, store *ser
 		AuditWriter:            auditWriter,
 		Clock:                  time.Now,
 		OnSnapshotPersisted:    overrides.onSnapshotPersisted,
+		WatchlistStore:         overrides.watchlistStore,
+		WatchlistRunnerFactory: overrides.watchlistRunnerFactory,
 	}
 	runtime.svc = monitorsvc.NewService(opts, ctx, cancel)
 	runtime.scheduler = monitorsvc.NewScheduler(runtime.svc, enumerator)

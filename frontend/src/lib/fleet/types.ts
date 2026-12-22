@@ -57,6 +57,7 @@ export interface FleetRow {
 	jumpHostId?: number | null;
 	jumpHostName?: string | null;
 	hiddenFromFleet?: boolean;
+	watchlistSummary?: { total: number; active: number; down: number };
 	os: string | null;
 	architecture: string | null;
 	remoteHostname: string | null;

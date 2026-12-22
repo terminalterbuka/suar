@@ -65,6 +65,9 @@ type Deps struct {
 	AuditQuery AuditQueryService
 	// Alerts, if non-nil (and Auth is set), enables alerting endpoints.
 	Alerts AlertsService
+	// Watchlist, if non-nil (and Auth is set), enables service/container watchlist endpoints
+	// and batch watchlistSummary enrichment on Fleet overview.
+	Watchlist WatchlistService
 	// Runtime, if non-nil (and Auth is set), enables runtime inspection and
 	// service/container control endpoints.
 	Runtime RuntimeService
@@ -131,6 +134,9 @@ func NewHandler(d Deps) http.Handler {
 	}
 	if d.Alerts != nil && d.Auth != nil {
 		registerAlertRoutes(mux, d)
+	}
+	if d.Watchlist != nil && d.Auth != nil {
+		registerWatchlistRoutes(mux, d)
 	}
 	if d.Runtime != nil && d.Auth != nil {
 		registerRuntimeRoutes(mux, d)

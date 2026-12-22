@@ -31,6 +31,7 @@ import (
 	"suar/internal/httpapi"
 	"suar/internal/logs"
 	"suar/internal/mcp"
+	"suar/internal/monitorsvc"
 	"suar/internal/runbooks"
 	"suar/internal/runtime"
 	"suar/internal/server"
@@ -39,6 +40,7 @@ import (
 	"suar/internal/triage"
 	"suar/internal/vault"
 	"suar/internal/version"
+	"suar/internal/watchlist"
 )
 
 func main() {
@@ -252,8 +254,31 @@ func serve() error {
 	// accepts requests. StartMonitoring starts workers first, then the
 	// scheduler, so scheduled jobs can never be enqueued before a worker is
 	// ready to consume them.
+	watchlistStore := watchlist.NewStore(db, auditStore)
 	monRuntime := newMonitoringRuntimeWith(cfg, serverSvc, serverStore, auditStore, runtimeOverrides{
 		onSnapshotPersisted: alertsSvc.NotifySnapshotPersisted,
+		watchlistStore:      watchlistStore,
+		watchlistRunnerFactory: func(ctx context.Context, serverID int64) monitorsvc.WatchlistRunner {
+			return func(cctx context.Context, cmd string) (string, error) {
+				dialReq, _, err := serverSvc.TerminalDialRequest(cctx, serverID)
+				if err != nil {
+					return "", err
+				}
+				sess, err := sshMgr.OpenRuntimeSession(cctx, dialReq)
+				if err != nil {
+					return "", err
+				}
+				defer func() { _ = sess.Close() }()
+				res, err := sess.Run(cctx, cmd, ssh.RuntimeCommandOptions{
+					Timeout:  7 * time.Second,
+					MaxBytes: 64 << 10,
+				})
+				if err != nil {
+					return "", err
+				}
+				return string(res.Stdout), nil
+			}
+		},
 	})
 	monRuntime.StartMonitoring()
 
@@ -272,6 +297,7 @@ func serve() error {
 		Users:        userSvc,
 		AuditQuery:   auditStore,
 		Alerts:       alertsSvc,
+		Watchlist:    watchlistStore,
 		Runtime:      runtimeSvc,
 		Runbooks:     runbooksSvc,
 		SSHKeys:      sshKeySvc,

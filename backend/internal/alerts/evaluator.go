@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -347,6 +348,7 @@ type evalSnapshot struct {
 	TempCPUC          *float64
 	TempMaxC          *float64
 	ErrorCode         *string
+	DownServices      []string
 }
 
 type evalChannel struct {
@@ -412,6 +414,10 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 	if err != nil {
 		return err
 	}
+	downServices, err := s.loadDownServicesByServerIDs(ctx, serverIDs)
+	if err != nil {
+		return err
+	}
 
 	var tasks []dispatchTask
 	var suppressed []deliveryInsert
@@ -429,7 +435,16 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 		}
 
 		for _, srv := range matched {
-			breaching, lastValue, summary := evaluateCondition(rule.Rule, srv.Name, srv.Snapshot)
+			snap := srv.Snapshot
+			if down := downServices[srv.ID]; len(down) > 0 || rule.Condition == ConditionServiceDown {
+				var copied evalSnapshot
+				if snap != nil {
+					copied = *snap
+				}
+				copied.DownServices = down
+				snap = &copied
+			}
+			breaching, lastValue, summary := evaluateCondition(rule.Rule, srv.Name, snap)
 			if !breaching && !existingStates[alertStateKey{ruleID: rule.ID, serverID: srv.ID}] {
 				continue
 			}
@@ -1049,6 +1064,50 @@ func extractDiskPercent(d *server.DiskData) (float64, bool) {
 	return maxVal, found
 }
 
+// loadDownServicesByServerIDs batch-loads failing effective watchlist items
+// (respecting servers.watchlist_mode inherit/override) in one SQL query.
+func (s *Service) loadDownServicesByServerIDs(ctx context.Context, serverIDs []int64) (map[int64][]string, error) {
+	out := make(map[int64][]string, len(serverIDs))
+	if len(serverIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.store.db.QueryContext(ctx, `
+		WITH effective AS (
+			SELECT s.id AS server_id, i.runtime, i.unit_name
+			FROM servers s
+			JOIN service_watchlist_items i
+			  ON i.scope_type = 'server' AND i.target_id = s.id AND i.enabled = TRUE
+			WHERE s.id = ANY($1)
+			UNION
+			SELECT s.id AS server_id, i.runtime, i.unit_name
+			FROM servers s
+			JOIN server_group_members gm ON gm.server_id = s.id
+			JOIN service_watchlist_items i
+			  ON i.scope_type = 'group' AND i.target_id = gm.group_id AND i.enabled = TRUE
+			WHERE s.id = ANY($1) AND s.watchlist_mode = 'inherit'
+		)
+		SELECT e.server_id, e.unit_name, st.status
+		FROM effective e
+		JOIN server_service_statuses st
+		  ON st.server_id = e.server_id AND st.runtime = e.runtime AND st.unit_name = e.unit_name
+		WHERE st.status IN ('inactive', 'failed', 'not_found', 'unavailable')
+		ORDER BY e.server_id, e.runtime, e.unit_name`, serverIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var sid int64
+		var unitName, status string
+		if err := rows.Scan(&sid, &unitName, &status); err != nil {
+			return nil, err
+		}
+		out[sid] = append(out[sid], fmt.Sprintf("%s (%s)", unitName, status))
+	}
+	return out, rows.Err()
+}
+
 func evaluateCondition(rule Rule, serverName string, snap *evalSnapshot) (breaching bool, lastValue *float64, summary string) {
 	switch rule.Condition {
 	case ConditionServerOffline:
@@ -1065,6 +1124,12 @@ func evaluateCondition(rule Rule, serverName string, snap *evalSnapshot) (breach
 			return true, nil, fmt.Sprintf("Server %s is degraded", serverName)
 		}
 		return false, nil, fmt.Sprintf("Server %s recovered (status: %s)", serverName, statusLabel(snap))
+
+	case ConditionServiceDown:
+		if snap != nil && len(snap.DownServices) > 0 {
+			return true, nil, fmt.Sprintf("Service(s) down on %s: %s", serverName, strings.Join(snap.DownServices, ", "))
+		}
+		return false, nil, fmt.Sprintf("All watched services healthy on %s", serverName)
 
 	case ConditionCPUHigh:
 		if snap == nil || snap.OperationalStatus == "offline" || snap.CPUPercent == nil || !isFinite(*snap.CPUPercent) || rule.Threshold == nil {

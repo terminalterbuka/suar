@@ -12,6 +12,7 @@ import (
 
 	"suar/internal/authz"
 	"suar/internal/server"
+	"suar/internal/watchlist"
 )
 
 type FleetService interface {
@@ -65,49 +66,50 @@ func toFleetHeartbeats(samples []server.FleetHeartbeat) []fleetHeartbeatDTO {
 }
 
 type fleetRowDTO struct {
-	ID                int64               `json:"id"`
-	Name              string              `json:"name"`
-	Hostname          string              `json:"hostname"`
-	Port              int                 `json:"port"`
-	Username          string              `json:"username"`
-	AuthMethod        string              `json:"authMethod"`
-	Status            string              `json:"status"`
-	HostKeyStatus     string              `json:"hostKeyStatus"`
-	JumpHostID        *int64              `json:"jumpHostId"`
-	JumpHostName      *string             `json:"jumpHostName"`
-	HiddenFromFleet   bool                `json:"hiddenFromFleet"`
-	OS                *string             `json:"os"`
-	Architecture      *string             `json:"architecture"`
-	RemoteHostname    *string             `json:"remoteHostname"`
-	Groups            []orgRefDTO         `json:"groups"`
-	Tags              []orgRefDTO         `json:"tags"`
-	Health            string              `json:"health"`
-	Freshness         string              `json:"freshness"`
-	CheckedAt         *string             `json:"checkedAt"`
-	LastSuccessAt     *string             `json:"lastSuccessAt"`
-	LatencyMS         *int64              `json:"latencyMs"`
-	CPUPercent        *float64            `json:"cpuPercent"`
-	MemoryUsedPercent *float64            `json:"memoryUsedPercent"`
-	Load1             *float64            `json:"load1"`
-	DiskUsedPercent   *float64            `json:"diskUsedPercent"`
-	PendingUpdates    *int                `json:"pendingUpdates"`
-	SecurityUpdates   *int                `json:"securityUpdates"`
-	RebootRequired    *bool               `json:"rebootRequired"`
-	PackageManager    *string             `json:"packageManager"`
-	PowerMode         string              `json:"powerMode"`
-	IdleWatts         *float64            `json:"idleWatts"`
-	MaxWatts          *float64            `json:"maxWatts"`
-	PowerWatts        *float64            `json:"powerWatts"`
-	PowerSource       *string             `json:"powerSource"`
-	TempCPUC          *float64            `json:"tempCpuC,omitempty"`
-	TempMaxC          *float64            `json:"tempMaxC,omitempty"`
-	EnergyKWh24h      *float64            `json:"energyKwh24h"`
-	EnergyKWh7d       *float64            `json:"energyKwh7d"`
-	EnergyKWh30d      *float64            `json:"energyKwh30d"`
-	ErrorCode         *string             `json:"errorCode"`
-	UptimePercent     *float64            `json:"uptimePercent"`
-	Heartbeats        []fleetHeartbeatDTO `json:"heartbeats"`
-	MetricValidity    metricValidityDTO   `json:"metricValidity"`
+	ID                int64                     `json:"id"`
+	Name              string                    `json:"name"`
+	Hostname          string                    `json:"hostname"`
+	Port              int                       `json:"port"`
+	Username          string                    `json:"username"`
+	AuthMethod        string                    `json:"authMethod"`
+	Status            string                    `json:"status"`
+	HostKeyStatus     string                    `json:"hostKeyStatus"`
+	JumpHostID        *int64                    `json:"jumpHostId"`
+	JumpHostName      *string                   `json:"jumpHostName"`
+	HiddenFromFleet   bool                      `json:"hiddenFromFleet"`
+	WatchlistSummary  *watchlist.ServiceSummary `json:"watchlistSummary,omitempty"`
+	OS                *string                   `json:"os"`
+	Architecture      *string                   `json:"architecture"`
+	RemoteHostname    *string                   `json:"remoteHostname"`
+	Groups            []orgRefDTO               `json:"groups"`
+	Tags              []orgRefDTO               `json:"tags"`
+	Health            string                    `json:"health"`
+	Freshness         string                    `json:"freshness"`
+	CheckedAt         *string                   `json:"checkedAt"`
+	LastSuccessAt     *string                   `json:"lastSuccessAt"`
+	LatencyMS         *int64                    `json:"latencyMs"`
+	CPUPercent        *float64                  `json:"cpuPercent"`
+	MemoryUsedPercent *float64                  `json:"memoryUsedPercent"`
+	Load1             *float64                  `json:"load1"`
+	DiskUsedPercent   *float64                  `json:"diskUsedPercent"`
+	PendingUpdates    *int                      `json:"pendingUpdates"`
+	SecurityUpdates   *int                      `json:"securityUpdates"`
+	RebootRequired    *bool                     `json:"rebootRequired"`
+	PackageManager    *string                   `json:"packageManager"`
+	PowerMode         string                    `json:"powerMode"`
+	IdleWatts         *float64                  `json:"idleWatts"`
+	MaxWatts          *float64                  `json:"maxWatts"`
+	PowerWatts        *float64                  `json:"powerWatts"`
+	PowerSource       *string                   `json:"powerSource"`
+	TempCPUC          *float64                  `json:"tempCpuC,omitempty"`
+	TempMaxC          *float64                  `json:"tempMaxC,omitempty"`
+	EnergyKWh24h      *float64                  `json:"energyKwh24h"`
+	EnergyKWh7d       *float64                  `json:"energyKwh7d"`
+	EnergyKWh30d      *float64                  `json:"energyKwh30d"`
+	ErrorCode         *string                   `json:"errorCode"`
+	UptimePercent     *float64                  `json:"uptimePercent"`
+	Heartbeats        []fleetHeartbeatDTO       `json:"heartbeats"`
+	MetricValidity    metricValidityDTO         `json:"metricValidity"`
 }
 
 type fleetPaginationDTO struct {
@@ -295,7 +297,22 @@ func handleFleetOverview(d Deps) http.HandlerFunc {
 			writeFleetError(w, d.Log, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, toFleetResponse(page, query))
+		resp := toFleetResponse(page, query)
+		if d.Watchlist != nil && len(resp.Servers) > 0 {
+			ids := make([]int64, len(resp.Servers))
+			for i := range resp.Servers {
+				ids[i] = resp.Servers[i].ID
+			}
+			if sums, err := d.Watchlist.LoadServiceSummaries(r.Context(), ids); err == nil {
+				for i := range resp.Servers {
+					if sum, ok := sums[resp.Servers[i].ID]; ok {
+						s := sum
+						resp.Servers[i].WatchlistSummary = &s
+					}
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, resp)
 	}
 }
 

@@ -3,6 +3,7 @@ export type AlertSeverity = 'info' | 'warning' | 'critical';
 export type AlertCondition =
 	| 'server_offline'
 	| 'server_degraded'
+	| 'service_down'
 	| 'cpu_high'
 	| 'memory_high'
 	| 'disk_high'

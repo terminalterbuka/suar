@@ -31,6 +31,14 @@
 		listActiveAlertSnoozes,
 		type AlertSnooze
 	} from '$lib/api/snooze';
+	import ServerWatchlistCard from '$lib/components/watchlist/ServerWatchlistCard.svelte';
+	import {
+		getServerWatchlist,
+		putServerWatchlist,
+		type ServerWatchlistResponse,
+		type WatchlistItemInput,
+		type WatchlistMode
+	} from '$lib/api/watchlist';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Select } from '$lib/components/ui/select';
@@ -91,6 +99,38 @@ import type {
 	let activeSnoozes = $state<AlertSnooze[]>([]);
 	let snoozeModalOpen = $state(false);
 	let snoozeBusy = $state(false);
+	let watchlist = $state<ServerWatchlistResponse | null>(null);
+	let watchlistLoading = $state(false);
+	let watchlistSaving = $state(false);
+	let watchlistError = $state<string | null>(null);
+
+	async function loadWatchlist(id: number) {
+		watchlistLoading = true;
+		watchlistError = null;
+		try {
+			watchlist = await getServerWatchlist(id);
+		} catch (err) {
+			watchlistError = err instanceof Error ? err.message : 'Unable to load watchlist.';
+		} finally {
+			watchlistLoading = false;
+		}
+	}
+
+	async function handleWatchlistSave(payload: {
+		watchlistMode: WatchlistMode;
+		items: WatchlistItemInput[];
+	}) {
+		if (!server) return;
+		watchlistSaving = true;
+		watchlistError = null;
+		try {
+			watchlist = await putServerWatchlist(server.id, payload);
+		} catch (err) {
+			watchlistError = err instanceof Error ? err.message : 'Unable to save watchlist.';
+		} finally {
+			watchlistSaving = false;
+		}
+	}
 
 	const serverActiveSnooze = $derived.by(() => {
 		if (!server) return null;
@@ -101,6 +141,7 @@ import type {
 	});
 
 	async function loadActiveSnoozes() {
+		if (server) void loadWatchlist(server.id);
 		if (!canReadAlerts) return;
 		activeSnoozes = await listActiveAlertSnoozes().catch(() => []);
 	}
@@ -1350,6 +1391,16 @@ import type {
 			</div>
 		{/if}
 	</div>
+	{#if server}
+		<ServerWatchlistCard
+			{watchlist}
+			loading={watchlistLoading}
+			canEdit={canUpdate}
+			saving={watchlistSaving}
+			error={watchlistError}
+			onSave={handleWatchlistSave}
+		/>
+	{/if}
 </div>
 
 <!-- Delete Confirmation Dialog -->
