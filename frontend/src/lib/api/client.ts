@@ -297,6 +297,7 @@ export interface ServerResponse {
 	powerMode?: PowerMode;
 	idleWatts?: number | null;
 	maxWatts?: number | null;
+	hiddenFromFleet?: boolean;
 	hostKeyStatus: HostKeyStatus;
 	hostKeyAddedAt: string | null;
 	os: string | null;
@@ -329,6 +330,7 @@ export interface CreateServerInput {
 	powerMode?: PowerMode;
 	idleWatts?: number | null;
 	maxWatts?: number | null;
+	hiddenFromFleet?: boolean;
 	credential?: CredentialInput;
 }
 
@@ -343,6 +345,7 @@ export interface UpdateServerInput {
 	powerMode?: PowerMode;
 	idleWatts?: number | null;
 	maxWatts?: number | null;
+	hiddenFromFleet?: boolean;
 	credential?: CredentialInput;
 }
 
@@ -426,6 +429,20 @@ export function updateServer(
 export async function deleteServer(id: number, fetchFn: Fetch = fetch): Promise<void> {
 	await request<{ ok: boolean }>(`/servers/${id}`, fetchFn, {
 		init: { method: 'DELETE' }
+	});
+}
+
+/** Toggles whether a server is hidden from the Fleet overview and Radar. */
+export function setServerVisibility(
+	id: number,
+	hiddenFromFleet: boolean,
+	fetchFn: Fetch = fetch
+): Promise<ServerResponse> {
+	return request<ServerResponse>(`/servers/${id}/visibility`, fetchFn, {
+		init: {
+			method: 'PATCH',
+			body: JSON.stringify({ hiddenFromFleet })
+		}
 	});
 }
 

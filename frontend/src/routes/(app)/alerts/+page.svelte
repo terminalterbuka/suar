@@ -44,7 +44,13 @@
 		AlertRule,
 		AlertSeverity
 	} from '$lib/alerts/types';
-	import { ApiError, type CurrentUserWithPermissions } from '$lib/api/client';
+	import { ApiError, listServers, type CurrentUserWithPermissions } from '$lib/api/client';
+	import {
+		clearAlertSnooze,
+		listActiveAlertSnoozes,
+		type AlertSnooze
+	} from '$lib/api/snooze';
+	import ActiveSnoozesPanel from '$lib/components/alerts/ActiveSnoozesPanel.svelte';
 	import { hasPermission } from '$lib/auth/permissions';
 	import AlertChannelModal, {
 		type AlertChannelModalState
@@ -84,6 +90,25 @@
 	);
 	const canReadAlerts = $derived(hasPermission(currentUser, 'alerts.read'));
 	const canManageAlerts = $derived(hasPermission(currentUser, 'alerts.manage'));
+	let activeSnoozes = $state<AlertSnooze[]>([]);
+	let snoozeBusyId = $state<number | null>(null);
+	let hiddenServerIds = $state<Set<number>>(new Set());
+
+	async function loadSnoozesAndVisibility() {
+		activeSnoozes = await listActiveAlertSnoozes().catch(() => []);
+		const list = await listServers().catch(() => []);
+		hiddenServerIds = new Set(list.filter((s) => s.hiddenFromFleet).map((s) => s.id));
+	}
+
+	async function handleUnsnooze(id: number) {
+		snoozeBusyId = id;
+		try {
+			await clearAlertSnooze(id);
+			activeSnoozes = activeSnoozes.filter((z) => z.id !== id);
+		} finally {
+			snoozeBusyId = null;
+		}
+	}
 	const isEmptyRestrictedScope = $derived(
 		currentUser?.accessScope === 'restricted' &&
 			(currentUser.allowedGroups?.length ?? 0) === 0 &&
@@ -506,6 +531,7 @@
 	}
 
 	onMount(() => {
+		void loadSnoozesAndVisibility();
 		if (canReadAlerts) {
 			void loadWorkspace();
 		}
@@ -768,12 +794,23 @@
 													</div>
 												</td>
 												<td class="px-3 py-2.5 align-middle whitespace-nowrap">
-													<a
-														href={`/servers/${incident.serverId}`}
-														class="text-xs font-medium text-primary hover:underline"
-													>
-														{incident.serverName}
-													</a>
+													<div class="flex items-center gap-1.5">
+														<a
+															href={`/servers/${incident.serverId}`}
+															class="text-xs font-medium text-primary hover:underline"
+														>
+															{incident.serverName}
+														</a>
+														{#if hiddenServerIds.has(incident.serverId)}
+															<Badge
+																variant="outline"
+																data-testid={`incident-hidden-badge-${incident.serverId}`}
+																class="px-1.5 py-0 text-[10px] font-medium text-muted-foreground"
+															>
+																Hidden
+															</Badge>
+														{/if}
+													</div>
 												</td>
 												<td class="px-3 py-2.5 align-middle text-xs tabular-nums text-foreground whitespace-nowrap">
 													{formatIncidentMetric(incident)}

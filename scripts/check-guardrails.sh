@@ -14,12 +14,12 @@ if grep -rnE '\b(vnc|rfb|novnc|websockify)\b' \
   exit 1
 fi
 
-echo "Checking no unexpected migrations beyond 0026..."
+echo "Checking no unexpected migrations beyond 0027..."
 MIGRATIONS_DIR="backend/internal/database/migrations"
 if [[ -d "$MIGRATIONS_DIR" ]]; then
-  bad_migs="$(find "$MIGRATIONS_DIR" -maxdepth 1 -name '*.sql' -printf '%f\n' | sort | awk -F_ '$1 + 0 > 26')"
+  bad_migs="$(find "$MIGRATIONS_DIR" -maxdepth 1 -name '*.sql' -printf '%f\n' | sort | awk -F_ '$1 + 0 > 27')"
   if [[ -n "$bad_migs" ]]; then
-    echo "ERROR: Unexpected migration beyond 0026 detected:" >&2
+    echo "ERROR: Unexpected migration beyond 0027 detected:" >&2
     echo "$bad_migs" >&2
     exit 1
   fi

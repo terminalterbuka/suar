@@ -9,12 +9,20 @@
 	import FleetTable from '$lib/components/fleet/FleetTable.svelte';
 	import FleetToolbar from '$lib/components/fleet/FleetToolbar.svelte';
 	import OrganizationManager from '$lib/components/fleet/OrganizationManager.svelte';
+	import AlertSnoozeModal from '$lib/components/alerts/AlertSnoozeModal.svelte';
+	import {
+		clearAlertSnooze,
+		createAlertSnooze,
+		listActiveAlertSnoozes,
+		type AlertSnooze
+	} from '$lib/api/snooze';
 	import { hasPermission } from '$lib/auth/permissions';
 	import {
 		ApiError,
 		getFleetOverview,
 		listGroups,
 		listTags,
+		setServerVisibility,
 		type CurrentUserWithPermissions,
 		type Group,
 		type Tag
@@ -58,10 +66,135 @@
 		(page.data?.user as CurrentUserWithPermissions | null | undefined) ?? null
 	);
 	const canCreate = $derived(hasPermission(currentUser, 'servers.create'));
+	const canUpdate = $derived(hasPermission(currentUser, 'servers.update'));
 	const canConnect = $derived(hasPermission(currentUser, 'servers.connect'));
 	const canReadLogs = $derived(hasPermission(currentUser, 'logs.read'));
 	const canReadFiles = $derived(hasPermission(currentUser, 'files.read'));
 	const canOrganize = $derived(hasPermission(currentUser, 'servers.organize'));
+	const canReadAlerts = $derived(hasPermission(currentUser, 'alerts.read'));
+	const canManageAlerts = $derived(hasPermission(currentUser, 'alerts.manage'));
+
+	let activeSnoozes = $state<AlertSnooze[]>([]);
+	let snoozeTarget = $state<{ id: number; name: string } | null>(null);
+	let snoozeBusy = $state(false);
+
+	const snoozedByServerId = $derived.by(() => {
+		const map = new Map<number, { label: string; isDirect: boolean }>();
+		if (!response) return map;
+		const directMap = new Map<number, AlertSnooze>();
+		const groupMap = new Map<number, AlertSnooze>();
+		for (const z of activeSnoozes) {
+			if (z.scopeType === 'server') {
+				if (!directMap.has(z.targetId)) directMap.set(z.targetId, z);
+			} else if (z.scopeType === 'group') {
+				if (!groupMap.has(z.targetId)) groupMap.set(z.targetId, z);
+			}
+		}
+		for (const row of response.servers) {
+			const direct = directMap.get(row.id);
+			if (direct) {
+				map.set(row.id, {
+					label: `Snoozed (server)${direct.reason ? `: ${direct.reason}` : ''}`,
+					isDirect: true
+				});
+				continue;
+			}
+			const grp = row.groups.map((g) => groupMap.get(g.id)).find(Boolean);
+			if (grp) {
+				map.set(row.id, {
+					label: `Snoozed (group ${grp.targetName})${grp.reason ? `: ${grp.reason}` : ''}`,
+					isDirect: false
+				});
+			}
+		}
+		return map;
+	});
+
+	async function refreshSnoozes() {
+		if (!canReadAlerts) return;
+		activeSnoozes = await listActiveAlertSnoozes().catch(() => []);
+	}
+
+	async function handleFleetSnoozeClick(row: (typeof visibleRows)[number], isDirect: boolean) {
+		if (isDirect) {
+			const direct = activeSnoozes.find((z) => z.scopeType === 'server' && z.targetId === row.id);
+			if (direct) {
+				await clearAlertSnooze(direct.id).catch(() => null);
+				await refreshSnoozes();
+				return;
+			}
+		}
+		snoozeTarget = { id: row.id, name: row.name };
+	}
+
+	async function handleFleetSnoozeSubmit(payload: {
+		scopeType: 'server' | 'group';
+		targetId: number;
+		durationMinutes: number | null;
+		reason: string;
+	}) {
+		snoozeBusy = true;
+		try {
+			await createAlertSnooze(payload);
+			snoozeTarget = null;
+			await refreshSnoozes();
+		} catch (err) {
+			error = err instanceof Error ? err.message : 'Unable to snooze alerts.';
+		} finally {
+			snoozeBusy = false;
+		}
+	}
+
+	let showHidden = $state(false);
+	const hiddenRows = $derived(response?.servers.filter((r) => r.hiddenFromFleet) ?? []);
+	const hiddenCount = $derived(hiddenRows.length);
+	const hasHiddenIssue = $derived(
+		hiddenRows.some((r) => r.health === 'offline' || r.health === 'degraded')
+	);
+	const visibleRows = $derived(
+		showHidden ? (response?.servers ?? []) : (response?.servers.filter((r) => !r.hiddenFromFleet) ?? [])
+	);
+	const visibleSummary = $derived.by(() => {
+		if (!response) return null;
+		if (hiddenCount === 0) return response.summary;
+		return {
+			...response.summary,
+			total: Math.max(0, response.summary.total - hiddenCount),
+			online: Math.max(
+				0,
+				response.summary.online - hiddenRows.filter((r) => r.health === 'online').length
+			),
+			degraded: Math.max(
+				0,
+				response.summary.degraded - hiddenRows.filter((r) => r.health === 'degraded').length
+			),
+			offline: Math.max(
+				0,
+				response.summary.offline - hiddenRows.filter((r) => r.health === 'offline').length
+			),
+			unknown: Math.max(
+				0,
+				response.summary.unknown - hiddenRows.filter((r) => r.health === 'unknown').length
+			)
+		};
+	});
+
+	async function handleToggleVisibility(row: (typeof visibleRows)[number]) {
+		const nextHidden = !row.hiddenFromFleet;
+		try {
+			await setServerVisibility(row.id, nextHidden);
+			if (response) {
+				response = {
+					...response,
+					servers: response.servers.map((s) =>
+						s.id === row.id ? { ...s, hiddenFromFleet: nextHidden } : s
+					)
+				};
+			}
+		} catch (err) {
+			error = err instanceof Error ? err.message : 'Unable to update server visibility.';
+		}
+	}
 
 	const pageSizeOptions = [25, 50, 100];
 
@@ -283,6 +416,7 @@
 
 	onMount(() => {
 		void loadOptions();
+		void refreshSnoozes();
 		tabHidden = document.hidden;
 		visibilityHandler = () => {
 			tabHidden = document.hidden;
@@ -332,6 +466,25 @@
 			<p class="mt-0.5 text-sm text-muted-foreground">Operational overview of managed servers.</p>
 		</div>
 		<div class="flex flex-wrap items-center gap-2">
+			{#if hiddenCount > 0}
+				<Button
+					type="button"
+					variant={showHidden ? 'secondary' : 'outline'}
+					size="sm"
+					aria-pressed={showHidden}
+					data-testid="fleet-show-hidden-toggle"
+					onclick={() => (showHidden = !showHidden)}
+				>
+					<span>Show hidden ({hiddenCount})</span>
+					{#if hasHiddenIssue}
+						<span
+							data-testid="fleet-hidden-issue-dot"
+							aria-label="Hidden server offline or degraded"
+							class="ml-1 inline-block size-2 rounded-full bg-destructive"
+						></span>
+					{/if}
+				</Button>
+			{/if}
 			{#if canOrganize}
 				<Button type="button" variant="outline" size="sm" onclick={() => (managerOpen = true)}>
 					<FolderTree class="size-4" aria-hidden="true" />
@@ -382,7 +535,9 @@
 			Loading fleet overview…
 		</div>
 	{:else if response}
-		<FleetSummary summary={response.summary} />
+		{#if visibleSummary}
+			<FleetSummary summary={visibleSummary} />
+		{/if}
 		<FleetToolbar
 			{groups}
 			{tags}
@@ -395,7 +550,7 @@
 			onReset={onReset}
 		/>
 
-		{#if response.servers.length === 0}
+		{#if visibleRows.length === 0}
 			<div class="rounded-lg border border-border bg-card px-6 py-12 text-center">
 				{#if hasFilters}
 					<p class="text-sm font-medium">No servers match these filters</p>
@@ -417,7 +572,18 @@
 			</div>
 		{:else}
 			<div class="overflow-hidden rounded-lg border border-border bg-card">
-				<FleetTable rows={response.servers} {now} {canConnect} {canReadLogs} {canReadFiles} />
+				<FleetTable
+					rows={visibleRows}
+					{now}
+					{canConnect}
+					{canReadLogs}
+					{canReadFiles}
+					{canUpdate}
+					{canManageAlerts}
+					{snoozedByServerId}
+					onToggleVisibility={handleToggleVisibility}
+					onSnoozeClick={handleFleetSnoozeClick}
+				/>
 				<FleetPagination
 					pagination={response.pagination}
 					onPage={(p) => navigate({ page: p })}
@@ -435,5 +601,17 @@
 		{tags}
 		onClose={() => (managerOpen = false)}
 		onChanged={handleOrganizationChanged}
+	/>
+{/if}
+
+{#if snoozeTarget}
+	<AlertSnoozeModal
+		open={true}
+		scopeType="server"
+		targetId={snoozeTarget.id}
+		targetName={snoozeTarget.name}
+		busy={snoozeBusy}
+		onClose={() => (snoozeTarget = null)}
+		onSubmit={handleFleetSnoozeSubmit}
 	/>
 {/if}

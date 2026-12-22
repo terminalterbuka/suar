@@ -24,6 +24,13 @@
 	} from '@lucide/svelte';
 	import { formatAbsoluteTime, formatKWh, formatUtcTime, formatWatts, powerSourceBadge } from '$lib/fleet/format';
 	import * as Card from '$lib/components/ui/card';
+	import AlertSnoozeModal from '$lib/components/alerts/AlertSnoozeModal.svelte';
+	import {
+		clearAlertSnooze,
+		createAlertSnooze,
+		listActiveAlertSnoozes,
+		type AlertSnooze
+	} from '$lib/api/snooze';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Select } from '$lib/components/ui/select';
@@ -36,6 +43,7 @@
 		getServerOverview,
 		revokeHostKey,
 		scanHostKey,
+		setServerVisibility,
 		refreshMonitoring,
 		testServer,
 		trustHostKey,
@@ -77,6 +85,52 @@ import type {
 	const serverId = $derived(Number(page.params.id));
 	const canUpdate = $derived(hasPermission(page.data?.user, 'servers.update'));
 	const canDelete = $derived(hasPermission(page.data?.user, 'servers.delete'));
+	const canReadAlerts = $derived(hasPermission(page.data?.user, 'alerts.read'));
+	const canManageAlerts = $derived(hasPermission(page.data?.user, 'alerts.manage'));
+
+	let activeSnoozes = $state<AlertSnooze[]>([]);
+	let snoozeModalOpen = $state(false);
+	let snoozeBusy = $state(false);
+
+	const serverActiveSnooze = $derived.by(() => {
+		if (!server) return null;
+		const direct = activeSnoozes.find((z) => z.scopeType === 'server' && z.targetId === server!.id);
+		if (direct) return direct;
+		const groupIds = new Set((monitoringData?.overview.groups ?? []).map((g) => g.id));
+		return activeSnoozes.find((z) => z.scopeType === 'group' && groupIds.has(z.targetId)) ?? null;
+	});
+
+	async function loadActiveSnoozes() {
+		if (!canReadAlerts) return;
+		activeSnoozes = await listActiveAlertSnoozes().catch(() => []);
+	}
+
+	async function handleDetailSnoozeSubmit(payload: {
+		scopeType: 'server' | 'group';
+		targetId: number;
+		durationMinutes: number | null;
+		reason: string;
+	}) {
+		snoozeBusy = true;
+		try {
+			await createAlertSnooze(payload);
+			snoozeModalOpen = false;
+			await loadActiveSnoozes();
+		} catch (err) {
+			pageError = err instanceof Error ? err.message : 'Unable to snooze alerts.';
+		} finally {
+			snoozeBusy = false;
+		}
+	}
+
+	async function handleDetailUnsnooze(id: number) {
+		try {
+			await clearAlertSnooze(id);
+			await loadActiveSnoozes();
+		} catch (err) {
+			pageError = err instanceof Error ? err.message : 'Unable to clear snooze.';
+		}
+	}
 	const canConnect = $derived(hasPermission(page.data?.user, 'servers.connect'));
 	const canReadLogs = $derived(hasPermission(page.data?.user, 'logs.read'));
 	const canReadFiles = $derived(hasPermission(page.data?.user, 'files.read'));
@@ -533,6 +587,57 @@ import type {
 						{/if}
 						{server.status}
 					</Badge>
+					{#if serverActiveSnooze}
+						<Badge
+							variant="outline"
+							data-testid="server-detail-snoozed-badge"
+							class="border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+						>
+							Alerts snoozed ({serverActiveSnooze.scopeType === 'group' ? `Group: ${serverActiveSnooze.targetName}` : 'Server'}{serverActiveSnooze.expiresAt ? '' : ' · Until cleared'})
+						</Badge>
+						{#if canManageAlerts}
+							<Button
+								variant="outline"
+								size="sm"
+								data-testid="server-detail-unsnooze-button"
+								onclick={() => void handleDetailUnsnooze(serverActiveSnooze!.id)}
+							>
+								Unsnooze
+							</Button>
+						{/if}
+					{:else if canManageAlerts}
+						<Button
+							variant="outline"
+							size="sm"
+							data-testid="server-detail-snooze-button"
+							onclick={() => (snoozeModalOpen = true)}
+						>
+							Snooze alerts
+						</Button>
+					{/if}
+					{#if server.hiddenFromFleet}
+						<Badge variant="outline" data-testid="server-detail-hidden-badge" class="text-muted-foreground">
+							Hidden from fleet
+						</Badge>
+						{#if canUpdate}
+							<Button
+								variant="outline"
+								size="sm"
+								data-testid="server-detail-unhide-button"
+								onclick={async () => {
+									if (!server) return;
+									try {
+										await setServerVisibility(server.id, false);
+										server = { ...server, hiddenFromFleet: false };
+									} catch (err) {
+										pageError = err instanceof Error ? err.message : 'Unable to unhide server.';
+									}
+								}}
+							>
+								Unhide
+							</Button>
+						{/if}
+					{/if}
 				</div>
 				<p class="truncate font-mono text-xs text-muted-foreground">
 					{server.username}@{server.hostname}:{server.port}
@@ -1248,6 +1353,17 @@ import type {
 </div>
 
 <!-- Delete Confirmation Dialog -->
+{#if snoozeModalOpen && server}
+	<AlertSnoozeModal
+		open={true}
+		scopeType="server"
+		targetId={server.id}
+		targetName={server.name}
+		busy={snoozeBusy}
+		onClose={() => (snoozeModalOpen = false)}
+		onSubmit={handleDetailSnoozeSubmit}
+	/>
+{/if}
 {#if showDeleteConfirm && server}
 	<div
 		role="dialog"

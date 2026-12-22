@@ -46,8 +46,8 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 26 || applied[0] != 1 || applied[25] != 26 {
-		t.Fatalf("applied = %v, want [1..26]", applied)
+	if len(applied) != 27 || applied[0] != 1 || applied[26] != 27 {
+		t.Fatalf("applied = %v, want [1..27]", applied)
 	}
 
 	var roleIdx int
@@ -293,6 +293,34 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 		  )`).Scan(&triageIdxCount); err != nil || triageIdxCount != 5 {
 		t.Fatalf("triage index count = %d, err = %v, want 5", triageIdxCount, err)
 	}
+
+	// Verify 0027 v2.4.0 columns and tables exist.
+	var v240ServerCols int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.columns
+		WHERE table_schema = current_schema()
+		  AND table_name = 'servers'
+		  AND column_name IN ('hidden_from_fleet', 'watchlist_mode')`).Scan(&v240ServerCols); err != nil || v240ServerCols != 2 {
+		t.Fatalf("v240 servers column count = %d, err = %v, want 2", v240ServerCols, err)
+	}
+	var v240Tables int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.tables
+		WHERE table_schema = current_schema()
+		  AND table_name IN ('alert_snoozes', 'service_watchlist_items', 'server_service_statuses')`).Scan(&v240Tables); err != nil || v240Tables != 3 {
+		t.Fatalf("v240 table count = %d, err = %v, want 3", v240Tables, err)
+	}
+	// alert_snoozes allows expires_at IS NULL (manual snooze) and rejects expires_at <= starts_at.
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO alert_snoozes (scope_type, target_id, reason, starts_at, expires_at)
+		VALUES ('server', 1, 'maintenance', '2026-12-23T00:00:00Z', NULL)`); err != nil {
+		t.Fatalf("alert_snoozes NULL expires_at rejected: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO alert_snoozes (scope_type, target_id, reason, starts_at, expires_at)
+		VALUES ('server', 1, 'bad window', '2026-12-23T01:00:00Z', '2026-12-23T00:00:00Z')`); err == nil {
+		t.Fatal("alert_snoozes accepted expires_at <= starts_at")
+	}
 }
 
 func TestMigrateAppliesInOrderAndRollsBackFailures(t *testing.T) {
@@ -376,8 +404,8 @@ func TestMigrateConcurrentAdvisoryLock(t *testing.T) {
 	for n := range appliedCounts {
 		totalApplied += n
 	}
-	if totalApplied != 26 {
-		t.Fatalf("total applied across concurrent runners = %d, want 26", totalApplied)
+	if totalApplied != 27 {
+		t.Fatalf("total applied across concurrent runners = %d, want 27", totalApplied)
 	}
 }
 
@@ -397,8 +425,8 @@ func TestUpgradeFromV012Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 25 || applied[0] != 2 || applied[24] != 26 {
-		t.Fatalf("applied = %v, want [2..26]", applied)
+	if len(applied) != 26 || applied[0] != 2 || applied[25] != 27 {
+		t.Fatalf("applied = %v, want [2..27]", applied)
 	}
 
 	if _, err := db.Exec(`INSERT INTO users (username, password_hash, role, created_at, updated_at)
@@ -451,11 +479,11 @@ func TestUpgradeFromV021Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 24 || applied[0] != 3 || applied[23] != 26 {
-		t.Fatalf("applied = %v, want [3..26]", applied)
+	if len(applied) != 25 || applied[0] != 3 || applied[24] != 27 {
+		t.Fatalf("applied = %v, want [3..27]", applied)
 	}
-	if v, _ := CurrentVersion(ctx, db); v != 26 {
-		t.Fatalf("current version = %d, want 26", v)
+	if v, _ := CurrentVersion(ctx, db); v != 27 {
+		t.Fatalf("current version = %d, want 27", v)
 	}
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil || n != 1 {

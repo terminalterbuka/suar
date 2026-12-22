@@ -64,6 +64,22 @@ func (f *fakeAlertsService) Overview(context.Context) (alerts.Overview, error) {
 	return f.overviewResult, f.overviewErr
 }
 
+func (f *fakeAlertsService) CreateSnooze(context.Context, alerts.CreateSnoozeInput) (alerts.AlertSnooze, error) {
+	return alerts.AlertSnooze{}, nil
+}
+
+func (f *fakeAlertsService) GetSnooze(context.Context, int64) (alerts.AlertSnooze, error) {
+	return alerts.AlertSnooze{}, nil
+}
+
+func (f *fakeAlertsService) ClearSnooze(context.Context, int64, *int64) (alerts.AlertSnooze, error) {
+	return alerts.AlertSnooze{}, nil
+}
+
+func (f *fakeAlertsService) ListActiveSnoozes(context.Context, auth.AccessScopeFilter) ([]alerts.AlertSnooze, error) {
+	return []alerts.AlertSnooze{}, nil
+}
+
 func (f *fakeAlertsService) ListDeliveries(_ context.Context, q alerts.DeliveryQuery) (alerts.DeliveryPage, error) {
 	f.lastDelivQuery = q
 	return f.deliveriesResult, f.deliveriesErr

@@ -408,6 +408,10 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 	if err != nil {
 		return err
 	}
+	activeSnoozes, err := s.store.ActiveSnoozesByServerIDs(ctx, serverIDs)
+	if err != nil {
+		return err
+	}
 
 	var tasks []dispatchTask
 	var suppressed []deliveryInsert
@@ -436,6 +440,9 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 			now := s.store.clock()
 			switch action {
 			case evalActionNotify:
+				if _, snoozed := activeSnoozes[srv.ID]; snoozed {
+					continue
+				}
 				if len(rule.EnabledChannels) == 0 {
 					continue
 				}

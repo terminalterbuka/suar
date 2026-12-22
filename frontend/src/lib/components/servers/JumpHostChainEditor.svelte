@@ -40,7 +40,7 @@
 				.sort((a, b) => compareNatural(a.name, b.name) || a.id - b.id)
 				.map((s) => ({
 					value: String(s.id),
-					label: `${s.name} (${s.hostname}:${s.port})`
+					label: `${s.name} (${s.hostname}:${s.port})${s.hiddenFromFleet ? ' (Hidden)' : ''}`
 				}))
 		];
 	}

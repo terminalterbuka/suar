@@ -210,6 +210,7 @@ func registerServerRoutes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("POST /api/v1/servers", requirePermission(authz.ServersCreate, d.Auth, handleCreateServer(d)))
 	mux.HandleFunc("GET /api/v1/servers/{id}", requirePermission(authz.ServersRead, d.Auth, handleGetServer(d)))
 	mux.HandleFunc("PATCH /api/v1/servers/{id}", requirePermission(authz.ServersUpdate, d.Auth, handleUpdateServer(d)))
+	mux.HandleFunc("PATCH /api/v1/servers/{id}/visibility", requirePermission(authz.ServersUpdate, d.Auth, handleSetServerVisibility(d)))
 	mux.HandleFunc("DELETE /api/v1/servers/{id}", requirePermission(authz.ServersDelete, d.Auth, handleDeleteServer(d)))
 	mux.HandleFunc("POST /api/v1/servers/{id}/scan", requirePermission(authz.ServersConnect, d.Auth, handleScanHostKey(d)))
 	mux.HandleFunc("POST /api/v1/servers/{id}/host-key", requirePermission(authz.ServersUpdate, d.Auth, handleTrustHostKey(d)))

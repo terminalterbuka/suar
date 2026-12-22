@@ -28,7 +28,7 @@ const fleetColumns = `s.id, s.name, s.hostname, s.port, s.username, s.auth_metho
 	m.pending_updates, m.security_updates, m.reboot_required, m.package_manager,
 	m.power_watts, m.power_source, s.power_mode, s.idle_watts, s.max_watts,
 	m.temp_cpu_c, m.temp_max_c,
-	s.jump_host_id, jh.name`
+	s.jump_host_id, jh.name, s.hidden_from_fleet`
 
 const fleetFrom = ` FROM servers s LEFT JOIN server_monitoring_snapshots m ON m.server_id = s.id LEFT JOIN servers jh ON jh.id = s.jump_host_id`
 
@@ -168,7 +168,7 @@ func scanFleetRow(row interface{ Scan(...any) error }, now time.Time, staleAfter
 		&pendingUpdates, &securityUpdates, &rebootRequired, &packageManager,
 		&powerWatts, &powerSource, &r.PowerMode, &idleWatts, &maxWatts,
 		&tempCPUC, &tempMaxC,
-		&jumpHostID, &jumpHostName)
+		&jumpHostID, &jumpHostName, &r.HiddenFromFleet)
 	if err != nil {
 		return FleetRow{}, err
 	}

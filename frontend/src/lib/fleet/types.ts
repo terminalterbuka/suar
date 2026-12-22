@@ -56,6 +56,7 @@ export interface FleetRow {
 	hostKeyStatus: 'untrusted' | 'trusted' | 'changed';
 	jumpHostId?: number | null;
 	jumpHostName?: string | null;
+	hiddenFromFleet?: boolean;
 	os: string | null;
 	architecture: string | null;
 	remoteHostname: string | null;

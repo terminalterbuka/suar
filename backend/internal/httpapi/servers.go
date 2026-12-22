@@ -20,6 +20,7 @@ type ServerService interface {
 	Get(ctx context.Context, id int64) (server.Server, error)
 	Create(ctx context.Context, in server.CreateInput) (server.Server, error)
 	Update(ctx context.Context, id int64, in server.UpdateInput) (server.Server, error)
+	SetVisibility(ctx context.Context, id int64, hidden bool, actorUserID *int64) (server.Server, error)
 	Delete(ctx context.Context, id int64) error
 	CredentialStatus(s server.Server) string
 	Test(ctx context.Context, id int64) (server.Server, server.TestResult, error)
@@ -58,6 +59,7 @@ type serverResponse struct {
 	PowerMode         string   `json:"powerMode"`
 	IdleWatts         *float64 `json:"idleWatts"`
 	MaxWatts          *float64 `json:"maxWatts"`
+	HiddenFromFleet   bool     `json:"hiddenFromFleet"`
 	HostKeyStatus     string   `json:"hostKeyStatus"`
 	HostKeyAddedAt    *string  `json:"hostKeyAddedAt"`
 	OS                *string  `json:"os"`
@@ -106,6 +108,7 @@ func toServerResponse(s server.Server, credStatus string) serverResponse {
 		PowerMode:         s.PowerMode,
 		IdleWatts:         s.IdleWatts,
 		MaxWatts:          s.MaxWatts,
+		HiddenFromFleet:   s.HiddenFromFleet,
 		HostKeyStatus:     hostKeyStatus,
 		HostKeyAddedAt:    timeOrNil(s.HostKeyAdded),
 		OS:                strOrNil(s.OS),
@@ -135,19 +138,20 @@ func (c credentialRequest) input() server.CredentialInput {
 }
 
 type createServerRequest struct {
-	Name        string             `json:"name"`
-	Hostname    string             `json:"hostname"`
-	Port        int                `json:"port"`
-	Username    string             `json:"username"`
-	AuthMethod  string             `json:"authMethod"`
-	JumpHostID  *int64             `json:"jumpHostId"`
-	JumpHostIDs []int64            `json:"jumpHostIds"`
-	GroupIDs    []int64            `json:"groupIds"`
-	TagIDs      []int64            `json:"tagIds"`
-	PowerMode   string             `json:"powerMode"`
-	IdleWatts   *float64           `json:"idleWatts"`
-	MaxWatts    *float64           `json:"maxWatts"`
-	Credential  *credentialRequest `json:"credential"`
+	Name            string             `json:"name"`
+	Hostname        string             `json:"hostname"`
+	Port            int                `json:"port"`
+	Username        string             `json:"username"`
+	AuthMethod      string             `json:"authMethod"`
+	JumpHostID      *int64             `json:"jumpHostId"`
+	JumpHostIDs     []int64            `json:"jumpHostIds"`
+	GroupIDs        []int64            `json:"groupIds"`
+	TagIDs          []int64            `json:"tagIds"`
+	PowerMode       string             `json:"powerMode"`
+	IdleWatts       *float64           `json:"idleWatts"`
+	MaxWatts        *float64           `json:"maxWatts"`
+	HiddenFromFleet bool               `json:"hiddenFromFleet"`
+	Credential      *credentialRequest `json:"credential"`
 }
 
 // jumpHostIDsOrEmpty renders the ordered chain as a JSON array, falling back
@@ -163,17 +167,18 @@ func jumpHostIDsOrEmpty(s server.Server) []int64 {
 }
 
 type updateServerRequest struct {
-	Name        *string            `json:"name"`
-	Hostname    *string            `json:"hostname"`
-	Port        *int               `json:"port"`
-	Username    *string            `json:"username"`
-	AuthMethod  *string            `json:"authMethod"`
-	JumpHostID  optionalInt64      `json:"jumpHostId"`
-	JumpHostIDs optionalInt64Slice `json:"jumpHostIds"`
-	PowerMode   *string            `json:"powerMode"`
-	IdleWatts   optionalFloat64    `json:"idleWatts"`
-	MaxWatts    optionalFloat64    `json:"maxWatts"`
-	Credential  *credentialRequest `json:"credential"`
+	Name            *string            `json:"name"`
+	Hostname        *string            `json:"hostname"`
+	Port            *int               `json:"port"`
+	Username        *string            `json:"username"`
+	AuthMethod      *string            `json:"authMethod"`
+	JumpHostID      optionalInt64      `json:"jumpHostId"`
+	JumpHostIDs     optionalInt64Slice `json:"jumpHostIds"`
+	PowerMode       *string            `json:"powerMode"`
+	IdleWatts       optionalFloat64    `json:"idleWatts"`
+	MaxWatts        optionalFloat64    `json:"maxWatts"`
+	HiddenFromFleet *bool              `json:"hiddenFromFleet"`
+	Credential      *credentialRequest `json:"credential"`
 }
 
 func derefInt64Slice(v []int64) []int64 { return v }
@@ -328,13 +333,14 @@ func handleCreateServer(d Deps) http.HandlerFunc {
 		in := server.CreateInput{
 			Name: req.Name, Hostname: req.Hostname, Port: req.Port,
 			Username: req.Username, AuthMethod: req.AuthMethod,
-			JumpHostID:  legacy,
-			JumpHostIDs: chain,
-			GroupIDs:    req.GroupIDs,
-			TagIDs:      req.TagIDs,
-			PowerMode:   req.PowerMode,
-			IdleWatts:   req.IdleWatts,
-			MaxWatts:    req.MaxWatts,
+			JumpHostID:      legacy,
+			JumpHostIDs:     chain,
+			GroupIDs:        req.GroupIDs,
+			TagIDs:          req.TagIDs,
+			PowerMode:       req.PowerMode,
+			IdleWatts:       req.IdleWatts,
+			MaxWatts:        req.MaxWatts,
+			HiddenFromFleet: req.HiddenFromFleet,
 		}
 		if id, ok := IdentityFrom(r.Context()); ok {
 			uid := id.ID
@@ -380,15 +386,16 @@ func handleUpdateServer(d Deps) http.HandlerFunc {
 		in := server.UpdateInput{
 			Name: req.Name, Hostname: req.Hostname, Port: req.Port,
 			Username: req.Username, AuthMethod: req.AuthMethod,
-			JumpHostIDSet:  req.JumpHostID.Set,
-			JumpHostID:     req.JumpHostID.Value,
-			JumpHostIDsSet: req.JumpHostIDs.Set,
-			JumpHostIDs:    derefInt64Slice(req.JumpHostIDs.Value),
-			PowerMode:      req.PowerMode,
-			IdleWattsSet:   req.IdleWatts.Set,
-			IdleWatts:      req.IdleWatts.Value,
-			MaxWattsSet:    req.MaxWatts.Set,
-			MaxWatts:       req.MaxWatts.Value,
+			JumpHostIDSet:   req.JumpHostID.Set,
+			JumpHostID:      req.JumpHostID.Value,
+			JumpHostIDsSet:  req.JumpHostIDs.Set,
+			JumpHostIDs:     derefInt64Slice(req.JumpHostIDs.Value),
+			PowerMode:       req.PowerMode,
+			IdleWattsSet:    req.IdleWatts.Set,
+			IdleWatts:       req.IdleWatts.Value,
+			MaxWattsSet:     req.MaxWatts.Set,
+			MaxWatts:        req.MaxWatts.Value,
+			HiddenFromFleet: req.HiddenFromFleet,
 		}
 		if identity, ok := IdentityFrom(r.Context()); ok {
 			uid := identity.ID
@@ -399,6 +406,40 @@ func handleUpdateServer(d Deps) http.HandlerFunc {
 			in.Credential = &cred
 		}
 		updated, err := d.Servers.Update(r.Context(), id, in)
+		if !writeServiceError(w, d.Log, err) {
+			writeJSON(w, http.StatusOK, toServerResponse(updated, d.Servers.CredentialStatus(updated)))
+		}
+	}
+}
+
+type setServerVisibilityRequest struct {
+	HiddenFromFleet *bool `json:"hiddenFromFleet"`
+}
+
+// handleSetServerVisibility toggles a server's hiddenFromFleet flag.
+func handleSetServerVisibility(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		if !enforceServerScope(w, r, d, id) {
+			return
+		}
+		var req setServerVisibilityRequest
+		if !decodeBody(w, r, maxServersBody, &req) {
+			return
+		}
+		if req.HiddenFromFleet == nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", "hiddenFromFleet is required")
+			return
+		}
+		var actorID *int64
+		if identity, ok := IdentityFrom(r.Context()); ok {
+			uid := identity.ID
+			actorID = &uid
+		}
+		updated, err := d.Servers.SetVisibility(r.Context(), id, *req.HiddenFromFleet, actorID)
 		if !writeServiceError(w, d.Log, err) {
 			writeJSON(w, http.StatusOK, toServerResponse(updated, d.Servers.CredentialStatus(updated)))
 		}

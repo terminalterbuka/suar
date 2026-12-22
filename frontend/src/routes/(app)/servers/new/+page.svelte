@@ -61,6 +61,7 @@
 	let jumpHostIds = $state<string[]>(['']);
 	const selectedChain = $derived(jumpHostIds.filter((v) => v !== ''));
 	let powerMode = $state<PowerMode>('auto');
+	let hiddenFromFleet = $state(false);
 	let selectedGroupIds = $state<number[]>([]);
 	let selectedTagIds = $state<number[]>([]);
 	let availableGroups = $state<Group[]>([]);
@@ -212,6 +213,7 @@
 			groupIds: selectedGroupIds,
 			tagIds: selectedTagIds,
 			powerMode,
+			hiddenFromFleet,
 			idleWatts: parsedIdle.value,
 			maxWatts: parsedMax.value
 		};
@@ -374,6 +376,22 @@
 					servers={availableServers}
 					disabled={submitting}
 				/>
+				<label class="flex items-start gap-2.5 rounded-md border border-border px-3 py-2.5 text-sm">
+					<input
+						id="server-hidden-from-fleet"
+						type="checkbox"
+						bind:checked={hiddenFromFleet}
+						disabled={submitting}
+						data-testid="server-hidden-from-fleet-checkbox"
+						class="mt-0.5 size-4 rounded border-input"
+					/>
+					<span class="space-y-0.5 leading-snug">
+						<span class="block font-medium text-foreground">Hide from fleet</span>
+						<span class="block text-xs text-muted-foreground">
+							Hidden servers remain monitored and usable as jump hosts.
+						</span>
+					</span>
+				</label>
 				{#if canOrganize}
 					<ServerGroupsTagsField
 						{availableGroups}

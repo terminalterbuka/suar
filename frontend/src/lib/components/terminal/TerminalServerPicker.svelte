@@ -7,6 +7,7 @@
 		port: number;
 		status?: string;
 		jumpHopCount?: number;
+		hiddenFromFleet?: boolean;
 	}
 
 	interface Props {
@@ -32,8 +33,11 @@
 	}: Props = $props();
 
 	let query = $state('');
+	let showHidden = $state(false);
 
-	const filteredServers = $derived(filterAndSortWorkspaceServers(servers, query));
+	const hiddenCount = $derived(servers.filter((s) => s.hiddenFromFleet).length);
+	const visibleServers = $derived(showHidden ? servers : servers.filter((s) => !s.hiddenFromFleet));
+	const filteredServers = $derived(filterAndSortWorkspaceServers(visibleServers, query));
 
 	const sessionCountByServer = $derived.by(() => {
 		const map = new Map<number, number>();
@@ -99,6 +103,17 @@
 					class="h-8 w-full rounded-md border border-input bg-background pr-2.5 pl-8 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 				/>
 			</div>
+			{#if hiddenCount > 0}
+				<button
+					type="button"
+					data-testid="picker-show-hidden-toggle"
+					aria-pressed={showHidden}
+					onclick={() => (showHidden = !showHidden)}
+					class="mt-1.5 inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+				>
+					<span>Show hidden ({hiddenCount})</span>
+				</button>
+			{/if}
 		</div>
 
 		<div class="min-h-0 flex-1 overflow-y-auto p-1.5">

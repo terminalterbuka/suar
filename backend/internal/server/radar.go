@@ -146,9 +146,9 @@ func diskUsedPercentFromJSON(raw sql.NullString) (*float64, error) {
 // latest monitoring snapshot metrics, active firing alerts, and jump host hop
 // count in a single SQL statement (O(1) query count regardless of fleet size).
 func radarSnapshotSQL(scopeClause string) string {
-	where := ""
+	where := "WHERE s.hidden_from_fleet = FALSE"
 	if scopeClause != "" {
-		where = "WHERE " + scopeClause
+		where = "WHERE s.hidden_from_fleet = FALSE AND " + scopeClause
 	}
 	return `WITH scoped_servers AS (
 		SELECT

@@ -1,0 +1,126 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"suar/internal/alerts"
+	"suar/internal/auth"
+)
+
+type snoozeStubAlertsService struct {
+	fakeAlertsService
+	created []alerts.AlertSnooze
+	cleared []int64
+}
+
+func (s *snoozeStubAlertsService) CreateSnooze(_ context.Context, in alerts.CreateSnoozeInput) (alerts.AlertSnooze, error) {
+	if in.ScopeType != alerts.SnoozeScopeServer && in.ScopeType != alerts.SnoozeScopeGroup {
+		return alerts.AlertSnooze{}, alerts.ErrInvalidSnooze
+	}
+	if in.DurationMinutes != nil && *in.DurationMinutes <= 0 {
+		return alerts.AlertSnooze{}, alerts.ErrInvalidSnooze
+	}
+	if in.TargetID == 999 {
+		return alerts.AlertSnooze{}, alerts.ErrSnoozeNotFound
+	}
+	z := alerts.AlertSnooze{
+		ID:         11,
+		ScopeType:  in.ScopeType,
+		TargetID:   in.TargetID,
+		TargetName: "srv-11",
+		Reason:     in.Reason,
+	}
+	s.created = append(s.created, z)
+	return z, nil
+}
+
+func (s *snoozeStubAlertsService) GetSnooze(_ context.Context, id int64) (alerts.AlertSnooze, error) {
+	if id == 999 {
+		return alerts.AlertSnooze{}, alerts.ErrSnoozeNotFound
+	}
+	return alerts.AlertSnooze{ID: id, ScopeType: alerts.SnoozeScopeServer, TargetID: 1}, nil
+}
+
+func (s *snoozeStubAlertsService) ClearSnooze(_ context.Context, id int64, _ *int64) (alerts.AlertSnooze, error) {
+	if id == 999 {
+		return alerts.AlertSnooze{}, alerts.ErrSnoozeNotFound
+	}
+	s.cleared = append(s.cleared, id)
+	return alerts.AlertSnooze{ID: id, ScopeType: alerts.SnoozeScopeServer, TargetID: 1}, nil
+}
+
+func (s *snoozeStubAlertsService) ListActiveSnoozes(_ context.Context, _ auth.AccessScopeFilter) ([]alerts.AlertSnooze, error) {
+	return s.created, nil
+}
+
+func doAlertSnoozeReq(h http.Handler, method, target, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, target, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "valid-token"})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestAlertSnoozeHTTPEndpoints(t *testing.T) {
+	svc := &snoozeStubAlertsService{}
+	h := newAlertsHandler(auth.RoleAdmin, svc)
+
+	rec := doAlertSnoozeReq(h, http.MethodPost, "/api/v1/alerts/snoozes",
+		`{"scopeType":"server","targetId":1,"durationMinutes":null,"reason":"maintenance"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST snooze status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	listRec := doAlertSnoozeReq(h, http.MethodGet, "/api/v1/alerts/snoozes", "")
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET snoozes status = %d, body = %s", listRec.Code, listRec.Body.String())
+	}
+	var listed struct {
+		Snoozes []alerts.AlertSnooze `json:"snoozes"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if len(listed.Snoozes) != 1 {
+		t.Fatalf("listed snoozes = %d, want 1", len(listed.Snoozes))
+	}
+
+	badRec := doAlertSnoozeReq(h, http.MethodPost, "/api/v1/alerts/snoozes",
+		`{"scopeType":"cluster","targetId":1,"durationMinutes":30}`)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("bad scope status = %d, want 400", badRec.Code)
+	}
+
+	nfRec := doAlertSnoozeReq(h, http.MethodPost, "/api/v1/alerts/snoozes",
+		`{"scopeType":"server","targetId":999,"durationMinutes":30}`)
+	if nfRec.Code != http.StatusNotFound {
+		t.Fatalf("not found target status = %d, want 404", nfRec.Code)
+	}
+
+	delRec := doAlertSnoozeReq(h, http.MethodDelete, "/api/v1/alerts/snoozes/11", "")
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("DELETE snooze status = %d, body = %s", delRec.Code, delRec.Body.String())
+	}
+
+	delNF := doAlertSnoozeReq(h, http.MethodDelete, "/api/v1/alerts/snoozes/999", "")
+	if delNF.Code != http.StatusNotFound {
+		t.Fatalf("DELETE missing status = %d, want 404", delNF.Code)
+	}
+
+	vh := newAlertsHandler(auth.RoleViewer, svc)
+	vPost := doAlertSnoozeReq(vh, http.MethodPost, "/api/v1/alerts/snoozes",
+		`{"scopeType":"server","targetId":1,"durationMinutes":30}`)
+	if vPost.Code != http.StatusForbidden {
+		t.Fatalf("viewer POST status = %d, want 403", vPost.Code)
+	}
+	vDel := doAlertSnoozeReq(vh, http.MethodDelete, "/api/v1/alerts/snoozes/11", "")
+	if vDel.Code != http.StatusForbidden {
+		t.Fatalf("viewer DELETE status = %d, want 403", vDel.Code)
+	}
+}

@@ -295,40 +295,42 @@ func ValidatePowerConfig(mode string, idleWatts, maxWatts *float64) (string, err
 
 // CreateInput is the registration form.
 type CreateInput struct {
-	Name        string
-	Hostname    string
-	Port        int // zero means DefaultPort
-	Username    string
-	AuthMethod  string
-	JumpHostID  *int64
-	JumpHostIDs []int64
-	GroupIDs    []int64
-	TagIDs      []int64
-	PowerMode   string
-	IdleWatts   *float64
-	MaxWatts    *float64
-	ActorUserID *int64
-	Credential  CredentialInput
+	Name            string
+	Hostname        string
+	Port            int // zero means DefaultPort
+	Username        string
+	AuthMethod      string
+	JumpHostID      *int64
+	JumpHostIDs     []int64
+	GroupIDs        []int64
+	TagIDs          []int64
+	PowerMode       string
+	IdleWatts       *float64
+	MaxWatts        *float64
+	HiddenFromFleet bool
+	ActorUserID     *int64
+	Credential      CredentialInput
 }
 
 // UpdateInput is the PATCH form. nil pointer fields are left unchanged.
 type UpdateInput struct {
-	Name           *string
-	Hostname       *string
-	Port           *int
-	Username       *string
-	AuthMethod     *string
-	JumpHostIDSet  bool
-	JumpHostID     *int64
-	JumpHostIDsSet bool
-	JumpHostIDs    []int64
-	PowerMode      *string
-	IdleWattsSet   bool
-	IdleWatts      *float64
-	MaxWattsSet    bool
-	MaxWatts       *float64
-	ActorUserID    *int64
-	Credential     *CredentialInput
+	Name            *string
+	Hostname        *string
+	Port            *int
+	Username        *string
+	AuthMethod      *string
+	JumpHostIDSet   bool
+	JumpHostID      *int64
+	JumpHostIDsSet  bool
+	JumpHostIDs     []int64
+	PowerMode       *string
+	IdleWattsSet    bool
+	IdleWatts       *float64
+	MaxWattsSet     bool
+	MaxWatts        *float64
+	HiddenFromFleet *bool
+	ActorUserID     *int64
+	Credential      *CredentialInput
 }
 
 // AuditRecorder persists server configuration audit events.
@@ -426,6 +428,7 @@ func (svc *Service) Create(ctx context.Context, in CreateInput) (Server, error) 
 	base.PowerMode = powerMode
 	base.IdleWatts = in.IdleWatts
 	base.MaxWatts = in.MaxWatts
+	base.HiddenFromFleet = in.HiddenFromFleet
 
 	// Resolve the credential material first so no database work happens
 	// when the credential or vault key is invalid.
@@ -743,6 +746,9 @@ func (svc *Service) Update(ctx context.Context, id int64, in UpdateInput) (Serve
 		fields.MaxWattsSet = true
 		fields.MaxWatts = maxWatts
 	}
+	if in.HiddenFromFleet != nil && *in.HiddenFromFleet != current.HiddenFromFleet {
+		fields.HiddenFromFleet = in.HiddenFromFleet
+	}
 
 	if in.Credential != nil && in.Credential.has() {
 		if in.Credential.SSHKeyID != nil {
@@ -815,6 +821,37 @@ func (svc *Service) Update(ctx context.Context, id int64, in UpdateInput) (Serve
 
 // AuthMethodOrEmpty exists only to satisfy an earlier draft; it returns s.
 func strPtr(s string) *string { return &s }
+
+// SetVisibility updates hidden_from_fleet for a server and records an audit event.
+func (svc *Service) SetVisibility(ctx context.Context, id int64, hidden bool, actorUserID *int64) (Server, error) {
+	current, err := svc.store.GetByID(ctx, id)
+	if err != nil {
+		return Server{}, err
+	}
+	if current.HiddenFromFleet != hidden {
+		if err := svc.store.Update(ctx, id, UpdateFields{HiddenFromFleet: &hidden}); err != nil {
+			return Server{}, err
+		}
+		if svc.audit != nil {
+			rid := id
+			meta := map[string]any{
+				"hiddenFromFleet":         hidden,
+				"previousHiddenFromFleet": current.HiddenFromFleet,
+			}
+			if err := svc.audit.Insert(ctx, audit.Event{
+				UserID:       actorUserID,
+				Action:       "server.visibility.updated",
+				ResourceType: "server",
+				ResourceID:   &rid,
+				Outcome:      "ok",
+				Metadata:     meta,
+			}); err != nil {
+				return Server{}, err
+			}
+		}
+	}
+	return svc.store.GetByID(ctx, id)
+}
 
 // Update replaces credential material explicitly. Vault unavailable →
 // ErrVaultUnavailable (503); decrypt failure of old material is fine —

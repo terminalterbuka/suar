@@ -37,7 +37,7 @@ const serverColumns = `s.id, s.name, s.hostname, s.port, s.username, s.auth_meth
 	s.credential_ciphertext, s.ssh_key_id, k.name, k.fingerprint_sha256,
 	k.encrypted_private_key, k.encrypted_passphrase,
 	s.jump_host_id, jh.name,
-	s.power_mode, s.idle_watts, s.max_watts,
+	s.power_mode, s.idle_watts, s.max_watts, s.hidden_from_fleet,
 	s.host_key, s.host_key_added_at,
 	s.os, s.kernel, s.architecture, s.remote_hostname,
 	s.status, s.last_tested_at, s.created_at, s.updated_at`
@@ -57,7 +57,7 @@ func scanServer(row interface{ Scan(...any) error }) (Server, error) {
 		&credential, &sshKeyID, &sshKeyName, &sshKeyFingerprint,
 		&encPriv, &encPass,
 		&jumpHostID, &jumpHostName,
-		&s.PowerMode, &idleWatts, &maxWatts,
+		&s.PowerMode, &idleWatts, &maxWatts, &s.HiddenFromFleet,
 		&hostKey, &hostKeyAdded,
 		&osName, &kernel, &arch, &remoteHostname,
 		&s.Status, &lastTested, &createdAt, &updatedAt)
@@ -169,13 +169,15 @@ func (s *Store) Create(ctx context.Context, tx *sql.Tx, in Server) (Server, erro
 	err := exec.QueryRowContext(ctx,
 		`INSERT INTO servers (name, hostname, port, username, auth_method,
 			credential_ciphertext, ssh_key_id, jump_host_id, power_mode, idle_watts, max_watts,
+			hidden_from_fleet,
 			host_key, host_key_added_at,
 			os, kernel, architecture, remote_hostname, status, last_tested_at,
 			created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
 		RETURNING id`,
 		in.Name, in.Hostname, in.Port, in.Username, in.AuthMethod,
 		nullString(in.Credential), in.SSHKeyID, in.JumpHostID, in.PowerMode, in.IdleWatts, in.MaxWatts,
+		in.HiddenFromFleet,
 		nullString(in.HostKey), nullTime(in.HostKeyAdded),
 		nullString(in.OS), nullString(in.Kernel), nullString(in.Architecture),
 		nullString(in.RemoteHostname), in.Status, nullTime(in.LastTested),
@@ -510,6 +512,9 @@ func (s *Store) Update(ctx context.Context, id int64, f UpdateFields) error {
 	if f.MaxWattsSet {
 		addSet("max_watts", f.MaxWatts)
 	}
+	if f.HiddenFromFleet != nil {
+		addSet("hidden_from_fleet", *f.HiddenFromFleet)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -547,23 +552,24 @@ func (s *Store) Update(ctx context.Context, id int64, f UpdateFields) error {
 
 // UpdateFields carries optional field updates for Update.
 type UpdateFields struct {
-	Name           *string
-	Hostname       *string
-	Port           *int
-	Username       *string
-	AuthMethod     *string
-	Credential     *string
-	SSHKeyIDSet    bool
-	SSHKeyID       *int64
-	JumpHostIDSet  bool
-	JumpHostID     *int64
-	JumpHostIDsSet bool
-	JumpHostIDs    []int64
-	PowerMode      *string
-	IdleWattsSet   bool
-	IdleWatts      *float64
-	MaxWattsSet    bool
-	MaxWatts       *float64
+	Name            *string
+	Hostname        *string
+	Port            *int
+	Username        *string
+	AuthMethod      *string
+	Credential      *string
+	SSHKeyIDSet     bool
+	SSHKeyID        *int64
+	JumpHostIDSet   bool
+	JumpHostID      *int64
+	JumpHostIDsSet  bool
+	JumpHostIDs     []int64
+	PowerMode       *string
+	IdleWattsSet    bool
+	IdleWatts       *float64
+	MaxWattsSet     bool
+	MaxWatts        *float64
+	HiddenFromFleet *bool
 }
 
 // SetConnectivityResult stores the outcome of the latest connectivity

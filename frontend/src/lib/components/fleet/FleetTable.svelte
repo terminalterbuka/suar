@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { FolderOpen, ScrollText, Terminal } from '@lucide/svelte';
+	import { Bell, BellOff, Eye, EyeOff, FolderOpen, ScrollText, Terminal } from '@lucide/svelte';
 	import { hasPermission } from '$lib/auth/permissions';
 	import { Badge } from '$lib/components/ui/badge';
 	import {
@@ -23,18 +23,34 @@
 		now,
 		canConnect = false,
 		canReadLogs,
-		canReadFiles
+		canReadFiles,
+		canUpdate = false,
+		canManageAlerts = false,
+		snoozedByServerId,
+		onToggleVisibility,
+		onSnoozeClick
 	}: {
 		rows: FleetRow[];
 		now: Date;
 		canConnect?: boolean;
 		canReadLogs?: boolean;
 		canReadFiles?: boolean;
+		canUpdate?: boolean;
+		canManageAlerts?: boolean;
+		snoozedByServerId?: Map<number, { label: string; isDirect: boolean }>;
+		onToggleVisibility?: (row: FleetRow) => void;
+		onSnoozeClick?: (row: FleetRow, isDirect: boolean) => void;
 	} = $props();
 
 	const showLogs = $derived(canReadLogs ?? hasPermission(page.data?.user, 'logs.read'));
 	const showFiles = $derived(canReadFiles ?? hasPermission(page.data?.user, 'files.read'));
-	const hasRowActions = $derived(canConnect || showLogs || showFiles);
+	const hasRowActions = $derived(
+		canConnect ||
+			showLogs ||
+			showFiles ||
+			(canUpdate && Boolean(onToggleVisibility)) ||
+			(canManageAlerts && Boolean(onSnoozeClick))
+	);
 
 	function formatLoad(value: number | null): string | null {
 		if (typeof value !== 'number' || !Number.isFinite(value)) return null;
@@ -92,16 +108,39 @@
 				{@const latency = formatDurationMs(row.latencyMs)}
 				{@const powerText = formatWatts(row.powerWatts)}
 				{@const powerBadge = powerSourceBadge(row.powerSource, true)}
-				<tr class="transition-colors hover:bg-muted/20">
+				{@const snoozeInfo = snoozedByServerId?.get(row.id)}
+				{@const isDirectSnooze = Boolean(snoozeInfo?.isDirect)}
+				<tr class="transition-colors hover:bg-muted/20 {row.hiddenFromFleet ? 'opacity-60' : ''}" data-testid={row.hiddenFromFleet ? `fleet-row-hidden-${row.id}` : undefined}>
 					<td class="min-w-[10rem] max-w-[14rem] px-4 py-2.5 align-middle xl:max-w-[18rem]">
 						<div class="max-w-[11rem] space-y-0.5 leading-tight xl:max-w-[12.5rem] 2xl:max-w-[16rem]">
-							<a
-								href={`/servers/${row.id}`}
-								title={row.name}
-								class="block truncate font-medium text-foreground transition-colors hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-							>
-								{row.name}
-							</a>
+							<div class="flex items-center gap-1.5">
+								<a
+									href={`/servers/${row.id}`}
+									title={row.name}
+									class="block truncate font-medium text-foreground transition-colors hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+								>
+									{row.name}
+								</a>
+								{#if row.hiddenFromFleet}
+									<Badge
+										variant="outline"
+										data-testid="fleet-hidden-badge"
+										class="shrink-0 px-1.5 py-0 text-[10px] font-medium text-muted-foreground"
+									>
+										Hidden
+									</Badge>
+								{/if}
+								{#if snoozeInfo}
+									<Badge
+										variant="outline"
+										data-testid="fleet-snoozed-badge"
+										title={snoozeInfo.label}
+										class="shrink-0 border-amber-500/30 bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-800 dark:text-amber-300"
+									>
+										Snoozed
+									</Badge>
+								{/if}
+							</div>
 							<div
 								title={`${row.username}@${row.hostname}:${row.port}`}
 								class="truncate font-mono text-[11px] text-muted-foreground"
@@ -336,6 +375,42 @@
 										<FolderOpen class="size-3.5" aria-hidden="true" />
 										<span class="sr-only">Files</span>
 									</a>
+								{/if}
+								{#if canUpdate && onToggleVisibility}
+									<button
+										type="button"
+										onclick={() => onToggleVisibility(row)}
+										title={row.hiddenFromFleet ? 'Unhide' : 'Hide from fleet'}
+										aria-label={row.hiddenFromFleet ? 'Unhide' : 'Hide from fleet'}
+										data-testid={`fleet-toggle-visibility-${row.id}`}
+										class="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+									>
+										{#if row.hiddenFromFleet}
+											<Eye class="size-3.5" aria-hidden="true" />
+											<span class="sr-only">Unhide</span>
+										{:else}
+											<EyeOff class="size-3.5" aria-hidden="true" />
+											<span class="sr-only">Hide from fleet</span>
+										{/if}
+									</button>
+								{/if}
+								{#if canManageAlerts && onSnoozeClick}
+									<button
+										type="button"
+										onclick={() => onSnoozeClick(row, isDirectSnooze)}
+										title={isDirectSnooze ? 'Unsnooze' : 'Snooze alerts'}
+										aria-label={isDirectSnooze ? 'Unsnooze' : 'Snooze alerts'}
+										data-testid={`fleet-snooze-action-${row.id}`}
+										class="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+									>
+										{#if isDirectSnooze}
+											<Bell class="size-3.5" aria-hidden="true" />
+											<span class="sr-only">Unsnooze</span>
+										{:else}
+											<BellOff class="size-3.5" aria-hidden="true" />
+											<span class="sr-only">Snooze alerts</span>
+										{/if}
+									</button>
 								{/if}
 							</div>
 						</td>

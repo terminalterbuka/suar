@@ -66,6 +66,8 @@
 	let jumpHostIds = $state<string[]>(['']);
 	let originalJumpHostIds = $state<number[]>([]);
 	let powerMode = $state<PowerMode>('auto');
+	let hiddenFromFleet = $state(false);
+	let originalHiddenFromFleet = $state(false);
 	let originalPowerMode = $state<PowerMode>('auto');
 	let idleWattsInput = $state('');
 	let originalIdleWatts = $state<number | null>(null);
@@ -190,6 +192,8 @@
 			originalJumpHostIds = [...initialChain];
 			powerMode = s.powerMode ?? 'auto';
 			originalPowerMode = s.powerMode ?? 'auto';
+			hiddenFromFleet = s.hiddenFromFleet ?? false;
+			originalHiddenFromFleet = s.hiddenFromFleet ?? false;
 			idleWattsInput = s.idleWatts != null ? String(s.idleWatts) : '';
 			originalIdleWatts = s.idleWatts ?? null;
 			maxWattsInput = s.maxWatts != null ? String(s.maxWatts) : '';
@@ -275,6 +279,7 @@
 			authMethod: authMethod !== server?.authMethod ? authMethod : undefined,
 			jumpHostIds: chainChanged ? nextChain : undefined,
 			powerMode: powerMode !== originalPowerMode ? powerMode : undefined,
+			hiddenFromFleet: hiddenFromFleet !== originalHiddenFromFleet ? hiddenFromFleet : undefined,
 			idleWatts: nextIdleWatts !== originalIdleWatts ? nextIdleWatts : undefined,
 			maxWatts: nextMaxWatts !== originalMaxWatts ? nextMaxWatts : undefined
 		};
@@ -464,6 +469,22 @@
 						idPrefix="edit-jump-host"
 						disabled={submitting}
 					/>
+					<label class="flex items-start gap-2.5 rounded-md border border-border px-3 py-2.5 text-sm">
+						<input
+							id="edit-hidden-from-fleet"
+							type="checkbox"
+							bind:checked={hiddenFromFleet}
+							disabled={submitting}
+							data-testid="edit-hidden-from-fleet-checkbox"
+							class="mt-0.5 size-4 rounded border-input"
+						/>
+						<span class="space-y-0.5 leading-snug">
+							<span class="block font-medium text-foreground">Hide from fleet</span>
+							<span class="block text-xs text-muted-foreground">
+								Hidden servers remain monitored and usable as jump hosts.
+							</span>
+						</span>
+					</label>
 					<ServerGroupsTagsField
 						{availableGroups}
 						{availableTags}

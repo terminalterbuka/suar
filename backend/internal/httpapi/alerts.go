@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"suar/internal/alerts"
+	"suar/internal/auth"
 	"suar/internal/authz"
 )
 
@@ -28,6 +29,10 @@ type AlertsService interface {
 	CreateRule(ctx context.Context, actorID int64, in alerts.CreateRuleInput) (alerts.Rule, error)
 	UpdateRule(ctx context.Context, actorID, id int64, in alerts.UpdateRuleInput) (alerts.Rule, error)
 	DeleteRule(ctx context.Context, actorID, id int64) error
+	CreateSnooze(ctx context.Context, in alerts.CreateSnoozeInput) (alerts.AlertSnooze, error)
+	GetSnooze(ctx context.Context, id int64) (alerts.AlertSnooze, error)
+	ClearSnooze(ctx context.Context, id int64, actorID *int64) (alerts.AlertSnooze, error)
+	ListActiveSnoozes(ctx context.Context, filter auth.AccessScopeFilter) ([]alerts.AlertSnooze, error)
 }
 
 const maxAlertsBody = 64 << 10
@@ -365,6 +370,10 @@ func registerAlertRoutes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("GET /api/v1/alerts/overview", read(handleAlertsOverview(d)))
 	mux.HandleFunc("GET /api/v1/alerts/deliveries", read(handleListAlertDeliveries(d)))
 	mux.HandleFunc("POST /api/v1/alerts/states/{ruleId}/{serverId}/acknowledge", manage(handleAcknowledgeAlertState(d)))
+
+	mux.HandleFunc("GET /api/v1/alerts/snoozes", read(handleListAlertSnoozes(d)))
+	mux.HandleFunc("POST /api/v1/alerts/snoozes", manage(handleCreateAlertSnooze(d)))
+	mux.HandleFunc("DELETE /api/v1/alerts/snoozes/{id}", manage(handleClearAlertSnooze(d)))
 
 	mux.HandleFunc("GET /api/v1/alerts/channels", read(handleListAlertChannels(d)))
 	mux.HandleFunc("POST /api/v1/alerts/channels", manage(handleCreateAlertChannel(d)))

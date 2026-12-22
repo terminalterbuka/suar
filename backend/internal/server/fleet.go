@@ -182,6 +182,7 @@ type FleetRow struct {
 	HostKeyStatus     string
 	JumpHostID        *int64
 	JumpHostName      *string
+	HiddenFromFleet   bool
 	OS                *string
 	Architecture      *string
 	RemoteHostname    *string

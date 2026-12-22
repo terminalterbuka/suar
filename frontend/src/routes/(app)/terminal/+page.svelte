@@ -68,7 +68,8 @@
 					status: row.health,
 					groups: row.groups,
 					tags: row.tags,
-					jumpHopCount: row.jumpHostId ? 1 : 0
+					jumpHopCount: row.jumpHostId ? 1 : 0,
+					hiddenFromFleet: row.hiddenFromFleet
 				}));
 			} else {
 				const list = await listServers();
@@ -78,7 +79,8 @@
 					hostname: s.hostname,
 					port: s.port,
 					status: s.status,
-					jumpHopCount: s.jumpHostIds?.length ?? (s.jumpHostId ? 1 : 0)
+					jumpHopCount: s.jumpHostIds?.length ?? (s.jumpHostId ? 1 : 0),
+					hiddenFromFleet: s.hiddenFromFleet
 				}));
 			}
 		} catch {
