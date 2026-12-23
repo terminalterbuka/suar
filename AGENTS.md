@@ -47,3 +47,8 @@ Before completing any gate or release:
    - `npm test`
    - `npm run build`
 5. Clean up any temporary test containers, networks, or volumes before reporting completion.
+
+## 5. SonarCloud Quality Gate & Testing Discipline
+- **Static Literal SQL Only:** Never concatenate strings (`+`) or use `fmt.Sprintf` inside SQL calls (`Query`, `QueryRow`, `Exec`), including combining internal SQL constants. Use complete static literal SQL constants per branch and PostgreSQL `= ANY($1)` for parameter lists.
+- **New Code Coverage ≥ 80% (`backend/coverage.out` + `frontend/coverage/lcov.info`):** Before closing a gate or release, inspect `count == 0` blocks on newly added or modified files (especially `400`/`403`/`404`/`500` error paths in `httpapi`, store edge cases, and non-OK branches in frontend API clients). Remove temporary coverage artifacts (`coverage.out`, `frontend/coverage/`) before finishing.
+- **Deterministic Async Tests:** Use explicit synchronization or bounded deadline polling for worker/goroutine state assertions (never rely on a single static `time.Sleep`). Verify new or modified async tests with `go test -race -count=5`.
