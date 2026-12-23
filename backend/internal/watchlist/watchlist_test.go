@@ -141,4 +141,36 @@ func TestStoreInheritanceOverrideAndChangedAt(t *testing.T) {
 	if sums[srvID].Total != 1 || sums[srvID].Active != 1 || sums[srvID].Down != 0 {
 		t.Fatalf("unexpected summary: %+v", sums[srvID])
 	}
+
+	// Command builders & validation edge cases.
+	if cmd, err := BuildSystemdCommand([]string{"nginx.service"}); err != nil || !strings.Contains(cmd, "systemctl show") {
+		t.Fatalf("BuildSystemdCommand = %q err=%v", cmd, err)
+	}
+	if _, err := BuildSystemdCommand([]string{"nginx;id"}); err == nil {
+		t.Fatal("expected error for unsafe systemd unit")
+	}
+	if cmd, err := BuildContainerCommand(RuntimeDocker); err != nil || !strings.Contains(cmd, "docker ps -a") {
+		t.Fatalf("BuildContainerCommand(docker) = %q err=%v", cmd, err)
+	}
+	if _, err := BuildContainerCommand(RuntimeSystemd); err == nil {
+		t.Fatal("expected error for non-container runtime")
+	}
+	if err := ValidateRuntime("unknown"); err == nil {
+		t.Fatal("expected error for unknown runtime")
+	}
+	if err := ValidateMode("custom"); err == nil {
+		t.Fatal("expected error for invalid mode")
+	}
+	if _, err := store.GetServerWatchlist(ctx, 999999); err != ErrTargetNotFound {
+		t.Fatalf("expected ErrTargetNotFound for missing server, got %v", err)
+	}
+	if _, err := store.GetGroupWatchlist(ctx, 999999); err != ErrTargetNotFound {
+		t.Fatalf("expected ErrTargetNotFound for missing group, got %v", err)
+	}
+	if _, err := store.ReplaceServerWatchlist(ctx, 999999, ModeInherit, nil, nil); err != ErrTargetNotFound {
+		t.Fatalf("expected ErrTargetNotFound for replace missing server, got %v", err)
+	}
+	if _, err := store.ReplaceGroupWatchlist(ctx, 999999, nil, nil); err != ErrTargetNotFound {
+		t.Fatalf("expected ErrTargetNotFound for replace missing group, got %v", err)
+	}
 }

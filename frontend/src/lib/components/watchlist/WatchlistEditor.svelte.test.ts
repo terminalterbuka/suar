@@ -62,4 +62,28 @@ describe('WatchlistEditor', () => {
 			]
 		});
 	});
+
+	it('supports group scope, toggling enabled, removing items, and rendering server errors', async () => {
+		const onSave = vi.fn();
+		render(WatchlistEditor, {
+			props: {
+				scope: 'group',
+				items: [{ runtime: 'docker', unitName: 'redis', displayName: '', enabled: true }],
+				canEdit: true,
+				error: 'Save failed',
+				onSave
+			}
+		});
+
+		expect(screen.getByTestId('watchlist-save-error')).toHaveTextContent('Save failed');
+		await fireEvent.click(screen.getByRole('checkbox'));
+		await fireEvent.click(screen.getByTestId('watchlist-save-btn'));
+		expect(onSave).toHaveBeenCalledWith({
+			watchlistMode: 'inherit',
+			items: [{ runtime: 'docker', unitName: 'redis', displayName: '', enabled: false }]
+		});
+
+		await fireEvent.click(screen.getByTestId('watchlist-remove-0'));
+		expect(screen.getByTestId('watchlist-editor-empty')).toBeInTheDocument();
+	});
 });

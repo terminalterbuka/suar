@@ -103,4 +103,19 @@ func TestWorkerCollectAndPersistWatchlistNonFatally(t *testing.T) {
 	if len(ws.upserted) != 1 || ws.upserted[0].Status != watchlist.StatusFailed {
 		t.Fatalf("upserted = %+v, want 1 failed nginx.service", ws.upserted)
 	}
+
+	// Cover trimDetail truncation and systemd runtime error fallback.
+	longErr := strings.Repeat("x", 250)
+	if len(trimDetail(longErr)) != 200 {
+		t.Fatalf("trimDetail length = %d, want 200", len(trimDetail(longErr)))
+	}
+	unavail := CollectWatchlistStatuses(context.Background(), []watchlist.WatchlistItem{
+		{Runtime: watchlist.RuntimeSystemd, UnitName: "nginx.service", Enabled: true},
+		{Runtime: watchlist.RuntimeDocker, UnitName: "disabled", Enabled: false},
+	}, func(context.Context, string) (string, error) {
+		return "", errors.New(longErr)
+	}, time.Now().UTC())
+	if len(unavail) != 1 || unavail[0].Status != watchlist.StatusUnavailable || len(unavail[0].Detail) != 200 {
+		t.Fatalf("unexpected systemd unavailable result: %+v", unavail)
+	}
 }

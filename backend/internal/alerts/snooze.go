@@ -98,13 +98,26 @@ func scanAlertSnooze(row interface{ Scan(...any) error }) (AlertSnooze, error) {
 	return s, nil
 }
 
-const snoozeSelectCols = `z.id, z.scope_type, z.target_id,
-	COALESCE(CASE WHEN z.scope_type = 'server' THEN srv.name ELSE grp.name END, ''),
-	z.reason, z.starts_at, z.expires_at, z.created_by, z.created_at, z.cleared_at, z.cleared_by`
+const (
+	snoozeByIDQuery = `SELECT z.id, z.scope_type, z.target_id,
+		COALESCE(CASE WHEN z.scope_type = 'server' THEN srv.name ELSE grp.name END, ''),
+		z.reason, z.starts_at, z.expires_at, z.created_by, z.created_at, z.cleared_at, z.cleared_by
+		FROM alert_snoozes z
+		LEFT JOIN servers srv ON z.scope_type = 'server' AND srv.id = z.target_id
+		LEFT JOIN server_groups grp ON z.scope_type = 'group' AND grp.id = z.target_id
+		WHERE z.id = $1`
 
-const snoozeFromJoins = ` FROM alert_snoozes z
-	LEFT JOIN servers srv ON z.scope_type = 'server' AND srv.id = z.target_id
-	LEFT JOIN server_groups grp ON z.scope_type = 'group' AND grp.id = z.target_id`
+	activeSnoozesQuery = `SELECT z.id, z.scope_type, z.target_id,
+		COALESCE(CASE WHEN z.scope_type = 'server' THEN srv.name ELSE grp.name END, ''),
+		z.reason, z.starts_at, z.expires_at, z.created_by, z.created_at, z.cleared_at, z.cleared_by
+		FROM alert_snoozes z
+		LEFT JOIN servers srv ON z.scope_type = 'server' AND srv.id = z.target_id
+		LEFT JOIN server_groups grp ON z.scope_type = 'group' AND grp.id = z.target_id
+		WHERE z.cleared_at IS NULL
+		  AND z.starts_at <= $1
+		  AND (z.expires_at IS NULL OR z.expires_at > $1)
+		ORDER BY z.created_at DESC, z.id DESC`
+)
 
 // CreateSnooze validates target existence, supersedes any active snooze for the
 // same (scope_type, target_id), and inserts the new snooze in one transaction.
@@ -160,7 +173,7 @@ func (s *Store) CreateSnooze(ctx context.Context, in CreateSnoozeInput) (AlertSn
 		return AlertSnooze{}, err
 	}
 
-	row := tx.QueryRowContext(ctx, `SELECT `+snoozeSelectCols+snoozeFromJoins+` WHERE z.id = $1`, id)
+	row := tx.QueryRowContext(ctx, snoozeByIDQuery, id)
 	created, err := scanAlertSnooze(row)
 	if err != nil {
 		return AlertSnooze{}, err
@@ -191,7 +204,7 @@ func (s *Store) CreateSnooze(ctx context.Context, in CreateSnoozeInput) (AlertSn
 
 // GetSnooze fetches a snooze record by ID.
 func (s *Store) GetSnooze(ctx context.Context, id int64) (AlertSnooze, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+snoozeSelectCols+snoozeFromJoins+` WHERE z.id = $1`, id)
+	row := s.db.QueryRowContext(ctx, snoozeByIDQuery, id)
 	z, err := scanAlertSnooze(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AlertSnooze{}, ErrSnoozeNotFound
@@ -225,7 +238,7 @@ func (s *Store) ClearSnooze(ctx context.Context, id int64, actorID *int64) (Aler
 	if n == 0 {
 		return AlertSnooze{}, ErrSnoozeNotFound
 	}
-	row := tx.QueryRowContext(ctx, `SELECT `+snoozeSelectCols+snoozeFromJoins+` WHERE z.id = $1`, id)
+	row := tx.QueryRowContext(ctx, snoozeByIDQuery, id)
 	cleared, err := scanAlertSnooze(row)
 	if err != nil {
 		return AlertSnooze{}, err
@@ -259,12 +272,7 @@ func (s *Store) ListActiveSnoozes(ctx context.Context, filter auth.AccessScopeFi
 		return []AlertSnooze{}, nil
 	}
 	now := s.clock()
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT `+snoozeSelectCols+snoozeFromJoins+`
-		WHERE z.cleared_at IS NULL
-		  AND z.starts_at <= $1
-		  AND (z.expires_at IS NULL OR z.expires_at > $1)
-		ORDER BY z.created_at DESC, z.id DESC`, now)
+	rows, err := s.db.QueryContext(ctx, activeSnoozesQuery, now)
 	if err != nil {
 		return nil, err
 	}

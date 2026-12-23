@@ -4,10 +4,12 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"suar/internal/auth"
 	"suar/internal/database"
 )
 
@@ -102,6 +104,43 @@ func TestAlertSnoozeStoreLifecycleAndLookup(t *testing.T) {
 	none, err := store.ActiveSnoozeForServer(ctx, serverID)
 	if err != nil || none != nil {
 		t.Fatalf("expected nil after clearing all snoozes, got %+v err=%v", none, err)
+	}
+
+	// Cover GetSnooze, ListActiveSnoozes, Service wrappers, and validation error paths.
+	svc := NewService(ServiceOptions{DB: db})
+	svc.store.now = func() time.Time { return now }
+	if _, err := svc.CreateSnooze(ctx, CreateSnoozeInput{ScopeType: "bad", TargetID: serverID}); err == nil {
+		t.Fatal("expected invalid scope error")
+	}
+	if _, err := svc.CreateSnooze(ctx, CreateSnoozeInput{ScopeType: SnoozeScopeServer, TargetID: 0}); err == nil {
+		t.Fatal("expected invalid targetId error")
+	}
+	zero := 0
+	if _, err := svc.CreateSnooze(ctx, CreateSnoozeInput{ScopeType: SnoozeScopeServer, TargetID: serverID, DurationMinutes: &zero}); err == nil {
+		t.Fatal("expected invalid duration error")
+	}
+	createdViaSvc, err := svc.CreateSnooze(ctx, CreateSnoozeInput{
+		ScopeType: SnoozeScopeServer,
+		TargetID:  serverID,
+		Reason:    strings.Repeat("a", 300),
+	})
+	if err != nil {
+		t.Fatalf("svc.CreateSnooze: %v", err)
+	}
+	if got, err := svc.GetSnooze(ctx, createdViaSvc.ID); err != nil || got.ID != createdViaSvc.ID {
+		t.Fatalf("svc.GetSnooze = %+v err=%v", got, err)
+	}
+	if _, err := svc.GetSnooze(ctx, 999999); err != ErrSnoozeNotFound {
+		t.Fatalf("expected ErrSnoozeNotFound, got %v", err)
+	}
+	if activeList, err := svc.ListActiveSnoozes(ctx, auth.AccessScopeFilter{Unrestricted: true}); err != nil || len(activeList) != 1 {
+		t.Fatalf("svc.ListActiveSnoozes = %+v err=%v", activeList, err)
+	}
+	if got, err := svc.ActiveSnoozeForServer(ctx, serverID); err != nil || got == nil || got.ID != createdViaSvc.ID {
+		t.Fatalf("svc.ActiveSnoozeForServer = %+v err=%v", got, err)
+	}
+	if _, err := svc.ClearSnooze(ctx, createdViaSvc.ID, nil); err != nil {
+		t.Fatalf("svc.ClearSnooze: %v", err)
 	}
 }
 

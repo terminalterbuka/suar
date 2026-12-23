@@ -124,3 +124,45 @@ func TestAlertSnoozeHTTPEndpoints(t *testing.T) {
 		t.Fatalf("viewer DELETE status = %d, want 403", vDel.Code)
 	}
 }
+
+type staticScopeChecker struct {
+	allowedServer int64
+}
+
+func (s staticScopeChecker) CanAccessServer(_ context.Context, _ auth.AccessScopeFilter, serverID int64) (bool, error) {
+	return serverID == s.allowedServer, nil
+}
+
+func TestAlertSnoozeRestrictedScopeFiltering(t *testing.T) {
+	svc := &snoozeStubAlertsService{
+		created: []alerts.AlertSnooze{
+			{ID: 1, ScopeType: alerts.SnoozeScopeServer, TargetID: 10},
+			{ID: 2, ScopeType: alerts.SnoozeScopeServer, TargetID: 20},
+			{ID: 3, ScopeType: alerts.SnoozeScopeGroup, TargetID: 2},
+			{ID: 4, ScopeType: alerts.SnoozeScopeGroup, TargetID: 99},
+		},
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/alerts/snoozes", nil)
+	ctx := auth.WithScopeFilter(req.Context(), auth.AccessScopeFilter{
+		Unrestricted: false,
+		GroupIDs:     []int64{2},
+	})
+	rec := httptest.NewRecorder()
+	handleListAlertSnoozes(Deps{
+		Alerts:       svc,
+		ScopeChecker: staticScopeChecker{allowedServer: 10},
+	}).ServeHTTP(rec, req.WithContext(ctx))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Snoozes []alerts.AlertSnooze `json:"snoozes"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Snoozes) != 2 || resp.Snoozes[0].ID != 1 || resp.Snoozes[1].ID != 3 {
+		t.Fatalf("filtered snoozes = %+v, want IDs [1, 3]", resp.Snoozes)
+	}
+}
