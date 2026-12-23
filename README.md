@@ -6,7 +6,9 @@
 
 **Observe. Access. Operate.**
 
-**Suar** is an agentless, SSH-based Linux fleet operations and server management web console. It lets infrastructure teams inspect host health, open interactive terminals, edit files over SFTP, stream logs, run fleet runbooks, monitor power/energy usage, and track TLS certificates from a single lightweight Go + SvelteKit container backed by PostgreSQL — with zero agents or packages installed on managed servers.
+**Suar** is an agentless Linux server operations console over SSH — *Observe, Access, and Operate* your fleet from a single lightweight Go binary + SvelteKit UI backed by PostgreSQL. Zero agents or packages are installed on target servers, keeping your attack surface small while unifying monitoring, terminals, file editing, logs, runbooks, and encrypted backups.
+
+<!-- Demo video embed placeholder -->
 
 ---
 
@@ -25,6 +27,9 @@
 - **Fleet Runbooks & Scheduling:** Parameterized multi-server script execution with live status and bounded output, plus one-time and recurring 5-field cron schedules (`tzdata` IANA timezones), PostgreSQL lease locking, anti-overlap & misfire policies, and explicit `inherit`/`override` scope modes with live effective target previews.
 - **SSL/TLS Certificate Monitoring & Alerting:** Agentless `crypto/tls` expiry and chain health polling with Telegram and Webhook alerting across server health, CPU, memory, disk, disk inode usage (`disk_inode`), primary-interface Network `RX`/`TX` (`MB/s`), and hardware `Temperature high (°C)` thresholds.
 - **Disk Inode Monitoring & Uptime SLA (`24h` / `7d` / `30d`):** Zero extra SSH round-trip `df -iP` / fallback `df -i` inode tracking (skipping pseudo-filesystems and `vfat`/`0`-inode mounts to avoid false positives) with `disk_inode` alerting, plus automatic downtime incident recording, rolling `24h`/`7d`/`30d` SLA calculation, MTTR, and an interactive incident history panel on Server Detail.
+- **Service & Container Watchlist (`systemd`, Docker, Podman):** Read-only health checks for critical services and containers piggybacking on the polling loop with strict unit-name allowlist validation, group inheritance (`inherit` / `override`), `service_down` alerting, and inline status summaries across Fleet and Server Detail.
+- **Quick Alert Snooze & Hide from Fleet:** Silence noisy server or group alerts temporarily (`30m`, `1h`, `4h`, `24h`, or *Until cleared*) while keeping monitoring active, and hide bastion/standby nodes from default Fleet/Radar views without breaking monitoring, alerts, or jump-host chains.
+- **Portable Encrypted Configuration Backup & Restore (`.suarbak`):** Admin-only selective export and 2-step atomic restore (**Dry-Run Preview → Apply**) encrypted with `Argon2id` + `AES-256-GCM` + `gzip`, header-bound AAD, anti-gzip-bomb caps (`10 MiB` raw / `32 MiB` decompressed), and automatic cross-host vault re-encryption for servers, SSH vault keys, and alert channels — plus a built-in CSPRNG passphrase generator.
 - **Security & Access Control:** Argon2id authentication, TOTP 2FA with recovery codes, configurable session idle timeout (`SUAR_SESSION_IDLE_TIMEOUT`) with self-service Active Session Management, Scoped RBAC (`AccessScopeFilter` by groups/tags), primary bootstrap admin delete/demote protection, AES-256-GCM SSH credential vault, explicit host-key trust, and searchable audit log.
 
 ---
@@ -45,21 +50,21 @@
 
 ---
 
-## Quick Start (5 Minutes)
+## Quick Start (1 Minute)
 
 Suar ships as a single application container (`linux/amd64`, compatible with **Docker** and **Podman**) paired with `postgres:16-alpine`.
 
-### 1. Prepare `.env`
+### 1. Generate `.env`
 
 ```bash
 cp .env.example .env
+# Generate required secrets quickly:
+echo "SUAR_POSTGRES_PASSWORD=$(openssl rand -hex 32)"
+echo "SUAR_CREDENTIAL_KEY=$(openssl rand -base64 32)"
+echo "SUAR_BOOTSTRAP_ADMIN_PASSWORD=$(openssl rand -hex 16)"
 ```
 
-Edit `.env` and fill the **Required** variables:
-- `SUAR_POSTGRES_PASSWORD`: `openssl rand -hex 32`
-- `SUAR_CREDENTIAL_KEY`: `openssl rand -base64 32` *(32-byte base64 master key for SSH credential encryption)*
-- `SUAR_BOOTSTRAP_ADMIN_USERNAME` & `SUAR_BOOTSTRAP_ADMIN_PASSWORD`: initial admin account (`openssl rand -hex 16`)
-- `SUAR_TRUSTED_ORIGIN`: exact browser origin for WebSockets without a trailing slash (e.g. `https://suar.example.com`; for temporary local HTTP evaluation use `http://127.0.0.1:8080` and `SUAR_COOKIE_SECURE=false`).
+Paste those generated values into `.env` and set `SUAR_BOOTSTRAP_ADMIN_USERNAME` plus `SUAR_TRUSTED_ORIGIN` (exact browser origin for WebSockets without a trailing slash, e.g. `https://suar.example.com`; for local HTTP evaluation use `http://127.0.0.1:8080` and `SUAR_COOKIE_SECURE=false`).
 
 ### 2. Start Suar + PostgreSQL
 

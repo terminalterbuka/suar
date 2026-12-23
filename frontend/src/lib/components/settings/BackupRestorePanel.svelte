@@ -1,15 +1,20 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import {
 		AlertCircle,
 		AlertTriangle,
 		Check,
+		Copy,
 		Download,
 		Eye,
 		EyeOff,
+		FileArchive,
 		HardDriveDownload,
 		Loader2,
+		RefreshCw,
 		ShieldAlert,
-		Upload
+		Upload,
+		X
 	} from '@lucide/svelte';
 	import {
 		applyBackupRestore,
@@ -25,6 +30,7 @@
 		type PreviewResult,
 		type RestoreResult
 	} from '$lib/api/backup';
+	import { formatFileSize, generateSecurePassphrase } from '$lib/utils/passphrase';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
@@ -49,6 +55,9 @@
 	let exportPassphrase = $state('');
 	let exportConfirmPassphrase = $state('');
 	let showExportPassphrase = $state(false);
+	let exportGeneratedNotice = $state(false);
+	let exportCopied = $state(false);
+	let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 	let exportBusy = $state(false);
 	let exportError = $state<string | null>(null);
 	let exportSuccess = $state<string | null>(null);
@@ -75,6 +84,62 @@
 		preview !== null && !hasSplitConflict && !restoreBusy && !previewBusy && restoreFile !== null
 	);
 
+	function clearCopiedTimer(): void {
+		if (copiedTimer !== null) {
+			clearTimeout(copiedTimer);
+			copiedTimer = null;
+		}
+	}
+
+	onDestroy(clearCopiedTimer);
+
+	function resetExportPassphraseState(): void {
+		exportPassphrase = '';
+		exportConfirmPassphrase = '';
+		showExportPassphrase = false;
+		exportGeneratedNotice = false;
+		exportCopied = false;
+		clearCopiedTimer();
+	}
+
+	function handleGeneratePassphrase(): void {
+		const generated = generateSecurePassphrase();
+		exportPassphrase = generated;
+		exportConfirmPassphrase = generated;
+		showExportPassphrase = true;
+		exportGeneratedNotice = true;
+		exportCopied = false;
+		exportError = null;
+		clearCopiedTimer();
+	}
+
+	async function handleCopyPassphrase(): Promise<void> {
+		if (!exportPassphrase) return;
+		try {
+			if (navigator.clipboard?.writeText) {
+				await navigator.clipboard.writeText(exportPassphrase);
+			} else {
+				const area = document.createElement('textarea');
+				area.value = exportPassphrase;
+				area.setAttribute('readonly', '');
+				area.style.position = 'fixed';
+				area.style.opacity = '0';
+				document.body.appendChild(area);
+				area.select();
+				document.execCommand('copy');
+				document.body.removeChild(area);
+			}
+			exportCopied = true;
+			clearCopiedTimer();
+			copiedTimer = setTimeout(() => {
+				exportCopied = false;
+				copiedTimer = null;
+			}, 2000);
+		} catch {
+			exportError = 'Unable to copy passphrase automatically. Select and copy it manually.';
+		}
+	}
+
 	function handleServersToggle(event: Event): void {
 		const checked = (event.currentTarget as HTMLInputElement).checked;
 		exportServers = checked;
@@ -95,10 +160,19 @@
 		invalidatePreview();
 		if (nextFile && nextFile.size > MAX_BACKUP_BUNDLE_BYTES) {
 			restoreFile = null;
+			if (fileInputEl) fileInputEl.value = '';
 			restoreError = 'Backup bundle exceeds the 10 MiB maximum allowed size.';
 			return;
 		}
 		restoreFile = nextFile;
+	}
+
+	function handleClearFile(): void {
+		restoreFile = null;
+		if (fileInputEl) {
+			fileInputEl.value = '';
+		}
+		invalidatePreview();
 	}
 
 	function handleRestorePassphraseInput(event: Event): void {
@@ -145,9 +219,7 @@
 		try {
 			const { blob, filename } = await exportBackupBundle(selection, exportPassphrase);
 			triggerBlobDownload(blob, filename);
-			exportPassphrase = '';
-			exportConfirmPassphrase = '';
-			showExportPassphrase = false;
+			resetExportPassphraseState();
 			exportSuccess = `Encrypted backup downloaded: ${filename}`;
 		} catch (err) {
 			exportError = formatBackupError(err);
@@ -215,17 +287,17 @@
 <div class="space-y-5" data-testid="backup-restore-panel">
 	<!-- Export Encrypted Backup -->
 	<Card.Root>
-		<Card.Header>
+		<Card.Header class="px-5 py-4">
 			<div class="flex items-center gap-2">
 				<HardDriveDownload class="size-4 text-muted-foreground" aria-hidden="true" />
 				<Card.Title class="text-sm font-semibold">Export Encrypted Backup</Card.Title>
 			</div>
 			<Card.Description class="text-xs">
-				Download a portable AES-256-GCM encrypted <code>.suarbak</code> bundle containing selected configuration and re-encryptable secrets.
+				Download a portable AES-256-GCM encrypted <code class="font-mono">.suarbak</code> bundle containing selected configuration and re-encryptable secrets.
 			</Card.Description>
 		</Card.Header>
 		<form autocomplete="off" onsubmit={submitExport} novalidate>
-			<Card.Content class="space-y-4">
+			<Card.Content class="space-y-4 px-5 pb-5">
 				{#if exportError}
 					<div
 						role="alert"
@@ -250,59 +322,59 @@
 				<fieldset class="space-y-2">
 					<legend class="text-xs font-medium text-foreground">Domains to include</legend>
 					<div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-						<label class="flex items-start gap-2.5 rounded-md border border-border px-3 py-2 text-xs cursor-pointer hover:bg-muted/40">
+						<label class="flex cursor-pointer items-start gap-2.5 rounded-md border border-border px-3 py-2.5 text-xs transition-colors hover:bg-muted/40">
 							<input
 								type="checkbox"
 								data-testid="export-domain-servers"
 								checked={exportServers}
 								onchange={handleServersToggle}
 								disabled={exportBusy}
-								class="mt-0.5 size-3.5 rounded border-input"
+								class="mt-0.5 size-3.5 shrink-0 rounded border-input"
 							/>
-							<span>
-								<span class="block font-medium text-foreground">Servers, Groups, Tags &amp; SSH Keys</span>
+							<span class="min-w-0">
+								<span class="block font-medium leading-snug text-foreground">Servers, Groups, Tags &amp; SSH Keys</span>
 								<span class="text-muted-foreground">Inventory, jump hosts, memberships, and vault keys.</span>
 							</span>
 						</label>
 
-						<label class="flex items-start gap-2.5 rounded-md border border-border px-3 py-2 text-xs {exportServers ? 'cursor-pointer hover:bg-muted/40' : 'cursor-not-allowed opacity-60'}">
+						<label class="flex items-start gap-2.5 rounded-md border border-border px-3 py-2.5 text-xs transition-colors {exportServers ? 'cursor-pointer hover:bg-muted/40' : 'cursor-not-allowed opacity-60'}">
 							<input
 								type="checkbox"
 								data-testid="export-domain-watchlists"
 								bind:checked={exportWatchlists}
 								disabled={exportBusy || !exportServers}
-								class="mt-0.5 size-3.5 rounded border-input"
+								class="mt-0.5 size-3.5 shrink-0 rounded border-input"
 							/>
-							<span>
-								<span class="block font-medium text-foreground">Service &amp; Container Watchlists</span>
+							<span class="min-w-0">
+								<span class="block font-medium leading-snug text-foreground">Service &amp; Container Watchlists</span>
 								<span class="text-muted-foreground">Requires Servers to be selected.</span>
 							</span>
 						</label>
 
-						<label class="flex items-start gap-2.5 rounded-md border border-border px-3 py-2 text-xs cursor-pointer hover:bg-muted/40">
+						<label class="flex cursor-pointer items-start gap-2.5 rounded-md border border-border px-3 py-2.5 text-xs transition-colors hover:bg-muted/40">
 							<input
 								type="checkbox"
 								data-testid="export-domain-alerts"
 								bind:checked={exportAlerts}
 								disabled={exportBusy}
-								class="mt-0.5 size-3.5 rounded border-input"
+								class="mt-0.5 size-3.5 shrink-0 rounded border-input"
 							/>
-							<span>
-								<span class="block font-medium text-foreground">Alert Channels &amp; Rules</span>
+							<span class="min-w-0">
+								<span class="block font-medium leading-snug text-foreground">Alert Channels &amp; Rules</span>
 								<span class="text-muted-foreground">Telegram/webhook credentials and alert policies.</span>
 							</span>
 						</label>
 
-						<label class="flex items-start gap-2.5 rounded-md border border-border px-3 py-2 text-xs cursor-pointer hover:bg-muted/40">
+						<label class="flex cursor-pointer items-start gap-2.5 rounded-md border border-border px-3 py-2.5 text-xs transition-colors hover:bg-muted/40">
 							<input
 								type="checkbox"
 								data-testid="export-domain-runbooks"
 								bind:checked={exportRunbooks}
 								disabled={exportBusy}
-								class="mt-0.5 size-3.5 rounded border-input"
+								class="mt-0.5 size-3.5 shrink-0 rounded border-input"
 							/>
-							<span>
-								<span class="block font-medium text-foreground">Runbooks &amp; Schedules</span>
+							<span class="min-w-0">
+								<span class="block font-medium leading-snug text-foreground">Runbooks &amp; Schedules</span>
 								<span class="text-muted-foreground">Scripts, parameters, and recurring/one-time schedules.</span>
 							</span>
 						</label>
@@ -311,9 +383,38 @@
 
 				<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
 					<div class="space-y-1.5">
-						<label for="backup-export-passphrase" class="block text-xs font-medium text-foreground">
-							Backup passphrase
-						</label>
+						<div class="flex h-5 items-center justify-between gap-2">
+							<label for="backup-export-passphrase" class="text-xs font-medium text-foreground">
+								Backup passphrase
+							</label>
+							<div class="flex items-center gap-1">
+								<button
+									type="button"
+									data-testid="backup-generate-passphrase"
+									onclick={handleGeneratePassphrase}
+									disabled={exportBusy}
+									class="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+								>
+									<RefreshCw class="size-3" aria-hidden="true" />
+									<span>Generate</span>
+								</button>
+								<button
+									type="button"
+									data-testid="backup-copy-passphrase"
+									onclick={handleCopyPassphrase}
+									disabled={exportBusy || exportPassphrase.length === 0}
+									class="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+								>
+									{#if exportCopied}
+										<Check class="size-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+										<span class="text-emerald-700 dark:text-emerald-300">Copied</span>
+									{:else}
+										<Copy class="size-3" aria-hidden="true" />
+										<span>Copy</span>
+									{/if}
+								</button>
+							</div>
+						</div>
 						<div class="relative">
 							<input
 								id="backup-export-passphrase"
@@ -323,7 +424,7 @@
 								bind:value={exportPassphrase}
 								disabled={exportBusy}
 								placeholder="At least 12 characters"
-								class="h-8 w-full rounded-md border border-input bg-background px-2.5 pr-8 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+								class="h-8 w-full rounded-md border border-input bg-background px-2.5 pr-8 font-mono text-xs text-foreground placeholder:font-sans focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 							/>
 							<button
 								type="button"
@@ -340,22 +441,45 @@
 								{/if}
 							</button>
 						</div>
+						{#if exportGeneratedNotice}
+							<p class="text-[11px] text-amber-700 dark:text-amber-300" data-testid="backup-generated-notice">
+								Generated strong passphrase (~139 bits). Save it in your password manager before downloading.
+							</p>
+						{/if}
 					</div>
 
 					<div class="space-y-1.5">
-						<label for="backup-export-confirm" class="block text-xs font-medium text-foreground">
-							Confirm passphrase
-						</label>
-						<input
-							id="backup-export-confirm"
-							data-testid="backup-export-confirm"
-							type={showExportPassphrase ? 'text' : 'password'}
-							autocomplete="new-password"
-							bind:value={exportConfirmPassphrase}
-							disabled={exportBusy}
-							placeholder="Repeat passphrase"
-							class="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-						/>
+						<div class="flex h-5 items-center justify-between gap-2">
+							<label for="backup-export-confirm" class="text-xs font-medium text-foreground">
+								Confirm passphrase
+							</label>
+						</div>
+						<div class="relative">
+							<input
+								id="backup-export-confirm"
+								data-testid="backup-export-confirm"
+								type={showExportPassphrase ? 'text' : 'password'}
+								autocomplete="new-password"
+								bind:value={exportConfirmPassphrase}
+								disabled={exportBusy}
+								placeholder="Repeat passphrase"
+								class="h-8 w-full rounded-md border border-input bg-background px-2.5 pr-8 font-mono text-xs text-foreground placeholder:font-sans focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+							/>
+							<button
+								type="button"
+								aria-label={showExportPassphrase ? 'Hide confirm passphrase' : 'Show confirm passphrase'}
+								onclick={() => {
+									showExportPassphrase = !showExportPassphrase;
+								}}
+								class="absolute inset-y-0 right-0 flex items-center px-2 text-muted-foreground hover:text-foreground"
+							>
+								{#if showExportPassphrase}
+									<EyeOff class="size-3.5" aria-hidden="true" />
+								{:else}
+									<Eye class="size-3.5" aria-hidden="true" />
+								{/if}
+							</button>
+						</div>
 					</div>
 				</div>
 
@@ -364,7 +488,7 @@
 					<span>Suar never stores your backup passphrase. Keep it in a password manager — it is required to restore this file on any host.</span>
 				</div>
 			</Card.Content>
-			<Card.Footer class="justify-end border-t border-border pt-4">
+			<Card.Footer class="justify-end border-t border-border px-5 py-3.5">
 				<Button type="submit" size="sm" disabled={exportBusy} data-testid="backup-export-submit">
 					{#if exportBusy}
 						<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
@@ -379,7 +503,7 @@
 
 	<!-- Restore from Backup (2-step) -->
 	<Card.Root>
-		<Card.Header>
+		<Card.Header class="px-5 py-4">
 			<div class="flex items-center gap-2">
 				<Upload class="size-4 text-muted-foreground" aria-hidden="true" />
 				<Card.Title class="text-sm font-semibold">Restore from Backup</Card.Title>
@@ -389,7 +513,7 @@
 			</Card.Description>
 		</Card.Header>
 		<form autocomplete="off" onsubmit={submitPreview} novalidate>
-			<Card.Content class="space-y-4">
+			<Card.Content class="space-y-4 px-5 pb-5">
 				{#if restoreError}
 					<div
 						role="alert"
@@ -428,26 +552,66 @@
 
 				<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
 					<div class="space-y-1.5">
-						<label for="backup-restore-file" class="block text-xs font-medium text-foreground">
-							Backup file (.suarbak)
-						</label>
-						<input
-							id="backup-restore-file"
-							data-testid="backup-restore-file"
-							bind:this={fileInputEl}
-							type="file"
-							accept=".suarbak,application/octet-stream"
-							onchange={handleFileChange}
-							disabled={previewBusy || restoreBusy}
-							class="block w-full text-xs text-muted-foreground file:mr-3 file:rounded-md file:border file:border-input file:bg-background file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-foreground hover:file:bg-muted/50"
-						/>
+						<div class="flex h-5 items-center">
+							<label for="backup-restore-file" class="text-xs font-medium text-foreground">
+								Backup file (.suarbak)
+							</label>
+						</div>
+						<div
+							class="flex h-8 w-full items-center gap-2 rounded-md border border-input bg-background px-1.5 text-xs focus-within:ring-2 focus-within:ring-ring"
+							data-testid="backup-file-picker"
+						>
+							<input
+								id="backup-restore-file"
+								data-testid="backup-restore-file"
+								bind:this={fileInputEl}
+								type="file"
+								accept=".suarbak,application/octet-stream"
+								onchange={handleFileChange}
+								disabled={previewBusy || restoreBusy}
+								class="sr-only"
+							/>
+							<label
+								for="backup-restore-file"
+								class="inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded border border-border bg-muted/60 px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-muted {previewBusy || restoreBusy ? 'pointer-events-none opacity-50' : ''}"
+							>
+								<FileArchive class="size-3" aria-hidden="true" />
+								<span>Choose file</span>
+							</label>
+							{#if restoreFile}
+								<span
+									class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground"
+									title={restoreFile.name}
+									data-testid="backup-selected-file"
+								>
+									{restoreFile.name}
+								</span>
+								<span class="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+									{formatFileSize(restoreFile.size)}
+								</span>
+								<button
+									type="button"
+									aria-label="Clear selected backup file"
+									data-testid="backup-clear-file"
+									onclick={handleClearFile}
+									disabled={previewBusy || restoreBusy}
+									class="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+								>
+									<X class="size-3" aria-hidden="true" />
+								</button>
+							{:else}
+								<span class="min-w-0 flex-1 truncate text-muted-foreground">No file selected</span>
+							{/if}
+						</div>
 						<p class="text-[11px] text-muted-foreground">Maximum size: 10 MiB.</p>
 					</div>
 
 					<div class="space-y-1.5">
-						<label for="backup-restore-passphrase" class="block text-xs font-medium text-foreground">
-							Backup passphrase
-						</label>
+						<div class="flex h-5 items-center">
+							<label for="backup-restore-passphrase" class="text-xs font-medium text-foreground">
+								Backup passphrase
+							</label>
+						</div>
 						<div class="relative">
 							<input
 								id="backup-restore-passphrase"
@@ -458,7 +622,7 @@
 								oninput={handleRestorePassphraseInput}
 								disabled={previewBusy || restoreBusy}
 								placeholder="Enter bundle passphrase"
-								class="h-8 w-full rounded-md border border-input bg-background px-2.5 pr-8 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+								class="h-8 w-full rounded-md border border-input bg-background px-2.5 pr-8 font-mono text-xs text-foreground placeholder:font-sans focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 							/>
 							<button
 								type="button"
@@ -475,13 +639,14 @@
 								{/if}
 							</button>
 						</div>
+						<p class="text-[11px] text-muted-foreground">Required to decrypt and verify the bundle.</p>
 					</div>
 				</div>
 
-				<fieldset class="space-y-2">
+				<fieldset class="space-y-2 pb-1">
 					<legend class="text-xs font-medium text-foreground">Conflict strategy</legend>
 					<div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-						<label class="flex items-start gap-2.5 rounded-md border border-border px-3 py-2 text-xs cursor-pointer hover:bg-muted/40">
+						<label class="flex cursor-pointer items-start gap-2.5 rounded-md border border-border px-3 py-2.5 text-xs transition-colors hover:bg-muted/40">
 							<input
 								type="radio"
 								name="backup-conflict-mode"
@@ -490,15 +655,15 @@
 								checked={conflictMode === 'skip'}
 								onchange={() => handleConflictModeChange('skip')}
 								disabled={previewBusy || restoreBusy}
-								class="mt-0.5 size-3.5"
+								class="mt-0.5 size-3.5 shrink-0"
 							/>
-							<span>
-								<span class="block font-medium text-foreground">Skip existing</span>
+							<span class="min-w-0">
+								<span class="block font-medium leading-snug text-foreground">Skip existing</span>
 								<span class="text-muted-foreground">Keep matching records intact (safe for merging).</span>
 							</span>
 						</label>
 
-						<label class="flex items-start gap-2.5 rounded-md border border-border px-3 py-2 text-xs cursor-pointer hover:bg-muted/40">
+						<label class="flex cursor-pointer items-start gap-2.5 rounded-md border border-border px-3 py-2.5 text-xs transition-colors hover:bg-muted/40">
 							<input
 								type="radio"
 								name="backup-conflict-mode"
@@ -507,10 +672,10 @@
 								checked={conflictMode === 'overwrite'}
 								onchange={() => handleConflictModeChange('overwrite')}
 								disabled={previewBusy || restoreBusy}
-								class="mt-0.5 size-3.5"
+								class="mt-0.5 size-3.5 shrink-0"
 							/>
-							<span>
-								<span class="block font-medium text-foreground">Overwrite matching</span>
+							<span class="min-w-0">
+								<span class="block font-medium leading-snug text-foreground">Overwrite matching</span>
 								<span class="text-muted-foreground">Replace matching items and credentials with backup values.</span>
 							</span>
 						</label>
@@ -592,7 +757,7 @@
 					</div>
 				{/if}
 			</Card.Content>
-			<Card.Footer class="flex-wrap justify-end gap-2 border-t border-border pt-4">
+			<Card.Footer class="flex-wrap justify-end gap-2 border-t border-border px-5 py-3.5">
 				<Button
 					type="submit"
 					variant="outline"

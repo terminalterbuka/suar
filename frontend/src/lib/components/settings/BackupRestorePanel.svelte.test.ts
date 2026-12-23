@@ -237,4 +237,78 @@ describe('BackupRestorePanel', () => {
 			expect(screen.getByTestId('backup-restore-error')).toHaveTextContent('Invalid passphrase');
 		});
 	});
+
+	it('generates and copies a CSPRNG passphrase, unmasks both export fields, and resets on download', async () => {
+		vi.mocked(exportBackupBundle).mockResolvedValue({
+			blob: new Blob(['enc']),
+			filename: 'suar-backup-gen.suarbak'
+		});
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, 'clipboard', {
+			value: { writeText },
+			configurable: true
+		});
+
+		render(BackupRestorePanel);
+
+		const passInput = screen.getByTestId('backup-export-passphrase') as HTMLInputElement;
+		const confirmInput = screen.getByTestId('backup-export-confirm') as HTMLInputElement;
+		const copyBtn = screen.getByTestId('backup-copy-passphrase') as HTMLButtonElement;
+
+		expect(copyBtn.disabled).toBe(true);
+
+		await fireEvent.click(screen.getByTestId('backup-generate-passphrase'));
+
+		expect(passInput.value).toHaveLength(27);
+		expect(confirmInput.value).toBe(passInput.value);
+		expect(passInput.type).toBe('text');
+		expect(confirmInput.type).toBe('text');
+		expect(screen.getByTestId('backup-generated-notice')).toBeTruthy();
+		expect(copyBtn.disabled).toBe(false);
+
+		await fireEvent.click(copyBtn);
+		await waitFor(() => {
+			expect(writeText).toHaveBeenCalledWith(passInput.value);
+			expect(copyBtn).toHaveTextContent('Copied');
+		});
+
+		// Successful download clears both inputs, notice, and copy feedback
+		await fireEvent.click(screen.getByTestId('backup-export-submit'));
+		await waitFor(() => {
+			expect(screen.getByTestId('backup-export-success')).toHaveTextContent(
+				'suar-backup-gen.suarbak'
+			);
+		});
+		expect(passInput.value).toBe('');
+		expect(confirmInput.value).toBe('');
+		expect(passInput.type).toBe('password');
+		expect(confirmInput.type).toBe('password');
+		expect(screen.queryByTestId('backup-generated-notice')).toBeNull();
+		expect(copyBtn.disabled).toBe(true);
+	});
+
+	it('displays selected filename and size in custom file picker and clears via × button', async () => {
+		vi.mocked(previewBackupRestore).mockResolvedValueOnce(samplePreview);
+		render(BackupRestorePanel);
+
+		const fileInput = screen.getByTestId('backup-restore-file') as HTMLInputElement;
+		const file = new File([new Uint8Array(2048)], 'prod-2026.suarbak');
+
+		await fireEvent.change(fileInput, { target: { files: [file] } });
+		expect(screen.getByTestId('backup-selected-file')).toHaveTextContent('prod-2026.suarbak');
+		expect(screen.getByTestId('backup-file-picker')).toHaveTextContent('2.0 KiB');
+
+		await fireEvent.input(screen.getByTestId('backup-restore-passphrase'), {
+			target: { value: 'valid-passphrase-123' }
+		});
+		await fireEvent.click(screen.getByTestId('backup-preview-submit'));
+		await waitFor(() => {
+			expect(screen.getByTestId('backup-preview-results')).toBeTruthy();
+		});
+
+		await fireEvent.click(screen.getByTestId('backup-clear-file'));
+		expect(screen.queryByTestId('backup-selected-file')).toBeNull();
+		expect(screen.getByTestId('backup-file-picker')).toHaveTextContent('No file selected');
+		expect(screen.queryByTestId('backup-preview-results')).toBeNull();
+	});
 });
