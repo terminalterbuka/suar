@@ -23,6 +23,7 @@ import (
 	"suar/internal/alerts"
 	"suar/internal/audit"
 	"suar/internal/auth"
+	"suar/internal/backup"
 	"suar/internal/cert"
 	"suar/internal/config"
 	"suar/internal/database"
@@ -282,6 +283,7 @@ func serve() error {
 	})
 	monRuntime.StartMonitoring()
 
+	backupStore := backup.NewStore(db, v, auditStore, info.Version)
 	handler := httpapi.NewHandler(httpapi.Deps{
 		Log:          log,
 		Health:       health.NewService(log, map[string]health.Pinger{"database": db}),
@@ -305,6 +307,7 @@ func serve() error {
 		Triage:       triageSvc,
 		ScopeChecker: serverStore,
 		MCP:          mcpSvc,
+		Backup:       backupStore,
 		SessionTTL:   cfg.SessionTTL,
 		CookieSecure: cfg.CookieSecure,
 		WebDir:       cfg.WebDir,
