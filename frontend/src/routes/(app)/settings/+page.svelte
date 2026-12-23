@@ -8,6 +8,7 @@
 		Bot,
 		Check,
 		Folder,
+		HardDriveDownload,
 		Key,
 		KeyRound,
 		Loader2,
@@ -19,6 +20,7 @@
 	import ActiveSessionsCard from '$lib/components/settings/ActiveSessionsCard.svelte';
 	import TwoFactorCard from '$lib/components/settings/TwoFactorCard.svelte';
 	import McpAccessCard from '$lib/components/settings/McpAccessCard.svelte';
+	import BackupRestorePanel from '$lib/components/settings/BackupRestorePanel.svelte';
 	import { hasPermission } from '$lib/auth/permissions';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -32,7 +34,7 @@
 	} from '$lib/api/client';
 	import { changeOwnPassword } from '$lib/users/client';
 
-	type SettingsSectionId = 'account' | 'two-factor' | 'mcp' | 'system';
+	type SettingsSectionId = 'account' | 'two-factor' | 'mcp' | 'backup' | 'system';
 
 	interface SettingsSection {
 		id: SettingsSectionId;
@@ -41,6 +43,7 @@
 		description: string;
 		icon: typeof Shield;
 		adminOnly?: boolean;
+		unrestrictedAdminOnly?: boolean;
 	}
 
 	interface PermissionGroup {
@@ -69,6 +72,14 @@
 			title: 'MCP Access',
 			description: 'Read-only Model Context Protocol tokens for AI coding assistants.',
 			icon: Bot
+		},
+		{
+			id: 'backup',
+			label: 'Backup & Restore',
+			title: 'Backup & Restore',
+			description: 'Encrypted portable configuration export and atomic cross-host restore (.suarbak).',
+			icon: HardDriveDownload,
+			unrestrictedAdminOnly: true
 		},
 		{
 			id: 'system',
@@ -158,8 +169,16 @@
 	const canManageSettings = $derived(
 		currentUser === null || hasPermission(currentUser, 'settings.manage')
 	);
+	const isUnrestrictedAdmin = $derived(
+		currentUser !== null &&
+			currentUser.role === 'admin' &&
+			(currentUser.accessScope === undefined || currentUser.accessScope === 'all')
+	);
 	const visibleSections = $derived(
-		SETTINGS_SECTIONS.filter((section) => !section.adminOnly || canManageSettings)
+		SETTINGS_SECTIONS.filter((section) => {
+			if (section.unrestrictedAdminOnly) return isUnrestrictedAdmin;
+			return !section.adminOnly || canManageSettings;
+		})
 	);
 	const requestedSection = $derived(
 		(page.url?.searchParams?.get('section') ?? page.url?.searchParams?.get('tab') ?? '').trim()
@@ -587,6 +606,8 @@
 					reloadSignal={twoFactorReloadSignal}
 					onUnauthorized={() => goto('/login?reason=expired')}
 				/>
+			{:else if activeSectionId === 'backup' && isUnrestrictedAdmin}
+				<BackupRestorePanel />
 			{:else if activeSectionId === 'system'}
 				<div class="space-y-5">
 					<section aria-labelledby="service-health-heading" class="rounded-lg border border-border bg-card">

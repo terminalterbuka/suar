@@ -1,5 +1,24 @@
 # Changelog
 
+## [v2.5.0] — 2026-12-23 — Portable Encrypted Configuration Backup & Restore
+
+Minor release adding **Portable Encrypted Configuration Backup & Restore (`.suarbak`)** with cross-host vault re-encryption, read-only dry-run preview, atomic restore, and an Admin-only Settings UI — with zero database migrations (latest migration remains `0027_v240_fleet_visibility_watchlist_snooze.sql`) and zero new npm/Go dependencies.
+
+### Added
+- **Zero New Migrations & Zero New Dependencies:** Uses existing tables (migration cap stays at `0027`) and leverages `Argon2id` (`golang.org/x/crypto/argon2`), `AES-256-GCM`, and `gzip` from existing dependencies.
+- **Encrypted Portable Bundle (`.suarbak`) & Cross-Host Re-encryption (`backend/internal/backup/`):**
+  - Passphrase-based envelope encryption (minimum 12 characters, non-blank, never trimmed) binding header metadata as AAD (`format|version|kdf|salt|params|cipher`) with anti-DoS Argon2id bounds, `10 MiB` raw bundle limit, and `32 MiB` decompressed limit (anti-gzip-bomb).
+  - Portable logical `Ref` schema covering `server_groups`, `server_tags`, `ssh_keys`, `servers` (including `hidden_from_fleet`, `watchlist_mode`, memberships, and ordered jump-host chains), `service_watchlist_items`, `alert_channels`, `alert_rules`, `runbooks`, and `runbook_schedules`, with DFS jump-host cycle detection and `watchlist.ValidateRuntime`/`ValidateUnitName` re-validation against command injection.
+  - Automatic cross-host decryption and re-encryption using exact repository AAD formats (`servers.credential_ciphertext`, `ssh_keys` private key/passphrase, `alert_channels.encrypted_config`), failing closed with `ErrVaultUnavailable` if the vault key is unconfigured.
+- **Selective Export & Atomic 2-Step Restore (`backend/internal/backup/store.go`, `restore.go`):**
+  - Domain-level `ExportSelection` (`servers` including groups/tags/SSH key vault/jump-host chains, `watchlists` requiring `servers`, `alerts`, and `runbooks`) plus cross-selection target-name hints (`ScopeTargetName`, `ServerTargetNames`).
+  - Read-only **Dry-Run Preview** reporting `create`/`update`/`skip` counts, conflict lists (including `split_conflict` when a server matches one existing row by name and another by `hostname:port`), and missing-target warnings.
+  - Single-transaction atomic PostgreSQL restore supporting `skip` and `overwrite` conflict modes, deterministic FK ordering, and fail-closed audit events (`system.backup.exported`, `system.backup.restored`) with zero secret or passphrase leakage.
+- **Admin-Only HTTP API & Settings UI (`backend/internal/httpapi/backup.go`, `frontend/src/lib/api/backup.ts`, `frontend/src/lib/components/settings/BackupRestorePanel.svelte`):**
+  - Endpoints `POST /api/v1/system/backup/{export,preview,restore}` restricted to unrestricted `admin` sessions (`403 Forbidden` for `viewer`, `operator`, and `restricted` scope users), returning `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` with structured error mapping (`400`, `403`, `409`, `413`, `503`, `500`).
+  - Wired into `cmd/suar/main.go` preserving soft-fail startup when `SUAR_CREDENTIAL_KEY` is unset.
+  - New **Settings → Backup & Restore** tab (visible only to unrestricted admins) with domain checkboxes (`watchlists` auto-disabled without `servers`), `autocomplete="new-password"` passphrase inputs cleared after completion, mandatory 2-step **Preview → Apply** flow, automatic preview invalidation on input change, and `split_conflict` blocking.
+
 ## [v2.4.0] — 2026-12-23 — Service & Container Watchlist, Quick Alert Snooze, & Hide from Fleet
 
 Minor release adding **Service & Container Health Watchlist (`systemd`, Docker, Podman)**, **Quick Alert Snooze / Maintenance**, and **Hide from Fleet** — with consolidated additive PostgreSQL migration `0027_v240_fleet_visibility_watchlist_snooze.sql` and zero new npm/Go dependencies.
