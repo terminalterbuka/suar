@@ -8,7 +8,7 @@
 
 **Suar** is an agentless Linux server operations console over SSH — *Observe, Access, and Operate* your fleet from a single lightweight Go binary + SvelteKit UI backed by PostgreSQL. Zero agents or packages are installed on target servers, keeping your attack surface small while unifying monitoring, terminals, file editing, logs, runbooks, and encrypted backups.
 
-<!-- Demo video embed placeholder -->
+https://github.com/user-attachments/assets/6a3e4e35-bcaf-46d4-b899-36b298d52b62
 
 ---
 
