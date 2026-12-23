@@ -1,5 +1,14 @@
 # Changelog
 
+## [v2.5.1] — 2026-12-23 — Backup & Restore UI Polish & Passphrase Generator
+
+Patch release polishing the **Settings → Backup & Restore** experience, adding a built-in CSPRNG passphrase generator with copy support, and refreshing `README.md` for launch readiness — with zero database migrations (latest migration remains `0027_v240_fleet_visibility_watchlist_snooze.sql`) and zero new npm/Go dependencies.
+
+### Changed
+- **Backup & Restore UI Precision (`frontend/src/lib/components/settings/BackupRestorePanel.svelte`):** Replaced the native browser file input with a custom styled file picker (`h-8`, `Choose file` button, monospace filename + formatted `KiB`/`MiB` size, and clear `×` button that invalidates any stale preview), aligned the Export passphrase & confirmation label/input rows symmetrically with matching show/hide toggles, and unified `Card.Header`/`Card.Content`/`Card.Footer` padding across both cards.
+- **CSPRNG Passphrase Generator & Copy (`frontend/src/lib/utils/passphrase.ts`):** Added `generateSecurePassphrase()` using `crypto.getRandomValues` with rejection sampling (zero modulo bias) over an unambiguous alphabet in a `4 × 6` hyphen-separated format (27 characters, ~139 bits of entropy), plus **Generate** (fills & unmasks both inputs with a password-manager reminder) and **Copy** (`navigator.clipboard.writeText` with safe `textarea` + `execCommand('copy')` fallback and 2-second `Copied` feedback, cleaned up on destroy).
+- **Documentation:** Streamlined `README.md` intro, added **Service & Container Watchlist**, **Quick Alert Snooze & Hide from Fleet**, and **Portable Encrypted Configuration Backup & Restore (`.suarbak`)** highlights, added a 1-minute `openssl` Quick Start block, and preserved the 3 SonarCloud badges and demo video placeholder.
+
 ## [v2.5.0] — 2026-12-23 — Portable Encrypted Configuration Backup & Restore
 
 Minor release adding **Portable Encrypted Configuration Backup & Restore (`.suarbak`)** with cross-host vault re-encryption, read-only dry-run preview, atomic restore, and an Admin-only Settings UI — with zero database migrations (latest migration remains `0027_v240_fleet_visibility_watchlist_snooze.sql`) and zero new npm/Go dependencies.
