@@ -228,7 +228,16 @@ func TestMonitoringRuntimeScheduledExecutionPersistsSnapshot(t *testing.T) {
 		t.Fatal("scheduled job did not persist a snapshot")
 	}
 
-	view, ok := runtime.svc.LastJob(42)
+	jobDeadline := time.Now().Add(2 * time.Second)
+	var view monitorsvc.JobView
+	var ok bool
+	for time.Now().Before(jobDeadline) {
+		view, ok = runtime.svc.LastJob(42)
+		if ok && view.Source == "scheduled" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	if !ok || view.Source != "scheduled" {
 		t.Fatalf("last job = %+v, %v; want a scheduled job", view, ok)
 	}
