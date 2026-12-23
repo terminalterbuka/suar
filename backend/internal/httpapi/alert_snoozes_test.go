@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,11 +15,18 @@ import (
 
 type snoozeStubAlertsService struct {
 	fakeAlertsService
-	created []alerts.AlertSnooze
-	cleared []int64
+	created   []alerts.AlertSnooze
+	cleared   []int64
+	listErr   error
+	createErr error
+	getErr    error
+	clearErr  error
 }
 
 func (s *snoozeStubAlertsService) CreateSnooze(_ context.Context, in alerts.CreateSnoozeInput) (alerts.AlertSnooze, error) {
+	if s.createErr != nil {
+		return alerts.AlertSnooze{}, s.createErr
+	}
 	if in.ScopeType != alerts.SnoozeScopeServer && in.ScopeType != alerts.SnoozeScopeGroup {
 		return alerts.AlertSnooze{}, alerts.ErrInvalidSnooze
 	}
@@ -40,6 +48,9 @@ func (s *snoozeStubAlertsService) CreateSnooze(_ context.Context, in alerts.Crea
 }
 
 func (s *snoozeStubAlertsService) GetSnooze(_ context.Context, id int64) (alerts.AlertSnooze, error) {
+	if s.getErr != nil {
+		return alerts.AlertSnooze{}, s.getErr
+	}
 	if id == 999 {
 		return alerts.AlertSnooze{}, alerts.ErrSnoozeNotFound
 	}
@@ -47,6 +58,9 @@ func (s *snoozeStubAlertsService) GetSnooze(_ context.Context, id int64) (alerts
 }
 
 func (s *snoozeStubAlertsService) ClearSnooze(_ context.Context, id int64, _ *int64) (alerts.AlertSnooze, error) {
+	if s.clearErr != nil {
+		return alerts.AlertSnooze{}, s.clearErr
+	}
 	if id == 999 {
 		return alerts.AlertSnooze{}, alerts.ErrSnoozeNotFound
 	}
@@ -55,6 +69,9 @@ func (s *snoozeStubAlertsService) ClearSnooze(_ context.Context, id int64, _ *in
 }
 
 func (s *snoozeStubAlertsService) ListActiveSnoozes(_ context.Context, _ auth.AccessScopeFilter) ([]alerts.AlertSnooze, error) {
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
 	return s.created, nil
 }
 
@@ -164,5 +181,33 @@ func TestAlertSnoozeRestrictedScopeFiltering(t *testing.T) {
 	}
 	if len(resp.Snoozes) != 2 || resp.Snoozes[0].ID != 1 || resp.Snoozes[1].ID != 3 {
 		t.Fatalf("filtered snoozes = %+v, want IDs [1, 3]", resp.Snoozes)
+	}
+
+	// Cover error branches (invalid JSON, bad path ID, 500 from service).
+	errSvc := &snoozeStubAlertsService{
+		listErr:   errors.New("db down"),
+		createErr: errors.New("db down"),
+		getErr:    errors.New("db down"),
+		clearErr:  errors.New("db down"),
+	}
+	eh := newAlertsHandler(auth.RoleAdmin, errSvc)
+	if r := doAlertSnoozeReq(eh, http.MethodGet, "/api/v1/alerts/snoozes", ""); r.Code != http.StatusInternalServerError {
+		t.Fatalf("GET 500 = %d", r.Code)
+	}
+	if r := doAlertSnoozeReq(eh, http.MethodPost, "/api/v1/alerts/snoozes", `{bad`); r.Code != http.StatusBadRequest {
+		t.Fatalf("POST invalid json = %d", r.Code)
+	}
+	if r := doAlertSnoozeReq(eh, http.MethodPost, "/api/v1/alerts/snoozes", `{"scopeType":"server","targetId":1}`); r.Code != http.StatusInternalServerError {
+		t.Fatalf("POST 500 = %d", r.Code)
+	}
+	if r := doAlertSnoozeReq(eh, http.MethodDelete, "/api/v1/alerts/snoozes/abc", ""); r.Code != http.StatusNotFound {
+		t.Fatalf("DELETE invalid id = %d", r.Code)
+	}
+	if r := doAlertSnoozeReq(eh, http.MethodDelete, "/api/v1/alerts/snoozes/11", ""); r.Code != http.StatusInternalServerError {
+		t.Fatalf("DELETE get 500 = %d", r.Code)
+	}
+	errSvc.getErr = nil
+	if r := doAlertSnoozeReq(eh, http.MethodDelete, "/api/v1/alerts/snoozes/11", ""); r.Code != http.StatusInternalServerError {
+		t.Fatalf("DELETE clear 500 = %d", r.Code)
 	}
 }

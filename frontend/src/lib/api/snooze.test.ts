@@ -44,4 +44,16 @@ describe('alert snooze API client', () => {
 			credentials: 'include'
 		});
 	});
+
+	it('throws on non-OK responses and handles missing snoozes array', async () => {
+		const emptyList = vi.fn().mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
+		expect(await listActiveAlertSnoozes(emptyList as unknown as typeof fetch)).toEqual([]);
+
+		const fail500 = vi.fn().mockResolvedValue(new Response('err', { status: 500 }));
+		await expect(listActiveAlertSnoozes(fail500 as unknown as typeof fetch)).rejects.toThrow('500');
+		await expect(
+			createAlertSnooze({ scopeType: 'server', targetId: 1, durationMinutes: 30 }, fail500 as unknown as typeof fetch)
+		).rejects.toThrow('500');
+		await expect(clearAlertSnooze(1, fail500 as unknown as typeof fetch)).rejects.toThrow('500');
+	});
 });

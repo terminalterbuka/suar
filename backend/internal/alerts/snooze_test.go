@@ -142,6 +142,36 @@ func TestAlertSnoozeStoreLifecycleAndLookup(t *testing.T) {
 	if _, err := svc.ClearSnooze(ctx, createdViaSvc.ID, nil); err != nil {
 		t.Fatalf("svc.ClearSnooze: %v", err)
 	}
+	// Cover empty scope, nil serverIDs, and CreatedBy/ClearedBy scan paths.
+	if empty, err := svc.ListActiveSnoozes(ctx, auth.AccessScopeFilter{}); err != nil || len(empty) != 0 {
+		t.Fatalf("expected empty list for empty scope, got %+v err=%v", empty, err)
+	}
+	if m, err := store.ActiveSnoozesByServerIDs(ctx, nil); err != nil || len(m) != 0 {
+		t.Fatalf("expected empty map for nil serverIDs, got %+v err=%v", m, err)
+	}
+	var uid int64
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO users (username, password_hash, role, created_at, updated_at)
+		VALUES ('snz-actor', 'x', 'admin', $1, $1)
+		RETURNING id`, now).Scan(&uid); err != nil {
+		t.Fatal(err)
+	}
+	d10 := 10
+	withActor, err := svc.CreateSnooze(ctx, CreateSnoozeInput{
+		ScopeType:       SnoozeScopeServer,
+		TargetID:        serverID,
+		DurationMinutes: &d10,
+		CreatedBy:       &uid,
+	})
+	if err != nil || withActor.CreatedBy == nil || *withActor.CreatedBy != uid {
+		t.Fatalf("expected CreatedBy=%d, got %+v err=%v", uid, withActor, err)
+	}
+	if got, err := svc.ActiveSnoozeForServer(ctx, serverID); err != nil || got == nil || got.CreatedBy == nil || got.ExpiresAt == nil {
+		t.Fatalf("expected active snooze with CreatedBy and ExpiresAt, got %+v err=%v", got, err)
+	}
+	if cleared, err := svc.ClearSnooze(ctx, withActor.ID, &uid); err != nil || cleared.ClearedBy == nil || cleared.ClearedAt == nil {
+		t.Fatalf("expected ClearedBy/ClearedAt populated, got %+v err=%v", cleared, err)
+	}
 }
 
 func TestEvaluatorSuppressesNotificationsWhenSnoozed(t *testing.T) {

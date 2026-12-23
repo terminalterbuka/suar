@@ -2,12 +2,27 @@ package watchlist
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"testing"
 	"time"
 
+	"suar/internal/audit"
 	"suar/internal/database"
 )
+
+type spyWLAudit struct {
+	events []audit.Event
+	err    error
+}
+
+func (s *spyWLAudit) InsertTx(_ context.Context, _ *sql.Tx, e audit.Event) error {
+	if s.err != nil {
+		return s.err
+	}
+	s.events = append(s.events, e)
+	return nil
+}
 
 func TestValidateUnitNameAndItems(t *testing.T) {
 	valid := []string{"nginx.service", "php8.3-fpm", "suar-db_1", "user@1000.service"}
@@ -172,5 +187,59 @@ func TestStoreInheritanceOverrideAndChangedAt(t *testing.T) {
 	}
 	if _, err := store.ReplaceGroupWatchlist(ctx, 999999, nil, nil); err != ErrTargetNotFound {
 		t.Fatalf("expected ErrTargetNotFound for replace missing group, got %v", err)
+	}
+
+	// Cover audit writer branches, empty slices, parser fallbacks, and duplicate/invalid items.
+	spy := &spyWLAudit{}
+	auditedStore := NewStore(db, spy)
+	if _, err := auditedStore.ReplaceGroupWatchlist(ctx, grpID, []WatchlistItem{
+		{Runtime: RuntimeSystemd, UnitName: "nginx.service", Enabled: true},
+	}, nil); err != nil {
+		t.Fatalf("audited ReplaceGroupWatchlist: %v", err)
+	}
+	if _, err := auditedStore.ReplaceServerWatchlist(ctx, srvID, ModeInherit, []WatchlistItem{
+		{Runtime: RuntimeSystemd, UnitName: "nginx.service", Enabled: true},
+	}, nil); err != nil {
+		t.Fatalf("audited ReplaceServerWatchlist: %v", err)
+	}
+	if len(spy.events) != 2 {
+		t.Fatalf("expected 2 audit events, got %d", len(spy.events))
+	}
+	if _, err := ValidateItems([]WatchlistItem{{Runtime: "bad", UnitName: "ok"}}); err == nil {
+		t.Fatal("expected invalid runtime error")
+	}
+	if _, err := ValidateItems([]WatchlistItem{{Runtime: RuntimeSystemd, UnitName: "bad;id"}}); err == nil {
+		t.Fatal("expected invalid unit error")
+	}
+	dedup, err := ValidateItems([]WatchlistItem{
+		{Runtime: RuntimeSystemd, UnitName: "dup.service", Enabled: true},
+		{Runtime: RuntimeSystemd, UnitName: "dup.service", Enabled: false},
+	})
+	if err != nil || len(dedup) != 1 {
+		t.Fatalf("expected dedup len 1, got %+v err=%v", dedup, err)
+	}
+	if cmd, err := BuildSystemdCommand(nil); err != nil || cmd != "" {
+		t.Fatalf("expected empty cmd for nil units, got %q err=%v", cmd, err)
+	}
+	if got := ParseSystemdShowOutput([]string{"nginx"}, "Id=nginx.service\nLoadState=loaded\nActiveState=inactive\nSubState=dead\n\nLoadState=loaded", true, t1); got[0].Status != StatusInactive {
+		t.Fatalf("expected inactive .service fallback, got %+v", got)
+	}
+	if got := ParseSystemdShowOutput([]string{"absent"}, "", true, t1); got[0].Status != StatusNotFound {
+		t.Fatalf("expected not_found for absent unit, got %+v", got)
+	}
+	if got := ParseContainerListOutput(RuntimeDocker, []string{"web"}, "", false, "", t1); got[0].Status != StatusUnavailable {
+		t.Fatalf("expected unavailable for docker unavailable, got %+v", got)
+	}
+	if got := ParseContainerListOutput(RuntimeDocker, []string{"web"}, "\n\nweb\trunning\tUp 1m\n", true, "", t1); got[0].Status != StatusActive {
+		t.Fatalf("expected active skipping blank lines, got %+v", got)
+	}
+	if m, err := store.ResolveEffectiveItemsByServerIDs(ctx, nil); err != nil || len(m) != 0 {
+		t.Fatalf("expected empty map for nil serverIDs")
+	}
+	if err := store.UpsertStatuses(ctx, srvID, nil); err != nil {
+		t.Fatalf("expected nil error for empty UpsertStatuses")
+	}
+	if m, err := store.LoadServiceSummaries(ctx, nil); err != nil || len(m) != 0 {
+		t.Fatalf("expected empty summaries for nil serverIDs")
 	}
 }

@@ -118,4 +118,27 @@ func TestWorkerCollectAndPersistWatchlistNonFatally(t *testing.T) {
 	if len(unavail) != 1 || unavail[0].Status != watchlist.StatusUnavailable || len(unavail[0].Detail) != 200 {
 		t.Fatalf("unexpected systemd unavailable result: %+v", unavail)
 	}
+
+	// Cover nil store, empty items, resolve error, and nil runner factory branches.
+	nilSvc := NewService(Options{QueueSize: 4}, context.Background(), func() {})
+	NewWorkerPool(nilSvc, nil, 1).collectAndPersistWatchlist(context.Background(), 1)
+
+	emptyStore := &fakeWatchlistStore{items: map[int64][]watchlist.WatchlistItem{}}
+	emptySvc := NewService(Options{
+		QueueSize:      4,
+		WatchlistStore: emptyStore,
+		WatchlistRunnerFactory: func(context.Context, int64) WatchlistRunner {
+			return nil
+		},
+	}, context.Background(), func() {})
+	NewWorkerPool(emptySvc, nil, 1).collectAndPersistWatchlist(context.Background(), 1)
+
+	nilRunnerSvc := NewService(Options{
+		QueueSize:      4,
+		WatchlistStore: ws,
+		WatchlistRunnerFactory: func(context.Context, int64) WatchlistRunner {
+			return nil
+		},
+	}, context.Background(), func() {})
+	NewWorkerPool(nilRunnerSvc, nil, 1).collectAndPersistWatchlist(context.Background(), 7)
 }

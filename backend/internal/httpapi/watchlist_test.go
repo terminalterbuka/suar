@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -160,5 +161,28 @@ func TestWatchlistHTTPEndpoints(t *testing.T) {
 	}
 	if gNF := doWLReq(admin, http.MethodGet, "/api/v1/groups/999/watchlist", ""); gNF.Code != http.StatusNotFound {
 		t.Fatalf("GET missing group = %d, want 404", gNF.Code)
+	}
+
+	// Invalid IDs, invalid JSON, and 500 error branch.
+	if r := doWLReq(admin, http.MethodGet, "/api/v1/servers/abc/watchlist", ""); r.Code != http.StatusNotFound {
+		t.Fatalf("GET invalid server id = %d, want 404", r.Code)
+	}
+	if r := doWLReq(admin, http.MethodPut, "/api/v1/servers/abc/watchlist", `{}`); r.Code != http.StatusNotFound {
+		t.Fatalf("PUT invalid server id = %d, want 404", r.Code)
+	}
+	if r := doWLReq(admin, http.MethodPut, "/api/v1/servers/1/watchlist", `{bad`); r.Code != http.StatusBadRequest {
+		t.Fatalf("PUT invalid json server = %d, want 400", r.Code)
+	}
+	if r := doWLReq(admin, http.MethodGet, "/api/v1/groups/abc/watchlist", ""); r.Code != http.StatusNotFound {
+		t.Fatalf("GET invalid group id = %d, want 404", r.Code)
+	}
+	if r := doWLReq(admin, http.MethodPut, "/api/v1/groups/abc/watchlist", `{}`); r.Code != http.StatusNotFound {
+		t.Fatalf("PUT invalid group id = %d, want 404", r.Code)
+	}
+	if r := doWLReq(admin, http.MethodPut, "/api/v1/groups/2/watchlist", `{bad`); r.Code != http.StatusBadRequest {
+		t.Fatalf("PUT invalid json group = %d, want 400", r.Code)
+	}
+	if !writeWatchlistError(httptest.NewRecorder(), Deps{Log: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))}, "boom", errors.New("boom")) {
+		t.Fatal("expected writeWatchlistError to return true for generic error")
 	}
 }
