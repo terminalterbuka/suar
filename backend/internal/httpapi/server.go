@@ -80,6 +80,8 @@ type Deps struct {
 	Certificates CertificatesService
 	// Probes, if non-nil (and Auth is set), enables active endpoint & TLS probe endpoints.
 	Probes *ProbesDeps
+	// Storage, if non-nil (and Auth is set), enables storage health endpoints.
+	Storage *StorageDeps
 	// ServerBulk, if non-nil (and Auth is set), enables atomic bulk server actions.
 	ServerBulk *ServerBulkDeps
 	// Triage, if non-nil (and Auth is set), enables diagnostics triage endpoints.
@@ -159,6 +161,9 @@ func NewHandler(d Deps) http.Handler {
 	}
 	if d.Probes != nil && d.Auth != nil {
 		registerProbeRoutes(mux, d)
+	}
+	if d.Storage != nil && d.Auth != nil {
+		registerStorageRoutes(mux, d)
 	}
 	if d.ServerBulk != nil && d.Auth != nil {
 		registerServerBulkRoutes(mux, d)

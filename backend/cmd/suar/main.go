@@ -278,6 +278,7 @@ func serve() error {
 		Log:          log,
 		PollInterval: cfg.StoragePollInterval,
 		Concurrency:  cfg.StorageConcurrency,
+		OnResult:     alertsSvc.NotifyStorageSnapshot,
 	})
 	storageScheduler.Start(cleanupCtx)
 
@@ -368,6 +369,10 @@ func serve() error {
 			Executor: probeExecutor,
 			Audit:    auditStore,
 			OnResult: probeObserver,
+		},
+		Storage: &httpapi.StorageDeps{
+			DB:        db,
+			Refresher: storageScheduler,
 		},
 		ServerBulk: &httpapi.ServerBulkDeps{
 			DB:    db,

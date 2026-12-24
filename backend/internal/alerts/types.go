@@ -24,6 +24,9 @@ const (
 	ConditionTempHigh       = "temp_high"
 	ConditionProbeDown      = "probe_down"
 	ConditionTLSExpiring    = "tls_expiring"
+	ConditionZFSDegraded    = "zfs_degraded"
+	ConditionRAIDDegraded   = "raid_degraded"
+	ConditionSMARTFailing   = "smart_failing"
 
 	ScopeAll    = "all"
 	ScopeGroup  = "group"
