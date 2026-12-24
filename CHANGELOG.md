@@ -1,5 +1,26 @@
 # Changelog
 
+## [v2.7.1] — 2026-12-25 — Jump-Host Delete Conflict Handling & Security Hardening
+
+Patch release fixing jump-host deletion errors with RBAC-safe `409 Conflict` handling and atomic same-batch deletion, adding zero-breaking-change defense-in-depth security hardening, and documenting blast-radius containment — with zero database migrations (latest migration remains `0029_v270_storage_health.sql`) and zero new Go/npm dependencies.
+
+### Fixed
+- **Jump-Host Deletion (`409 Conflict` + Smart Same-Batch Delete):**
+  - `POST /api/v1/servers/bulk/delete` and `DELETE /api/v1/servers/{id}` now check external dependents across both `servers.jump_host_id` and `server_jump_hosts.jump_host_id` (static literal SQL `= ANY($1)` / `!= ALL($1)`) and return **`409 Conflict`** (`code: "jump_host_in_use"`) instead of `500 Internal Server Error`, rolling back cleanly without false audit entries.
+  - RBAC-safe conflict messaging: callers with `AccessScopeAll` (or in-scope dependents) see up to 5 dependent server names (`+ and N more`), while out-of-scope dependents for `restricted` users are redacted to a generic count.
+  - Smart same-batch delete: selecting a jump host together with all of its dependent servers clears internal jump-host references inside the same transaction so the entire batch deletes atomically.
+  - Bulk Delete and Single Delete confirmation modals stay open on `409` and display the error inline.
+
+### Security
+- **Defense-in-Depth Hardening (Zero Breaking Changes):**
+  - Two-layer Content-Security-Policy: SvelteKit hash-mode CSP (`frontend/vite.config.ts`) for dynamic bootstrap script hashes paired with Go middleware headers (`frame-ancestors 'none'; object-src 'none'; base-uri 'self'` for HTML; `default-src 'none'; frame-ancestors 'none'` for `/api/*`), intentionally omitting default HSTS so local self-signed `https://ip:port` deployments remain accessible.
+  - Rejected cross-site mutation requests (`Sec-Fetch-Site: cross-site` → `403`) in `checkOrigin`.
+  - Added injectable-clock rate limiting (`5 req/min` per admin, `429` + `Retry-After`) and a concurrency cap (max `2` parallel operations) on `.suarbak` `backup/export`, `backup/preview`, and `backup/restore`.
+  - Aligned `Secure: d.CookieSecure` on `clearSessionCookie`, explicitly set `Proxy: nil` on Active Probes `http.Transport`, added `Content-Security-Policy: sandbox` on SFTP downloads (`handleFilesDownload`), and added a static Vitest guardrail test ensuring `TerminalView.svelte` never loads `WebLinksAddon`, `ClipboardAddon`, or OSC 52 handlers.
+
+### Documentation
+- Updated `README.md` with factual **Security Architecture** blast-radius containment notes and operator best practices.
+
 ## [v2.7.0] — 2026-12-24 — Storage Health (ZFS, mdadm, SMART/NVMe) & Session-Expiry Hardening
 
 Minor release introducing **Agentless Storage Health (`ZFS`, `mdadm`, `SMART`/`NVMe`)**, expanding alerting to **15 conditions** (`zfs_degraded`, `raid_degraded`, `smart_failing`), and hardening session-expiry re-login UX for local self-signed HTTPS (`https://ip:port`) — with additive PostgreSQL migration `0029_v270_storage_health.sql` and zero new Go/npm dependencies.
