@@ -25,7 +25,8 @@ https://github.com/user-attachments/assets/6a3e4e35-bcaf-46d4-b899-36b298d52b62
 - **Runtime Inspector & Logs (> 7 Days):** Inspect and control `systemd` units and Docker/Podman containers, browse/live-tail `journald` and container logs, query `14d`/`30d` or custom `since`/`until` `journalctl` ranges, and inspect allowlisted rotated host log archives (plain & `.gz`, including system, web, DB, and mail logs) directly on target servers.
 - **OS Package Updates & Reboot Badge:** Strictly read-only detection of pending updates, security updates, and reboot-required status across `apt`, `dnf`/`yum`, and `apk` without mutating remote package caches.
 - **Fleet Runbooks & Scheduling:** Parameterized multi-server script execution with live status and bounded output, plus one-time and recurring 5-field cron schedules (`tzdata` IANA timezones), PostgreSQL lease locking, anti-overlap & misfire policies, and explicit `inherit`/`override` scope modes with live effective target previews.
-- **Active Endpoint Probes & TLS Certificates (`/certificates`):** Active `HTTP`, `HTTPS`, `TLS`, and `TCP` checks with a 5-layer anti-SSRF `SafeDialer`, x509 expiry/chain metadata (with unverified fallback on expired/untrusted certs), 20-bar `HeartbeatStrip`, rate-limited *Run Probe Now*, and legacy SSL/TLS inventory alongside 12 alert conditions (including `probe_down`, `tls_expiring`, `service_down`, `disk_inode`, Network `RX`/`TX`, and `Temperature high (°C)`).
+- **Active Endpoint Probes & TLS Certificates (`/certificates`):** Active `HTTP`, `HTTPS`, `TLS`, and `TCP` checks with a 5-layer anti-SSRF `SafeDialer`, x509 expiry/chain metadata (with unverified fallback on expired/untrusted certs), 20-bar `HeartbeatStrip`, rate-limited *Run Probe Now*, and legacy SSL/TLS inventory alongside 15 alert conditions (including `zfs_degraded`, `raid_degraded`, `smart_failing`, `probe_down`, `tls_expiring`, `service_down`, `disk_inode`, Network `RX`/`TX`, and `Temperature high (°C)`).
+- **Agentless Storage Health (`ZFS`, `mdadm`, `SMART`/`NVMe`):** Read-only storage telemetry reusing Suar's central SSH sessions (multi-hop jump host compatible), multi-distro parsers (`smartctl -j` + legacy text fallback, `nvme smart-log`, `/proc/mdstat`, `zpool`), mandatory `-n standby` HDD protection, virtual-disk filtering for clean VPS `unsupported` reporting, dedicated slow scheduler (`SUAR_STORAGE_POLL_INTERVAL` / `SUAR_STORAGE_CONCURRENCY`), Server Detail card with contextual `/etc/sudoers.d/suar-storage` guide, and calm Fleet status badges for degraded/failing hosts only.
 - **Disk Inode Monitoring & Uptime SLA (`24h` / `7d` / `30d`):** Zero extra SSH round-trip `df -iP` / fallback `df -i` inode tracking (skipping pseudo-filesystems and `vfat`/`0`-inode mounts to avoid false positives) with `disk_inode` alerting, plus automatic downtime incident recording, rolling `24h`/`7d`/`30d` SLA calculation, MTTR, and an interactive incident history panel on Server Detail.
 - **Service & Container Watchlist (`systemd`, Docker, Podman):** Read-only health checks for critical services and containers piggybacking on the polling loop with strict unit-name allowlist validation, group inheritance (`inherit` / `override`), `service_down` alerting, and inline status summaries across Fleet and Server Detail.
 - **Quick Alert Snooze & Hide from Fleet:** Silence noisy server or group alerts temporarily (`30m`, `1h`, `4h`, `24h`, or *Until cleared*) while keeping monitoring active, and hide bastion/standby nodes from default Fleet/Radar views without breaking monitoring, alerts, or jump-host chains.
@@ -178,6 +179,13 @@ server {
 | `SUAR_PROBE_ALLOWED_CIDRS` | *(empty)* | Optional comma-separated private/CGNAT CIDRs allowed for Endpoint Probes & TLS inspection (e.g. `192.168.1.0/24,100.64.0.0/10` for LAN/Tailscale/NetBird). Loopback and cloud metadata (`169.254.169.254`) remain permanently blocked. |
 | `SUAR_PROBE_CONCURRENCY` | `8` | Maximum concurrent active probe executions (`1..64`). |
 | `SUAR_PROBE_RETENTION_DAYS` | `30` | Retention window in days for `endpoint_probe_results` (`1..365`). |
+| `SUAR_STORAGE_POLL_INTERVAL` | `30m` | Interval between automatic Storage Health polls per server (`5m..24h`). |
+| `SUAR_STORAGE_CONCURRENCY` | `4` | Maximum concurrent SSH Storage Health polls (`1..32`). |
+
+> **Optional read-only sudoers for Storage Health:** Non-root SSH accounts can inspect SMART, NVMe, and ZFS telemetry without full root privileges by adding a minimal-privilege `/etc/sudoers.d/suar-storage` drop-in:
+> ```sudoers
+> suar ALL=(root) NOPASSWD: /usr/sbin/smartctl, /usr/sbin/nvme, /sbin/zpool, /usr/sbin/zpool
+> ```
 
 ---
 

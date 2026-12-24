@@ -1,5 +1,27 @@
 # Changelog
 
+## [v2.7.0] — 2026-12-24 — Storage Health (ZFS, mdadm, SMART/NVMe) & Session-Expiry Hardening
+
+Minor release introducing **Agentless Storage Health (`ZFS`, `mdadm`, `SMART`/`NVMe`)**, expanding alerting to **15 conditions** (`zfs_degraded`, `raid_degraded`, `smart_failing`), and hardening session-expiry re-login UX for local self-signed HTTPS (`https://ip:port`) — with additive PostgreSQL migration `0029_v270_storage_health.sql` and zero new Go/npm dependencies.
+
+### Added
+- **Agentless Storage Health (`ZFS`, `mdadm`, `SMART`/`NVMe`):**
+  - Migration `0029_v270_storage_health.sql`: `server_storage_snapshots` table (with denormalized capability states and issue counters for O(1) Fleet summaries) and `alert_rules_condition_check` expanded from 12 to **15 conditions**. Updated `scripts/check-guardrails.sh` migration cap from `0028` → `0029`.
+  - Pure multi-distro Go parsers (`backend/internal/storage`) covering `/proc/mdstat`, `zpool list`/`zpool status`, `smartctl -j` + legacy `smartmontools` 6.x text fallback, and `nvme smart-log` (JSON & text, automatic Kelvin-to-Celsius conversion).
+  - Read-only SSH collector reusing Suar's central runtime SSH sessions (automatic multi-hop jump host support up to 5 hops), strict device path allowlist regex (`^/dev/(sd[a-z]+|hd[a-z]+|nvme[0-9]+n[0-9]+|sg[0-9]+)$`, max 32 disks), mandatory `-n standby` flag to avoid spinning up idle HDDs, virtual disk filtering so cloud VPS hosts cleanly report `unsupported` without false alarms, and non-blocking `sudo -n` privilege degradation (`permission_denied`).
+  - Dedicated slow scheduler with bounded concurrency (`SUAR_STORAGE_POLL_INTERVAL` default `30m`, range `5m..24h`; `SUAR_STORAGE_CONCURRENCY` default `4`, range `1..32`), per-server single-flight guard, and graceful lifecycle shutdown.
+  - REST API (`GET /api/v1/servers/{id}/storage`, `GET /api/v1/storage/summary`, `POST /api/v1/servers/{id}/storage/refresh`) with backend-authoritative RBAC `AccessScope` (`AllowedGroups` + `AllowedTags`) and injectable-clock rate limiting (`30s`/server, `6 req/min`/user, `429` + `Retry-After`).
+  - Alerting expansion to 15 conditions (`zfs_degraded`, `raid_degraded`, `smart_failing` — binary conditions with zero false positives on `unsupported`, `permission_denied`, `error`, or `standby` drives) plus `.suarbak` `alerts` validation compatibility.
+  - SvelteKit UI: `ServerStorageCard` on Server Detail (ZFS pools, mdadm arrays, SMART/NVMe drives + neutral `Standby` badge, rate-limited Refresh, and contextual read-only `/etc/sudoers.d/suar-storage` guide shown only on `permission_denied`), calm Fleet status badges (`Storage degraded` / `Storage failing` only for affected hosts), and `AlertRuleModal` support for all 15 conditions.
+
+### Improved
+- **Session-Expiry & Local Self-Signed HTTPS (`https://ip:port`) UX:**
+  - Deduplicated concurrent `401` responses from `/api/v1/auth/me`, switched session-expiry redirect to top-level document navigation (`/login?reason=expired`) so browsers refresh self-signed TLS state before re-login, and added a self-signed TLS hint + **Reload page** action on login network errors.
+
+### Fixed
+- **Test Determinism:**
+  - Replaced non-blocking channel check with bounded wait in `TestRevalidationDenialClosesSession` (`backend/internal/terminal/terminal_test.go`).
+
 ## [v2.6.1] — 2026-12-24 — Bulk Server Actions, Inode Usage Card & Snooze Modal Polish
 
 Patch release adding multi-select bulk actions on `/servers`, an explicit **Inode Usage** summary card on Server Detail, and `AlertSnoozeModal` layout alignment — with zero database migrations (latest migration remains `0028_v260_endpoint_probes.sql`) and zero new Go/npm dependencies.
