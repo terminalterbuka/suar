@@ -122,6 +122,11 @@ type Config struct {
 	ProbeConcurrency int
 	// ProbeRetentionDays bounds how long endpoint_probe_results rows are retained.
 	ProbeRetentionDays int
+	// StoragePollInterval controls how often storage health snapshots (ZFS, mdadm, SMART/NVMe)
+	// are refreshed per server (SUAR_STORAGE_POLL_INTERVAL, default 30m, range 5m..24h).
+	StoragePollInterval time.Duration
+	// StorageConcurrency bounds concurrent SSH storage health polls (SUAR_STORAGE_CONCURRENCY, default 4, range 1..32).
+	StorageConcurrency int
 }
 
 // Load reads configuration from the process environment.
@@ -573,6 +578,22 @@ func FromLookupWithReadFile(lookup func(string) (string, bool), readFile func(st
 		errs = append(errs, fmt.Errorf("SUAR_PROBE_RETENTION_DAYS: %w", err))
 	} else {
 		cfg.ProbeRetentionDays = probeRet
+	}
+
+	storageInterval, err := parseBoundedDuration(get("SUAR_STORAGE_POLL_INTERVAL", "30m"), 24*time.Hour)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_STORAGE_POLL_INTERVAL: %w", err))
+	} else if storageInterval < 5*time.Minute {
+		errs = append(errs, errors.New("SUAR_STORAGE_POLL_INTERVAL: must be at least 5m"))
+	} else {
+		cfg.StoragePollInterval = storageInterval
+	}
+
+	storageConc, err := parseBoundedInt(get("SUAR_STORAGE_CONCURRENCY", "4"), 1, 32)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_STORAGE_CONCURRENCY: %w", err))
+	} else {
+		cfg.StorageConcurrency = storageConc
 	}
 
 	if len(errs) > 0 {

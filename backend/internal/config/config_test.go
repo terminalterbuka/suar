@@ -504,3 +504,42 @@ func TestProbeConfigDefaultsOverridesAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestStorageHealthConfig(t *testing.T) {
+	cfg, err := FromLookup(withValidDSN(nil))
+	if err != nil {
+		t.Fatalf("unexpected defaults error: %v", err)
+	}
+	if cfg.StoragePollInterval != 30*time.Minute {
+		t.Errorf("StoragePollInterval default = %v, want 30m", cfg.StoragePollInterval)
+	}
+	if cfg.StorageConcurrency != 4 {
+		t.Errorf("StorageConcurrency default = %d, want 4", cfg.StorageConcurrency)
+	}
+
+	cfg, err = FromLookup(withValidDSN(map[string]string{
+		"SUAR_STORAGE_POLL_INTERVAL": "15m",
+		"SUAR_STORAGE_CONCURRENCY":   "8",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected override error: %v", err)
+	}
+	if cfg.StoragePollInterval != 15*time.Minute || cfg.StorageConcurrency != 8 {
+		t.Errorf("unexpected storage overrides: interval=%v conc=%d", cfg.StoragePollInterval, cfg.StorageConcurrency)
+	}
+
+	for _, tc := range []struct {
+		key string
+		val string
+	}{
+		{"SUAR_STORAGE_POLL_INTERVAL", "4m"},
+		{"SUAR_STORAGE_POLL_INTERVAL", "25h"},
+		{"SUAR_STORAGE_POLL_INTERVAL", "not-a-duration"},
+		{"SUAR_STORAGE_CONCURRENCY", "0"},
+		{"SUAR_STORAGE_CONCURRENCY", "33"},
+	} {
+		if _, err := FromLookup(withValidDSN(map[string]string{tc.key: tc.val})); err == nil || !strings.Contains(err.Error(), tc.key) {
+			t.Errorf("%s=%q expected validation error, got %v", tc.key, tc.val, err)
+		}
+	}
+}

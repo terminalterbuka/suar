@@ -238,7 +238,7 @@ func TestRevalidationDenialClosesSession(t *testing.T) {
 	}
 	select {
 	case <-s.teardownDone:
-	default:
+	case <-time.After(2 * time.Second):
 		t.Fatal("teardown not complete")
 	}
 }

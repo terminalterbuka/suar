@@ -129,6 +129,7 @@ type shutdownDeps struct {
 	StopMonitoring   func(context.Context) (bool, error)
 	StopCertificates func(context.Context) error
 	StopProbes       func(context.Context) error
+	StopStorage      func(context.Context) error
 	StopTriage       func(context.Context) error
 	StopAlerts       func(context.Context) error
 	StopRunbooks     func(context.Context) error
@@ -205,6 +206,14 @@ func runShutdown(d shutdownDeps) error {
 			unsafe = true
 		}
 		cancelProbe()
+	}
+	if d.StopStorage != nil {
+		storageCtx, cancelStorage := context.WithTimeout(context.Background(), d.Timeout)
+		if e := d.StopStorage(storageCtx); e != nil {
+			err = errors.Join(err, fmt.Errorf("stop storage scheduler: %w", e))
+			unsafe = true
+		}
+		cancelStorage()
 	}
 	if d.StopCertificates != nil {
 		certCtx, cancelCert := context.WithTimeout(context.Background(), d.Timeout)

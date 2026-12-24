@@ -38,6 +38,7 @@ import (
 	"suar/internal/runtime"
 	"suar/internal/server"
 	"suar/internal/ssh"
+	"suar/internal/storage"
 	"suar/internal/terminal"
 	"suar/internal/triage"
 	"suar/internal/vault"
@@ -258,6 +259,28 @@ func serve() error {
 	})
 	probeScheduler.Start(cleanupCtx)
 
+	storageCollector := storage.NewCollector(storage.CollectorOptions{
+		Open: func(ctx context.Context, serverID int64) (storage.Session, error) {
+			dialReq, _, err := serverSvc.TerminalDialRequest(ctx, serverID)
+			if err != nil {
+				return nil, err
+			}
+			sess, err := sshMgr.OpenRuntimeSession(ctx, dialReq)
+			if err != nil {
+				return nil, err
+			}
+			return &runtimeStorageSession{sess: sess}, nil
+		},
+	})
+	storageScheduler := storage.NewScheduler(storage.SchedulerOptions{
+		Store:        storage.SQLStorageStore{DB: db},
+		Collector:    storageCollector,
+		Log:          log,
+		PollInterval: cfg.StoragePollInterval,
+		Concurrency:  cfg.StorageConcurrency,
+	})
+	storageScheduler.Start(cleanupCtx)
+
 	certSvc := cert.NewService(cert.ServiceOptions{
 		DB:            db,
 		Audit:         auditStore,
@@ -390,6 +413,7 @@ func serve() error {
 		StopMonitoring:   monRuntime.Stop,
 		StopCertificates: certSvc.Stop,
 		StopProbes:       probeScheduler.Stop,
+		StopStorage:      storageScheduler.Stop,
 		StopTriage:       triageSvc.Stop,
 		StopAlerts:       alertsSvc.Stop,
 		StopRunbooks:     runbooksSvc.Shutdown,
@@ -462,4 +486,29 @@ func healthcheck() error {
 		return fmt.Errorf("unhealthy: HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// runtimeStorageSession adapts *ssh.RuntimeSession to storage.Session so the
+// storage health collector reuses Suar's central SSH dialer and jump-host chains.
+type runtimeStorageSession struct {
+	sess *ssh.RuntimeSession
+}
+
+func (r *runtimeStorageSession) Run(ctx context.Context, cmd string, timeout time.Duration, maxBytes int) (storage.CommandResult, error) {
+	res, err := r.sess.Run(ctx, cmd, ssh.RuntimeCommandOptions{
+		Timeout:  timeout,
+		MaxBytes: maxBytes,
+	})
+	if err != nil {
+		return storage.CommandResult{}, err
+	}
+	return storage.CommandResult{
+		Stdout:   string(res.Stdout),
+		Stderr:   res.StderrTail,
+		ExitCode: res.ExitCode,
+	}, nil
+}
+
+func (r *runtimeStorageSession) Close() error {
+	return r.sess.Close()
 }
