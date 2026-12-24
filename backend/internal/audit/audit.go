@@ -100,6 +100,10 @@ const (
 	ActionCertDeleted = "certificates.deleted"
 	ActionCertChecked = "certificates.checked"
 
+	ActionProbeCreated = "probe.created"
+	ActionProbeUpdated = "probe.updated"
+	ActionProbeDeleted = "probe.deleted"
+
 	ActionTriageRunStarted       = "triage.run.started"
 	ActionTriageRunCompleted     = "triage.run.completed"
 	ActionTriageScheduleCreated  = "triage.schedule.created"
@@ -133,6 +137,7 @@ const (
 	ResourceTypeRunbookSchedule = "runbook_schedule"
 	ResourceTypeSSHKey          = "ssh_key"
 	ResourceTypeCertificate     = "ssl_certificate"
+	ResourceTypeProbe           = "endpoint_probe"
 	ResourceTypeTriageRun       = "triage_run"
 	ResourceTypeTriageSchedule  = "triage_schedule"
 	ResourceTypeMCPToken        = "mcp_token"

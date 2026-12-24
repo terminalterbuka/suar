@@ -38,6 +38,7 @@ type existingSnapshot struct {
 	rulesByName     map[string]int64
 	runbooksByName  map[string]int64
 	schedulesByKey  map[scheduleKey]int64
+	probesByName    map[string]int64
 	watchlistExists map[watchlistDBKey]struct{}
 }
 
@@ -59,6 +60,7 @@ func loadExistingSnapshot(ctx context.Context, q queryable) (*existingSnapshot, 
 		rulesByName:     map[string]int64{},
 		runbooksByName:  map[string]int64{},
 		schedulesByKey:  map[scheduleKey]int64{},
+		probesByName:    map[string]int64{},
 		watchlistExists: map[watchlistDBKey]struct{}{},
 	}
 
@@ -78,6 +80,9 @@ func loadExistingSnapshot(ctx context.Context, q queryable) (*existingSnapshot, 
 		return nil, err
 	}
 	if err := scanIDKey(ctx, q, `SELECT id, name FROM runbooks`, sn.runbooksByName); err != nil {
+		return nil, err
+	}
+	if err := scanIDKey(ctx, q, `SELECT id, LOWER(name) FROM endpoint_probes`, sn.probesByName); err != nil {
 		return nil, err
 	}
 
@@ -204,6 +209,7 @@ func (s *Store) Preview(ctx context.Context, rawBundle []byte, passphrase string
 			AlertRules:       len(payload.AlertRules),
 			Runbooks:         len(payload.Runbooks),
 			RunbookSchedules: len(payload.RunbookSchedules),
+			Probes:           len(payload.Probes),
 		},
 		Conflicts: []PreviewConflict{},
 		Warnings:  []string{},
@@ -296,6 +302,19 @@ func (s *Store) Preview(ctx context.Context, rawBundle []byte, passphrase string
 			res.Warnings = append(res.Warnings, fmt.Sprintf("runbook schedule %q targets missing %s %q", sc.Name, sc.ScopeType, *sc.ScopeTargetName))
 		}
 		applyPlanCount(mode, exists, &res.Create.RunbookSchedules, &res.Update.RunbookSchedules, &res.Skip.RunbookSchedules)
+	}
+	for _, pr := range payload.Probes {
+		_, ok := sn.probesByName[strings.ToLower(pr.Name)]
+		if ok {
+			res.Conflicts = append(res.Conflicts, PreviewConflict{Kind: "probe", Ref: pr.Ref, Name: pr.Name, Reason: "name_exists"})
+		}
+		if pr.ServerRef == nil && pr.ServerTargetName != nil && !previewTargetExists(sn, "server", *pr.ServerTargetName) {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("probe %q targets missing server %q (will restore standalone)", pr.Name, *pr.ServerTargetName))
+		}
+		if pr.GroupRef == nil && pr.GroupTargetName != nil && !previewTargetExists(sn, "group", *pr.GroupTargetName) {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("probe %q targets missing group %q (will restore standalone)", pr.Name, *pr.GroupTargetName))
+		}
+		applyPlanCount(mode, ok, &res.Create.Probes, &res.Update.Probes, &res.Skip.Probes)
 	}
 
 	return res, nil
@@ -443,6 +462,11 @@ func (s *Store) Restore(ctx context.Context, rawBundle []byte, passphrase string
 	}
 	for _, sc := range payload.RunbookSchedules {
 		if err := s.restoreRunbookSchedule(ctx, tx, sn, sc, mode, actor.UserID, now, runbookRefToID, groupRefToID, tagRefToID, serverRefToID, res); err != nil {
+			return nil, err
+		}
+	}
+	for _, pr := range payload.Probes {
+		if err := s.restoreProbe(ctx, tx, sn, pr, mode, now, groupRefToID, serverRefToID, res); err != nil {
 			return nil, err
 		}
 	}
@@ -885,5 +909,109 @@ func (s *Store) restoreRunbookSchedule(ctx context.Context, tx *sql.Tx, sn *exis
 		return err
 	}
 	res.Created.RunbookSchedules++
+	return nil
+}
+
+const sqlUpdateRestoredProbe = `
+	UPDATE endpoint_probes
+	SET
+		name = $1,
+		probe_type = $2,
+		target = $3,
+		server_id = $4,
+		group_id = $5,
+		interval_sec = $6,
+		timeout_ms = $7,
+		http_method = $8,
+		expected_status_min = $9,
+		expected_status_max = $10,
+		follow_redirects = $11,
+		tls_verify = $12,
+		tls_warn_days = $13,
+		tls_crit_days = $14,
+		sni_server_name = $15,
+		enabled = $16,
+		last_status = 'unknown',
+		last_checked_at = NULL,
+		last_latency_ms = NULL,
+		last_http_status = NULL,
+		last_tls_not_after = NULL,
+		last_error_code = '',
+		last_error_message = '',
+		updated_at = $17
+	WHERE id = $18`
+
+const sqlInsertRestoredProbe = `
+	INSERT INTO endpoint_probes (
+		name, probe_type, target, server_id, group_id,
+		interval_sec, timeout_ms, http_method, expected_status_min, expected_status_max,
+		follow_redirects, tls_verify, tls_warn_days, tls_crit_days, sni_server_name,
+		enabled, created_at, updated_at
+	) VALUES (
+		$1, $2, $3, $4, $5,
+		$6, $7, $8, $9, $10,
+		$11, $12, $13, $14, $15,
+		$16, $17, $17
+	)`
+
+func (s *Store) restoreProbe(ctx context.Context, tx *sql.Tx, sn *existingSnapshot, pr ProbeEntry, mode ConflictMode, now interface{}, groupRefToID, serverRefToID map[string]int64, res *RestoreResult) error {
+	existingID, exists := sn.probesByName[strings.ToLower(pr.Name)]
+	if exists && mode == ConflictModeSkip {
+		res.Skipped.Probes++
+		return nil
+	}
+
+	var serverID, groupID *int64
+	if pr.ServerRef != nil && *pr.ServerRef != "" {
+		if id := serverRefToID[*pr.ServerRef]; id > 0 {
+			serverID = &id
+		}
+	}
+	if serverID == nil && pr.ServerTargetName != nil && strings.TrimSpace(*pr.ServerTargetName) != "" {
+		if id, ok := sn.serversByName[strings.ToLower(*pr.ServerTargetName)]; ok {
+			serverID = &id
+		} else {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("probe %q targets missing server %q (restored standalone)", pr.Name, *pr.ServerTargetName))
+		}
+	}
+	if serverID == nil {
+		if pr.GroupRef != nil && *pr.GroupRef != "" {
+			if id := groupRefToID[*pr.GroupRef]; id > 0 {
+				groupID = &id
+			}
+		}
+		if groupID == nil && pr.GroupTargetName != nil && strings.TrimSpace(*pr.GroupTargetName) != "" {
+			if id, ok := sn.groupsByKey[nameKey(*pr.GroupTargetName)]; ok {
+				groupID = &id
+			} else {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("probe %q targets missing group %q (restored standalone)", pr.Name, *pr.GroupTargetName))
+			}
+		}
+	}
+
+	if exists {
+		if _, err := tx.ExecContext(
+			ctx, sqlUpdateRestoredProbe,
+			pr.Name, pr.ProbeType, pr.Target, serverID, groupID,
+			pr.IntervalSec, pr.TimeoutMS, pr.HTTPMethod, pr.ExpectedStatusMin, pr.ExpectedStatusMax,
+			pr.FollowRedirects, pr.TLSVerify, pr.TLSWarnDays, pr.TLSCritDays, pr.SNIServerName,
+			pr.Enabled, now, existingID,
+		); err != nil {
+			return err
+		}
+		res.Updated.Probes++
+		return nil
+	}
+
+	if _, err := tx.ExecContext(
+		ctx, sqlInsertRestoredProbe,
+		pr.Name, pr.ProbeType, pr.Target, serverID, groupID,
+		pr.IntervalSec, pr.TimeoutMS, pr.HTTPMethod, pr.ExpectedStatusMin, pr.ExpectedStatusMax,
+		pr.FollowRedirects, pr.TLSVerify, pr.TLSWarnDays, pr.TLSCritDays, pr.SNIServerName,
+		pr.Enabled, now,
+	); err != nil {
+		return err
+	}
+	res.Created.Probes++
 	return nil
 }

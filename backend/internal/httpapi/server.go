@@ -78,6 +78,8 @@ type Deps struct {
 	SSHKeys SSHKeyService
 	// Certificates, if non-nil (and Auth is set), enables SSL/TLS certificate monitoring endpoints.
 	Certificates CertificatesService
+	// Probes, if non-nil (and Auth is set), enables active endpoint & TLS probe endpoints.
+	Probes *ProbesDeps
 	// Triage, if non-nil (and Auth is set), enables diagnostics triage endpoints.
 	Triage TriageService
 	// ScopeChecker, if non-nil, enforces per-server access scope for restricted users.
@@ -152,6 +154,9 @@ func NewHandler(d Deps) http.Handler {
 	}
 	if d.Certificates != nil && d.Auth != nil {
 		registerCertificateRoutes(mux, d)
+	}
+	if d.Probes != nil && d.Auth != nil {
+		registerProbeRoutes(mux, d)
 	}
 	if d.Triage != nil && d.Auth != nil {
 		registerTriageRoutes(mux, d)

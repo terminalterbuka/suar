@@ -229,12 +229,32 @@ func serve() error {
 		return fmt.Errorf("build probe IP policy: %w", err)
 	}
 	probeDialer := probes.NewSafeDialer(probePolicy)
+	probeExecutor := probes.NewExecutor(probeDialer)
+	probeObserver := func(ctx context.Context, probe database.EndpointProbe, result database.EndpointProbeResult) {
+		err := alertsSvc.NotifyProbeResult(ctx, alerts.ProbeAlertEvent{
+			ProbeID:          probe.ID,
+			ProbeName:        probe.Name,
+			ProbeType:        probe.ProbeType,
+			Target:           probe.Target,
+			ServerID:         probe.ServerID,
+			GroupID:          probe.GroupID,
+			Status:           result.Status,
+			TLSDaysRemaining: result.TLSDaysRemaining,
+			TLSWarnDays:      probe.TLSWarnDays,
+			ErrorCode:        result.ErrorCode,
+			ErrorMessage:     result.ErrorMessage,
+		})
+		if err != nil {
+			log.WarnContext(ctx, "probe alert evaluation failed", "probe_id", probe.ID, "error", err)
+		}
+	}
 	probeScheduler := probes.NewScheduler(probes.SchedulerOptions{
 		Store:         probes.SQLProbeStore{DB: db},
-		Executor:      probes.NewExecutor(probeDialer),
+		Executor:      probeExecutor,
 		Log:           log,
 		Concurrency:   cfg.ProbeConcurrency,
 		RetentionDays: cfg.ProbeRetentionDays,
+		OnResult:      probeObserver,
 	})
 	probeScheduler.Start(cleanupCtx)
 
@@ -320,6 +340,12 @@ func serve() error {
 		Runbooks:     runbooksSvc,
 		SSHKeys:      sshKeySvc,
 		Certificates: certSvc,
+		Probes: &httpapi.ProbesDeps{
+			DB:       db,
+			Executor: probeExecutor,
+			Audit:    auditStore,
+			OnResult: probeObserver,
+		},
 		Triage:       triageSvc,
 		ScopeChecker: serverStore,
 		MCP:          mcpSvc,

@@ -289,6 +289,18 @@ func CreateEndpointProbe(ctx context.Context, db *sql.DB, in EndpointProbeInput)
 	return scanEndpointProbe(row)
 }
 
+// CreateEndpointProbeTx inserts a new endpoint probe configuration inside tx.
+func CreateEndpointProbeTx(ctx context.Context, tx *sql.Tx, in EndpointProbeInput) (EndpointProbe, error) {
+	row := tx.QueryRowContext(
+		ctx, sqlCreateEndpointProbe,
+		in.Name, in.ProbeType, in.Target, in.ServerID, in.GroupID,
+		in.IntervalSec, in.TimeoutMS, in.HTTPMethod, in.ExpectedStatusMin, in.ExpectedStatusMax,
+		in.FollowRedirects, in.TLSVerify, in.TLSWarnDays, in.TLSCritDays, in.SNIServerName,
+		in.Enabled,
+	)
+	return scanEndpointProbe(row)
+}
+
 // GetEndpointProbeByID fetches a single probe by primary key.
 func GetEndpointProbeByID(ctx context.Context, db *sql.DB, id int64) (EndpointProbe, error) {
 	p, err := scanEndpointProbe(db.QueryRowContext(ctx, sqlGetEndpointProbeByID, id))
@@ -323,9 +335,41 @@ func UpdateEndpointProbe(ctx context.Context, db *sql.DB, id int64, in EndpointP
 	return p, err
 }
 
+// UpdateEndpointProbeTx replaces the writable configuration fields for id inside tx.
+func UpdateEndpointProbeTx(ctx context.Context, tx *sql.Tx, id int64, in EndpointProbeInput) (EndpointProbe, error) {
+	row := tx.QueryRowContext(
+		ctx, sqlUpdateEndpointProbe,
+		in.Name, in.ProbeType, in.Target, in.ServerID, in.GroupID,
+		in.IntervalSec, in.TimeoutMS, in.HTTPMethod, in.ExpectedStatusMin, in.ExpectedStatusMax,
+		in.FollowRedirects, in.TLSVerify, in.TLSWarnDays, in.TLSCritDays, in.SNIServerName,
+		in.Enabled, id,
+	)
+	p, err := scanEndpointProbe(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return EndpointProbe{}, ErrEndpointProbeNotFound
+	}
+	return p, err
+}
+
 // DeleteEndpointProbe deletes a probe and cascades its historical results.
 func DeleteEndpointProbe(ctx context.Context, db *sql.DB, id int64) error {
 	res, err := db.ExecContext(ctx, sqlDeleteEndpointProbe, id)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrEndpointProbeNotFound
+	}
+	return nil
+}
+
+// DeleteEndpointProbeTx deletes a probe and cascades its historical results inside tx.
+func DeleteEndpointProbeTx(ctx context.Context, tx *sql.Tx, id int64) error {
+	res, err := tx.ExecContext(ctx, sqlDeleteEndpointProbe, id)
 	if err != nil {
 		return err
 	}

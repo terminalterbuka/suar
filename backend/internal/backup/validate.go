@@ -4,13 +4,14 @@ import (
 	"fmt"
 	"strings"
 
+	"suar/internal/probes"
 	"suar/internal/watchlist"
 )
 
 // ValidateSelection checks that at least one domain is selected and that
 // Watchlists is only enabled when Servers is also included.
 func ValidateSelection(s ExportSelection) error {
-	if !s.Servers && !s.Watchlists && !s.Alerts && !s.Runbooks {
+	if !s.Servers && !s.Watchlists && !s.Alerts && !s.Runbooks && !s.Probes {
 		return fmt.Errorf("%w: at least one domain must be selected", ErrInvalidSelection)
 	}
 	if s.Watchlists && !s.Servers {
@@ -77,6 +78,68 @@ func ValidatePayload(p *BundlePayload) error {
 	}
 	if err := validateRunbookSchedules(p.RunbookSchedules, runbookRefs, groupRefs, tagRefs, serverRefs); err != nil {
 		return err
+	}
+	if err := validateProbes(p.Probes, groupRefs, serverRefs); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateProbes(entries []ProbeEntry, groupRefs, serverRefs map[string]struct{}) error {
+	seen := make(map[string]struct{}, len(entries))
+	for _, pr := range entries {
+		if err := registerRef(seen, "probe", pr.Ref); err != nil {
+			return err
+		}
+		if strings.TrimSpace(pr.Name) == "" {
+			return fmt.Errorf("%w: probe %q name must not be empty", ErrInvalidPayload, pr.Ref)
+		}
+		switch pr.ProbeType {
+		case "http", "https":
+			u, err := probes.ValidateHTTPTargetURL(pr.Target)
+			if err != nil {
+				return fmt.Errorf("%w: probe %q invalid target: %v", ErrInvalidPayload, pr.Ref, err)
+			}
+			if pr.ProbeType == "https" && strings.ToLower(u.Scheme) != "https" {
+				return fmt.Errorf("%w: probe %q https target must use https://", ErrInvalidPayload, pr.Ref)
+			}
+		case "tls", "tcp":
+			if _, _, err := probes.ValidateHostPortTarget(pr.Target); err != nil {
+				return fmt.Errorf("%w: probe %q invalid target: %v", ErrInvalidPayload, pr.Ref, err)
+			}
+		default:
+			return fmt.Errorf("%w: probe %q invalid probeType %q", ErrInvalidPayload, pr.Ref, pr.ProbeType)
+		}
+		hasSrv := (pr.ServerRef != nil && strings.TrimSpace(*pr.ServerRef) != "") || (pr.ServerTargetName != nil && strings.TrimSpace(*pr.ServerTargetName) != "")
+		hasGrp := (pr.GroupRef != nil && strings.TrimSpace(*pr.GroupRef) != "") || (pr.GroupTargetName != nil && strings.TrimSpace(*pr.GroupTargetName) != "")
+		if hasSrv && hasGrp {
+			return fmt.Errorf("%w: probe %q cannot set both server and group scope", ErrInvalidPayload, pr.Ref)
+		}
+		if pr.ServerRef != nil && strings.TrimSpace(*pr.ServerRef) != "" {
+			if _, ok := serverRefs[*pr.ServerRef]; !ok {
+				return fmt.Errorf("%w: probe %q references missing server %q", ErrInvalidPayload, pr.Ref, *pr.ServerRef)
+			}
+		}
+		if pr.GroupRef != nil && strings.TrimSpace(*pr.GroupRef) != "" {
+			if _, ok := groupRefs[*pr.GroupRef]; !ok {
+				return fmt.Errorf("%w: probe %q references missing group %q", ErrInvalidPayload, pr.Ref, *pr.GroupRef)
+			}
+		}
+		if pr.IntervalSec < 60 || pr.IntervalSec > 86400 {
+			return fmt.Errorf("%w: probe %q intervalSec out of bounds", ErrInvalidPayload, pr.Ref)
+		}
+		if pr.TimeoutMS < 1000 || pr.TimeoutMS > 30000 {
+			return fmt.Errorf("%w: probe %q timeoutMs out of bounds", ErrInvalidPayload, pr.Ref)
+		}
+		if pr.HTTPMethod != "GET" && pr.HTTPMethod != "HEAD" {
+			return fmt.Errorf("%w: probe %q invalid httpMethod %q", ErrInvalidPayload, pr.Ref, pr.HTTPMethod)
+		}
+		if pr.ExpectedStatusMin < 100 || pr.ExpectedStatusMin > 599 || pr.ExpectedStatusMax < 100 || pr.ExpectedStatusMax > 599 || pr.ExpectedStatusMax < pr.ExpectedStatusMin {
+			return fmt.Errorf("%w: probe %q invalid expected status range", ErrInvalidPayload, pr.Ref)
+		}
+		if pr.TLSWarnDays < 1 || pr.TLSWarnDays > 365 || pr.TLSCritDays < 0 || pr.TLSCritDays > 365 || pr.TLSCritDays > pr.TLSWarnDays {
+			return fmt.Errorf("%w: probe %q invalid TLS threshold days", ErrInvalidPayload, pr.Ref)
+		}
 	}
 	return nil
 }
@@ -319,7 +382,7 @@ func validateAlertRules(rules []AlertRuleEntry, groupRefs, tagRefs, serverRefs, 
 		switch r.Condition {
 		case "server_offline", "server_degraded", "cpu_high", "memory_high",
 			"disk_high", "disk_inode", "net_rx_high", "net_tx_high",
-			"temp_high", "service_down":
+			"temp_high", "service_down", "probe_down", "tls_expiring":
 		default:
 			return fmt.Errorf("%w: alert rule %q invalid condition %q", ErrInvalidPayload, r.Ref, r.Condition)
 		}

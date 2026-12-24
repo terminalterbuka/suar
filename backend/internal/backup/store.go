@@ -158,6 +158,11 @@ func (s *Store) Export(ctx context.Context, req ExportRequest, actor Actor) ([]b
 			return nil, err
 		}
 	}
+	if req.Selection.Probes {
+		if err := s.exportProbes(ctx, payload, groupIDToRef, serverIDToRef, groupIDToName, serverIDToName); err != nil {
+			return nil, err
+		}
+	}
 
 	raw, err := SealBundle(payload, req.Passphrase, s.suarVersion, now)
 	if err != nil {
@@ -183,6 +188,7 @@ func (s *Store) Export(ctx context.Context, req ExportRequest, actor Actor) ([]b
 				"alertRules":       len(payload.AlertRules),
 				"runbooks":         len(payload.Runbooks),
 				"runbookSchedules": len(payload.RunbookSchedules),
+				"probes":           len(payload.Probes),
 			},
 			CreatedAt: now,
 		}); err != nil {
@@ -712,4 +718,54 @@ func (s *Store) exportRunbooks(ctx context.Context, payload *BundlePayload, grou
 		payload.RunbookSchedules = append(payload.RunbookSchedules, entry)
 	}
 	return scRows.Err()
+}
+
+const sqlExportEndpointProbes = `
+	SELECT
+		name, probe_type, target, server_id, group_id,
+		interval_sec, timeout_ms, http_method, expected_status_min, expected_status_max,
+		follow_redirects, tls_verify, tls_warn_days, tls_crit_days, sni_server_name, enabled
+	FROM endpoint_probes
+	ORDER BY id`
+
+func (s *Store) exportProbes(ctx context.Context, payload *BundlePayload, groupRefs, serverRefs, groupNames, serverNames map[int64]string) error {
+	rows, err := s.db.QueryContext(ctx, sqlExportEndpointProbes)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var entry ProbeEntry
+		var serverID, groupID sql.NullInt64
+		if err := rows.Scan(
+			&entry.Name, &entry.ProbeType, &entry.Target, &serverID, &groupID,
+			&entry.IntervalSec, &entry.TimeoutMS, &entry.HTTPMethod, &entry.ExpectedStatusMin, &entry.ExpectedStatusMax,
+			&entry.FollowRedirects, &entry.TLSVerify, &entry.TLSWarnDays, &entry.TLSCritDays, &entry.SNIServerName, &entry.Enabled,
+		); err != nil {
+			return err
+		}
+		if serverID.Valid {
+			if ref := serverRefs[serverID.Int64]; ref != "" {
+				r := ref
+				entry.ServerRef = &r
+			}
+			if name := serverNames[serverID.Int64]; name != "" {
+				n := name
+				entry.ServerTargetName = &n
+			}
+		}
+		if groupID.Valid {
+			if ref := groupRefs[groupID.Int64]; ref != "" {
+				r := ref
+				entry.GroupRef = &r
+			}
+			if name := groupNames[groupID.Int64]; name != "" {
+				n := name
+				entry.GroupTargetName = &n
+			}
+		}
+		entry.Ref = fmt.Sprintf("prb-%d", len(payload.Probes)+1)
+		payload.Probes = append(payload.Probes, entry)
+	}
+	return rows.Err()
 }

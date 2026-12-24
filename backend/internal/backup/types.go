@@ -72,6 +72,7 @@ type ExportSelection struct {
 	Watchlists bool `json:"watchlists"`
 	Alerts     bool `json:"alerts"`
 	Runbooks   bool `json:"runbooks"`
+	Probes     bool `json:"probes"`
 }
 
 // EntityCounts summarizes record counts per configuration entity.
@@ -85,6 +86,7 @@ type EntityCounts struct {
 	AlertRules       int `json:"alertRules"`
 	Runbooks         int `json:"runbooks"`
 	RunbookSchedules int `json:"runbookSchedules"`
+	Probes           int `json:"probes"`
 }
 
 // PreviewConflict describes one entity in the bundle that collides with existing state.
@@ -135,6 +137,30 @@ type BundlePayload struct {
 	AlertRules       []AlertRuleEntry       `json:"alertRules,omitempty"`
 	Runbooks         []RunbookEntry         `json:"runbooks,omitempty"`
 	RunbookSchedules []RunbookScheduleEntry `json:"runbookSchedules,omitempty"`
+	Probes           []ProbeEntry           `json:"probes,omitempty"`
+}
+
+// ProbeEntry represents a portable endpoint_probes configuration row (no results/last_* state).
+type ProbeEntry struct {
+	Ref               string  `json:"ref"`
+	Name              string  `json:"name"`
+	ProbeType         string  `json:"probeType"`
+	Target            string  `json:"target"`
+	ServerRef         *string `json:"serverRef,omitempty"`
+	ServerTargetName  *string `json:"serverTargetName,omitempty"`
+	GroupRef          *string `json:"groupRef,omitempty"`
+	GroupTargetName   *string `json:"groupTargetName,omitempty"`
+	IntervalSec       int     `json:"intervalSec"`
+	TimeoutMS         int     `json:"timeoutMs"`
+	HTTPMethod        string  `json:"httpMethod"`
+	ExpectedStatusMin int     `json:"expectedStatusMin"`
+	ExpectedStatusMax int     `json:"expectedStatusMax"`
+	FollowRedirects   bool    `json:"followRedirects"`
+	TLSVerify         bool    `json:"tlsVerify"`
+	TLSWarnDays       int     `json:"tlsWarnDays"`
+	TLSCritDays       int     `json:"tlsCritDays"`
+	SNIServerName     string  `json:"sniServerName,omitempty"`
+	Enabled           bool    `json:"enabled"`
 }
 
 // GroupEntry represents a portable server_groups row.

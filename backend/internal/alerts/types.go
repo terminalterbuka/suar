@@ -22,6 +22,8 @@ const (
 	ConditionNetRXHigh      = "net_rx_high"
 	ConditionNetTXHigh      = "net_tx_high"
 	ConditionTempHigh       = "temp_high"
+	ConditionProbeDown      = "probe_down"
+	ConditionTLSExpiring    = "tls_expiring"
 
 	ScopeAll    = "all"
 	ScopeGroup  = "group"

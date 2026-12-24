@@ -567,9 +567,13 @@ func validateRuleFields(
 
 	condition = strings.TrimSpace(conditionRaw)
 	switch condition {
-	case ConditionServerOffline, ConditionServerDegraded, ConditionServiceDown:
+	case ConditionServerOffline, ConditionServerDegraded, ConditionServiceDown, ConditionProbeDown:
 		if threshold != nil {
 			return "", "", "", "", fmt.Errorf("%w: threshold must be omitted for %s", ErrInvalidInput, condition)
+		}
+	case ConditionTLSExpiring:
+		if threshold != nil && (math.IsNaN(*threshold) || math.IsInf(*threshold, 0) || *threshold < 0 || *threshold > 365) {
+			return "", "", "", "", fmt.Errorf("%w: threshold must be between 0 and 365 days for %s", ErrInvalidInput, condition)
 		}
 	case ConditionCPUHigh, ConditionMemoryHigh, ConditionDiskHigh, ConditionDiskInode:
 		if threshold == nil || math.IsNaN(*threshold) || math.IsInf(*threshold, 0) || *threshold < 0 || *threshold > 100 {
@@ -1063,7 +1067,7 @@ func (s *Store) UpdateRule(ctx context.Context, actorID, id int64, in UpdateRule
 		threshold := existing.Threshold
 		if in.ThresholdSet {
 			threshold = in.Threshold
-		} else if in.Condition != nil && (strings.TrimSpace(condition) == ConditionServerOffline || strings.TrimSpace(condition) == ConditionServerDegraded || strings.TrimSpace(condition) == ConditionServiceDown) {
+		} else if in.Condition != nil && (strings.TrimSpace(condition) == ConditionServerOffline || strings.TrimSpace(condition) == ConditionServerDegraded || strings.TrimSpace(condition) == ConditionServiceDown || strings.TrimSpace(condition) == ConditionProbeDown) {
 			threshold = nil
 		}
 
