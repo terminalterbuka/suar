@@ -190,8 +190,13 @@ export function conditionUsesThreshold(condition: AlertCondition): boolean {
 		condition === 'disk_inode' ||
 		condition === 'net_rx_high' ||
 		condition === 'net_tx_high' ||
-		condition === 'temp_high'
+		condition === 'temp_high' ||
+		condition === 'tls_expiring'
 	);
+}
+
+export function conditionIsTlsDays(condition: AlertCondition): boolean {
+	return condition === 'tls_expiring';
 }
 
 export function conditionIsNetwork(condition: AlertCondition): boolean {
@@ -214,6 +219,10 @@ export function formatAlertCondition(
 			return 'Server degraded';
 		case 'service_down':
 			return 'Service / container down';
+		case 'probe_down':
+			return 'Endpoint probe down';
+		case 'tls_expiring':
+			return hasThreshold ? `TLS certificate expiring <= ${threshold}d` : 'TLS certificate expiring';
 		case 'cpu_high':
 			return hasThreshold ? `CPU usage >= ${threshold}%` : 'High CPU usage';
 		case 'memory_high':

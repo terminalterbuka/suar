@@ -33,6 +33,13 @@ vi.mock('$app/state', async () => {
 	const { reactivePage } = await import('$lib/testing/reactive-page.svelte');
 	return { page: reactivePage };
 });
+vi.mock('$lib/api/probes', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/api/probes')>();
+	return {
+		...actual,
+		listProbes: vi.fn().mockResolvedValue([])
+	};
+});
 vi.mock('$lib/monitoring/telemetry', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/monitoring/telemetry')>();
 	return {

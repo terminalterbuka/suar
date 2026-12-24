@@ -1,9 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { conditionUsesThreshold, formatAlertCondition } from './client';
+import {
+	conditionIsTlsDays,
+	conditionUsesThreshold,
+	formatAlertCondition
+} from './client';
 
 describe('service_down alert condition helpers', () => {
-	it('formats service_down label and marks threshold as unused', () => {
+	it('formats service_down, probe_down, and tls_expiring helpers', () => {
 		expect(formatAlertCondition('service_down')).toBe('Service / container down');
 		expect(conditionUsesThreshold('service_down')).toBe(false);
+		expect(formatAlertCondition('probe_down')).toBe('Endpoint probe down');
+		expect(conditionUsesThreshold('probe_down')).toBe(false);
+		expect(conditionIsTlsDays('tls_expiring')).toBe(true);
+		expect(conditionUsesThreshold('tls_expiring')).toBe(true);
+		expect(formatAlertCondition('tls_expiring')).toBe('TLS certificate expiring');
+		expect(formatAlertCondition('tls_expiring', 14)).toBe('TLS certificate expiring <= 14d');
 	});
 });

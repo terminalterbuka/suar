@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import {
+	listGroups,
 	listServers,
 	type CurrentUserWithPermissions,
 	type ServerResponse
 } from '$lib/api/client';
+import { listProbes } from '$lib/api/probes';
 import {
 	checkCertificate,
 	createCertificate,
@@ -32,7 +34,15 @@ vi.mock('$lib/api/client', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/api/client')>();
 	return {
 		...actual,
-		listServers: vi.fn()
+		listServers: vi.fn(),
+		listGroups: vi.fn().mockResolvedValue([])
+	};
+});
+vi.mock('$lib/api/probes', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/api/probes')>();
+	return {
+		...actual,
+		listProbes: vi.fn().mockResolvedValue([])
 	};
 });
 vi.mock('$lib/certificates/client', async (importOriginal) => {
@@ -153,6 +163,7 @@ beforeEach(() => {
 describe('/certificates page', () => {
 	it('renders summary strip, table rows, linked server link, and search filter', async () => {
 		render(CertificatesPage);
+		await fireEvent.click(screen.getByTestId('tab-tls-inventory'));
 		await waitFor(() => expect(screen.getByText('api.example.com')).toBeTruthy());
 
 		const summaryEl = screen.getByTestId('certificates-summary');
@@ -184,6 +195,7 @@ describe('/certificates page', () => {
 		};
 
 		render(CertificatesPage);
+		await fireEvent.click(screen.getByTestId('tab-tls-inventory'));
 		await waitFor(() => expect(screen.getByText('api.example.com')).toBeTruthy());
 
 		expect(screen.queryByTestId('add-certificate-btn')).toBeNull();
@@ -204,6 +216,7 @@ describe('/certificates page', () => {
 		vi.mocked(deleteCertificate).mockResolvedValue(undefined);
 
 		render(CertificatesPage);
+		await fireEvent.click(screen.getByTestId('tab-tls-inventory'));
 		await waitFor(() => expect(screen.getByText('api.example.com')).toBeTruthy());
 
 		// Add certificate modal

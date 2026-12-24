@@ -44,7 +44,8 @@
 		{ key: 'alertChannels', label: 'Alert channels' },
 		{ key: 'alertRules', label: 'Alert rules' },
 		{ key: 'runbooks', label: 'Runbooks' },
-		{ key: 'runbookSchedules', label: 'Runbook schedules' }
+		{ key: 'runbookSchedules', label: 'Runbook schedules' },
+		{ key: 'probes', label: 'Endpoint probes' }
 	];
 
 	// Export state
@@ -52,6 +53,7 @@
 	let exportWatchlists = $state(true);
 	let exportAlerts = $state(true);
 	let exportRunbooks = $state(true);
+	let exportProbes = $state(true);
 	let exportPassphrase = $state('');
 	let exportConfirmPassphrase = $state('');
 	let showExportPassphrase = $state(false);
@@ -75,7 +77,7 @@
 	let fileInputEl = $state<HTMLInputElement | null>(null);
 
 	const hasAnySelection = $derived(
-		exportServers || exportWatchlists || exportAlerts || exportRunbooks
+		exportServers || exportWatchlists || exportAlerts || exportRunbooks || exportProbes
 	);
 	const hasSplitConflict = $derived(
 		preview !== null && preview.conflicts.some((c) => c.reason === 'split_conflict')
@@ -212,7 +214,8 @@
 			servers: exportServers,
 			watchlists: exportServers && exportWatchlists,
 			alerts: exportAlerts,
-			runbooks: exportRunbooks
+			runbooks: exportRunbooks,
+			probes: exportProbes
 		};
 
 		exportBusy = true;
@@ -280,7 +283,7 @@
 	}
 
 	function sumCounts(counts: EntityCounts): number {
-		return ENTITY_ROWS.reduce((acc, row) => acc + counts[row.key], 0);
+		return ENTITY_ROWS.reduce((acc, row) => acc + (counts[row.key] ?? 0), 0);
 	}
 </script>
 
@@ -376,6 +379,20 @@
 							<span class="min-w-0">
 								<span class="block font-medium leading-snug text-foreground">Runbooks &amp; Schedules</span>
 								<span class="text-muted-foreground">Scripts, parameters, and recurring/one-time schedules.</span>
+							</span>
+						</label>
+
+						<label class="flex cursor-pointer items-start gap-2.5 rounded-md border border-border px-3 py-2.5 text-xs transition-colors hover:bg-muted/40 sm:col-span-2">
+							<input
+								type="checkbox"
+								data-testid="export-domain-probes"
+								bind:checked={exportProbes}
+								disabled={exportBusy}
+								class="mt-0.5 size-3.5 shrink-0 rounded border-input"
+							/>
+							<span class="min-w-0">
+								<span class="block font-medium leading-snug text-foreground">Endpoint Probes</span>
+								<span class="text-muted-foreground">Independent domain for HTTP, HTTPS, TLS, and TCP checks (config only).</span>
 							</span>
 						</label>
 					</div>
@@ -712,12 +729,12 @@
 								</thead>
 								<tbody class="divide-y divide-border/60 tabular-nums">
 									{#each ENTITY_ROWS as row (row.key)}
-										{#if preview.counts[row.key] > 0}
+										{#if (preview.counts[row.key] ?? 0) > 0}
 											<tr>
 												<td class="py-1.5 pr-3 text-foreground">{row.label}</td>
-												<td class="py-1.5 px-2 text-right font-medium text-emerald-700 dark:text-emerald-300">{preview.create[row.key]}</td>
-												<td class="py-1.5 px-2 text-right font-medium text-amber-700 dark:text-amber-300">{preview.update[row.key]}</td>
-												<td class="py-1.5 pl-2 text-right text-muted-foreground">{preview.skip[row.key]}</td>
+												<td class="py-1.5 px-2 text-right font-medium text-emerald-700 dark:text-emerald-300">{preview.create[row.key] ?? 0}</td>
+												<td class="py-1.5 px-2 text-right font-medium text-amber-700 dark:text-amber-300">{preview.update[row.key] ?? 0}</td>
+												<td class="py-1.5 pl-2 text-right text-muted-foreground">{preview.skip[row.key] ?? 0}</td>
 											</tr>
 										{/if}
 									{/each}

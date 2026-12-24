@@ -13,6 +13,7 @@ export interface ExportSelection {
 	watchlists: boolean;
 	alerts: boolean;
 	runbooks: boolean;
+	probes?: boolean;
 }
 
 export interface EntityCounts {
@@ -25,6 +26,7 @@ export interface EntityCounts {
 	alertRules: number;
 	runbooks: number;
 	runbookSchedules: number;
+	probes?: number;
 }
 
 export interface PreviewConflict {

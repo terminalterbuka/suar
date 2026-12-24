@@ -13,10 +13,13 @@
 	} from '@lucide/svelte';
 	import {
 		ApiError,
+		listGroups,
 		listServers,
 		type CurrentUserWithPermissions,
+		type Group,
 		type ServerResponse
 	} from '$lib/api/client';
+	import ProbesPanel from '$lib/components/probes/ProbesPanel.svelte';
 	import { hasPermission } from '$lib/auth/permissions';
 	import {
 		checkCertificate,
@@ -47,6 +50,19 @@
 	);
 	const canRead = $derived(hasPermission(currentUser, 'alerts.read'));
 	const canManage = $derived(hasPermission(currentUser, 'servers.update'));
+	const canUseGlobal = $derived(
+		currentUser?.role === 'admin' &&
+			(!currentUser.accessScope || currentUser.accessScope === 'all')
+	);
+	const initialServerId = $derived.by(() => {
+		const raw = page.url?.searchParams?.get('server_id');
+		const n = raw ? Number(raw) : Number.NaN;
+		return Number.isInteger(n) && n > 0 ? n : null;
+	});
+
+	type ActiveTab = 'probes' | 'inventory';
+	let activeTab = $state<ActiveTab>('probes');
+	let groups = $state<Group[]>([]);
 
 	let certificates = $state<Certificate[]>([]);
 	let summary = $state<CertificateSummary>({
@@ -197,10 +213,13 @@
 			summary = res.summary;
 
 			if (canManage) {
-				const srvRes = await listServers().catch(() => null);
-				if (seq === requestSeq && !destroyed && srvRes) {
-					servers = srvRes;
-				}
+				const [srvRes, grpRes] = await Promise.all([
+					listServers().catch(() => null),
+					listGroups().catch(() => null)
+				]);
+				if (seq !== requestSeq || destroyed) return;
+				if (srvRes) servers = srvRes;
+				if (grpRes) groups = grpRes;
 			}
 		} catch (e) {
 			if (seq !== requestSeq || destroyed) return;
@@ -277,28 +296,59 @@
 <div class="w-full space-y-4">
 	<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
 		<div>
-			<h1 class="text-2xl font-semibold tracking-tight text-foreground">Certificates</h1>
+			<h1 class="text-2xl font-semibold tracking-tight text-foreground">
+				Endpoint Probes &amp; Certificates
+			</h1>
 			<p class="mt-0.5 text-sm text-muted-foreground">
-				Agentless SSL/TLS certificate expiry monitoring and chain health.
+				Active HTTP, HTTPS, TLS, and TCP endpoint checks alongside legacy SSL/TLS certificate inventory.
 			</p>
 		</div>
-		<div class="flex flex-wrap items-center gap-2">
-			<Button type="button" variant="outline" size="sm" onclick={loadAll} disabled={loading}>
-				<RefreshCw class="size-4 {loading ? 'animate-spin' : ''}" aria-hidden="true" />
-				<span>Reload</span>
-			</Button>
-			{#if canManage}
-				<Button
-					type="button"
-					size="sm"
-					onclick={() => (activeModal = { kind: 'create' })}
-					data-testid="add-certificate-btn"
-				>
-					<Plus class="size-4" aria-hidden="true" />
-					<span>Add certificate</span>
+		{#if activeTab === 'inventory'}
+			<div class="flex flex-wrap items-center gap-2">
+				<Button type="button" variant="outline" size="sm" onclick={loadAll} disabled={loading}>
+					<RefreshCw class="size-4 {loading ? 'animate-spin' : ''}" aria-hidden="true" />
+					<span>Reload</span>
 				</Button>
-			{/if}
-		</div>
+				{#if canManage}
+					<Button
+						type="button"
+						size="sm"
+						onclick={() => (activeModal = { kind: 'create' })}
+						data-testid="add-certificate-btn"
+					>
+						<Plus class="size-4" aria-hidden="true" />
+						<span>Add certificate</span>
+					</Button>
+				{/if}
+			</div>
+		{/if}
+	</div>
+
+	<div class="inline-flex rounded-lg border border-border bg-muted/30 p-1" role="tablist" aria-label="Monitoring views">
+		<button
+			type="button"
+			role="tab"
+			aria-selected={activeTab === 'probes'}
+			data-testid="tab-endpoint-probes"
+			onclick={() => (activeTab = 'probes')}
+			class="rounded-md px-3 py-1.5 text-xs font-medium transition-colors {activeTab === 'probes'
+				? 'bg-background text-foreground shadow-sm'
+				: 'text-muted-foreground hover:text-foreground'}"
+		>
+			Endpoint Probes
+		</button>
+		<button
+			type="button"
+			role="tab"
+			aria-selected={activeTab === 'inventory'}
+			data-testid="tab-tls-inventory"
+			onclick={() => (activeTab = 'inventory')}
+			class="rounded-md px-3 py-1.5 text-xs font-medium transition-colors {activeTab === 'inventory'
+				? 'bg-background text-foreground shadow-sm'
+				: 'text-muted-foreground hover:text-foreground'}"
+		>
+			TLS Inventory
+		</button>
 	</div>
 
 	{#if !canRead}
@@ -306,8 +356,17 @@
 			role="alert"
 			class="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
 		>
-			You do not have permission to view SSL/TLS certificates.
+			You do not have permission to view SSL/TLS certificates or endpoint probes.
 		</div>
+	{:else if activeTab === 'probes'}
+		<ProbesPanel
+			{servers}
+			{groups}
+			{canRead}
+			{canManage}
+			{canUseGlobal}
+			{initialServerId}
+		/>
 	{:else}
 		{#if error}
 			<div

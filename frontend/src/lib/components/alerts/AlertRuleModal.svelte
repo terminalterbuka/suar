@@ -11,6 +11,7 @@
 	import {
 		conditionIsNetwork,
 		conditionIsTemperature,
+		conditionIsTlsDays,
 		conditionUsesThreshold,
 		createAlertRule,
 		formatAlertApiError,
@@ -47,6 +48,8 @@
 		{ value: 'server_offline', label: 'Server offline' },
 		{ value: 'server_degraded', label: 'Server degraded' },
 		{ value: 'service_down', label: 'Service / container down' },
+		{ value: 'probe_down', label: 'Endpoint probe down' },
+		{ value: 'tls_expiring', label: 'TLS certificate expiring (days)' },
 		{ value: 'cpu_high', label: 'CPU usage high (%)' },
 		{ value: 'memory_high', label: 'Memory usage high (%)' },
 		{ value: 'disk_high', label: 'Disk usage high (%)' },
@@ -167,6 +170,7 @@
 	const needsThreshold = $derived(conditionUsesThreshold(condition));
 	const isNetworkThreshold = $derived(conditionIsNetwork(condition));
 	const isTemperatureThreshold = $derived(conditionIsTemperature(condition));
+	const isTlsDaysThreshold = $derived(conditionIsTlsDays(condition));
 	const title = $derived(isEdit ? 'Edit alert rule' : 'Create alert rule');
 
 	const scopeTargetLabel = $derived(
@@ -182,7 +186,9 @@
 		const nextCond = next as AlertCondition;
 		condition = nextCond;
 		if (conditionUsesThreshold(nextCond) && toTrimmedString(thresholdValue) === '') {
-			if (conditionIsNetwork(nextCond)) {
+			if (conditionIsTlsDays(nextCond)) {
+				thresholdValue = '';
+			} else if (conditionIsNetwork(nextCond)) {
 				thresholdValue = '100';
 			} else if (conditionIsTemperature(nextCond)) {
 				thresholdValue = '80';
@@ -222,22 +228,33 @@
 		let parsedThreshold: number | null = null;
 		if (needsThreshold) {
 			const raw = toTrimmedString(thresholdValue);
-			const num = Number(raw);
-			if (isNetworkThreshold) {
-				if (!raw || !Number.isFinite(num) || num <= 0 || num > 100000) {
-					errorMsg = 'Threshold must be greater than 0 and at most 100000 MB/s.';
+			if (isTlsDaysThreshold) {
+				if (raw !== '') {
+					const num = Number(raw);
+					if (!Number.isInteger(num) || num < 0 || num > 365) {
+						errorMsg = 'Threshold must be an integer between 0 and 365 days, or leave blank to use each probe default.';
+						return;
+					}
+					parsedThreshold = num;
+				}
+			} else {
+				const num = Number(raw);
+				if (isNetworkThreshold) {
+					if (!raw || !Number.isFinite(num) || num <= 0 || num > 100000) {
+						errorMsg = 'Threshold must be greater than 0 and at most 100000 MB/s.';
+						return;
+					}
+				} else if (isTemperatureThreshold) {
+					if (!raw || !Number.isFinite(num) || num <= 0 || num > 150) {
+						errorMsg = 'Threshold must be greater than 0 and at most 150 °C.';
+						return;
+					}
+				} else if (!raw || !Number.isFinite(num) || num < 0 || num > 100) {
+					errorMsg = 'Threshold must be a number between 0 and 100.';
 					return;
 				}
-			} else if (isTemperatureThreshold) {
-				if (!raw || !Number.isFinite(num) || num <= 0 || num > 150) {
-					errorMsg = 'Threshold must be greater than 0 and at most 150 °C.';
-					return;
-				}
-			} else if (!raw || !Number.isFinite(num) || num < 0 || num > 100) {
-				errorMsg = 'Threshold must be a number between 0 and 100.';
-				return;
+				parsedThreshold = num;
 			}
-			parsedThreshold = num;
 		}
 
 		const rawSamples = toTrimmedString(consecutiveSamples);
@@ -370,29 +387,33 @@
 					{#if needsThreshold}
 						<div class="space-y-1.5">
 							<label for="rule-threshold" class="block text-xs font-medium text-foreground">
-								{isNetworkThreshold
-									? 'Threshold (MB/s)'
-									: isTemperatureThreshold
-										? 'Threshold (°C)'
-										: 'Threshold (%)'}
+								{isTlsDaysThreshold
+									? 'Threshold (days, optional)'
+									: isNetworkThreshold
+										? 'Threshold (MB/s)'
+										: isTemperatureThreshold
+											? 'Threshold (°C)'
+											: 'Threshold (%)'}
 							</label>
 							<input
 								id="rule-threshold"
 								type="number"
-								min={isNetworkThreshold ? '0.01' : isTemperatureThreshold ? '0.5' : '0'}
-								max={isNetworkThreshold ? '100000' : isTemperatureThreshold ? '150' : '100'}
-								step={isTemperatureThreshold ? '0.5' : 'any'}
-								placeholder={isNetworkThreshold ? '100' : isTemperatureThreshold ? '80' : '90'}
+								min={isTlsDaysThreshold ? '0' : isNetworkThreshold ? '0.01' : isTemperatureThreshold ? '0.5' : '0'}
+								max={isTlsDaysThreshold ? '365' : isNetworkThreshold ? '100000' : isTemperatureThreshold ? '150' : '100'}
+								step={isTlsDaysThreshold ? '1' : isTemperatureThreshold ? '0.5' : 'any'}
+								placeholder={isTlsDaysThreshold ? 'Default: probe TLS warn days' : isNetworkThreshold ? '100' : isTemperatureThreshold ? '80' : '90'}
 								bind:value={thresholdValue}
 								disabled={busy}
 								class={inputClass}
 							/>
 							<p class="text-[11px] text-muted-foreground">
-								{isNetworkThreshold
-									? 'Triggers when primary-interface throughput reaches or exceeds this MB/s rate.'
-									: isTemperatureThreshold
-										? 'Triggers when max or CPU sensor temperature reaches or exceeds this °C threshold (0–150).'
-										: 'Triggers when metric reaches or exceeds this percentage (0–100).'}
+								{isTlsDaysThreshold
+									? 'Optional override (0–365 days). Leave blank to use each probe’s configured TLS warning days.'
+									: isNetworkThreshold
+										? 'Triggers when primary-interface throughput reaches or exceeds this MB/s rate.'
+										: isTemperatureThreshold
+											? 'Triggers when max or CPU sensor temperature reaches or exceeds this °C threshold (0–150).'
+											: 'Triggers when metric reaches or exceeds this percentage (0–100).'}
 							</p>
 						</div>
 					{/if}

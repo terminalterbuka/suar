@@ -4,6 +4,8 @@ export type AlertCondition =
 	| 'server_offline'
 	| 'server_degraded'
 	| 'service_down'
+	| 'probe_down'
+	| 'tls_expiring'
 	| 'cpu_high'
 	| 'memory_high'
 	| 'disk_high'

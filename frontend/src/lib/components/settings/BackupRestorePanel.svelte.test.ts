@@ -90,6 +90,7 @@ describe('BackupRestorePanel', () => {
 		// Uncheck remaining domains -> empty selection error
 		await fireEvent.click(screen.getByTestId('export-domain-alerts'));
 		await fireEvent.click(screen.getByTestId('export-domain-runbooks'));
+		await fireEvent.click(screen.getByTestId('export-domain-probes'));
 		await fireEvent.click(screen.getByTestId('backup-export-submit'));
 		expect(screen.getByTestId('backup-export-error')).toHaveTextContent(
 			'Select at least one domain'
@@ -116,7 +117,7 @@ describe('BackupRestorePanel', () => {
 
 		await waitFor(() => {
 			expect(vi.mocked(exportBackupBundle)).toHaveBeenCalledWith(
-				{ servers: true, watchlists: false, alerts: false, runbooks: false },
+				{ servers: true, watchlists: false, alerts: false, runbooks: false, probes: false },
 				'valid-passphrase-123'
 			);
 		});
@@ -310,5 +311,56 @@ describe('BackupRestorePanel', () => {
 		expect(screen.queryByTestId('backup-selected-file')).toBeNull();
 		expect(screen.getByTestId('backup-file-picker')).toHaveTextContent('No file selected');
 		expect(screen.queryByTestId('backup-preview-results')).toBeNull();
+	});
+
+	it('allows standalone probes export without servers and previews v2.5.x archives omitting probes', async () => {
+		vi.mocked(exportBackupBundle).mockResolvedValue({
+			blob: new Blob(['enc']),
+			filename: 'probes-only.suarbak'
+		});
+		vi.mocked(previewBackupRestore).mockResolvedValue({
+			...samplePreview,
+			suarVersion: '2.5.1',
+			selection: { servers: true, watchlists: false, alerts: false, runbooks: false },
+			counts: { ...emptyCounts, servers: 1 },
+			create: { ...emptyCounts, servers: 1 },
+			update: emptyCounts,
+			skip: emptyCounts,
+			conflicts: [],
+			warnings: ['probe "edge" targets missing group; will restore standalone']
+		});
+
+		render(BackupRestorePanel);
+		await fireEvent.click(screen.getByTestId('export-domain-servers'));
+		await fireEvent.click(screen.getByTestId('export-domain-alerts'));
+		await fireEvent.click(screen.getByTestId('export-domain-runbooks'));
+		expect((screen.getByTestId('export-domain-probes') as HTMLInputElement).checked).toBe(true);
+
+		await fireEvent.input(screen.getByTestId('backup-export-passphrase'), {
+			target: { value: 'standalone-probes-pass' }
+		});
+		await fireEvent.input(screen.getByTestId('backup-export-confirm'), {
+			target: { value: 'standalone-probes-pass' }
+		});
+		await fireEvent.click(screen.getByTestId('backup-export-submit'));
+
+		await waitFor(() =>
+			expect(vi.mocked(exportBackupBundle)).toHaveBeenCalledWith(
+				{ servers: false, watchlists: false, alerts: false, runbooks: false, probes: true },
+				'standalone-probes-pass'
+			)
+		);
+
+		const fileInput = screen.getByTestId('backup-restore-file') as HTMLInputElement;
+		const file = new File(['abc'], 'legacy-v251.suarbak');
+		Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
+		await fireEvent.change(fileInput);
+		await fireEvent.input(screen.getByTestId('backup-restore-passphrase'), {
+			target: { value: 'legacy-passphrase-123' }
+		});
+		await fireEvent.click(screen.getByTestId('backup-preview-submit'));
+
+		await waitFor(() => expect(screen.getByTestId('backup-preview-results')).toBeTruthy());
+		expect(screen.getByTestId('backup-preview-warnings')).toHaveTextContent('will restore standalone');
 	});
 });
