@@ -25,11 +25,11 @@ https://github.com/user-attachments/assets/6a3e4e35-bcaf-46d4-b899-36b298d52b62
 - **Runtime Inspector & Logs (> 7 Days):** Inspect and control `systemd` units and Docker/Podman containers, browse/live-tail `journald` and container logs, query `14d`/`30d` or custom `since`/`until` `journalctl` ranges, and inspect allowlisted rotated host log archives (plain & `.gz`, including system, web, DB, and mail logs) directly on target servers.
 - **OS Package Updates & Reboot Badge:** Strictly read-only detection of pending updates, security updates, and reboot-required status across `apt`, `dnf`/`yum`, and `apk` without mutating remote package caches.
 - **Fleet Runbooks & Scheduling:** Parameterized multi-server script execution with live status and bounded output, plus one-time and recurring 5-field cron schedules (`tzdata` IANA timezones), PostgreSQL lease locking, anti-overlap & misfire policies, and explicit `inherit`/`override` scope modes with live effective target previews.
-- **SSL/TLS Certificate Monitoring & Alerting:** Agentless `crypto/tls` expiry and chain health polling with Telegram and Webhook alerting across server health, CPU, memory, disk, disk inode usage (`disk_inode`), primary-interface Network `RX`/`TX` (`MB/s`), and hardware `Temperature high (°C)` thresholds.
+- **Active Endpoint Probes & TLS Certificates (`/certificates`):** Active `HTTP`, `HTTPS`, `TLS`, and `TCP` checks with a 5-layer anti-SSRF `SafeDialer`, x509 expiry/chain metadata (with unverified fallback on expired/untrusted certs), 20-bar `HeartbeatStrip`, rate-limited *Run Probe Now*, and legacy SSL/TLS inventory alongside 12 alert conditions (including `probe_down`, `tls_expiring`, `service_down`, `disk_inode`, Network `RX`/`TX`, and `Temperature high (°C)`).
 - **Disk Inode Monitoring & Uptime SLA (`24h` / `7d` / `30d`):** Zero extra SSH round-trip `df -iP` / fallback `df -i` inode tracking (skipping pseudo-filesystems and `vfat`/`0`-inode mounts to avoid false positives) with `disk_inode` alerting, plus automatic downtime incident recording, rolling `24h`/`7d`/`30d` SLA calculation, MTTR, and an interactive incident history panel on Server Detail.
 - **Service & Container Watchlist (`systemd`, Docker, Podman):** Read-only health checks for critical services and containers piggybacking on the polling loop with strict unit-name allowlist validation, group inheritance (`inherit` / `override`), `service_down` alerting, and inline status summaries across Fleet and Server Detail.
 - **Quick Alert Snooze & Hide from Fleet:** Silence noisy server or group alerts temporarily (`30m`, `1h`, `4h`, `24h`, or *Until cleared*) while keeping monitoring active, and hide bastion/standby nodes from default Fleet/Radar views without breaking monitoring, alerts, or jump-host chains.
-- **Portable Encrypted Configuration Backup & Restore (`.suarbak`):** Admin-only selective export and 2-step atomic restore (**Dry-Run Preview → Apply**) encrypted with `Argon2id` + `AES-256-GCM` + `gzip`, header-bound AAD, anti-gzip-bomb caps (`10 MiB` raw / `32 MiB` decompressed), and automatic cross-host vault re-encryption for servers, SSH vault keys, and alert channels — plus a built-in CSPRNG passphrase generator.
+- **Portable Encrypted Configuration Backup & Restore (`.suarbak`):** Admin-only selective export across 5 domains (`servers`, `watchlists`, `alerts`, `runbooks`, and independent `probes`) and 2-step atomic restore (**Dry-Run Preview → Apply**) encrypted with `Argon2id` + `AES-256-GCM` + `gzip`, header-bound AAD, anti-gzip-bomb caps (`10 MiB` raw / `32 MiB` decompressed), and automatic cross-host vault re-encryption for servers, SSH vault keys, and alert channels — plus a built-in CSPRNG passphrase generator.
 - **Security & Access Control:** Argon2id authentication, TOTP 2FA with recovery codes, configurable session idle timeout (`SUAR_SESSION_IDLE_TIMEOUT`) with self-service Active Session Management, Scoped RBAC (`AccessScopeFilter` by groups/tags), primary bootstrap admin delete/demote protection, AES-256-GCM SSH credential vault, explicit host-key trust, and searchable audit log.
 
 ---
@@ -170,6 +170,14 @@ server {
 - **SSH Security Model & Least-Privilege User:** See [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) for the agentless threat model, `suar-mon` setup (`restrict,no-pty`, granular IPMI/RAPL access, and operational profile separation), and session idle timeout (`SUAR_SESSION_TTL` / `SUAR_SESSION_IDLE_TIMEOUT`) & active session controls.
 - **Operator Guide & Troubleshooting:** See [docs/OPERATOR_GUIDE.md](docs/OPERATOR_GUIDE.md) for Fleet status/freshness definitions, OS update badges, `Restricted` triage remediation, hardware vs. TDP power monitoring, physical `Network Errors` semantics, and local/reverse-proxy WebSocket troubleshooting.
 - **Vulnerability Reporting:** See [SECURITY.md](SECURITY.md) — please report security issues via GitHub Private Vulnerability Reporting.
+
+### Endpoint Probes Environment Variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `SUAR_PROBE_ALLOWED_CIDRS` | *(empty)* | Optional comma-separated private/CGNAT CIDRs allowed for Endpoint Probes & TLS inspection (e.g. `192.168.1.0/24,100.64.0.0/10` for LAN/Tailscale/NetBird). Loopback and cloud metadata (`169.254.169.254`) remain permanently blocked. |
+| `SUAR_PROBE_CONCURRENCY` | `8` | Maximum concurrent active probe executions (`1..64`). |
+| `SUAR_PROBE_RETENTION_DAYS` | `30` | Retention window in days for `endpoint_probe_results` (`1..365`). |
 
 ---
 

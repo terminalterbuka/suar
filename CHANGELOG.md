@@ -1,5 +1,31 @@
 # Changelog
 
+## [v2.6.0] — 2026-12-24 — Active Endpoint Probes, Hardened TLS Inspection & `.suarbak` Domain `probes`
+
+Minor release introducing **Active Endpoint Probes (`HTTP`, `HTTPS`, `TLS`, `TCP`)**, 5-layer anti-SSRF hardening across probes and legacy TLS certificate inspection, two new alert conditions (`probe_down`, `tls_expiring`), and an independent 5th backup domain (`probes`) — with additive PostgreSQL migration `0028_v260_endpoint_probes.sql` and zero new Go/npm dependencies.
+
+### Added
+- **Migration `0028_v260_endpoint_probes.sql`:** Added `endpoint_probes`, `endpoint_probe_results`, and extended `alert_rules_condition_check` with `'probe_down'` and `'tls_expiring'`. Updated `scripts/check-guardrails.sh` migration cap from `0027` → `0028`.
+- **Active Endpoint Probes Engine (`backend/internal/probes/`, `backend/internal/database/probes.go`):**
+  - Native Go executor for `http`, `https`, `tls`, and `tcp` checks using a 5-layer anti-SSRF & anti-DNS-rebinding `SafeDialer` (`net/netip` IP unmapping, dial-time DNS validation with IP pinning, max `3` redirects re-checked per hop, `64 KiB` response cap).
+  - x509 certificate metadata extraction (`subject`, `issuer`, `notBefore`, `notAfter`, `SANs`, `daysRemaining`) with a single unverified fallback handshake on expired/untrusted certificates while preserving `status = "down"`.
+  - Bounded-concurrency worker pool scheduler (`SUAR_PROBE_CONCURRENCY`, default `8`), per-probe single-flight guard, and automatic result retention pruning (`SUAR_PROBE_RETENTION_DAYS`, default `30`).
+- **REST API `/api/v1/probes`, RBAC & Fail-Closed Auditing (`backend/internal/httpapi/probes.go`):**
+  - CRUD, batch history (`?history_limit=0..50` for `HeartbeatStrip`), detail history (`?limit=1..200`), and synchronous *Run Probe Now* (`POST /api/v1/probes/{id}/run`).
+  - Backend-authoritative `AccessScope` enforcement supporting both `GroupIDs` and `TagIDs` restricted scopes (global probes never leak to restricted callers).
+  - Injectable-clock rate limiter on *Run Probe Now* (`10s` per-probe cooldown, `6 req/min` per-user burst returning `429` with `Retry-After` header and `retryAfterSeconds`), plus transactional fail-closed audit events (`probe.created`, `probe.updated`, `probe.deleted`).
+- **Alerting Expansion (12 Conditions) (`backend/internal/alerts/probes.go`):**
+  - Added `probe_down` (no threshold) and `tls_expiring` (optional `0..365` days threshold, defaulting to each probe's `tlsWarnDays`), wired via `ResultObserver` with Active Snooze suppression, transition deduplication, and `alert_deliveries` recording.
+- **`.suarbak` Backup Domain `probes` (`backend/internal/backup/`):**
+  - Added independent 5th domain `probes` (exportable without `servers`), natural key `LOWER(name)` matching (`skip`/`overwrite` resetting runtime `last_*`), cross-host missing-scope warnings restoring standalone, and 100% backward compatibility with `v2.5.x` archives.
+- **Unified SvelteKit UI (`frontend/src/lib/api/probes.ts`, `frontend/src/lib/components/probes/`):**
+  - Unified `/certificates` view with **Endpoint Probes** (default) and legacy **TLS Inventory** tabs, 20-bar `HeartbeatStrip`, x509 metadata detail modal, `ssrf_blocked` operational guidance banner, live `429 Retry-After` countdown, and adaptive Create/Edit modal (`ModalShell` + `TargetScopePicker`).
+  - Added `ServerProbesCard` on Server Detail (`/servers/[id]`), `probe_down`/`tls_expiring` options in `AlertRuleModal`, and independent **Endpoint Probes** checkbox in **Settings → Backup & Restore**.
+
+### Security
+- **Anti-SSRF Hardening (`SafeDialer`):** Enforced across both active **Endpoint Probes** and the existing **TLS Certificates** inspector (`backend/internal/cert/inspector.go`).
+- **Operational Note for Homelab / LAN / Overlay Networks:** Private RFC1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), IPv6 ULA (`fc00::/7`), and CGNAT (`100.64.0.0/10`, e.g., Tailscale/NetBird) targets are blocked by default. Operators monitoring internal endpoints may explicitly allowlist subnets via `SUAR_PROBE_ALLOWED_CIDRS` (comma-separated CIDRs, validated fail-fast on startup, e.g., `SUAR_PROBE_ALLOWED_CIDRS=192.168.1.0/24,100.64.0.0/10`). Loopback (`127.0.0.0/8`, `::1/128`), link-local / cloud metadata (`169.254.0.0/16`, `fe80::/10`), and multicast/unspecified ranges remain permanently blocked and cannot be overridden.
+
 ## [v2.5.1] — 2026-12-23 — Backup & Restore UI Polish & Passphrase Generator
 
 Patch release polishing the **Settings → Backup & Restore** experience, adding a built-in CSPRNG passphrase generator with copy support, and refreshing `README.md` for launch readiness — with zero database migrations (latest migration remains `0027_v240_fleet_visibility_watchlist_snooze.sql`) and zero new npm/Go dependencies.
