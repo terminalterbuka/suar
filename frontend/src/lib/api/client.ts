@@ -136,6 +136,8 @@ export function notifyUnauthorizedIfSessionExpired(path: string, status: number,
 	if (status !== 401 || code !== 'unauthorized') return;
 	if (path.startsWith('/auth/login') || path === '/auth/logout') return;
 	if (isManualSignOutInProgress()) return;
+	if (unauthorizedNotified) return;
+	unauthorizedNotified = true;
 	unauthorizedHandler?.();
 }
 
@@ -184,7 +186,8 @@ export async function fetchApi<T>(
 		const retry =
 			err && 'retryAfterSeconds' in err ? parseRetryAfter(err.retryAfterSeconds) : undefined;
 		if (res.status === 401) {
-			invalidateCurrentUserCache();
+			cachedCurrentUser = null;
+			pendingCurrentUser = null;
 		}
 		notifyUnauthorizedIfSessionExpired(path, res.status, code);
 		throw new ApiError(res.status, code, message, retry);
@@ -209,11 +212,13 @@ export function getVersion(fetchFn: Fetch = fetch): Promise<VersionInfo> {
 const CURRENT_USER_CACHE_TTL_MS = 30_000;
 let cachedCurrentUser: { value: CurrentUserWithPermissions; expiresAt: number } | null = null;
 let pendingCurrentUser: Promise<CurrentUserWithPermissions> | null = null;
+let unauthorizedNotified = false;
 
-/** Clears the short-lived in-memory /auth/me cache. */
+/** Clears the short-lived in-memory /auth/me cache and resets the 401 dedup guard. */
 export function invalidateCurrentUserCache(): void {
 	cachedCurrentUser = null;
 	pendingCurrentUser = null;
+	unauthorizedNotified = false;
 }
 
 /** Authenticates and establishes the HttpOnly session cookie, or returns a 2FA challenge. */

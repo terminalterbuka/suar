@@ -13,6 +13,7 @@ import {
 import AppShell from './+layout.svelte';
 import Fleet from './+page.svelte';
 import { load, type AppBootstrapIssue } from './+layout';
+import { resetNavigationAdapters, setNavigationAdapters } from '$lib/auth/navigation';
 import { markAuthenticatedSession } from '$lib/auth/session-marker';
 import { goto, invalidateAll } from '$app/navigation';
 import { resetThemeForTesting } from '$lib/theme.svelte';
@@ -404,21 +405,27 @@ describe('bootstrap recovery card', () => {
 
 describe('global 401 session expiry handling', () => {
 	it('clears session marker and redirects to /login?reason=expired when an API call returns 401 unauthorized', async () => {
-		markAuthenticatedSession();
-		renderShell('/');
+		const assign = vi.fn();
+		setNavigationAdapters({ assign });
+		try {
+			markAuthenticatedSession();
+			renderShell('/');
 
-		const fetch401 = vi.fn(async () =>
-			new Response(
-				JSON.stringify({ error: { code: 'unauthorized', message: 'authentication required' } }),
-				{ status: 401, headers: { 'Content-Type': 'application/json' } }
-			)
-		);
-		await expect(fetchApi('/servers', fetch401)).rejects.toMatchObject({ status: 401 });
+			const fetch401 = vi.fn(async () =>
+				new Response(
+					JSON.stringify({ error: { code: 'unauthorized', message: 'authentication required' } }),
+					{ status: 401, headers: { 'Content-Type': 'application/json' } }
+				)
+			);
+			await expect(fetchApi('/servers', fetch401)).rejects.toMatchObject({ status: 401 });
 
-		await waitFor(() => {
-			expect(vi.mocked(goto)).toHaveBeenCalledWith('/login?reason=expired', { replaceState: true });
-		});
-		expect(sessionStorage.getItem('suar:had-session')).toBeNull();
+			await waitFor(() => {
+				expect(assign).toHaveBeenCalledWith('/login?reason=expired');
+			});
+			expect(sessionStorage.getItem('suar:had-session')).toBeNull();
+		} finally {
+			resetNavigationAdapters();
+		}
 	});
 
 	it('does NOT redirect with ?reason=expired when manual Sign out is clicked even if an in-flight request returns 401', async () => {

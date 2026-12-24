@@ -78,4 +78,79 @@ describe('FleetTable hidden and snoozed states', () => {
 		expect(badges[0]).toHaveTextContent('3/3 svc');
 		expect(badges[1]).toHaveTextContent('1 svc down');
 	});
+
+	it('renders storage health badges only for degraded or failing servers', () => {
+		const storageByServerId = new Map([
+			[
+				1,
+				{
+					serverId: 1,
+					overallStatus: 'healthy' as const,
+					zfsCapability: 'available' as const,
+					mdadmCapability: 'unsupported' as const,
+					smartCapability: 'available' as const,
+					zfsPoolCount: 1,
+					zfsDegradedCount: 0,
+					mdadmArrayCount: 0,
+					mdadmDegradedCount: 0,
+					smartDeviceCount: 1,
+					smartFailingCount: 0,
+					smartStandbyCount: 0,
+					errorSummary: '',
+					collectedAt: '2026-12-24T10:00:00Z'
+				}
+			],
+			[
+				2,
+				{
+					serverId: 2,
+					overallStatus: 'degraded' as const,
+					zfsCapability: 'available' as const,
+					mdadmCapability: 'unsupported' as const,
+					smartCapability: 'unsupported' as const,
+					zfsPoolCount: 1,
+					zfsDegradedCount: 1,
+					mdadmArrayCount: 0,
+					mdadmDegradedCount: 0,
+					smartDeviceCount: 0,
+					smartFailingCount: 0,
+					smartStandbyCount: 0,
+					errorSummary: '',
+					collectedAt: '2026-12-24T10:00:00Z'
+				}
+			],
+			[
+				3,
+				{
+					serverId: 3,
+					overallStatus: 'failing' as const,
+					zfsCapability: 'unsupported' as const,
+					mdadmCapability: 'unsupported' as const,
+					smartCapability: 'available' as const,
+					zfsPoolCount: 0,
+					zfsDegradedCount: 0,
+					mdadmArrayCount: 0,
+					mdadmDegradedCount: 0,
+					smartDeviceCount: 1,
+					smartFailingCount: 1,
+					smartStandbyCount: 0,
+					errorSummary: '',
+					collectedAt: '2026-12-24T10:00:00Z'
+				}
+			]
+		]);
+
+		render(FleetTable, {
+			props: {
+				rows: [makeRow(1, 'ok-srv'), makeRow(2, 'deg-srv'), makeRow(3, 'fail-srv')],
+				now: new Date('2026-12-23T00:01:00Z'),
+				storageByServerId
+			}
+		});
+
+		const badges = screen.getAllByTestId('fleet-storage-badge');
+		expect(badges).toHaveLength(2);
+		expect(badges[0]).toHaveTextContent('Storage degraded');
+		expect(badges[1]).toHaveTextContent('Storage failing');
+	});
 });

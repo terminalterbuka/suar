@@ -16,6 +16,7 @@
 		listActiveAlertSnoozes,
 		type AlertSnooze
 	} from '$lib/api/snooze';
+	import { getStorageSummary, type StorageSummaryItem } from '$lib/api/storage';
 	import { hasPermission } from '$lib/auth/permissions';
 	import {
 		ApiError,
@@ -75,8 +76,17 @@
 	const canManageAlerts = $derived(hasPermission(currentUser, 'alerts.manage'));
 
 	let activeSnoozes = $state<AlertSnooze[]>([]);
+	let storageItems = $state<StorageSummaryItem[]>([]);
 	let snoozeTarget = $state<{ id: number; name: string } | null>(null);
 	let snoozeBusy = $state(false);
+
+	const storageByServerId = $derived.by(() => {
+		const map = new Map<number, StorageSummaryItem>();
+		for (const item of storageItems) {
+			map.set(item.serverId, item);
+		}
+		return map;
+	});
 
 	const snoozedByServerId = $derived.by(() => {
 		const map = new Map<number, { label: string; isDirect: boolean }>();
@@ -111,8 +121,12 @@
 	});
 
 	async function refreshSnoozes() {
-		if (!canReadAlerts) return;
-		activeSnoozes = await listActiveAlertSnoozes().catch(() => []);
+		const [snoozes, summary] = await Promise.all([
+			canReadAlerts ? listActiveAlertSnoozes().catch(() => []) : Promise.resolve([]),
+			getStorageSummary().catch(() => null)
+		]);
+		activeSnoozes = snoozes;
+		if (summary) storageItems = summary.items;
 	}
 
 	async function handleFleetSnoozeClick(row: (typeof visibleRows)[number], isDirect: boolean) {
@@ -581,6 +595,7 @@
 					{canUpdate}
 					{canManageAlerts}
 					{snoozedByServerId}
+					{storageByServerId}
 					onToggleVisibility={handleToggleVisibility}
 					onSnoozeClick={handleFleetSnoozeClick}
 				/>

@@ -15,5 +15,11 @@ describe('service_down alert condition helpers', () => {
 		expect(conditionUsesThreshold('tls_expiring')).toBe(true);
 		expect(formatAlertCondition('tls_expiring')).toBe('TLS certificate expiring');
 		expect(formatAlertCondition('tls_expiring', 14)).toBe('TLS certificate expiring <= 14d');
+		expect(formatAlertCondition('zfs_degraded')).toBe('ZFS Pool Degraded');
+		expect(conditionUsesThreshold('zfs_degraded')).toBe(false);
+		expect(formatAlertCondition('raid_degraded')).toBe('RAID (mdadm) Degraded');
+		expect(conditionUsesThreshold('raid_degraded')).toBe(false);
+		expect(formatAlertCondition('smart_failing')).toBe('SMART / NVMe Disk Failing');
+		expect(conditionUsesThreshold('smart_failing')).toBe(false);
 	});
 });

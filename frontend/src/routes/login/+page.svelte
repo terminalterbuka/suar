@@ -2,11 +2,12 @@
 	import { tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { Loader2, RadioTower, ShieldCheck } from '@lucide/svelte';
+	import { Loader2, RadioTower, RefreshCw, ShieldCheck } from '@lucide/svelte';
 	import * as Card from '$lib/components/ui/card';
 	import { Button } from '$lib/components/ui/button';
 	import { ApiError, login } from '$lib/api/client';
 	import { loginTwoFactor } from '$lib/auth/twofa';
+	import { reloadPage } from '$lib/auth/navigation';
 	import { markAuthenticatedSession } from '$lib/auth/session-marker';
 	import LoginBeaconBackdrop from '$lib/components/auth/LoginBeaconBackdrop.svelte';
 	import ThemeSwitcher from '$lib/components/ThemeSwitcher.svelte';
@@ -20,6 +21,7 @@
 	let usernameError = $state<string | null>(null);
 	let passwordError = $state<string | null>(null);
 	let formError = $state<string | null>(null);
+	let formErrorIsNetwork = $state(false);
 	let challengeToken = $state<string | null>(null);
 	let twoFactorCode = $state('');
 	let twoFactorCodeError = $state<string | null>(null);
@@ -58,6 +60,7 @@
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
 		formError = null;
+		formErrorIsNetwork = false;
 		bootstrapOverride = null;
 		if (!validate()) {
 			return;
@@ -79,8 +82,10 @@
 		} catch (e) {
 			if (e instanceof ApiError) {
 				// Backend messages are already generic; keep them that way.
+				formErrorIsNetwork = e.code === 'network_error';
 				formError = e.status === 429 ? 'Too many attempts. Try again in a moment.' : e.message;
 			} else {
+				formErrorIsNetwork = false;
 				formError = 'Sign-in failed. Try again.';
 			}
 		} finally {
@@ -325,8 +330,24 @@
 
 							{#if formError}
 								<div role="alert" data-testid="login-error"
-									class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm text-destructive">
-									{formError}
+									class="space-y-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm text-destructive">
+									<p>{formError}</p>
+									{#if formErrorIsNetwork}
+										<p class="text-xs text-destructive/90">
+											If you are using HTTPS with a self-signed certificate (e.g. local IP:port) or recently restarted Suar, reload the page to refresh the connection.
+										</p>
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											data-testid="login-reload-btn"
+											class="h-7 border-destructive/30 bg-background/80 px-2.5 text-xs text-foreground"
+											onclick={() => reloadPage()}
+										>
+											<RefreshCw class="size-3" aria-hidden="true" />
+											<span>Reload page</span>
+										</Button>
+									{/if}
 								</div>
 							{/if}
 

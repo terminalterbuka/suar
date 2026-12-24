@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { setNavigationAdapters, resetNavigationAdapters } from '$lib/auth/navigation';
 import { ApiError, getCurrentUser, login, type CurrentUser } from '$lib/api/client';
 import { loginTwoFactor } from '$lib/auth/twofa';
 import LoginPage from './+page.svelte';
@@ -284,5 +285,25 @@ describe('login bootstrap error classification', () => {
 		expect(sessionStorage.getItem('suar:had-session')).toBe('1');
 		expect(screen.queryByTestId('bootstrap-error')).toBeNull();
 		view.unmount();
+	});
+
+	it('shows self-signed HTTPS hint and Reload page button on login network error', async () => {
+		const reload = vi.fn();
+		setNavigationAdapters({ reload });
+		try {
+			const view = render(LoginPage);
+			vi.mocked(login).mockRejectedValue(new ApiError(0, 'network_error', 'Unable to reach the Suar API'));
+			fill(/username/i, 'admin');
+			fill(/password/i, 'secret');
+			fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+			const errBox = await screen.findByTestId('login-error');
+			expect(errBox.textContent).toContain('Unable to reach the Suar API');
+			expect(errBox.textContent).toContain('self-signed certificate');
+			await fireEvent.click(screen.getByTestId('login-reload-btn'));
+			expect(reload).toHaveBeenCalledTimes(1);
+			view.unmount();
+		} finally {
+			resetNavigationAdapters();
+		}
 	});
 });

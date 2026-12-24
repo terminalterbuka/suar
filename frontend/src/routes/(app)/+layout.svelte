@@ -30,6 +30,7 @@
 		registerUnauthorizedHandler
 	} from '$lib/api/client';
 	import { hasPermission } from '$lib/auth/permissions';
+	import { hardRedirect } from '$lib/auth/navigation';
 	import {
 		beginManualSignOut,
 		clearAuthenticatedSession,
@@ -137,7 +138,7 @@
 		if (typeof window !== 'undefined') {
 			window.dispatchEvent(new CustomEvent('suar:session-expired'));
 		}
-		void goto('/login?reason=expired', { replaceState: true });
+		hardRedirect('/login?reason=expired');
 	}
 
 	onMount(() => {

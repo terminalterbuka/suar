@@ -14,6 +14,7 @@
 		powerSourceBadge
 	} from '$lib/fleet/format';
 	import { evaluateMetricStatus, type EvaluatedMetricStatus } from '$lib/fleet/metric-validity';
+	import type { StorageSummaryItem } from '$lib/api/storage';
 	import type { FleetRow } from '$lib/fleet/types';
 	import HeartbeatStrip from './HeartbeatStrip.svelte';
 	import StatusIndicators from './StatusIndicators.svelte';
@@ -27,6 +28,7 @@
 		canUpdate = false,
 		canManageAlerts = false,
 		snoozedByServerId,
+		storageByServerId,
 		onToggleVisibility,
 		onSnoozeClick
 	}: {
@@ -38,6 +40,7 @@
 		canUpdate?: boolean;
 		canManageAlerts?: boolean;
 		snoozedByServerId?: Map<number, { label: string; isDirect: boolean }>;
+		storageByServerId?: Map<number, StorageSummaryItem>;
 		onToggleVisibility?: (row: FleetRow) => void;
 		onSnoozeClick?: (row: FleetRow, isDirect: boolean) => void;
 	} = $props();
@@ -109,6 +112,7 @@
 				{@const powerText = formatWatts(row.powerWatts)}
 				{@const powerBadge = powerSourceBadge(row.powerSource, true)}
 				{@const snoozeInfo = snoozedByServerId?.get(row.id)}
+				{@const storageInfo = storageByServerId?.get(row.id)}
 				{@const isDirectSnooze = Boolean(snoozeInfo?.isDirect)}
 				<tr class="transition-colors hover:bg-muted/20 {row.hiddenFromFleet ? 'opacity-60' : ''}" data-testid={row.hiddenFromFleet ? `fleet-row-hidden-${row.id}` : undefined}>
 					<td class="min-w-[10rem] max-w-[14rem] px-4 py-2.5 align-middle xl:max-w-[18rem]">
@@ -138,6 +142,18 @@
 										class="shrink-0 border-amber-500/30 bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-800 dark:text-amber-300"
 									>
 										Snoozed
+									</Badge>
+								{/if}
+								{#if storageInfo && (storageInfo.overallStatus === 'failing' || storageInfo.overallStatus === 'degraded')}
+									<Badge
+										variant="outline"
+										data-testid="fleet-storage-badge"
+										title={`ZFS degraded: ${storageInfo.zfsDegradedCount}, RAID degraded: ${storageInfo.mdadmDegradedCount}, SMART failing: ${storageInfo.smartFailingCount}`}
+										class="shrink-0 px-1.5 py-0 text-[10px] font-medium {storageInfo.overallStatus === 'failing'
+											? 'border-destructive/30 bg-destructive/10 text-destructive'
+											: 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300'}"
+									>
+										{storageInfo.overallStatus === 'failing' ? 'Storage failing' : 'Storage degraded'}
 									</Badge>
 								{/if}
 								{#if row.watchlistSummary && row.watchlistSummary.total > 0}

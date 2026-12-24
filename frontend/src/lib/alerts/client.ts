@@ -223,6 +223,12 @@ export function formatAlertCondition(
 			return 'Endpoint probe down';
 		case 'tls_expiring':
 			return hasThreshold ? `TLS certificate expiring <= ${threshold}d` : 'TLS certificate expiring';
+		case 'zfs_degraded':
+			return 'ZFS Pool Degraded';
+		case 'raid_degraded':
+			return 'RAID (mdadm) Degraded';
+		case 'smart_failing':
+			return 'SMART / NVMe Disk Failing';
 		case 'cpu_high':
 			return hasThreshold ? `CPU usage >= ${threshold}%` : 'High CPU usage';
 		case 'memory_high':

@@ -40,6 +40,35 @@ vi.mock('$lib/api/probes', async (importOriginal) => {
 		listProbes: vi.fn().mockResolvedValue([])
 	};
 });
+vi.mock('$lib/api/storage', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/api/storage')>();
+	return {
+		...actual,
+		getServerStorage: vi.fn().mockResolvedValue({
+			collected: false,
+			serverId: 1,
+			overallStatus: 'unknown',
+			zfsCapability: 'unsupported',
+			mdadmCapability: 'unsupported',
+			smartCapability: 'unsupported',
+			zfsPoolCount: 0,
+			zfsDegradedCount: 0,
+			mdadmArrayCount: 0,
+			mdadmDegradedCount: 0,
+			smartDeviceCount: 0,
+			smartFailingCount: 0,
+			smartStandbyCount: 0,
+			errorSummary: '',
+			collectedAt: null,
+			payload: {
+				schemaVersion: 1,
+				zfs: { capability: 'unsupported', pools: [] },
+				mdadm: { capability: 'unsupported', arrays: [] },
+				smart: { capability: 'unsupported', devices: [] }
+			}
+		})
+	};
+});
 vi.mock('$lib/monitoring/telemetry', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/monitoring/telemetry')>();
 	return {
