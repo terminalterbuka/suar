@@ -33,6 +33,7 @@ import (
 	"suar/internal/logs"
 	"suar/internal/mcp"
 	"suar/internal/monitorsvc"
+	"suar/internal/probes"
 	"suar/internal/runbooks"
 	"suar/internal/runtime"
 	"suar/internal/server"
@@ -223,12 +224,27 @@ func serve() error {
 		HTTPTimeout:        cfg.AlertHTTPTimeout,
 	})
 	alertsSvc.Start()
+	probePolicy, err := probes.NewIPPolicy(cfg.ProbeAllowedCIDRs)
+	if err != nil {
+		return fmt.Errorf("build probe IP policy: %w", err)
+	}
+	probeDialer := probes.NewSafeDialer(probePolicy)
+	probeScheduler := probes.NewScheduler(probes.SchedulerOptions{
+		Store:         probes.SQLProbeStore{DB: db},
+		Executor:      probes.NewExecutor(probeDialer),
+		Log:           log,
+		Concurrency:   cfg.ProbeConcurrency,
+		RetentionDays: cfg.ProbeRetentionDays,
+	})
+	probeScheduler.Start(cleanupCtx)
+
 	certSvc := cert.NewService(cert.ServiceOptions{
 		DB:            db,
 		Audit:         auditStore,
 		Alerts:        alertsSvc,
 		Log:           log,
 		CheckInterval: cfg.CertCheckInterval,
+		DialContext:   probeDialer.DialContext,
 	})
 	certSvc.Start()
 	triageStore := triage.NewStore(db)
@@ -343,6 +359,7 @@ func serve() error {
 		CloseQueue:       monRuntime.CloseQueue,
 		StopMonitoring:   monRuntime.Stop,
 		StopCertificates: certSvc.Stop,
+		StopProbes:       probeScheduler.Stop,
 		StopTriage:       triageSvc.Stop,
 		StopAlerts:       alertsSvc.Stop,
 		StopRunbooks:     runbooksSvc.Shutdown,

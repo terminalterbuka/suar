@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -113,6 +114,14 @@ type Config struct {
 	MCPRateLimitRPM int
 	// MCPDisabledTools lists canonical MCP tool names disabled globally.
 	MCPDisabledTools []string
+	// ProbeAllowedCIDRs lists opt-in private/CGNAT CIDRs permitted for outbound
+	// endpoint probes and TLS certificate checks (SUAR_PROBE_ALLOWED_CIDRS).
+	// Immutable deny ranges (loopback, link-local, metadata) can never be bypassed.
+	ProbeAllowedCIDRs []string
+	// ProbeConcurrency bounds concurrent outbound endpoint probe executions.
+	ProbeConcurrency int
+	// ProbeRetentionDays bounds how long endpoint_probe_results rows are retained.
+	ProbeRetentionDays int
 }
 
 // Load reads configuration from the process environment.
@@ -537,6 +546,34 @@ func FromLookupWithReadFile(lookup func(string) (string, bool), readFile func(st
 	}
 
 	cfg.MCPDisabledTools = parseCommaList(get("SUAR_MCP_DISABLED_TOOLS", ""))
+
+	rawProbeCIDRs := parseCommaList(get("SUAR_PROBE_ALLOWED_CIDRS", ""))
+	if len(rawProbeCIDRs) > 0 {
+		validatedCIDRs := make([]string, 0, len(rawProbeCIDRs))
+		for _, entry := range rawProbeCIDRs {
+			pfx, err := netip.ParsePrefix(entry)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("SUAR_PROBE_ALLOWED_CIDRS: invalid CIDR %q: %w", entry, err))
+				continue
+			}
+			validatedCIDRs = append(validatedCIDRs, pfx.Masked().String())
+		}
+		cfg.ProbeAllowedCIDRs = validatedCIDRs
+	}
+
+	probeConc, err := parseBoundedInt(get("SUAR_PROBE_CONCURRENCY", "8"), 1, 64)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_PROBE_CONCURRENCY: %w", err))
+	} else {
+		cfg.ProbeConcurrency = probeConc
+	}
+
+	probeRet, err := parseBoundedInt(get("SUAR_PROBE_RETENTION_DAYS", "30"), 1, 365)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_PROBE_RETENTION_DAYS: %w", err))
+	} else {
+		cfg.ProbeRetentionDays = probeRet
+	}
 
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)

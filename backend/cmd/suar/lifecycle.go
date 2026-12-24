@@ -128,6 +128,7 @@ type shutdownDeps struct {
 	CloseQueue       func()
 	StopMonitoring   func(context.Context) (bool, error)
 	StopCertificates func(context.Context) error
+	StopProbes       func(context.Context) error
 	StopTriage       func(context.Context) error
 	StopAlerts       func(context.Context) error
 	StopRunbooks     func(context.Context) error
@@ -197,6 +198,14 @@ func runShutdown(d shutdownDeps) error {
 		}
 	}
 
+	if d.StopProbes != nil {
+		probeCtx, cancelProbe := context.WithTimeout(context.Background(), d.Timeout)
+		if e := d.StopProbes(probeCtx); e != nil {
+			err = errors.Join(err, fmt.Errorf("stop endpoint probes: %w", e))
+			unsafe = true
+		}
+		cancelProbe()
+	}
 	if d.StopCertificates != nil {
 		certCtx, cancelCert := context.WithTimeout(context.Background(), d.Timeout)
 		if e := d.StopCertificates(certCtx); e != nil {

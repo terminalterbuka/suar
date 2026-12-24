@@ -34,6 +34,7 @@ type ServiceOptions struct {
 	CheckInterval time.Duration
 	Workers       int
 	Clock         func() time.Time
+	DialContext   DialContextFunc
 }
 
 // Service coordinates certificate CRUD, agentless TLS inspection, periodic
@@ -76,6 +77,7 @@ func NewService(opts ServiceOptions) *Service {
 	inspector := opts.Inspector
 	if inspector == nil {
 		insp := NewInspector(DefaultCheckTimeout)
+		insp.DialContext = opts.DialContext
 		if opts.Clock != nil {
 			insp.Now = opts.Clock
 		}

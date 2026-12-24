@@ -457,3 +457,50 @@ func TestMCPConfigDefaultsClampAndOverrides(t *testing.T) {
 		}
 	}
 }
+
+func TestProbeConfigDefaultsOverridesAndValidation(t *testing.T) {
+	cfg, err := FromLookup(withValidDSN(nil))
+	if err != nil {
+		t.Fatalf("unexpected defaults error: %v", err)
+	}
+	if len(cfg.ProbeAllowedCIDRs) != 0 {
+		t.Errorf("ProbeAllowedCIDRs default = %v, want empty", cfg.ProbeAllowedCIDRs)
+	}
+	if cfg.ProbeConcurrency != 8 {
+		t.Errorf("ProbeConcurrency default = %d, want 8", cfg.ProbeConcurrency)
+	}
+	if cfg.ProbeRetentionDays != 30 {
+		t.Errorf("ProbeRetentionDays default = %d, want 30", cfg.ProbeRetentionDays)
+	}
+
+	cfg, err = FromLookup(withValidDSN(map[string]string{
+		"SUAR_PROBE_ALLOWED_CIDRS":  " 10.20.0.0/16 , 100.64.0.0/10 , fd00::/8 , ",
+		"SUAR_PROBE_CONCURRENCY":    "16",
+		"SUAR_PROBE_RETENTION_DAYS": "90",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected override error: %v", err)
+	}
+	if len(cfg.ProbeAllowedCIDRs) != 3 || cfg.ProbeAllowedCIDRs[0] != "10.20.0.0/16" || cfg.ProbeAllowedCIDRs[1] != "100.64.0.0/10" || cfg.ProbeAllowedCIDRs[2] != "fd00::/8" {
+		t.Errorf("unexpected ProbeAllowedCIDRs: %v", cfg.ProbeAllowedCIDRs)
+	}
+	if cfg.ProbeConcurrency != 16 || cfg.ProbeRetentionDays != 90 {
+		t.Errorf("unexpected probe numeric overrides: conc=%d ret=%d", cfg.ProbeConcurrency, cfg.ProbeRetentionDays)
+	}
+
+	for _, tc := range []struct {
+		key string
+		val string
+	}{
+		{"SUAR_PROBE_ALLOWED_CIDRS", "not-a-cidr"},
+		{"SUAR_PROBE_ALLOWED_CIDRS", "10.0.0.1"},
+		{"SUAR_PROBE_CONCURRENCY", "0"},
+		{"SUAR_PROBE_CONCURRENCY", "65"},
+		{"SUAR_PROBE_RETENTION_DAYS", "0"},
+		{"SUAR_PROBE_RETENTION_DAYS", "366"},
+	} {
+		if _, err := FromLookup(withValidDSN(map[string]string{tc.key: tc.val})); err == nil || !strings.Contains(err.Error(), tc.key) {
+			t.Errorf("%s=%q expected validation error, got %v", tc.key, tc.val, err)
+		}
+	}
+}

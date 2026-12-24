@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,8 +20,28 @@ import (
 	"suar/internal/auth"
 	"suar/internal/cert"
 	"suar/internal/database"
+	"suar/internal/probes"
 	"suar/internal/server"
 )
+
+type staticCertTestResolver struct{ addr netip.Addr }
+
+func (r staticCertTestResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	return []netip.Addr{r.addr}, nil
+}
+
+func testCertLocalDialer(targetAddr string) cert.DialContextFunc {
+	d := &probes.SafeDialer{
+		Policy:   &probes.IPPolicy{},
+		Resolver: staticCertTestResolver{addr: netip.MustParseAddr("93.184.216.34")},
+		DialFunc: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, targetAddr)
+		},
+	}
+	return func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return d.DialContext(ctx, network, "test.example.com:443")
+	}
+}
 
 type certAPIFixture struct {
 	handler  http.Handler
@@ -89,7 +110,7 @@ func newCertAPIFixture(t *testing.T) *certAPIFixture {
 	certSvc := cert.NewService(cert.ServiceOptions{
 		DB:        db,
 		Audit:     auditStore,
-		Inspector: &cert.Inspector{Timeout: 5 * time.Second, RootCAs: pool, Now: func() time.Time { return now }},
+		Inspector: &cert.Inspector{Timeout: 5 * time.Second, RootCAs: pool, Now: func() time.Time { return now }, DialContext: testCertLocalDialer(tlsSrv.Listener.Addr().String())},
 		Clock:     func() time.Time { return now },
 	})
 

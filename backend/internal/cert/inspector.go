@@ -6,21 +6,28 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"math"
 	"net"
 	"strconv"
 	"strings"
 	"time"
+
+	"suar/internal/probes"
 )
 
 const maxSANEntries = 64
 
+// DialContextFunc dials a network connection with context cancellation.
+type DialContextFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
 // Inspector connects directly to TCP/TLS endpoints using Go's standard library
-// without requiring SSH access.
+// through an SSRF-safe dialer without requiring SSH access.
 type Inspector struct {
-	Timeout time.Duration
-	RootCAs *x509.CertPool
-	Now     func() time.Time
+	Timeout     time.Duration
+	RootCAs     *x509.CertPool
+	Now         func() time.Time
+	DialContext DialContextFunc
 }
 
 // NewInspector builds an Inspector with the given handshake/dial timeout.
@@ -86,6 +93,17 @@ func (i *Inspector) Inspect(ctx context.Context, host string, port int, sni stri
 	if verifyErr == nil && leaf != nil {
 		return buildLeafResult(leaf, checkedAt, true, "", warningDays)
 	}
+	// Never attempt an unverified fallback if the dial was blocked by SSRF policy.
+	if errors.Is(verifyErr, probes.ErrIPBlocked) {
+		msg := formatSSRFBlockedMessage(verifyErr)
+		return InspectionResult{
+			Status:     StatusError,
+			SANs:       []string{},
+			ChainValid: false,
+			LastError:  &msg,
+			CheckedAt:  checkedAt,
+		}
+	}
 
 	// Second pass: capture leaf metadata even when expired/self-signed/mismatched.
 	fallbackCtx, cancelFallback := context.WithTimeout(ctx, timeout)
@@ -116,37 +134,42 @@ func (i *Inspector) Inspect(ctx context.Context, host string, port int, sni stri
 
 func (i *Inspector) dialLeaf(ctx context.Context, addr, serverName string, insecureSkipVerify bool) (*x509.Certificate, error) {
 	var rootCAs *x509.CertPool
+	var dialFn DialContextFunc
 	if i != nil {
 		rootCAs = i.RootCAs
+		dialFn = i.DialContext
+	}
+	if dialFn == nil {
+		dialFn = probes.NewSafeDialer(nil).DialContext
 	}
 	minVersion := uint16(tls.VersionTLS12)
 	if insecureSkipVerify {
 		minVersion = tls.VersionTLS10
 	}
-	dialer := &tls.Dialer{
-		NetDialer: &net.Dialer{Timeout: DefaultCheckTimeout},
-		Config: &tls.Config{
-			ServerName:         serverName,
-			RootCAs:            rootCAs,
-			InsecureSkipVerify: insecureSkipVerify, //nolint:gosec // Fallback metadata inspection only; chainValid is marked false.
-			MinVersion:         minVersion,
-		},
-	}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	rawConn, err := dialFn(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close()
+	tlsConn := tls.Client(rawConn, &tls.Config{
+		ServerName:         serverName,
+		RootCAs:            rootCAs,
+		InsecureSkipVerify: insecureSkipVerify, //nolint:gosec // Fallback metadata inspection only; chainValid is marked false.
+		MinVersion:         minVersion,
+	})
+	defer func() { _ = tlsConn.Close() }()
 
-	tlsConn, ok := conn.(*tls.Conn)
-	if !ok {
-		return nil, nil
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		return nil, err
 	}
 	state := tlsConn.ConnectionState()
 	if len(state.PeerCertificates) == 0 {
 		return nil, nil
 	}
 	return state.PeerCertificates[0], nil
+}
+
+func formatSSRFBlockedMessage(err error) string {
+	return sanitizeInspectionError(err) + " (private/CGNAT ranges can be opted in via SUAR_PROBE_ALLOWED_CIDRS; loopback and link-local remain blocked)"
 }
 
 func buildLeafResult(leaf *x509.Certificate, checkedAt time.Time, chainValid bool, lastErr string, warningDays int) InspectionResult {

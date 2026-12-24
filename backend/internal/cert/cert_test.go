@@ -13,7 +13,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,8 +23,28 @@ import (
 	"suar/internal/audit"
 	"suar/internal/auth"
 	"suar/internal/database"
+	"suar/internal/probes"
 	"suar/internal/server"
 )
+
+type staticTestResolver struct{ addr netip.Addr }
+
+func (r staticTestResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	return []netip.Addr{r.addr}, nil
+}
+
+func testLocalDialer(targetAddr string) DialContextFunc {
+	d := &probes.SafeDialer{
+		Policy:   &probes.IPPolicy{},
+		Resolver: staticTestResolver{addr: netip.MustParseAddr("93.184.216.34")},
+		DialFunc: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, targetAddr)
+		},
+	}
+	return func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return d.DialContext(ctx, network, "test.example.com:443")
+	}
+}
 
 type recordingBroadcaster struct {
 	payloads []alerts.NotificationPayload
@@ -81,10 +103,10 @@ func TestInspectorLocalTLSServer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Trusted chain via server leaf cert pool.
+	// 1. Trusted chain via server leaf cert pool routed through SafeDialer bridge.
 	trustedPool := x509.NewCertPool()
 	trustedPool.AddCert(srv.Certificate())
-	insp := &Inspector{Timeout: 5 * time.Second, RootCAs: trustedPool}
+	insp := &Inspector{Timeout: 5 * time.Second, RootCAs: trustedPool, DialContext: testLocalDialer(srv.Listener.Addr().String())}
 	res := insp.Inspect(context.Background(), host, port, "", 30)
 	if res.Status != StatusValid || !res.ChainValid || res.LastError != nil {
 		t.Fatalf("trusted inspect = %+v", res)
@@ -98,7 +120,7 @@ func TestInspectorLocalTLSServer(t *testing.T) {
 
 	// 2. Untrusted self-signed cert triggers fallback metadata extraction with chainValid=false.
 	emptyPool := x509.NewCertPool()
-	untrustedInsp := &Inspector{Timeout: 5 * time.Second, RootCAs: emptyPool}
+	untrustedInsp := &Inspector{Timeout: 5 * time.Second, RootCAs: emptyPool, DialContext: testLocalDialer(srv.Listener.Addr().String())}
 	untrustedRes := untrustedInsp.Inspect(context.Background(), host, port, "", 30)
 	if untrustedRes.Status != StatusError || untrustedRes.ChainValid {
 		t.Fatalf("untrusted inspect = %+v, want status=error chainValid=false", untrustedRes)
@@ -121,7 +143,8 @@ func TestInspectorLocalTLSServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expRes := untrustedInsp.Inspect(context.Background(), expHost, expPort, "", 30)
+	expInsp := &Inspector{Timeout: 5 * time.Second, RootCAs: emptyPool, DialContext: testLocalDialer(expiredListener)}
+	expRes := expInsp.Inspect(context.Background(), expHost, expPort, "", 30)
 	if expRes.Status != StatusExpired || expRes.ChainValid {
 		t.Fatalf("expired inspect = %+v, want status=expired chainValid=false", expRes)
 	}
@@ -129,19 +152,13 @@ func TestInspectorLocalTLSServer(t *testing.T) {
 		t.Fatalf("expired daysRemaining = %v, want < 0", expRes.DaysRemaining)
 	}
 
-	// 4. Unreachable port returns StatusError without crashing.
-	closedLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closedAddr := closedLn.Addr().String()
-	_ = closedLn.Close()
-	_, closedPortStr, _ := net.SplitHostPort(closedAddr)
-	closedPort, _ := strconv.Atoi(closedPortStr)
-
-	errRes := insp.Inspect(context.Background(), "127.0.0.1", closedPort, "", 30)
-	if errRes.Status != StatusError || errRes.ChainValid || errRes.LastError == nil {
-		t.Fatalf("closed port inspect = %+v, want error", errRes)
+	// 4. Default Inspector blocks loopback, metadata, and private IPs with operator guidance.
+	strictInsp := NewInspector(2 * time.Second)
+	for _, blockedHost := range []string{"127.0.0.1", "169.254.169.254", "10.0.0.1"} {
+		bRes := strictInsp.Inspect(context.Background(), blockedHost, 443, "", 30)
+		if bRes.Status != StatusError || bRes.ChainValid || bRes.LastError == nil || !strings.Contains(*bRes.LastError, "SUAR_PROBE_ALLOWED_CIDRS") {
+			t.Fatalf("expected SSRF block guidance for %s, got %+v", blockedHost, bRes)
+		}
 	}
 }
 
@@ -281,7 +298,7 @@ func TestServiceCRUDCheckAndScopedRBAC(t *testing.T) {
 		DB:        db,
 		Audit:     auditStore,
 		Alerts:    broadcaster,
-		Inspector: &Inspector{Timeout: 5 * time.Second, RootCAs: pool, Now: func() time.Time { return now }},
+		Inspector: &Inspector{Timeout: 5 * time.Second, RootCAs: pool, Now: func() time.Time { return now }, DialContext: testLocalDialer(tlsSrv.Listener.Addr().String())},
 		Clock:     func() time.Time { return now },
 	})
 

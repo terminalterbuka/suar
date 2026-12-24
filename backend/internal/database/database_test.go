@@ -46,8 +46,8 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 27 || applied[0] != 1 || applied[26] != 27 {
-		t.Fatalf("applied = %v, want [1..27]", applied)
+	if len(applied) != 28 || applied[0] != 1 || applied[27] != 28 {
+		t.Fatalf("applied = %v, want [1..28]", applied)
 	}
 
 	var roleIdx int
@@ -321,6 +321,15 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 		VALUES ('server', 1, 'bad window', '2026-12-23T01:00:00Z', '2026-12-23T00:00:00Z')`); err == nil {
 		t.Fatal("alert_snoozes accepted expires_at <= starts_at")
 	}
+
+	// Verify 0028 endpoint_probes and endpoint_probe_results tables exist.
+	var probeTables int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.tables
+		WHERE table_schema = current_schema()
+		  AND table_name IN ('endpoint_probes', 'endpoint_probe_results')`).Scan(&probeTables); err != nil || probeTables != 2 {
+		t.Fatalf("v260 probe table count = %d, err = %v, want 2", probeTables, err)
+	}
 }
 
 func TestMigrateAppliesInOrderAndRollsBackFailures(t *testing.T) {
@@ -404,8 +413,8 @@ func TestMigrateConcurrentAdvisoryLock(t *testing.T) {
 	for n := range appliedCounts {
 		totalApplied += n
 	}
-	if totalApplied != 27 {
-		t.Fatalf("total applied across concurrent runners = %d, want 27", totalApplied)
+	if totalApplied != 28 {
+		t.Fatalf("total applied across concurrent runners = %d, want 28", totalApplied)
 	}
 }
 
@@ -425,8 +434,8 @@ func TestUpgradeFromV012Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 26 || applied[0] != 2 || applied[25] != 27 {
-		t.Fatalf("applied = %v, want [2..27]", applied)
+	if len(applied) != 27 || applied[0] != 2 || applied[26] != 28 {
+		t.Fatalf("applied = %v, want [2..28]", applied)
 	}
 
 	if _, err := db.Exec(`INSERT INTO users (username, password_hash, role, created_at, updated_at)
@@ -479,11 +488,11 @@ func TestUpgradeFromV021Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 25 || applied[0] != 3 || applied[24] != 27 {
-		t.Fatalf("applied = %v, want [3..27]", applied)
+	if len(applied) != 26 || applied[0] != 3 || applied[25] != 28 {
+		t.Fatalf("applied = %v, want [3..28]", applied)
 	}
-	if v, _ := CurrentVersion(ctx, db); v != 27 {
-		t.Fatalf("current version = %d, want 27", v)
+	if v, _ := CurrentVersion(ctx, db); v != 28 {
+		t.Fatalf("current version = %d, want 28", v)
 	}
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil || n != 1 {
