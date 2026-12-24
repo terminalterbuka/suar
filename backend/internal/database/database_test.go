@@ -46,8 +46,8 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 28 || applied[0] != 1 || applied[27] != 28 {
-		t.Fatalf("applied = %v, want [1..28]", applied)
+	if len(applied) != 29 || applied[0] != 1 || applied[28] != 29 {
+		t.Fatalf("applied = %v, want [1..29]", applied)
 	}
 
 	var roleIdx int
@@ -330,6 +330,23 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 		  AND table_name IN ('endpoint_probes', 'endpoint_probe_results')`).Scan(&probeTables); err != nil || probeTables != 2 {
 		t.Fatalf("v260 probe table count = %d, err = %v, want 2", probeTables, err)
 	}
+
+	// Verify 0029 server_storage_snapshots table and indexes exist.
+	var storageTable int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.tables
+		WHERE table_schema = current_schema()
+		  AND table_name = 'server_storage_snapshots'`).Scan(&storageTable); err != nil || storageTable != 1 {
+		t.Fatalf("v270 server_storage_snapshots table count = %d, err = %v, want 1", storageTable, err)
+	}
+	var storageIdxCount int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM pg_indexes
+		WHERE schemaname = current_schema()
+		  AND tablename = 'server_storage_snapshots'
+		  AND indexname IN ('idx_server_storage_snapshots_status', 'idx_server_storage_snapshots_collected_at')`).Scan(&storageIdxCount); err != nil || storageIdxCount != 2 {
+		t.Fatalf("v270 server_storage_snapshots index count = %d, err = %v, want 2", storageIdxCount, err)
+	}
 }
 
 func TestMigrateAppliesInOrderAndRollsBackFailures(t *testing.T) {
@@ -413,8 +430,8 @@ func TestMigrateConcurrentAdvisoryLock(t *testing.T) {
 	for n := range appliedCounts {
 		totalApplied += n
 	}
-	if totalApplied != 28 {
-		t.Fatalf("total applied across concurrent runners = %d, want 28", totalApplied)
+	if totalApplied != 29 {
+		t.Fatalf("total applied across concurrent runners = %d, want 29", totalApplied)
 	}
 }
 
@@ -434,8 +451,8 @@ func TestUpgradeFromV012Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 27 || applied[0] != 2 || applied[26] != 28 {
-		t.Fatalf("applied = %v, want [2..28]", applied)
+	if len(applied) != 28 || applied[0] != 2 || applied[27] != 29 {
+		t.Fatalf("applied = %v, want [2..29]", applied)
 	}
 
 	if _, err := db.Exec(`INSERT INTO users (username, password_hash, role, created_at, updated_at)
@@ -488,11 +505,11 @@ func TestUpgradeFromV021Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 26 || applied[0] != 3 || applied[25] != 28 {
-		t.Fatalf("applied = %v, want [3..28]", applied)
+	if len(applied) != 27 || applied[0] != 3 || applied[26] != 29 {
+		t.Fatalf("applied = %v, want [3..29]", applied)
 	}
-	if v, _ := CurrentVersion(ctx, db); v != 28 {
-		t.Fatalf("current version = %d, want 28", v)
+	if v, _ := CurrentVersion(ctx, db); v != 29 {
+		t.Fatalf("current version = %d, want 29", v)
 	}
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil || n != 1 {
