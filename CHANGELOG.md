@@ -1,5 +1,20 @@
 # Changelog
 
+## [v2.6.1] — 2026-12-24 — Bulk Server Actions, Inode Usage Card & Snooze Modal Polish
+
+Patch release adding multi-select bulk actions on `/servers`, an explicit **Inode Usage** summary card on Server Detail, and `AlertSnoozeModal` layout alignment — with zero database migrations (latest migration remains `0028_v260_endpoint_probes.sql`) and zero new Go/npm dependencies.
+
+### Added
+- **Bulk Select & Bulk Actions (`/servers`):**
+  - Multi-select checkboxes with indeterminate *Select All* (scoped to currently filtered rows), contextual bulk action bar (hidden for `viewer`), and confirmation modals for **Bulk Snooze**, **Hide/Show in Fleet**, **Assign Group**, **Manage Tags**, and **Bulk Delete**.
+  - Five backend-authoritative batch endpoints (`POST /api/v1/servers/bulk/{fleet-visibility,group,tags,snooze,delete}`): deduplicated `1..200` server IDs, **all-or-nothing** RBAC `AccessScope` verification (groups + tags), static literal SQL (`= ANY($1)`), and single-transaction fail-closed auditing (`server.bulk_*`).
+- **Inode Usage Telemetry Card (Server Detail):**
+  - Explicit **Inode Usage** summary card beside **Disk used** in `MonitoringPanel` displaying highest mountpoint inode usage (`%` + `used / total`), `/` secondary breakdown when another mount is higher, warning (`>= 80%`) / critical (`>= 90%`) states, and an explicit `N/A` state when inode stats are unavailable.
+
+### Fixed
+- **`Snooze alerts` Modal Alignment:**
+  - Wrapped `AlertSnoozeModal` form body and footer actions in `Card.Content` and `Card.Footer` inside `ModalShell` so padding aligns cleanly with the modal header, and extended the modal with `descriptionOverride` for multi-server bulk snooze.
+
 ## [v2.6.0] — 2026-12-24 — Active Endpoint Probes, Hardened TLS Inspection & `.suarbak` Domain `probes`
 
 Minor release introducing **Active Endpoint Probes (`HTTP`, `HTTPS`, `TLS`, `TCP`)**, 5-layer anti-SSRF hardening across probes and legacy TLS certificate inspection, two new alert conditions (`probe_down`, `tls_expiring`), and an independent 5th backup domain (`probes`) — with additive PostgreSQL migration `0028_v260_endpoint_probes.sql` and zero new Go/npm dependencies.
