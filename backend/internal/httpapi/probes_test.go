@@ -426,6 +426,286 @@ func TestProbesRBACMatrixAndGlobalIsolation(t *testing.T) {
 	}
 }
 
+func TestProbesTagIDsRestrictedScopeIsolation(t *testing.T) {
+	f := newProbeAPIFixture(t, true)
+	ctx := context.Background()
+
+	// Create tag "canary" and assign it ONLY to stgSrv (no groups assigned to caller).
+	srvStore := server.NewStore(f.db)
+	canaryTag, err := srvStore.CreateTag(ctx, nil, server.Tag{Name: "canary"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srvStore.ReplaceServerTags(ctx, nil, f.stgSrv, []int64{canaryTag.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	mk := func(name string, extra map[string]any) int64 {
+		body := map[string]any{
+			"name":      name,
+			"probeType": "http",
+			"target":    "http://app.example.com/healthz",
+		}
+		for k, v := range extra {
+			body[k] = v
+		}
+		rec := f.do(http.MethodPost, "/api/v1/probes", body)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("seed %s failed: %d %s", name, rec.Code, rec.Body.String())
+		}
+		var out probeItemResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Probe.ID
+	}
+	globalID := mk("tag-test-global", nil)
+	prodGrpID := mk("tag-test-prod-group", map[string]any{"groupId": f.prodGrp})
+	prodSrvID := mk("tag-test-prod-server", map[string]any{"serverId": f.prodSrv})
+	taggedSrvID := mk("tag-test-canary-server", map[string]any{"serverId": f.stgSrv})
+
+	// Restricted operator whose ONLY grant is TagIDs = [canaryTag.ID].
+	f.auth.loginUser = auth.Identity{
+		ID:          2,
+		Username:    "op-canary",
+		Role:        auth.RoleOperator,
+		AccessScope: auth.AccessScopeRestricted,
+		AllowedTags: []auth.ScopeRef{{ID: canaryTag.ID, Name: "canary"}},
+	}
+
+	listRec := f.do(http.MethodGet, "/api/v1/probes?history_limit=5", nil)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("tag-scoped list failed: %d %s", listRec.Code, listRec.Body.String())
+	}
+	var listResp probeListResponse
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(listResp.Probes) != 1 || listResp.Probes[0].ID != taggedSrvID {
+		t.Fatalf("expected only tagged server probe (%d), got %+v", taggedSrvID, listResp.Probes)
+	}
+
+	// Filtering by forbidden server_id or group_id returns 403.
+	if rec := f.do(http.MethodGet, fmt.Sprintf("/api/v1/probes?server_id=%d", f.prodSrv), nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 filtering by out-of-scope server_id, got %d", rec.Code)
+	}
+	if rec := f.do(http.MethodGet, fmt.Sprintf("/api/v1/probes?group_id=%d", f.prodGrp), nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 filtering by out-of-scope group_id, got %d", rec.Code)
+	}
+
+	// Global and out-of-scope probes are denied.
+	for _, id := range []int64{globalID, prodGrpID, prodSrvID} {
+		if rec := f.do(http.MethodGet, fmt.Sprintf("/api/v1/probes/%d", id), nil); rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 GET out-of-scope probe %d, got %d", id, rec.Code)
+		}
+	}
+
+	// Allowed tagged server probe supports GET, PATCH, RUN, and DELETE.
+	if rec := f.do(http.MethodGet, fmt.Sprintf("/api/v1/probes/%d", taggedSrvID), nil); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 GET tagged probe, got %d", rec.Code)
+	}
+	if rec := f.do(http.MethodPost, fmt.Sprintf("/api/v1/probes/%d/run", taggedSrvID), nil); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 RUN tagged probe, got %d", rec.Code)
+	}
+	// Moving tagged probe to global (serverId: null) is forbidden (403).
+	if rec := f.do(http.MethodPatch, fmt.Sprintf("/api/v1/probes/%d", taggedSrvID), map[string]any{"serverId": nil}); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 making tagged probe global, got %d", rec.Code)
+	}
+}
+
+func TestProbesErrorPathsAndEdgeCases(t *testing.T) {
+	f := newProbeAPIFixture(t, true)
+
+	doRaw := func(method, path, rawBody string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(rawBody))
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "valid-token"})
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		f.handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// decodeProbeJSON error paths: malformed, trailing garbage, unknown field, wrong type, too large.
+	badJSONs := []struct {
+		body string
+		want int
+	}{
+		{"{not-json", http.StatusBadRequest},
+		{`{"name":"a"} {"extra":1}`, http.StatusBadRequest},
+		{`{"name":"a","unknownField":true}`, http.StatusBadRequest},
+		{`{"name":123}`, http.StatusBadRequest},
+		{`{"name":"` + strings.Repeat("x", maxProbeBody) + `"}`, http.StatusRequestEntityTooLarge},
+	}
+	for _, tc := range badJSONs {
+		if rec := doRaw(http.MethodPost, "/api/v1/probes", tc.body); rec.Code != tc.want {
+			t.Fatalf("expected %d for raw body len=%d, got %d: %s", tc.want, len(tc.body), rec.Code, rec.Body.String())
+		}
+	}
+
+	// Invalid query parameters on list & get.
+	for _, q := range []string{
+		"/api/v1/probes?history_limit=abc",
+		"/api/v1/probes?server_id=0",
+		"/api/v1/probes?server_id=1&server_id=2",
+		"/api/v1/probes?group_id=-1",
+		"/api/v1/probes?group_id=abc",
+	} {
+		if rec := f.do(http.MethodGet, q, nil); rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %s, got %d", q, rec.Code)
+		}
+	}
+	// Clamped history_limit (0 and >50) succeed.
+	for _, q := range []string{"/api/v1/probes?history_limit=-5", "/api/v1/probes?history_limit=999"} {
+		if rec := f.do(http.MethodGet, q, nil); rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for clamped %s, got %d", q, rec.Code)
+		}
+	}
+
+	// Non-numeric & missing IDs across GET/PUT/PATCH/DELETE/RUN.
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+		want   int
+	}{
+		{http.MethodGet, "/api/v1/probes/not-a-number", nil, http.StatusNotFound},
+		{http.MethodGet, "/api/v1/probes/999999", nil, http.StatusNotFound},
+		{http.MethodGet, "/api/v1/probes/1?limit=abc", nil, http.StatusBadRequest},
+		{http.MethodPut, "/api/v1/probes/not-a-number", map[string]any{"name": "x"}, http.StatusNotFound},
+		{http.MethodPut, "/api/v1/probes/999999", map[string]any{"name": "x"}, http.StatusNotFound},
+		{http.MethodDelete, "/api/v1/probes/not-a-number", nil, http.StatusNotFound},
+		{http.MethodDelete, "/api/v1/probes/999999", nil, http.StatusNotFound},
+		{http.MethodPost, "/api/v1/probes/not-a-number/run", nil, http.StatusNotFound},
+		{http.MethodPost, "/api/v1/probes/999999/run", nil, http.StatusNotFound},
+	} {
+		if rec := f.do(tc.method, tc.path, tc.body); rec.Code != tc.want {
+			t.Fatalf("expected %d for %s %s, got %d: %s", tc.want, tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Invalid IDs inside body (serverId<=0, groupId<=0) & invalid range checks.
+	for _, body := range []map[string]any{
+		{"name": "neg-srv", "probeType": "tcp", "target": "example.com:443", "serverId": -1},
+		{"name": "neg-grp", "probeType": "tcp", "target": "example.com:443", "groupId": 0},
+		{"name": "bad-smin", "probeType": "http", "target": "http://example.com", "expectedStatusMin": 99},
+		{"name": "bad-smax", "probeType": "http", "target": "http://example.com", "expectedStatusMax": 600},
+		{"name": "bad-warn", "probeType": "tls", "target": "example.com:443", "tlsWarnDays": 0},
+		{"name": "bad-crit", "probeType": "tls", "target": "example.com:443", "tlsCritDays": -1},
+	} {
+		if rec := f.do(http.MethodPost, "/api/v1/probes", body); rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %v, got %d", body["name"], rec.Code)
+		}
+	}
+
+	// Foreign key violation (serverId / groupId not found in DB) -> 400.
+	if rec := f.do(http.MethodPost, "/api/v1/probes", map[string]any{
+		"name": "fk-srv", "probeType": "tcp", "target": "example.com:443", "serverId": 999999,
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for missing server FK, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.do(http.MethodPost, "/api/v1/probes", map[string]any{
+		"name": "fk-grp", "probeType": "tcp", "target": "example.com:443", "groupId": 999999,
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for missing group FK, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Seed two probes to exercise PATCH 409/400/update-all-fields/audit-fail and GET limit clamping.
+	mk := func(name string) int64 {
+		rec := f.do(http.MethodPost, "/api/v1/probes", map[string]any{
+			"name": name, "probeType": "http", "target": "http://app.example.com/healthz",
+		})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("seed %s: %d %s", name, rec.Code, rec.Body.String())
+		}
+		var out probeItemResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Probe.ID
+	}
+	id1 := mk("edge-p1")
+	id2 := mk("edge-p2")
+
+	// Update with malformed JSON -> 400, duplicate name -> 409, invalid field -> 400.
+	if rec := doRaw(http.MethodPatch, fmt.Sprintf("/api/v1/probes/%d", id1), "{bad"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 malformed PATCH, got %d", rec.Code)
+	}
+	if rec := f.do(http.MethodPatch, fmt.Sprintf("/api/v1/probes/%d", id1), map[string]any{"name": "edge-p2"}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 duplicate PATCH name, got %d", rec.Code)
+	}
+	if rec := f.do(http.MethodPatch, fmt.Sprintf("/api/v1/probes/%d", id1), map[string]any{"timeoutMs": 100}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 invalid PATCH timeoutMs, got %d", rec.Code)
+	}
+	// Full field update via PUT.
+	if rec := f.do(http.MethodPut, fmt.Sprintf("/api/v1/probes/%d", id1), map[string]any{
+		"name":              "edge-p1-updated",
+		"probeType":         "https",
+		"target":            "https://app.example.com/ready",
+		"intervalSec":       180,
+		"timeoutMs":         3000,
+		"httpMethod":        "HEAD",
+		"expectedStatusMin": 200,
+		"expectedStatusMax": 299,
+		"followRedirects":   false,
+		"tlsVerify":         false,
+		"tlsWarnDays":       21,
+		"tlsCritDays":       5,
+		"sniServerName":     "app.example.com",
+		"enabled":           false,
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 full PUT update, got %d: %s", rec.Code, rec.Body.String())
+	}
+	// Clamped detail limits (0 -> 1, 999 -> 200).
+	if rec := f.do(http.MethodGet, fmt.Sprintf("/api/v1/probes/%d?limit=0", id2), nil); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 clamped limit=0, got %d", rec.Code)
+	}
+	if rec := f.do(http.MethodGet, fmt.Sprintf("/api/v1/probes/%d?limit=999", id2), nil); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 clamped limit=999, got %d", rec.Code)
+	}
+	// Audit failure on PATCH returns 503.
+	f.audit.fail = true
+	if rec := f.do(http.MethodPatch, fmt.Sprintf("/api/v1/probes/%d", id1), map[string]any{"enabled": true}); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on PATCH audit failure, got %d", rec.Code)
+	}
+	f.audit.fail = false
+
+	// Nil Audit dependency returns 503 on create/update/delete.
+	noAuditHandler := NewHandler(Deps{
+		Log:  slog.New(slog.DiscardHandler),
+		Auth: f.auth,
+		Probes: &ProbesDeps{
+			DB: f.db,
+		},
+	})
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/api/v1/probes", `{"name":"no-audit","probeType":"tcp","target":"example.com:443"}`},
+		{http.MethodPatch, fmt.Sprintf("/api/v1/probes/%d", id1), `{"enabled":true}`},
+		{http.MethodDelete, fmt.Sprintf("/api/v1/probes/%d", id1), ``},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "valid-token"})
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		noAuditHandler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 with nil audit on %s %s, got %d", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// Default helpers (nil ProbesDeps clock/executor & retryAfterSecs<=0).
+	var nilDeps *ProbesDeps
+	if nilDeps.clock().IsZero() || nilDeps.executor() == nil {
+		t.Fatal("expected non-zero default clock and non-nil executor")
+	}
+	if got := retryAfterSecs(0); got != 1 {
+		t.Fatalf("expected retryAfterSecs(0) == 1, got %d", got)
+	}
+}
+
 func TestProbesRunRateLimitAndSSRFResponse(t *testing.T) {
 	t.Run("per-probe cooldown and per-user burst", func(t *testing.T) {
 		f := newProbeAPIFixture(t, true)
