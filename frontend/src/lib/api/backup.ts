@@ -56,6 +56,11 @@ export interface RestoreResult {
 	warnings: string[];
 }
 
+export interface BackupStepUp {
+	currentPassword: string;
+	totpCode?: string;
+}
+
 /** Error raised by backup/restore API endpoints carrying HTTP status and backend error code. */
 export class BackupApiError extends Error {
 	constructor(
@@ -78,6 +83,13 @@ const BACKUP_ERROR_MESSAGES: Readonly<Record<string, string>> = {
 	invalid_bundle: 'The uploaded file is not a valid .suarbak backup bundle.',
 	invalid_request: 'Invalid request parameters. Check your inputs and try again.',
 	forbidden: 'Administrator access with unrestricted server scope is required.',
+	step_up_required: 'Current account password is required to export or restore a backup.',
+	step_up_failed: 'Invalid current password. Please verify your account password and try again.',
+	totp_required: 'Two-factor authentication code is required to complete this action.',
+	invalid_totp: 'Invalid two-factor authentication code. Enter a fresh 6-digit code and try again.',
+	step_up_unavailable: 'Step-up verification service is currently unavailable.',
+	rate_limited: 'Too many backup requests. Please wait a moment and try again.',
+	backup_busy: 'Too many concurrent backup operations are running. Please try again shortly.',
 	split_conflict:
 		'A server in the backup matches one existing server by name and a different server by hostname:port. Resolve the conflict before restoring.',
 	bundle_too_large: 'Backup bundle exceeds the 10 MiB maximum allowed size.',
@@ -143,16 +155,31 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
 export async function exportBackupBundle(
 	selection: ExportSelection,
 	passphrase: string,
+	stepUp: BackupStepUp,
 	fetchFn: Fetch = fetch
 ): Promise<{ blob: Blob; filename: string }> {
 	const path = '/system/backup/export';
+	const payload: {
+		selection: ExportSelection;
+		passphrase: string;
+		currentPassword: string;
+		totpCode?: string;
+	} = {
+		selection,
+		passphrase,
+		currentPassword: stepUp.currentPassword
+	};
+	const trimmedCode = stepUp.totpCode?.trim();
+	if (trimmedCode) {
+		payload.totpCode = trimmedCode;
+	}
 	let res: Response;
 	try {
 		res = await fetchFn(API_BASE + path, {
 			method: 'POST',
 			credentials: 'same-origin',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ selection, passphrase })
+			body: JSON.stringify(payload)
 		});
 	} catch {
 		throw new BackupApiError(0, 'network_error', 'Unable to reach the Suar API');
@@ -165,11 +192,23 @@ export async function exportBackupBundle(
 	return { blob, filename };
 }
 
-function buildRestoreFormData(file: File, passphrase: string, conflictMode: ConflictMode): FormData {
+function buildRestoreFormData(
+	file: File,
+	passphrase: string,
+	conflictMode: ConflictMode,
+	stepUp?: BackupStepUp
+): FormData {
 	const form = new FormData();
 	form.append('file', file);
 	form.append('passphrase', passphrase);
 	form.append('conflictMode', conflictMode);
+	if (stepUp) {
+		form.append('currentPassword', stepUp.currentPassword);
+		const trimmedCode = stepUp.totpCode?.trim();
+		if (trimmedCode) {
+			form.append('totpCode', trimmedCode);
+		}
+	}
 	return form;
 }
 
@@ -202,6 +241,7 @@ export async function applyBackupRestore(
 	file: File,
 	passphrase: string,
 	conflictMode: ConflictMode,
+	stepUp: BackupStepUp,
 	fetchFn: Fetch = fetch
 ): Promise<RestoreResult> {
 	const path = '/system/backup/restore';
@@ -210,7 +250,7 @@ export async function applyBackupRestore(
 		res = await fetchFn(API_BASE + path, {
 			method: 'POST',
 			credentials: 'same-origin',
-			body: buildRestoreFormData(file, passphrase, conflictMode)
+			body: buildRestoreFormData(file, passphrase, conflictMode, stepUp)
 		});
 	} catch {
 		throw new BackupApiError(0, 'network_error', 'Unable to reach the Suar API');

@@ -74,7 +74,7 @@ func (l *backupLimiter) acquireSlot() (release func(), ok bool) {
 	}
 }
 
-func withBackupGuard(limiter *backupLimiter, next http.HandlerFunc) http.HandlerFunc {
+func withBackupRateLimit(limiter *backupLimiter, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		setBackupSecurityHeaders(w)
 		var userID int64
@@ -86,15 +86,18 @@ func withBackupGuard(limiter *backupLimiter, next http.HandlerFunc) http.Handler
 			writeErrorWithRetry(w, http.StatusTooManyRequests, "rate_limited", "too many backup requests, try again later", retryAfter)
 			return
 		}
-		release, ok := limiter.acquireSlot()
-		if !ok {
-			w.Header().Set("Retry-After", strconv.Itoa(backupBusyRetryAfterSecs))
-			writeErrorWithRetry(w, http.StatusTooManyRequests, "backup_busy", "too many concurrent backup operations, try again shortly", backupBusyRetryAfterSecs)
-			return
-		}
-		defer release()
 		next(w, r)
 	}
+}
+
+func acquireBackupSlot(w http.ResponseWriter, limiter *backupLimiter) (func(), bool) {
+	release, ok := limiter.acquireSlot()
+	if !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(backupBusyRetryAfterSecs))
+		writeErrorWithRetry(w, http.StatusTooManyRequests, "backup_busy", "too many concurrent backup operations, try again shortly", backupBusyRetryAfterSecs)
+		return nil, false
+	}
+	return release, true
 }
 
 // BackupService is the application contract consumed by the backup HTTP API.
@@ -104,11 +107,24 @@ type BackupService interface {
 	Restore(ctx context.Context, rawBundle []byte, passphrase string, mode backup.ConflictMode, actor backup.Actor) (*backup.RestoreResult, error)
 }
 
+// BackupStepUpVerifier verifies the current admin's account password (and a
+// fresh 6-digit TOTP code when 2FA is enabled) before high-blast-radius backup
+// export or restore operations run.
+type BackupStepUpVerifier interface {
+	VerifyStepUp(ctx context.Context, userID int64, currentPassword, totpCode string) error
+}
+
+type backupExportHTTPRequest struct {
+	backup.ExportRequest
+	CurrentPassword string `json:"currentPassword"`
+	TOTPCode        string `json:"totpCode"`
+}
+
 func registerBackupRoutes(mux *http.ServeMux, d Deps) {
 	limiter := newBackupLimiter(d.BackupNow)
-	mux.HandleFunc("POST /api/v1/system/backup/export", requireAuth(d.Auth, requireAdmin(withBackupGuard(limiter, handleBackupExport(d)))))
-	mux.HandleFunc("POST /api/v1/system/backup/preview", requireAuth(d.Auth, requireAdmin(withBackupGuard(limiter, handleBackupPreview(d)))))
-	mux.HandleFunc("POST /api/v1/system/backup/restore", requireAuth(d.Auth, requireAdmin(withBackupGuard(limiter, handleBackupRestore(d)))))
+	mux.HandleFunc("POST /api/v1/system/backup/export", requireAuth(d.Auth, requireAdmin(withBackupRateLimit(limiter, handleBackupExport(d, limiter)))))
+	mux.HandleFunc("POST /api/v1/system/backup/preview", requireAuth(d.Auth, requireAdmin(withBackupRateLimit(limiter, handleBackupPreview(d, limiter)))))
+	mux.HandleFunc("POST /api/v1/system/backup/restore", requireAuth(d.Auth, requireAdmin(withBackupRateLimit(limiter, handleBackupRestore(d, limiter)))))
 }
 
 func requireAdmin(next http.HandlerFunc) http.HandlerFunc {
@@ -143,7 +159,51 @@ func backupActorFromRequest(r *http.Request) backup.Actor {
 	return actor
 }
 
-func handleBackupExport(d Deps) http.HandlerFunc {
+func verifyBackupStepUp(w http.ResponseWriter, r *http.Request, d Deps, op, currentPassword, totpCode string) bool {
+	if d.BackupStepUp == nil {
+		writeError(w, http.StatusServiceUnavailable, "step_up_unavailable", "step-up verification service unavailable")
+		return false
+	}
+	if strings.TrimSpace(currentPassword) == "" {
+		writeError(w, http.StatusBadRequest, "step_up_required", "Current account password is required to export or restore a backup.")
+		return false
+	}
+	var userID int64
+	if id, ok := IdentityFrom(r.Context()); ok {
+		userID = id.ID
+	}
+	err := d.BackupStepUp.VerifyStepUp(r.Context(), userID, currentPassword, totpCode)
+	if err == nil {
+		return true
+	}
+	switch {
+	case errors.Is(err, auth.ErrStepUpInvalidPassword):
+		if d.Log != nil {
+			d.Log.Warn("backup step-up failed", "user_id", userID, "operation", op, "reason", "step_up_failed")
+		}
+		writeError(w, http.StatusForbidden, "step_up_failed", "Invalid current password.")
+	case errors.Is(err, auth.ErrStepUpTOTPRequired):
+		if d.Log != nil {
+			d.Log.Warn("backup step-up failed", "user_id", userID, "operation", op, "reason", "totp_required")
+		}
+		writeError(w, http.StatusForbidden, "totp_required", "Two-factor authentication code is required.")
+	case errors.Is(err, auth.ErrStepUpInvalidTOTP):
+		if d.Log != nil {
+			d.Log.Warn("backup step-up failed", "user_id", userID, "operation", op, "reason", "invalid_totp")
+		}
+		writeError(w, http.StatusForbidden, "invalid_totp", "Invalid two-factor authentication code.")
+	case errors.Is(err, auth.ErrVaultUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "vault_unavailable", "credential encryption vault unavailable")
+	default:
+		if d.Log != nil {
+			d.Log.Error("backup step-up error", "user_id", userID, "operation", op, "error", err)
+		}
+		writeError(w, http.StatusInternalServerError, "internal_error", "step-up verification failed")
+	}
+	return false
+}
+
+func handleBackupExport(d Deps, limiter *backupLimiter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		setBackupSecurityHeaders(w)
 		if d.Backup == nil {
@@ -151,7 +211,7 @@ func handleBackupExport(d Deps) http.HandlerFunc {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxBackupExportBody)
-		var req backup.ExportRequest
+		var req backupExportHTTPRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			var maxErr *http.MaxBytesError
 			if errors.As(err, &maxErr) {
@@ -161,8 +221,16 @@ func handleBackupExport(d Deps) http.HandlerFunc {
 			writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body")
 			return
 		}
+		if !verifyBackupStepUp(w, r, d, "export", req.CurrentPassword, req.TOTPCode) {
+			return
+		}
+		release, ok := acquireBackupSlot(w, limiter)
+		if !ok {
+			return
+		}
+		defer release()
 
-		raw, err := d.Backup.Export(r.Context(), req, backupActorFromRequest(r))
+		raw, err := d.Backup.Export(r.Context(), req.ExportRequest, backupActorFromRequest(r))
 		if err != nil {
 			writeBackupError(w, err)
 			return
@@ -176,17 +244,22 @@ func handleBackupExport(d Deps) http.HandlerFunc {
 	}
 }
 
-func handleBackupPreview(d Deps) http.HandlerFunc {
+func handleBackupPreview(d Deps, limiter *backupLimiter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		setBackupSecurityHeaders(w)
 		if d.Backup == nil {
 			writeError(w, http.StatusServiceUnavailable, "backup_unavailable", "backup service unavailable")
 			return
 		}
-		raw, passphrase, mode, ok := parseBackupMultipart(w, r)
+		raw, passphrase, mode, _, _, ok := parseBackupMultipart(w, r)
 		if !ok {
 			return
 		}
+		release, ok := acquireBackupSlot(w, limiter)
+		if !ok {
+			return
+		}
+		defer release()
 		res, err := d.Backup.Preview(r.Context(), raw, passphrase, mode)
 		if err != nil {
 			writeBackupError(w, err)
@@ -196,17 +269,25 @@ func handleBackupPreview(d Deps) http.HandlerFunc {
 	}
 }
 
-func handleBackupRestore(d Deps) http.HandlerFunc {
+func handleBackupRestore(d Deps, limiter *backupLimiter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		setBackupSecurityHeaders(w)
 		if d.Backup == nil {
 			writeError(w, http.StatusServiceUnavailable, "backup_unavailable", "backup service unavailable")
 			return
 		}
-		raw, passphrase, mode, ok := parseBackupMultipart(w, r)
+		raw, passphrase, mode, currentPassword, totpCode, ok := parseBackupMultipart(w, r)
 		if !ok {
 			return
 		}
+		if !verifyBackupStepUp(w, r, d, "restore", currentPassword, totpCode) {
+			return
+		}
+		release, ok := acquireBackupSlot(w, limiter)
+		if !ok {
+			return
+		}
+		defer release()
 		res, err := d.Backup.Restore(r.Context(), raw, passphrase, mode, backupActorFromRequest(r))
 		if err != nil {
 			writeBackupError(w, err)
@@ -216,16 +297,16 @@ func handleBackupRestore(d Deps) http.HandlerFunc {
 	}
 }
 
-func parseBackupMultipart(w http.ResponseWriter, r *http.Request) (raw []byte, passphrase string, mode backup.ConflictMode, ok bool) {
+func parseBackupMultipart(w http.ResponseWriter, r *http.Request) (raw []byte, passphrase string, mode backup.ConflictMode, currentPassword, totpCode string, ok bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBackupUploadBody)
 	if err := r.ParseMultipartForm(backup.MaxBundleBytes + 64<<10); err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			writeError(w, http.StatusRequestEntityTooLarge, "bundle_too_large", "backup bundle exceeds maximum allowed size")
-			return nil, "", "", false
+			return nil, "", "", "", "", false
 		}
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid multipart form")
-		return nil, "", "", false
+		return nil, "", "", "", "", false
 	}
 	if r.MultipartForm != nil {
 		defer func() { _ = r.MultipartForm.RemoveAll() }()
@@ -234,22 +315,22 @@ func parseBackupMultipart(w http.ResponseWriter, r *http.Request) (raw []byte, p
 	file, _, err := r.FormFile("file")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_bundle", "backup file is required")
-		return nil, "", "", false
+		return nil, "", "", "", "", false
 	}
 	defer func() { _ = file.Close() }()
 
 	raw, err = io.ReadAll(io.LimitReader(file, backup.MaxBundleBytes+1))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_bundle", "unable to read backup file")
-		return nil, "", "", false
+		return nil, "", "", "", "", false
 	}
 	if len(raw) > backup.MaxBundleBytes {
 		writeError(w, http.StatusRequestEntityTooLarge, "bundle_too_large", "backup bundle exceeds maximum allowed size")
-		return nil, "", "", false
+		return nil, "", "", "", "", false
 	}
 	if len(raw) == 0 {
 		writeError(w, http.StatusBadRequest, "invalid_bundle", "backup file is empty")
-		return nil, "", "", false
+		return nil, "", "", "", "", false
 	}
 
 	passphrase = r.FormValue("passphrase")
@@ -261,9 +342,11 @@ func parseBackupMultipart(w http.ResponseWriter, r *http.Request) (raw []byte, p
 	}
 	if err := backup.ValidateConflictMode(mode); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "conflictMode must be skip or overwrite")
-		return nil, "", "", false
+		return nil, "", "", "", "", false
 	}
-	return raw, passphrase, mode, true
+	currentPassword = r.FormValue("currentPassword")
+	totpCode = r.FormValue("totpCode")
+	return raw, passphrase, mode, currentPassword, totpCode, true
 }
 
 func writeBackupError(w http.ResponseWriter, err error) {

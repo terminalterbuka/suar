@@ -93,6 +93,9 @@ type Deps struct {
 	// Backup enables Admin-only portable configuration backup & restore endpoints.
 	// When nil, those endpoints return 503 Service Unavailable.
 	Backup BackupService
+	// BackupStepUp verifies the active admin's password (+ TOTP if enabled)
+	// before backup export or restore executes. Nil fails closed with 503.
+	BackupStepUp BackupStepUpVerifier
 	// BackupNow overrides the clock used by the backup rate limiter (tests only).
 	BackupNow func() time.Time
 }

@@ -382,6 +382,7 @@ func serve() error {
 		ScopeChecker: serverStore,
 		MCP:          mcpSvc,
 		Backup:       backupStore,
+		BackupStepUp: authSvc,
 		SessionTTL:   cfg.SessionTTL,
 		CookieSecure: cfg.CookieSecure,
 		WebDir:       cfg.WebDir,

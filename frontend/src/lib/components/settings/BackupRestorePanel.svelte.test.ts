@@ -76,11 +76,19 @@ describe('BackupRestorePanel', () => {
 		const watchlistsCheckbox = screen.getByTestId('export-domain-watchlists') as HTMLInputElement;
 		const passInput = screen.getByTestId('backup-export-passphrase') as HTMLInputElement;
 		const confirmInput = screen.getByTestId('backup-export-confirm') as HTMLInputElement;
+		const currentPwInput = screen.getByTestId('backup-export-current-password') as HTMLInputElement;
 
 		expect(passInput.getAttribute('autocomplete')).toBe('new-password');
 		expect(confirmInput.getAttribute('autocomplete')).toBe('new-password');
+		expect(currentPwInput.getAttribute('autocomplete')).toBe('current-password');
+		expect(screen.queryByTestId('backup-export-totp-code')).toBeNull();
 		expect(watchlistsCheckbox.checked).toBe(true);
 		expect(watchlistsCheckbox.disabled).toBe(false);
+
+		// Export button disabled until currentPassword is entered
+		expect((screen.getByTestId('backup-export-submit') as HTMLButtonElement).disabled).toBe(true);
+		await fireEvent.input(currentPwInput, { target: { value: 'admin-password' } });
+		expect((screen.getByTestId('backup-export-submit') as HTMLButtonElement).disabled).toBe(false);
 
 		// Uncheck servers -> auto-unchecks and disables watchlists
 		await fireEvent.click(serversCheckbox);
@@ -118,7 +126,8 @@ describe('BackupRestorePanel', () => {
 		await waitFor(() => {
 			expect(vi.mocked(exportBackupBundle)).toHaveBeenCalledWith(
 				{ servers: true, watchlists: false, alerts: false, runbooks: false, probes: false },
-				'valid-passphrase-123'
+				'valid-passphrase-123',
+				{ currentPassword: 'admin-password', totpCode: undefined }
 			);
 		});
 		expect(vi.mocked(triggerBlobDownload)).toHaveBeenCalledTimes(1);
@@ -127,6 +136,7 @@ describe('BackupRestorePanel', () => {
 		);
 		expect(passInput.value).toBe('');
 		expect(confirmInput.value).toBe('');
+		expect(currentPwInput.value).toBe('');
 	});
 
 	it('shows export API error cleanly', async () => {
@@ -139,6 +149,9 @@ describe('BackupRestorePanel', () => {
 		});
 		await fireEvent.input(screen.getByTestId('backup-export-confirm'), {
 			target: { value: 'valid-passphrase-123' }
+		});
+		await fireEvent.input(screen.getByTestId('backup-export-current-password'), {
+			target: { value: 'admin-password' }
 		});
 		await fireEvent.click(screen.getByTestId('backup-export-submit'));
 		await waitFor(() => {
@@ -185,6 +198,11 @@ describe('BackupRestorePanel', () => {
 		});
 		expect(screen.getByTestId('backup-preview-warnings')).toHaveTextContent('missing group');
 		expect(screen.getByTestId('backup-preview-conflicts')).toHaveTextContent('web-01');
+		// Apply remains disabled until current account password is entered
+		expect(applyBtn.disabled).toBe(true);
+		await fireEvent.input(screen.getByTestId('backup-restore-current-password'), {
+			target: { value: 'admin-password' }
+		});
 		expect(applyBtn.disabled).toBe(false);
 
 		// Changing conflictMode invalidates preview & shows overwrite warning
@@ -204,7 +222,7 @@ describe('BackupRestorePanel', () => {
 		});
 		expect(applyBtn.disabled).toBe(true);
 
-		// Preview clean again -> Apply Restore succeeds and clears passphrase
+		// Preview clean again -> Apply Restore succeeds and clears passphrase + step-up password
 		vi.mocked(previewBackupRestore).mockResolvedValueOnce(samplePreview);
 		await fireEvent.click(screen.getByTestId('conflict-mode-skip'));
 		await fireEvent.click(screen.getByTestId('backup-preview-submit'));
@@ -274,6 +292,9 @@ describe('BackupRestorePanel', () => {
 		});
 
 		// Successful download clears both inputs, notice, and copy feedback
+		await fireEvent.input(screen.getByTestId('backup-export-current-password'), {
+			target: { value: 'admin-password' }
+		});
 		await fireEvent.click(screen.getByTestId('backup-export-submit'));
 		await waitFor(() => {
 			expect(screen.getByTestId('backup-export-success')).toHaveTextContent(
@@ -342,12 +363,16 @@ describe('BackupRestorePanel', () => {
 		await fireEvent.input(screen.getByTestId('backup-export-confirm'), {
 			target: { value: 'standalone-probes-pass' }
 		});
+		await fireEvent.input(screen.getByTestId('backup-export-current-password'), {
+			target: { value: 'admin-password' }
+		});
 		await fireEvent.click(screen.getByTestId('backup-export-submit'));
 
 		await waitFor(() =>
 			expect(vi.mocked(exportBackupBundle)).toHaveBeenCalledWith(
 				{ servers: false, watchlists: false, alerts: false, runbooks: false, probes: true },
-				'standalone-probes-pass'
+				'standalone-probes-pass',
+				{ currentPassword: 'admin-password', totpCode: undefined }
 			)
 		);
 
@@ -362,5 +387,72 @@ describe('BackupRestorePanel', () => {
 
 		await waitFor(() => expect(screen.getByTestId('backup-preview-results')).toBeTruthy());
 		expect(screen.getByTestId('backup-preview-warnings')).toHaveTextContent('will restore standalone');
+	});
+
+	it('requires 2FA TOTP code when totpEnabled is true, keeps preview on 403, and clears invalid TOTP code', async () => {
+		vi.mocked(exportBackupBundle).mockResolvedValueOnce({
+			blob: new Blob(['enc']),
+			filename: 'totp-backup.suarbak'
+		});
+		vi.mocked(previewBackupRestore).mockResolvedValueOnce(samplePreview);
+		vi.mocked(applyBackupRestore).mockRejectedValueOnce(
+			new BackupApiError(403, 'invalid_totp', 'Invalid two-factor authentication code.')
+		);
+
+		render(BackupRestorePanel, { props: { totpEnabled: true } });
+
+		// Export requires both currentPassword and 6-digit totpCode
+		const exportBtn = screen.getByTestId('backup-export-submit') as HTMLButtonElement;
+		await fireEvent.input(screen.getByTestId('backup-export-passphrase'), {
+			target: { value: 'valid-passphrase-123' }
+		});
+		await fireEvent.input(screen.getByTestId('backup-export-confirm'), {
+			target: { value: 'valid-passphrase-123' }
+		});
+		await fireEvent.input(screen.getByTestId('backup-export-current-password'), {
+			target: { value: 'admin-password' }
+		});
+		expect(exportBtn.disabled).toBe(true);
+		await fireEvent.input(screen.getByTestId('backup-export-totp-code'), {
+			target: { value: '123456' }
+		});
+		expect(exportBtn.disabled).toBe(false);
+		await fireEvent.click(exportBtn);
+		await waitFor(() =>
+			expect(vi.mocked(exportBackupBundle)).toHaveBeenCalledWith(
+				{ servers: true, watchlists: true, alerts: true, runbooks: true, probes: true },
+				'valid-passphrase-123',
+				{ currentPassword: 'admin-password', totpCode: '123456' }
+			)
+		);
+
+		// Restore preview works without step-up; invalid_totp keeps preview open & clears code
+		const file = new File(['cipher'], 'totp.suarbak');
+		await fireEvent.change(screen.getByTestId('backup-restore-file'), {
+			target: { files: [file] }
+		});
+		await fireEvent.input(screen.getByTestId('backup-restore-passphrase'), {
+			target: { value: 'bundle-pass-123' }
+		});
+		await fireEvent.click(screen.getByTestId('backup-preview-submit'));
+		await waitFor(() => expect(screen.getByTestId('backup-preview-results')).toBeTruthy());
+
+		const applyBtn = screen.getByTestId('backup-apply-submit') as HTMLButtonElement;
+		const restoreTotp = screen.getByTestId('backup-restore-totp-code') as HTMLInputElement;
+		await fireEvent.input(screen.getByTestId('backup-restore-current-password'), {
+			target: { value: 'admin-password' }
+		});
+		expect(applyBtn.disabled).toBe(true);
+		await fireEvent.input(restoreTotp, { target: { value: '999999' } });
+		expect(applyBtn.disabled).toBe(false);
+		await fireEvent.click(applyBtn);
+
+		await waitFor(() => {
+			expect(screen.getByTestId('backup-restore-error')).toHaveTextContent(
+				'Invalid two-factor authentication code'
+			);
+		});
+		expect(screen.getByTestId('backup-preview-results')).toBeTruthy();
+		expect(restoreTotp.value).toBe('');
 	});
 });

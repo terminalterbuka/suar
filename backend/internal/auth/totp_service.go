@@ -679,6 +679,78 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, userID int64, cur
 	return codes, err
 }
 
+// Step-up authentication sentinel errors (used for high-blast-radius operations
+// such as .suarbak export/restore without terminating the active session).
+var (
+	ErrStepUpInvalidPassword = errors.New("invalid current password")
+	ErrStepUpTOTPRequired    = errors.New("two-factor authentication code is required")
+	ErrStepUpInvalidTOTP     = errors.New("invalid two-factor authentication code")
+)
+
+// VerifyStepUp verifies the active user's current password and, if 2FA/TOTP is
+// enabled on the account, a fresh 6-digit TOTP code with anti-replay tracking.
+func (s *Service) VerifyStepUp(ctx context.Context, userID int64, currentPassword, totpCode string) error {
+	if userID <= 0 {
+		return ErrNoUser
+	}
+	if strings.TrimSpace(currentPassword) == "" {
+		return ErrStepUpInvalidPassword
+	}
+
+	return runDBTx(ctx, s.store.db, func(tx *sql.Tx) error {
+		if _, err := lockActiveUserWithPasswordTx(ctx, tx, userID, currentPassword); err != nil {
+			if errors.Is(err, ErrInvalidCredentials) {
+				return ErrStepUpInvalidPassword
+			}
+			return err
+		}
+
+		var (
+			encryptedSecret []byte
+			enabled         bool
+			lastUsedStep    sql.NullInt64
+		)
+		err := tx.QueryRowContext(ctx,
+			`SELECT encrypted_secret, enabled, last_used_step FROM user_totp WHERE user_id = $1 FOR UPDATE`,
+			userID,
+		).Scan(&encryptedSecret, &enabled, &lastUsedStep)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && !enabled) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		trimmedCode := strings.TrimSpace(totpCode)
+		if trimmedCode == "" {
+			return ErrStepUpTOTPRequired
+		}
+		if !isSixDigits(trimmedCode) {
+			return ErrStepUpInvalidTOTP
+		}
+		if err := s.requireVault(); err != nil {
+			return err
+		}
+		plain, err := s.vault.Decrypt(string(encryptedSecret), totpAAD(userID))
+		if err != nil {
+			return fmt.Errorf("decrypt totp secret: %w", err)
+		}
+		now := s.now().UTC()
+		matchedStep, ok := VerifyTOTP(string(plain), trimmedCode, now)
+		if !ok || (lastUsedStep.Valid && matchedStep <= lastUsedStep.Int64) {
+			return ErrStepUpInvalidTOTP
+		}
+
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE user_totp SET last_used_step = $1, updated_at = $2 WHERE user_id = $3`,
+			matchedStep, now, userID,
+		); err != nil {
+			return err
+		}
+		return nil
+	})
+}
+
 func lockActiveUserWithPasswordTx(ctx context.Context, tx *sql.Tx, userID int64, currentPassword string) (User, error) {
 	u, err := scanUser(tx.QueryRowContext(ctx,
 		`SELECT `+userColumns+` FROM users WHERE id = $1 FOR UPDATE`,

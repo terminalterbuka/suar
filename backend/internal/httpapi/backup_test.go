@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,16 +42,30 @@ func (f *fakeBackupService) Restore(ctx context.Context, raw []byte, passphrase 
 	return f.restoreFn(ctx, raw, passphrase, mode, actor)
 }
 
+type fakeBackupStepUp struct {
+	fn    func(ctx context.Context, userID int64, currentPassword, totpCode string) error
+	calls atomic.Int64
+}
+
+func (f *fakeBackupStepUp) VerifyStepUp(ctx context.Context, userID int64, currentPassword, totpCode string) error {
+	f.calls.Add(1)
+	if f.fn != nil {
+		return f.fn(ctx, userID, currentPassword, totpCode)
+	}
+	return nil
+}
+
 func newBackupTestHandler(id auth.Identity, svc BackupService) http.Handler {
 	return NewHandler(Deps{
-		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Health: fakeHealth{},
-		Auth:   &fakeAuth{loginUser: id},
-		Backup: svc,
+		Log:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Health:       fakeHealth{},
+		Auth:         &fakeAuth{loginUser: id},
+		Backup:       svc,
+		BackupStepUp: &fakeBackupStepUp{},
 	})
 }
 
-func newBackupMultipartRequest(t *testing.T, path string, fileBytes []byte, includeFile bool, passphrase, conflictMode string) *http.Request {
+func newBackupMultipartRequestWithStepUp(t *testing.T, path string, fileBytes []byte, includeFile bool, passphrase, conflictMode, currentPassword, totpCode string) *http.Request {
 	t.Helper()
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
@@ -71,6 +86,16 @@ func newBackupMultipartRequest(t *testing.T, path string, fileBytes []byte, incl
 			t.Fatalf("write conflictMode: %v", err)
 		}
 	}
+	if currentPassword != "" {
+		if err := w.WriteField("currentPassword", currentPassword); err != nil {
+			t.Fatalf("write currentPassword: %v", err)
+		}
+	}
+	if totpCode != "" {
+		if err := w.WriteField("totpCode", totpCode); err != nil {
+			t.Fatalf("write totpCode: %v", err)
+		}
+	}
 	if err := w.Close(); err != nil {
 		t.Fatalf("close multipart writer: %v", err)
 	}
@@ -78,6 +103,10 @@ func newBackupMultipartRequest(t *testing.T, path string, fileBytes []byte, incl
 	req.Header.Set("Content-Type", w.FormDataContentType())
 	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sess-token"})
 	return req
+}
+
+func newBackupMultipartRequest(t *testing.T, path string, fileBytes []byte, includeFile bool, passphrase, conflictMode string) *http.Request {
+	return newBackupMultipartRequestWithStepUp(t, path, fileBytes, includeFile, passphrase, conflictMode, "admin-secret", "")
 }
 
 func TestBackupRBACAndAuth(t *testing.T) {
@@ -167,6 +196,7 @@ func TestBackupHTTPValidationAndErrorMapping(t *testing.T) {
 		Backup: &fakeBackupService{
 			exportFn: func(context.Context, backup.ExportRequest, backup.Actor) ([]byte, error) { return []byte("x"), nil },
 		},
+		BackupStepUp: &fakeBackupStepUp{},
 		BackupNow: func() time.Time {
 			now = now.Add(time.Minute)
 			return now
@@ -293,7 +323,7 @@ func TestBackupHTTPEndToEndPG(t *testing.T) {
 	hB := newBackupTestHandler(admin, backup.NewStore(dbB, vault.New(keyB), audit.NewStore(dbB), "2.5.0"))
 
 	pass := "http-roundtrip-passphrase-123"
-	exportBody := `{"selection":{"servers":true,"watchlists":false,"alerts":false,"runbooks":false},"passphrase":"` + pass + `"}`
+	exportBody := `{"selection":{"servers":true,"watchlists":false,"alerts":false,"runbooks":false},"passphrase":"` + pass + `","currentPassword":"admin-secret"}`
 
 	// 1. Export
 	expReq := httptest.NewRequest(http.MethodPost, "/api/v1/system/backup/export", strings.NewReader(exportBody))
@@ -390,6 +420,7 @@ func TestBackupRateLimitAndConcurrency(t *testing.T) {
 				return &backup.RestoreResult{}, nil
 			},
 		},
+		BackupStepUp: &fakeBackupStepUp{},
 		BackupNow: func() time.Time {
 			mu.Lock()
 			defer mu.Unlock()
@@ -398,7 +429,7 @@ func TestBackupRateLimitAndConcurrency(t *testing.T) {
 	})
 
 	doExport := func() *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/system/backup/export", strings.NewReader(`{}`))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/system/backup/export", strings.NewReader(`{"currentPassword":"admin-secret"}`))
 		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sess-token"})
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -441,7 +472,8 @@ func TestBackupRateLimitAndConcurrency(t *testing.T) {
 				return []byte("ok"), nil
 			},
 		},
-		BackupNow: func() time.Time { return time.Date(2026, 12, 24, 17, 0, 0, 0, time.UTC) },
+		BackupStepUp: &fakeBackupStepUp{},
+		BackupNow:    func() time.Time { return time.Date(2026, 12, 24, 17, 0, 0, 0, time.UTC) },
 	})
 
 	var wg sync.WaitGroup
@@ -450,7 +482,7 @@ func TestBackupRateLimitAndConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/system/backup/export", strings.NewReader(`{}`))
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/system/backup/export", strings.NewReader(`{"currentPassword":"admin-secret"}`))
 			req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sess-token"})
 			rec := httptest.NewRecorder()
 			ch.ServeHTTP(rec, req)
@@ -460,7 +492,7 @@ func TestBackupRateLimitAndConcurrency(t *testing.T) {
 	<-started
 	<-started
 
-	req3 := httptest.NewRequest(http.MethodPost, "/api/v1/system/backup/export", strings.NewReader(`{}`))
+	req3 := httptest.NewRequest(http.MethodPost, "/api/v1/system/backup/export", strings.NewReader(`{"currentPassword":"admin-secret"}`))
 	req3.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sess-token"})
 	rec3 := httptest.NewRecorder()
 	ch.ServeHTTP(rec3, req3)
@@ -474,5 +506,136 @@ func TestBackupRateLimitAndConcurrency(t *testing.T) {
 		if code != http.StatusOK {
 			t.Fatalf("concurrent op %d expected 200, got %d", i, code)
 		}
+	}
+}
+
+func TestBackupStepUpAuthMatrixAndBruteForceLimit(t *testing.T) {
+	admin := auth.Identity{ID: 1, Username: "admin", Role: auth.RoleAdmin, AccessScope: auth.AccessScopeAll}
+	noop := &fakeBackupService{
+		exportFn: func(context.Context, backup.ExportRequest, backup.Actor) ([]byte, error) { return []byte("bak"), nil },
+		previewFn: func(context.Context, []byte, string, backup.ConflictMode) (*backup.PreviewResult, error) {
+			return &backup.PreviewResult{}, nil
+		},
+		restoreFn: func(context.Context, []byte, string, backup.ConflictMode, backup.Actor) (*backup.RestoreResult, error) {
+			return &backup.RestoreResult{}, nil
+		},
+	}
+
+	// 1. Nil verifier fails closed with 503.
+	nilVerifierH := NewHandler(Deps{
+		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Health: fakeHealth{},
+		Auth:   &fakeAuth{loginUser: admin},
+		Backup: noop,
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/system/backup/export", strings.NewReader(`{"currentPassword":"pw"}`))
+	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sess-token"})
+	rec := httptest.NewRecorder()
+	nilVerifierH.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "step_up_unavailable") {
+		t.Fatalf("nil verifier expected 503 step_up_unavailable, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Preview works without step-up credentials.
+	prevH := newBackupTestHandler(admin, noop)
+	rec = httptest.NewRecorder()
+	prevH.ServeHTTP(rec, newBackupMultipartRequestWithStepUp(t, "/api/v1/system/backup/preview", []byte("abc"), true, "pass", "skip", "", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview without step-up expected 200, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Export & Restore error matrix (never returns 401, never leaks secrets).
+	cases := []struct {
+		name     string
+		pass     string
+		totp     string
+		vErr     error
+		wantHTTP int
+		wantCode string
+	}{
+		{"missing_password", "", "", nil, http.StatusBadRequest, "step_up_required"},
+		{"wrong_password", "super-secret-wrong", "", auth.ErrStepUpInvalidPassword, http.StatusForbidden, "step_up_failed"},
+		{"totp_required", "good-pass", "", auth.ErrStepUpTOTPRequired, http.StatusForbidden, "totp_required"},
+		{"invalid_totp", "good-pass", "654321", auth.ErrStepUpInvalidTOTP, http.StatusForbidden, "invalid_totp"},
+		{"vault_unavailable", "good-pass", "123456", auth.ErrVaultUnavailable, http.StatusServiceUnavailable, "vault_unavailable"},
+		{"internal_error", "good-pass", "123456", errors.New("db-secret-boom"), http.StatusInternalServerError, "internal_error"},
+		{"valid_step_up", "good-pass", "123456", nil, http.StatusOK, ""},
+	}
+	for _, tc := range cases {
+		t.Run("export_"+tc.name, func(t *testing.T) {
+			h := NewHandler(Deps{
+				Log:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+				Health:       fakeHealth{},
+				Auth:         &fakeAuth{loginUser: admin},
+				Backup:       noop,
+				BackupStepUp: &fakeBackupStepUp{fn: func(context.Context, int64, string, string) error { return tc.vErr }},
+			})
+			body := `{"currentPassword":"` + tc.pass + `","totpCode":"` + tc.totp + `"}`
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/system/backup/export", strings.NewReader(body))
+			req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sess-token"})
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.wantHTTP {
+				t.Fatalf("got %d want %d body=%s", rec.Code, tc.wantHTTP, rec.Body.String())
+			}
+			if tc.wantCode != "" && !strings.Contains(rec.Body.String(), tc.wantCode) {
+				t.Fatalf("missing %q in %s", tc.wantCode, rec.Body.String())
+			}
+			if tc.pass != "" && strings.Contains(rec.Body.String(), tc.pass) {
+				t.Fatalf("leaked password in %s", rec.Body.String())
+			}
+			if tc.totp != "" && strings.Contains(rec.Body.String(), tc.totp) {
+				t.Fatalf("leaked totp in %s", rec.Body.String())
+			}
+		})
+		t.Run("restore_"+tc.name, func(t *testing.T) {
+			h := NewHandler(Deps{
+				Log:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+				Health:       fakeHealth{},
+				Auth:         &fakeAuth{loginUser: admin},
+				Backup:       noop,
+				BackupStepUp: &fakeBackupStepUp{fn: func(context.Context, int64, string, string) error { return tc.vErr }},
+			})
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, newBackupMultipartRequestWithStepUp(t, "/api/v1/system/backup/restore", []byte("abc"), true, "pass", "skip", tc.pass, tc.totp))
+			if rec.Code != tc.wantHTTP {
+				t.Fatalf("got %d want %d body=%s", rec.Code, tc.wantHTTP, rec.Body.String())
+			}
+			if tc.wantCode != "" && !strings.Contains(rec.Body.String(), tc.wantCode) {
+				t.Fatalf("missing %q in %s", tc.wantCode, rec.Body.String())
+			}
+		})
+	}
+
+	// 4. Brute-force protection: 5 wrong attempts hit 403, 6th hits 429 BEFORE verifier runs.
+	verifier := &fakeBackupStepUp{fn: func(context.Context, int64, string, string) error {
+		return auth.ErrStepUpInvalidPassword
+	}}
+	bfHandler := NewHandler(Deps{
+		Log:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Health:       fakeHealth{},
+		Auth:         &fakeAuth{loginUser: admin},
+		Backup:       noop,
+		BackupStepUp: verifier,
+		BackupNow:    func() time.Time { return time.Date(2026, 12, 25, 4, 0, 0, 0, time.UTC) },
+	})
+	for i := 0; i < backupRateMaxPerWindow; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/system/backup/export", strings.NewReader(`{"currentPassword":"wrong"}`))
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sess-token"})
+		rec := httptest.NewRecorder()
+		bfHandler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("attempt %d expected 403, got %d", i+1, rec.Code)
+		}
+	}
+	req6 := httptest.NewRequest(http.MethodPost, "/api/v1/system/backup/export", strings.NewReader(`{"currentPassword":"wrong"}`))
+	req6.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sess-token"})
+	rec6 := httptest.NewRecorder()
+	bfHandler.ServeHTTP(rec6, req6)
+	if rec6.Code != http.StatusTooManyRequests {
+		t.Fatalf("6th attempt expected 429, got %d", rec6.Code)
+	}
+	if got := int(verifier.calls.Load()); got != backupRateMaxPerWindow {
+		t.Fatalf("verifier called %d times, want %d (6th should be blocked before verifier)", got, backupRateMaxPerWindow)
 	}
 }

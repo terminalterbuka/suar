@@ -63,6 +63,7 @@ describe('backup API client', () => {
 		const result = await exportBackupBundle(
 			{ servers: true, watchlists: false, alerts: false, runbooks: false },
 			'strong-passphrase-123',
+			{ currentPassword: 'admin-password', totpCode: '123456' },
 			fetchMock
 		);
 
@@ -72,7 +73,13 @@ describe('backup API client', () => {
 			'/api/v1/system/backup/export',
 			expect.objectContaining({
 				method: 'POST',
-				credentials: 'same-origin'
+				credentials: 'same-origin',
+				body: JSON.stringify({
+					selection: { servers: true, watchlists: false, alerts: false, runbooks: false },
+					passphrase: 'strong-passphrase-123',
+					currentPassword: 'admin-password',
+					totpCode: '123456'
+				})
 			})
 		);
 	});
@@ -82,6 +89,7 @@ describe('backup API client', () => {
 		const result = await exportBackupBundle(
 			{ servers: true, watchlists: false, alerts: false, runbooks: false },
 			'strong-passphrase-123',
+			{ currentPassword: 'admin-password' },
 			fetchMock
 		);
 		expect(result.filename).toBe(DEFAULT_BACKUP_FILENAME);
@@ -93,6 +101,7 @@ describe('backup API client', () => {
 			exportBackupBundle(
 				{ servers: true, watchlists: false, alerts: false, runbooks: false },
 				'strong-passphrase-123',
+				{ currentPassword: 'admin-password' },
 				netFail
 			)
 		).rejects.toMatchObject({ status: 0, code: 'network_error' });
@@ -106,6 +115,7 @@ describe('backup API client', () => {
 			exportBackupBundle(
 				{ servers: true, watchlists: false, alerts: false, runbooks: false },
 				'strong-passphrase-123',
+				{ currentPassword: 'admin-password' },
 				badResp
 			)
 		).rejects.toMatchObject({ status: 503, code: 'vault_unavailable' });
@@ -119,6 +129,7 @@ describe('backup API client', () => {
 			expect(form.get('file')).toBe(file);
 			expect(form.get('passphrase')).toBe('my-passphrase');
 			expect(form.get('conflictMode')).toBe('overwrite');
+			expect(form.get('currentPassword')).toBeNull();
 			return new Response(JSON.stringify(samplePreview), { status: 200 });
 		});
 
@@ -130,10 +141,18 @@ describe('backup API client', () => {
 			expect(form.get('file')).toBe(file);
 			expect(form.get('passphrase')).toBe('my-passphrase');
 			expect(form.get('conflictMode')).toBe('skip');
+			expect(form.get('currentPassword')).toBe('admin-password');
+			expect(form.get('totpCode')).toBe('654321');
 			return new Response(JSON.stringify(sampleRestore), { status: 200 });
 		});
 
-		const res = await applyBackupRestore(file, 'my-passphrase', 'skip', restoreFetch);
+		const res = await applyBackupRestore(
+			file,
+			'my-passphrase',
+			'skip',
+			{ currentPassword: 'admin-password', totpCode: '654321' },
+			restoreFetch
+		);
 		expect(res.created.servers).toBe(2);
 	});
 
@@ -146,10 +165,17 @@ describe('backup API client', () => {
 			[400, 'unsupported_version'],
 			[400, 'invalid_bundle'],
 			[400, 'invalid_request'],
+			[400, 'step_up_required'],
 			[403, 'forbidden'],
+			[403, 'step_up_failed'],
+			[403, 'totp_required'],
+			[403, 'invalid_totp'],
 			[409, 'split_conflict'],
 			[413, 'bundle_too_large'],
+			[429, 'rate_limited'],
+			[429, 'backup_busy'],
 			[503, 'vault_unavailable'],
+			[503, 'step_up_unavailable'],
 			[503, 'backup_unavailable'],
 			[500, 'internal_error']
 		] as const;
@@ -170,7 +196,9 @@ describe('backup API client', () => {
 		const flatFail = vi.fn().mockResolvedValue(
 			new Response(JSON.stringify({ code: 'split_conflict', error: 'conflict' }), { status: 409 })
 		);
-		await expect(applyBackupRestore(file, 'p', 'overwrite', flatFail)).rejects.toMatchObject({
+		await expect(
+			applyBackupRestore(file, 'p', 'overwrite', { currentPassword: 'pw' }, flatFail)
+		).rejects.toMatchObject({
 			status: 409,
 			code: 'split_conflict',
 			message: 'conflict'
@@ -183,7 +211,9 @@ describe('backup API client', () => {
 		});
 
 		const netRes = vi.fn().mockRejectedValue(new Error('down'));
-		await expect(applyBackupRestore(file, 'p', 'skip', netRes)).rejects.toMatchObject({
+		await expect(
+			applyBackupRestore(file, 'p', 'skip', { currentPassword: 'pw' }, netRes)
+		).rejects.toMatchObject({
 			status: 0,
 			code: 'network_error'
 		});

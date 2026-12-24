@@ -13,7 +13,8 @@ const AUTH_PASSWORD_ALLOWLIST = [
 	'/src/routes/setup/',
 	'/src/routes/(app)/account/',
 	'/src/routes/(app)/settings/',
-	'/src/lib/components/settings/TwoFactorCard.svelte'
+	'/src/lib/components/settings/TwoFactorCard.svelte',
+	'/src/lib/components/settings/BackupRestorePanel.svelte'
 ];
 
 describe('anti-autofill password guardrail', () => {

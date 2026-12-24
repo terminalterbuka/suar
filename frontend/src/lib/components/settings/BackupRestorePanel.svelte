@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import { page } from '$app/state';
 	import {
 		AlertCircle,
 		AlertTriangle,
@@ -35,6 +36,14 @@
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
 
+	interface Props {
+		/** Optional override for whether the current admin requires a 2FA code for step-up. */
+		totpEnabled?: boolean;
+	}
+
+	const { totpEnabled: totpEnabledProp }: Props = $props();
+	const requiresTotp = $derived(totpEnabledProp ?? page.data?.user?.totpEnabled === true);
+
 	const ENTITY_ROWS: ReadonlyArray<{ key: keyof EntityCounts; label: string }> = [
 		{ key: 'serverGroups', label: 'Server groups' },
 		{ key: 'serverTags', label: 'Server tags' },
@@ -56,6 +65,8 @@
 	let exportProbes = $state(true);
 	let exportPassphrase = $state('');
 	let exportConfirmPassphrase = $state('');
+	let exportCurrentPassword = $state('');
+	let exportTotpCode = $state('');
 	let showExportPassphrase = $state(false);
 	let exportGeneratedNotice = $state(false);
 	let exportCopied = $state(false);
@@ -67,6 +78,8 @@
 	// Restore state
 	let restoreFile = $state<File | null>(null);
 	let restorePassphrase = $state('');
+	let restoreCurrentPassword = $state('');
+	let restoreTotpCode = $state('');
 	let showRestorePassphrase = $state(false);
 	let conflictMode = $state<ConflictMode>('skip');
 	let previewBusy = $state(false);
@@ -82,8 +95,19 @@
 	const hasSplitConflict = $derived(
 		preview !== null && preview.conflicts.some((c) => c.reason === 'split_conflict')
 	);
+	const canSubmitExport = $derived(
+		!exportBusy &&
+			exportCurrentPassword.length > 0 &&
+			(!requiresTotp || exportTotpCode.trim().length === 6)
+	);
 	const canApplyRestore = $derived(
-		preview !== null && !hasSplitConflict && !restoreBusy && !previewBusy && restoreFile !== null
+		preview !== null &&
+			!hasSplitConflict &&
+			!restoreBusy &&
+			!previewBusy &&
+			restoreFile !== null &&
+			restoreCurrentPassword.length > 0 &&
+			(!requiresTotp || restoreTotpCode.trim().length === 6)
 	);
 
 	function clearCopiedTimer(): void {
@@ -98,6 +122,8 @@
 	function resetExportPassphraseState(): void {
 		exportPassphrase = '';
 		exportConfirmPassphrase = '';
+		exportCurrentPassword = '';
+		exportTotpCode = '';
 		showExportPassphrase = false;
 		exportGeneratedNotice = false;
 		exportCopied = false;
@@ -209,6 +235,14 @@
 			exportError = 'Passphrase and confirmation do not match.';
 			return;
 		}
+		if (exportCurrentPassword.length === 0) {
+			exportError = 'Current account password is required to export a backup.';
+			return;
+		}
+		if (requiresTotp && exportTotpCode.trim().length !== 6) {
+			exportError = 'Enter your 6-digit two-factor authentication code.';
+			return;
+		}
 
 		const selection: ExportSelection = {
 			servers: exportServers,
@@ -220,11 +254,17 @@
 
 		exportBusy = true;
 		try {
-			const { blob, filename } = await exportBackupBundle(selection, exportPassphrase);
+			const { blob, filename } = await exportBackupBundle(selection, exportPassphrase, {
+				currentPassword: exportCurrentPassword,
+				totpCode: requiresTotp ? exportTotpCode.trim() : undefined
+			});
 			triggerBlobDownload(blob, filename);
 			resetExportPassphraseState();
 			exportSuccess = `Encrypted backup downloaded: ${filename}`;
 		} catch (err) {
+			if (err instanceof Error && 'code' in err && (err as { code?: string }).code === 'invalid_totp') {
+				exportTotpCode = '';
+			}
 			exportError = formatBackupError(err);
 		} finally {
 			exportBusy = false;
@@ -266,16 +306,24 @@
 		restoreError = null;
 		restoreBusy = true;
 		try {
-			const result = await applyBackupRestore(restoreFile, restorePassphrase, conflictMode);
+			const result = await applyBackupRestore(restoreFile, restorePassphrase, conflictMode, {
+				currentPassword: restoreCurrentPassword,
+				totpCode: requiresTotp ? restoreTotpCode.trim() : undefined
+			});
 			restoreResult = result;
 			preview = null;
 			restorePassphrase = '';
+			restoreCurrentPassword = '';
+			restoreTotpCode = '';
 			showRestorePassphrase = false;
 			if (fileInputEl) {
 				fileInputEl.value = '';
 			}
 			restoreFile = null;
 		} catch (err) {
+			if (err instanceof Error && 'code' in err && (err as { code?: string }).code === 'invalid_totp') {
+				restoreTotpCode = '';
+			}
 			restoreError = formatBackupError(err);
 		} finally {
 			restoreBusy = false;
@@ -500,13 +548,60 @@
 					</div>
 				</div>
 
+				<div class="space-y-3 rounded-md border border-border bg-muted/20 p-3">
+					<div class="space-y-0.5">
+						<p class="text-xs font-medium text-foreground">Confirm your identity</p>
+						<p class="text-[11px] text-muted-foreground">
+							Enter your Suar account password{requiresTotp ? ' and a fresh 6-digit 2FA code' : ''} (separate from the archive passphrase above).
+						</p>
+					</div>
+					<div class="grid grid-cols-1 gap-3 {requiresTotp ? 'sm:grid-cols-2' : ''}">
+						<div class="space-y-1.5">
+							<label for="backup-export-current-password" class="text-xs font-medium text-foreground">
+								Current account password
+							</label>
+							<input
+								id="backup-export-current-password"
+								data-testid="backup-export-current-password"
+								type="password"
+								autocomplete="current-password"
+								required
+								bind:value={exportCurrentPassword}
+								disabled={exportBusy}
+								placeholder="Your Suar login password"
+								class="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+							/>
+						</div>
+						{#if requiresTotp}
+							<div class="space-y-1.5">
+								<label for="backup-export-totp-code" class="text-xs font-medium text-foreground">
+									2FA verification code
+								</label>
+								<input
+									id="backup-export-totp-code"
+									data-testid="backup-export-totp-code"
+									type="text"
+									inputmode="numeric"
+									autocomplete="one-time-code"
+									maxlength="6"
+									required
+									bind:value={exportTotpCode}
+									disabled={exportBusy}
+									placeholder="123456"
+									class="h-8 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground placeholder:font-sans placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+								/>
+							</div>
+						{/if}
+					</div>
+				</div>
+
 				<div class="flex items-start gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-[11px] text-muted-foreground">
 					<ShieldAlert class="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
 					<span>Suar never stores your backup passphrase. Keep it in a password manager — it is required to restore this file on any host.</span>
 				</div>
 			</Card.Content>
 			<Card.Footer class="justify-end border-t border-border px-5 py-3.5">
-				<Button type="submit" size="sm" disabled={exportBusy} data-testid="backup-export-submit">
+				<Button type="submit" size="sm" disabled={!canSubmitExport} data-testid="backup-export-submit">
 					{#if exportBusy}
 						<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
 					{:else}
@@ -769,6 +864,52 @@
 										</li>
 									{/each}
 								</ul>
+							</div>
+						{/if}
+						{#if !hasSplitConflict}
+							<div class="space-y-3 border-t border-border pt-3">
+								<div class="space-y-0.5">
+									<p class="text-xs font-medium text-foreground">Confirm your identity to apply restore</p>
+									<p class="text-[11px] text-muted-foreground">
+										Enter your Suar account password{requiresTotp ? ' and a fresh 6-digit 2FA code' : ''}. Preview results remain visible if verification fails.
+									</p>
+								</div>
+								<div class="grid grid-cols-1 gap-3 {requiresTotp ? 'sm:grid-cols-2' : ''}">
+									<div class="space-y-1.5">
+										<label for="backup-restore-current-password" class="text-xs font-medium text-foreground">
+											Current account password
+										</label>
+										<input
+											id="backup-restore-current-password"
+											data-testid="backup-restore-current-password"
+											type="password"
+											autocomplete="current-password"
+											bind:value={restoreCurrentPassword}
+											disabled={restoreBusy}
+											placeholder="Your Suar login password"
+											class="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+										/>
+									</div>
+									{#if requiresTotp}
+										<div class="space-y-1.5">
+											<label for="backup-restore-totp-code" class="text-xs font-medium text-foreground">
+												2FA verification code
+											</label>
+											<input
+												id="backup-restore-totp-code"
+												data-testid="backup-restore-totp-code"
+												type="text"
+												inputmode="numeric"
+												autocomplete="one-time-code"
+												maxlength="6"
+												bind:value={restoreTotpCode}
+												disabled={restoreBusy}
+												placeholder="123456"
+												class="h-8 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground placeholder:font-sans placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+											/>
+										</div>
+									{/if}
+								</div>
 							</div>
 						{/if}
 					</div>

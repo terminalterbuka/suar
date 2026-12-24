@@ -442,3 +442,71 @@ func TestTwoFactorLifecyclePostgres(t *testing.T) {
 		t.Fatalf("CleanupExpired = %d, err = %v", cleaned, err)
 	}
 }
+
+func TestVerifyStepUp(t *testing.T) {
+	ctx := context.Background()
+	db, _, svc, userSvc, clock := newUserTestEnv(t)
+	svc.ConfigureTwoFactor(testVaultKey(t), audit.NewStore(db))
+
+	user, err := userSvc.CreateUser(ctx, 1, "stepup-admin", "adminpass123", RoleAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. User without 2FA: empty/wrong password rejected, right password passes without TOTP.
+	if err := svc.VerifyStepUp(ctx, user.ID, "", ""); !errors.Is(err, ErrStepUpInvalidPassword) {
+		t.Fatalf("empty pass err = %v, want ErrStepUpInvalidPassword", err)
+	}
+	if err := svc.VerifyStepUp(ctx, user.ID, "wrongpass", ""); !errors.Is(err, ErrStepUpInvalidPassword) {
+		t.Fatalf("wrong pass err = %v, want ErrStepUpInvalidPassword", err)
+	}
+	if err := svc.VerifyStepUp(ctx, user.ID, "adminpass123", ""); err != nil {
+		t.Fatalf("valid pass without 2FA err = %v", err)
+	}
+
+	// 2. Enroll 2FA for user.
+	setup, err := svc.SetupTwoFactor(ctx, user.ID, "adminpass123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawSecret, err := decodeTOTPSecret(setup.Secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code0, err := GenerateTOTPCode(rawSecret, clock.Now().Unix()/TOTPPeriodSeconds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ConfirmTwoFactor(ctx, user.ID, "", code0); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. With 2FA enabled: missing TOTP, non-digit/wrong TOTP, and replayed TOTP rejected.
+	if err := svc.VerifyStepUp(ctx, user.ID, "adminpass123", ""); !errors.Is(err, ErrStepUpTOTPRequired) {
+		t.Fatalf("missing totp err = %v, want ErrStepUpTOTPRequired", err)
+	}
+	if err := svc.VerifyStepUp(ctx, user.ID, "adminpass123", "abc"); !errors.Is(err, ErrStepUpInvalidTOTP) {
+		t.Fatalf("malformed totp err = %v, want ErrStepUpInvalidTOTP", err)
+	}
+	if err := svc.VerifyStepUp(ctx, user.ID, "adminpass123", code0); !errors.Is(err, ErrStepUpInvalidTOTP) {
+		t.Fatalf("replayed totp err = %v, want ErrStepUpInvalidTOTP", err)
+	}
+
+	// 4. Advance clock -> fresh TOTP succeeds, then replay fails.
+	clock.Advance(30 * time.Second)
+	code1, err := GenerateTOTPCode(rawSecret, clock.Now().Unix()/TOTPPeriodSeconds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.VerifyStepUp(ctx, user.ID, "adminpass123", code1); err != nil {
+		t.Fatalf("valid pass + fresh totp err = %v", err)
+	}
+	if err := svc.VerifyStepUp(ctx, user.ID, "adminpass123", code1); !errors.Is(err, ErrStepUpInvalidTOTP) {
+		t.Fatalf("replayed fresh totp err = %v, want ErrStepUpInvalidTOTP", err)
+	}
+
+	// 5. Invalid userID -> ErrNoUser.
+	if err := svc.VerifyStepUp(ctx, 0, "adminpass123", ""); !errors.Is(err, ErrNoUser) {
+		t.Fatalf("userID=0 err = %v, want ErrNoUser", err)
+	}
+}
