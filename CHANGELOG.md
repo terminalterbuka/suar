@@ -1,5 +1,23 @@
 # Changelog
 
+## [v2.7.2] — 2026-12-25 — Step-Up Authentication for .suarbak Export & Restore
+
+Patch release adding mandatory step-up authentication (admin account password + TOTP anti-replay when 2FA is enabled) for `.suarbak` export and restore operations, closing Audit `H-01` — with zero database migrations (latest migration remains `0029_v270_storage_health.sql`) and zero new Go/npm dependencies.
+
+### Security
+- **Step-Up Authentication on `.suarbak` Vault Operations (Closes Audit `H-01`):**
+  - `POST /api/v1/system/backup/export` and `POST /api/v1/system/backup/restore` now require admin step-up verification via `currentPassword` (Argon2id) and `totpCode` (with TOTP `last_used_step` anti-replay protection when 2FA is enabled on the active admin account).
+  - Enforced strict anti-brute-force order (`requireAuth` → `requireAdmin` → `backupLimiter` `5 req/min` → payload parsing → `verifyBackupStepUp` → concurrency slot max `2` → execution) with fail-closed `503` if the step-up verifier is unavailable.
+  - Returned structured `400` (`step_up_required`) and `403` (`step_up_failed`, `totp_required`, `invalid_totp`) errors instead of `401` so failed step-up attempts never trigger session-expiry redirects or log out the admin; zero credentials (`currentPassword`, `totpCode`, archive `passphrase`) are ever logged or written to audit metadata.
+  - Kept `POST /api/v1/system/backup/preview` dry-run without step-up so admins can inspect archive contents before authenticating to apply restore.
+
+### UI
+- **`BackupRestorePanel` Step-Up UX:**
+  - Added distinct **Current account password** (`autocomplete="current-password"`) and conditional **2FA verification code** (`autocomplete="one-time-code"`) inputs for Export and Apply Restore (keeping archive encryption passphrases on `autocomplete="new-password"`), preserving preview state on `403` and clearing secrets after completion.
+
+### Documentation
+- Updated `README.md` (`## Security Architecture`) to document `.suarbak` step-up authentication.
+
 ## [v2.7.1] — 2026-12-25 — Jump-Host Delete Conflict Handling & Security Hardening
 
 Patch release fixing jump-host deletion errors with RBAC-safe `409 Conflict` handling and atomic same-batch deletion, adding zero-breaking-change defense-in-depth security hardening, and documenting blast-radius containment — with zero database migrations (latest migration remains `0029_v270_storage_health.sql`) and zero new Go/npm dependencies.
