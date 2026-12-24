@@ -301,3 +301,137 @@ func TestServerBulkEndpointsLifecycleRBACAndAudit(t *testing.T) {
 		t.Fatalf("expected 1 server remaining (s3), got %d", remaining)
 	}
 }
+
+func TestServerBulkErrorBranchesAndAuditRollback(t *testing.T) {
+	f := newBulkServerFixture(t)
+	ctx := context.Background()
+
+	postRaw := func(path, raw string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(raw))
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "valid-token"})
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		f.handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// decodeBulkServerJSON error paths: malformed, trailing garbage, unknown field, oversized body.
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{"{bad", http.StatusBadRequest},
+		{`{"serverIds":[1]} {"extra":1}`, http.StatusBadRequest},
+		{`{"serverIds":[1],"unknown":true}`, http.StatusBadRequest},
+		{`{"serverIds":[` + string(bytes.Repeat([]byte("1,"), maxBulkServerBody/2)) + `1]}`, http.StatusRequestEntityTooLarge},
+	} {
+		if rec := postRaw("/api/v1/servers/bulk/delete", tc.body); rec.Code != tc.want {
+			t.Fatalf("expected %d for raw body len=%d, got %d", tc.want, len(tc.body), rec.Code)
+		}
+	}
+
+	// Invalid JSON on all remaining handlers + invalid removeTagIds + snooze reason too long + duration too large.
+	for _, p := range []string{
+		"/api/v1/servers/bulk/fleet-visibility",
+		"/api/v1/servers/bulk/group",
+		"/api/v1/servers/bulk/tags",
+		"/api/v1/servers/bulk/snooze",
+	} {
+		if rec := postRaw(p, "{bad"); rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 malformed JSON on %s, got %d", p, rec.Code)
+		}
+	}
+	if rec := f.post("/api/v1/servers/bulk/tags", map[string]any{"serverIds": []int64{f.s1}, "removeTagIds": []int64{-1}}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 bad removeTagIds, got %d", rec.Code)
+	}
+	if rec := f.post("/api/v1/servers/bulk/snooze", map[string]any{"serverIds": []int64{f.s1}, "durationMinutes": 99999}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 duration > max, got %d", rec.Code)
+	}
+	if rec := f.post("/api/v1/servers/bulk/snooze", map[string]any{"serverIds": []int64{f.s1}, "reason": string(bytes.Repeat([]byte("r"), maxBulkSnoozeReason+1))}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 reason > max, got %d", rec.Code)
+	}
+
+	// Missing server (404) & scope denial (403) across group, tags, snooze, delete.
+	for _, tc := range []struct {
+		path string
+		body map[string]any
+	}{
+		{"/api/v1/servers/bulk/group", map[string]any{"serverIds": []int64{999999}, "groupId": f.g1}},
+		{"/api/v1/servers/bulk/tags", map[string]any{"serverIds": []int64{999999}, "addTagIds": []int64{f.t1}}},
+		{"/api/v1/servers/bulk/snooze", map[string]any{"serverIds": []int64{999999}, "durationMinutes": 30}},
+		{"/api/v1/servers/bulk/delete", map[string]any{"serverIds": []int64{999999}}},
+	} {
+		if rec := f.post(tc.path, tc.body); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 missing server on %s, got %d", tc.path, rec.Code)
+		}
+	}
+
+	// Empty restricted scope -> 403 immediately.
+	f.auth.loginUser = auth.Identity{
+		ID:          2,
+		Username:    "op-empty",
+		Role:        auth.RoleOperator,
+		AccessScope: auth.AccessScopeRestricted,
+	}
+	for _, tc := range []struct {
+		path string
+		body map[string]any
+	}{
+		{"/api/v1/servers/bulk/group", map[string]any{"serverIds": []int64{f.s1}, "groupId": f.g1}},
+		{"/api/v1/servers/bulk/tags", map[string]any{"serverIds": []int64{f.s1}, "addTagIds": []int64{f.t1}}},
+		{"/api/v1/servers/bulk/snooze", map[string]any{"serverIds": []int64{f.s1}, "durationMinutes": 30}},
+		{"/api/v1/servers/bulk/delete", map[string]any{"serverIds": []int64{f.s1}}},
+	} {
+		if rec := f.post(tc.path, tc.body); rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 empty scope on %s, got %d", tc.path, rec.Code)
+		}
+	}
+
+	// Admin + failing audit -> 503 rollback across group, tags, snooze, delete.
+	f.auth.loginUser = auth.Identity{ID: 1, Username: "admin", Role: auth.RoleAdmin, AccessScope: auth.AccessScopeAll}
+	f.audit.fail = true
+	for _, tc := range []struct {
+		path string
+		body map[string]any
+	}{
+		{"/api/v1/servers/bulk/group", map[string]any{"serverIds": []int64{f.s1}, "groupId": f.g2}},
+		{"/api/v1/servers/bulk/tags", map[string]any{"serverIds": []int64{f.s1}, "addTagIds": []int64{f.t2}}},
+		{"/api/v1/servers/bulk/snooze", map[string]any{"serverIds": []int64{f.s1}, "durationMinutes": 30}},
+		{"/api/v1/servers/bulk/delete", map[string]any{"serverIds": []int64{f.s1}}},
+	} {
+		if rec := f.post(tc.path, tc.body); rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 audit rollback on %s, got %d", tc.path, rec.Code)
+		}
+	}
+	f.audit.fail = false
+
+	// Confirm delete rollback preserved all 3 servers.
+	var count int
+	if err := f.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM servers`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 3 {
+		t.Fatalf("expected 3 servers after rolled-back bulk delete, got %d", count)
+	}
+
+	// Nil audit writer returns 503 immediately.
+	nilAuditHandler := NewHandler(Deps{
+		Log:        slog.New(slog.DiscardHandler),
+		Auth:       f.auth,
+		ServerBulk: &ServerBulkDeps{DB: f.db},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/servers/bulk/delete", bytes.NewBufferString(`{"serverIds":[1]}`))
+	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "valid-token"})
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	nilAuditHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 nil audit writer, got %d", rec.Code)
+	}
+
+	// Default nil clock helper.
+	var nilDeps *ServerBulkDeps
+	if nilDeps.clock().IsZero() {
+		t.Fatal("expected non-zero default clock")
+	}
+}
