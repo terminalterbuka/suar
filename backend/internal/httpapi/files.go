@@ -225,6 +225,7 @@ func handleFilesDownload(d Deps) http.HandlerFunc {
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, dl.Filename))
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Security-Policy", "sandbox")
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.Copy(w, dl.Reader)
 	}

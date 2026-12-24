@@ -704,4 +704,44 @@ describe('edit server page', () => {
 		expect(screen.queryByTestId('servers-grid')).toBeNull();
 		expect(window.localStorage.getItem('suar:servers:view-mode')).toBe('list');
 	});
+
+	it('keeps bulk delete modal open and shows 409 jump_host_in_use message', async () => {
+		const msg = 'Cannot delete web-prod-01 (10.0.0.10) because it is still used as a jump host by: db-01.';
+		vi.mocked(listServers).mockResolvedValue([sampleServer]);
+		vi.mocked(bulkDeleteServers).mockRejectedValueOnce(new ApiError(409, 'jump_host_in_use', msg));
+
+		render(ServersList);
+		await waitFor(() => expect(screen.getByText('web-prod-01')).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('checkbox', { name: /select web-prod-01/i }));
+		await fireEvent.click(screen.getByRole('button', { name: /^Delete$/i }));
+		await waitFor(() => expect(screen.getByTestId('bulk-delete-modal')).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: /Delete servers/i }));
+		await waitFor(() => {
+			expect(screen.getByTestId('bulk-delete-error').textContent).toContain(msg);
+		});
+		expect(screen.getByTestId('bulk-delete-modal')).toBeTruthy();
+	});
+
+	it('keeps single delete modal open and shows 409 jump_host_in_use message', async () => {
+		const msg = 'Cannot delete web-prod-01 (10.0.0.10) because it is still used as a jump host by: db-01.';
+		mockParams = { id: '42' };
+		vi.mocked(getServer).mockResolvedValue(sampleServer);
+		vi.mocked(getServerCapabilities).mockResolvedValue([]);
+		vi.mocked(deleteServer).mockRejectedValueOnce(new ApiError(409, 'jump_host_in_use', msg));
+
+		render(ServerDetail);
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'web-prod-01' })).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: /^Delete$/i }));
+		await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: /Delete Server/i }));
+		await waitFor(() => {
+			expect(screen.getByTestId('delete-server-error').textContent).toContain(msg);
+		});
+		expect(screen.getByRole('dialog')).toBeTruthy();
+		expect(goto).not.toHaveBeenCalledWith('/servers');
+	});
 });

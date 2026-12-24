@@ -227,6 +227,7 @@ import type {
 	// Delete state
 	let deleting = $state(false);
 	let showDeleteConfirm = $state(false);
+	let deleteError = $state<string | null>(null);
 
 	// Monitoring domain: independent from the management state above.
 	let monitoringData = $state<MonitoringData | null>(null);
@@ -569,12 +570,12 @@ import type {
 
 	async function handleDelete() {
 		deleting = true;
+		deleteError = null;
 		try {
 			await deleteServer(serverId);
 			await goto('/servers');
 		} catch (e) {
-			pageError = e instanceof ApiError ? e.message : 'Failed to delete server.';
-			showDeleteConfirm = false;
+			deleteError = e instanceof ApiError ? e.message : 'Failed to delete server.';
 		} finally {
 			deleting = false;
 		}
@@ -738,7 +739,10 @@ import type {
 					<Button
 						variant="destructive"
 						size="sm"
-						onclick={() => (showDeleteConfirm = true)}
+						onclick={() => {
+							deleteError = null;
+							showDeleteConfirm = true;
+						}}
 						disabled={deleting}
 					>
 						<Trash2 class="size-4" aria-hidden="true" />
@@ -1432,7 +1436,16 @@ import type {
 					Are you sure you want to delete <span class="font-semibold text-foreground">{server.name}</span>?
 				</Card.Description>
 			</Card.Header>
-			<Card.Content>
+			<Card.Content class="space-y-3">
+				{#if deleteError}
+					<div
+						role="alert"
+						data-testid="delete-server-error"
+						class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+					>
+						{deleteError}
+					</div>
+				{/if}
 				<p class="text-xs text-muted-foreground">
 					This will permanently remove the server registration, encrypted credentials, trusted host keys, and all capability records from Suar. This action cannot be undone.
 				</p>
@@ -1441,7 +1454,10 @@ import type {
 				<Button
 					variant="outline"
 					size="sm"
-					onclick={() => (showDeleteConfirm = false)}
+					onclick={() => {
+						showDeleteConfirm = false;
+						deleteError = null;
+					}}
 					disabled={deleting}
 				>
 					Cancel

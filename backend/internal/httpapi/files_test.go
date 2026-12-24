@@ -372,6 +372,9 @@ func TestFilesEndToEndAndOperatorAllowed(t *testing.T) {
 	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
 		t.Fatalf("Cache-Control = %q", got)
 	}
+	if got := rec.Header().Get("Content-Security-Policy"); got != "sandbox" {
+		t.Fatalf("Content-Security-Policy = %q, want sandbox", got)
+	}
 
 	// 4. Mkdir -> 201 Created, duplicate -> 409 already_exists.
 	subDir := filepath.Join(fix.workDir, "sub")

@@ -163,9 +163,17 @@ server {
 
 ## Security Architecture
 
-- **Minimal Non-Root Container:** Built on `gcr.io/distroless/static-debian12:nonroot` (`USER 65532:65532`, no shell) with `read_only: true`, `/tmp` tmpfs, `cap_drop: [ALL]`, and `no-new-privileges:true`.
-- **Network Isolation:** PostgreSQL runs on an internal-only bridge network (`suar-internal`) with no ports published to the host.
-- **Encrypted Vault & Strict Host Keys:** SSH credentials are encrypted with AES-256-GCM bound to server/key IDs; server host keys require explicit operator trust (no automatic TOFU).
+- **Agentless & Outbound-Only:** Zero agents installed on managed hosts and zero inbound telemetry/ingestion ports exposed to targets; Suar initiates all connections outbound.
+- **Strict Fail-Closed Multi-Hop Host Key Verification:** Every hop in a jump-host chain and every target server enforces pinned SHA-256 host-key verification with no `InsecureIgnoreHostKey` fallback.
+- **Memory-Safe Go Backend & Static SQL:** Bounded SSH command timeouts/output caps (`Timeout`/`MaxBytes`), 100% static literal SQL (no string concatenation or `fmt.Sprintf`), and backend-only AES-256-GCM encrypted credential vaulting bound to server/key IDs.
+- **Browser, SFTP & WebSSH Containment:** Two-layer Content Security Policy (SvelteKit build-time hash CSP + Go `frame-ancestors 'none'` / `/api/*` `default-src 'none'`), SFTP downloads forced to `Content-Disposition: attachment`, `application/octet-stream`, `nosniff`, and `CSP: sandbox`, and `xterm.js` WebSSH without `WebLinksAddon`, `ClipboardAddon`, or OSC 52 handlers.
+- **Anti-SSRF Outbound Guards:** Active Endpoint Probes and Alert Notifiers (Telegram/Webhook) enforce dedicated `http.Transport` (`Proxy: nil`), DNS pinning with dial-time `Control` IP validation against DNS rebinding, and strict redirect controls.
+- **Rate-Limited High-Blast-Radius Operations:** Admin-only `.suarbak` export/preview/restore enforce per-admin rate limiting (`5 req/min`), bounded concurrency (`max 2` parallel ops), `Cache-Control: no-store`, and `X-Content-Type-Options: nosniff`.
+- **Minimal Non-Root Container & Network Isolation:** Built on `gcr.io/distroless/static-debian12:nonroot` (`USER 65532:65532`, no shell) with `read_only: true`, `/tmp` tmpfs, `cap_drop: [ALL]`, `no-new-privileges:true`, and PostgreSQL on an internal-only bridge network (`suar-internal`).
+- **Operator Best Practices:** Use unique SSH keys per server or tier (avoid password reuse), enable TOTP 2FA on admin accounts, and apply one-way firewall rules (Suar → target SSH only; block target → Suar Web UI/DB).
+
+### Reference & Operational Guides
+
 - **Strictly Read-Only Collectors:** Scheduled monitoring (`/proc/stat`, `/proc/loadavg`, `/proc/net/route` + `/proc/net/dev`, and `/sys/class/hwmon` / `/sys/class/thermal` temperature probes — zero root, `sysstat`, `iproute2`, or `lm-sensors` required) and OS update/reboot checks read local kernel/package state only and never run `apt-get update`, `dnf makecache`, or `sudo`; rotated host log inspection validates against a compile-time allowlist with canonical symlink-escape checks and server-side decompression caps, and diagnostic triage modules (`dmesg`, `bruteforce`, `failed_services`) degrade gracefully to `restricted` with least-privilege hints when kernel/auth logs are access-controlled.
 - **Optional Read-Only MCP Server:** Off by default (`SUAR_MCP_ENABLED=false`). When enabled, exposes 8 strictly read-only PostgreSQL tools (`Watt` / `kWh` power telemetry, metrics, temperature, inventory, OS updates, TLS metadata, diagnostic triage summaries, and audit events) with two-way `suar_mcp_` token isolation, Scoped RBAC, per-token rate limiting, and fail-closed `source='mcp'` audit logging — see [docs/MCP.md](docs/MCP.md).
 - **SSH Security Model & Least-Privilege User:** See [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) for the agentless threat model, `suar-mon` setup (`restrict,no-pty`, granular IPMI/RAPL access, and operational profile separation), and session idle timeout (`SUAR_SESSION_TTL` / `SUAR_SESSION_IDLE_TIMEOUT`) & active session controls.

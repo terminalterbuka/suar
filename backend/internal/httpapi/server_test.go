@@ -95,9 +95,23 @@ func TestWrongMethodIsRejected(t *testing.T) {
 }
 
 func TestSecurityHeaders(t *testing.T) {
-	rec := do(newTestHandler(t, fakeHealth{health.StatusOK}, ""), http.MethodGet, "/api/v1/version")
-	if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("X-Frame-Options") != "DENY" {
-		t.Fatalf("missing security headers: %v", rec.Header())
+	apiRec := do(newTestHandler(t, fakeHealth{health.StatusOK}, ""), http.MethodGet, "/api/v1/version")
+	if apiRec.Header().Get("X-Content-Type-Options") != "nosniff" || apiRec.Header().Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("missing security headers: %v", apiRec.Header())
+	}
+	if got := apiRec.Header().Get("Content-Security-Policy"); got != "default-src 'none'; frame-ancestors 'none'" {
+		t.Fatalf("api CSP = %q", got)
+	}
+	if got := apiRec.Header().Get("Strict-Transport-Security"); got != "" {
+		t.Fatalf("unexpected default HSTS header: %q", got)
+	}
+
+	htmlRec := do(newTestHandler(t, fakeHealth{health.StatusOK}, ""), http.MethodGet, "/")
+	if got := htmlRec.Header().Get("Content-Security-Policy"); got != "frame-ancestors 'none'; object-src 'none'; base-uri 'self'" {
+		t.Fatalf("html CSP = %q", got)
+	}
+	if got := htmlRec.Header().Get("Strict-Transport-Security"); got != "" {
+		t.Fatalf("unexpected default HSTS header on HTML: %q", got)
 	}
 }
 

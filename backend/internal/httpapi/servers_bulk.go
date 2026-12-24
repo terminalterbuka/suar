@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -435,6 +436,85 @@ func handleBulkServerSnooze(d Deps) http.HandlerFunc {
 	}
 }
 
+func writeJumpHostInUseConflict(w http.ResponseWriter, r *http.Request, d Deps, deps []database.JumpHostDependency) {
+	if len(deps) == 0 {
+		writeError(w, http.StatusConflict, "jump_host_in_use", "cannot delete server while it is used as a jump host")
+		return
+	}
+	filter := auth.ScopeFilterFrom(r.Context())
+	type dependentDTO struct {
+		ID   int64  `json:"id"`
+		Name string `json:"name"`
+	}
+	visible := make([]dependentDTO, 0, len(deps))
+	hiddenCount := 0
+	for _, dep := range deps {
+		if filter.Unrestricted {
+			visible = append(visible, dependentDTO{ID: dep.DependentID, Name: dep.DependentName})
+			continue
+		}
+		if filter.IsEmpty() || d.ScopeChecker == nil {
+			hiddenCount++
+			continue
+		}
+		allowed, err := d.ScopeChecker.CanAccessServer(r.Context(), filter, dep.DependentID)
+		if err != nil {
+			if d.Log != nil {
+				d.Log.Error("jump host dependent scope check failed", "server_id", dep.DependentID, "error", err)
+			}
+			hiddenCount++
+			continue
+		}
+		if allowed {
+			visible = append(visible, dependentDTO{ID: dep.DependentID, Name: dep.DependentName})
+		} else {
+			hiddenCount++
+		}
+	}
+
+	jh := deps[0]
+	label := jh.JumpHostName
+	if jh.JumpHostHost != "" {
+		label = fmt.Sprintf("%s (%s)", jh.JumpHostName, jh.JumpHostHost)
+	}
+
+	var msg string
+	if hiddenCount > 0 {
+		// Never leak names or hosts of dependent servers outside the caller's scope.
+		noun := "servers"
+		if len(deps) == 1 {
+			noun = "server"
+		}
+		msg = fmt.Sprintf("Cannot delete %s because it is still used as a jump host by %d other %s.", label, len(deps), noun)
+		visible = nil
+	} else {
+		const maxListed = 5
+		names := make([]string, 0, maxListed)
+		for i, dep := range visible {
+			if i >= maxListed {
+				break
+			}
+			names = append(names, dep.Name)
+		}
+		if len(visible) > maxListed {
+			msg = fmt.Sprintf("Cannot delete %s because it is still used as a jump host by: %s, and %d more.",
+				label, strings.Join(names, ", "), len(visible)-maxListed)
+		} else {
+			msg = fmt.Sprintf("Cannot delete %s because it is still used as a jump host by: %s.",
+				label, strings.Join(names, ", "))
+		}
+	}
+
+	payload := map[string]any{
+		"code":    "jump_host_in_use",
+		"message": msg,
+	}
+	if len(visible) > 0 {
+		payload["dependents"] = visible
+	}
+	writeJSON(w, http.StatusConflict, map[string]any{"error": payload})
+}
+
 func handleBulkServerDelete(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req bulkDeleteRequest
@@ -450,6 +530,28 @@ func handleBulkServerDelete(d Deps) http.HandlerFunc {
 			return
 		}
 		defer func() { _ = tx.Rollback() }()
+
+		deps, err := database.FindExternalJumpHostDependentsTx(r.Context(), tx, ids)
+		if err != nil {
+			if d.Log != nil {
+				d.Log.Error("find external jump host dependents failed", "error", err)
+			}
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		if len(deps) > 0 {
+			_ = tx.Rollback()
+			writeJumpHostInUseConflict(w, r, d, deps)
+			return
+		}
+
+		if err := database.ClearInternalJumpHostRefsTx(r.Context(), tx, ids); err != nil {
+			if d.Log != nil {
+				d.Log.Error("clear internal jump host refs failed", "error", err)
+			}
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
 
 		affected, err := database.BulkDeleteServersTx(r.Context(), tx, ids)
 		if err != nil {

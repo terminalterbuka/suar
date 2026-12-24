@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -158,8 +159,18 @@ func TestBackupHTTPValidationAndErrorMapping(t *testing.T) {
 	admin := auth.Identity{ID: 1, Username: "admin", Role: auth.RoleAdmin, AccessScope: auth.AccessScopeAll}
 
 	// Bad JSON & oversized JSON on export
-	h := newBackupTestHandler(admin, &fakeBackupService{
-		exportFn: func(context.Context, backup.ExportRequest, backup.Actor) ([]byte, error) { return []byte("x"), nil },
+	now := time.Date(2026, 12, 24, 15, 0, 0, 0, time.UTC)
+	h := NewHandler(Deps{
+		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Health: fakeHealth{},
+		Auth:   &fakeAuth{loginUser: admin},
+		Backup: &fakeBackupService{
+			exportFn: func(context.Context, backup.ExportRequest, backup.Actor) ([]byte, error) { return []byte("x"), nil },
+		},
+		BackupNow: func() time.Time {
+			now = now.Add(time.Minute)
+			return now
+		},
 	})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/system/backup/export", strings.NewReader("{bad"))
 	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sess-token"})
@@ -342,5 +353,126 @@ func TestBackupHTTPEndToEndPG(t *testing.T) {
 	}
 	if owRes.Updated.ServerGroups != 1 {
 		t.Fatalf("expected 1 updated group, got %+v", owRes.Updated)
+	}
+}
+
+type concurrentFakeAuth struct {
+	id auth.Identity
+}
+
+func (a concurrentFakeAuth) Login(context.Context, string, string, string) (auth.Identity, string, error) {
+	return a.id, "sess-token", nil
+}
+
+func (a concurrentFakeAuth) Logout(context.Context, string) error { return nil }
+
+func (a concurrentFakeAuth) Identity(context.Context, string) (auth.Identity, error) {
+	return a.id, nil
+}
+
+func TestBackupRateLimitAndConcurrency(t *testing.T) {
+	admin := auth.Identity{ID: 1, Username: "admin", Role: auth.RoleAdmin, AccessScope: auth.AccessScopeAll}
+
+	var mu sync.Mutex
+	cur := time.Date(2026, 12, 24, 16, 0, 0, 0, time.UTC)
+	h := NewHandler(Deps{
+		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Health: fakeHealth{},
+		Auth:   &fakeAuth{loginUser: admin},
+		Backup: &fakeBackupService{
+			exportFn: func(context.Context, backup.ExportRequest, backup.Actor) ([]byte, error) {
+				return []byte("ok"), nil
+			},
+			previewFn: func(context.Context, []byte, string, backup.ConflictMode) (*backup.PreviewResult, error) {
+				return &backup.PreviewResult{}, nil
+			},
+			restoreFn: func(context.Context, []byte, string, backup.ConflictMode, backup.Actor) (*backup.RestoreResult, error) {
+				return &backup.RestoreResult{}, nil
+			},
+		},
+		BackupNow: func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return cur
+		},
+	})
+
+	doExport := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/system/backup/export", strings.NewReader(`{}`))
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sess-token"})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 5 requests allowed within 1 minute.
+	for i := 0; i < backupRateMaxPerWindow; i++ {
+		if rec := doExport(); rec.Code != http.StatusOK {
+			t.Fatalf("request %d expected 200, got %d: %s", i+1, rec.Code, rec.Body.String())
+		}
+	}
+	// 6th request rejected -> 429 + Retry-After + retryAfterSeconds.
+	limited := doExport()
+	if limited.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429, got %d: %s", limited.Code, limited.Body.String())
+	}
+	if limited.Header().Get("Retry-After") == "" || !strings.Contains(limited.Body.String(), `"retryAfterSeconds"`) {
+		t.Fatalf("expected Retry-After and retryAfterSeconds, headers=%v body=%s", limited.Header(), limited.Body.String())
+	}
+	// Advance fake clock past window -> recovers.
+	mu.Lock()
+	cur = cur.Add(time.Minute + time.Second)
+	mu.Unlock()
+	if rec := doExport(); rec.Code != http.StatusOK {
+		t.Fatalf("expected recovery 200 after window, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Concurrency cap: max 2 parallel operations; 3rd gets 429 + Retry-After: 5.
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	ch := NewHandler(Deps{
+		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Health: fakeHealth{},
+		Auth:   concurrentFakeAuth{id: admin},
+		Backup: &fakeBackupService{
+			exportFn: func(context.Context, backup.ExportRequest, backup.Actor) ([]byte, error) {
+				started <- struct{}{}
+				<-release
+				return []byte("ok"), nil
+			},
+		},
+		BackupNow: func() time.Time { return time.Date(2026, 12, 24, 17, 0, 0, 0, time.UTC) },
+	})
+
+	var wg sync.WaitGroup
+	results := make([]int, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/system/backup/export", strings.NewReader(`{}`))
+			req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sess-token"})
+			rec := httptest.NewRecorder()
+			ch.ServeHTTP(rec, req)
+			results[idx] = rec.Code
+		}(i)
+	}
+	<-started
+	<-started
+
+	req3 := httptest.NewRequest(http.MethodPost, "/api/v1/system/backup/export", strings.NewReader(`{}`))
+	req3.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sess-token"})
+	rec3 := httptest.NewRecorder()
+	ch.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusTooManyRequests || rec3.Header().Get("Retry-After") != "5" {
+		t.Fatalf("expected 429 Retry-After: 5 for 3rd concurrent op, got %d retry=%q", rec3.Code, rec3.Header().Get("Retry-After"))
+	}
+
+	close(release)
+	wg.Wait()
+	for i, code := range results {
+		if code != http.StatusOK {
+			t.Fatalf("concurrent op %d expected 200, got %d", i, code)
+		}
 	}
 }

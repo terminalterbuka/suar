@@ -168,6 +168,7 @@ func (e *Executor) execHTTP(ctx context.Context, p database.EndpointProbe, now t
 	}
 
 	transport := &http.Transport{
+		Proxy:             nil,
 		DialContext:       e.safeDialer().DialContext,
 		DisableKeepAlives: true,
 		TLSClientConfig:   tlsCfg,

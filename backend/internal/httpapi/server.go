@@ -93,6 +93,8 @@ type Deps struct {
 	// Backup enables Admin-only portable configuration backup & restore endpoints.
 	// When nil, those endpoints return 503 Service Unavailable.
 	Backup BackupService
+	// BackupNow overrides the clock used by the backup rate limiter (tests only).
+	BackupNow func() time.Time
 }
 
 // NewHandler builds the root HTTP handler.

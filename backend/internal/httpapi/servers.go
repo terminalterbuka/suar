@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"suar/internal/database"
 	"suar/internal/server"
 )
 
@@ -456,7 +458,29 @@ func handleDeleteServer(d Deps) http.HandlerFunc {
 		if !enforceServerScope(w, r, d, id) {
 			return
 		}
-		if err := d.Servers.Delete(r.Context(), id); !writeServiceError(w, d.Log, err) {
+		err := d.Servers.Delete(r.Context(), id)
+		var jhInUse *server.JumpHostInUseError
+		if errors.As(err, &jhInUse) {
+			jhName := fmt.Sprintf("server %d", id)
+			jhHost := ""
+			if srv, gerr := d.Servers.Get(r.Context(), id); gerr == nil {
+				jhName = srv.Name
+				jhHost = srv.Hostname
+			}
+			deps := make([]database.JumpHostDependency, 0, len(jhInUse.Dependents))
+			for _, dep := range jhInUse.Dependents {
+				deps = append(deps, database.JumpHostDependency{
+					JumpHostID:    id,
+					JumpHostName:  jhName,
+					JumpHostHost:  jhHost,
+					DependentID:   dep.ID,
+					DependentName: dep.Name,
+				})
+			}
+			writeJumpHostInUseConflict(w, r, d, deps)
+			return
+		}
+		if !writeServiceError(w, d.Log, err) {
 			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		}
 	}

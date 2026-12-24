@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -433,5 +434,80 @@ func TestServerBulkErrorBranchesAndAuditRollback(t *testing.T) {
 	var nilDeps *ServerBulkDeps
 	if nilDeps.clock().IsZero() {
 		t.Fatal("expected non-zero default clock")
+	}
+}
+
+func TestServerBulkDeleteJumpHostConflictAndSameBatch(t *testing.T) {
+	f := newBulkServerFixture(t)
+	ctx := context.Background()
+
+	// Make s1 a jump host for s3 (outside g1/t1 scope) via both legacy and multi-hop table.
+	if _, err := f.db.ExecContext(ctx, `UPDATE servers SET jump_host_id = $1 WHERE id = $2`, f.s1, f.s3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ExecContext(ctx, `INSERT INTO server_jump_hosts (server_id, jump_host_id, position) VALUES ($1, $2, 1)`, f.s3, f.s1); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Admin bulk-delete of [s1] -> 409 jump_host_in_use naming bulk-3, DB untouched, no delete audit.
+	rec := f.post("/api/v1/servers/bulk/delete", map[string]any{"serverIds": []int64{f.s1}})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 deleting in-use jump host, got %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"jump_host_in_use"`) || !strings.Contains(body, "bulk-3") {
+		t.Fatalf("expected jump_host_in_use naming bulk-3, got %s", body)
+	}
+	if f.audit.hasAction(audit.ActionServerBulkDeleted) {
+		t.Fatal("unexpected bulk delete audit event on 409 conflict")
+	}
+
+	// 2. Restricted ScopeFilter (can access s1 in g1, NOT s3 in g2) -> 409 WITHOUT leaking s3 name/IP.
+	restrictedReq := httptest.NewRequest(http.MethodPost, "/api/v1/servers/bulk/delete", nil)
+	restrictedReq = restrictedReq.WithContext(auth.WithScopeFilter(restrictedReq.Context(), auth.AccessScopeFilter{
+		Unrestricted: false,
+		GroupIDs:     []int64{f.g1},
+	}))
+	restrictedRec := httptest.NewRecorder()
+	writeJumpHostInUseConflict(restrictedRec, restrictedReq, Deps{
+		Log:          slog.New(slog.DiscardHandler),
+		ScopeChecker: server.NewStore(f.db),
+	}, []database.JumpHostDependency{{
+		JumpHostID:    f.s1,
+		JumpHostName:  "bulk-1",
+		JumpHostHost:  "10.0.1.1",
+		DependentID:   f.s3,
+		DependentName: "bulk-3",
+		DependentHost: "10.0.2.1",
+	}})
+	if restrictedRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for restricted scope, got %d: %s", restrictedRec.Code, restrictedRec.Body.String())
+	}
+	restrictedBody := restrictedRec.Body.String()
+	if !strings.Contains(restrictedBody, `"jump_host_in_use"`) {
+		t.Fatalf("expected jump_host_in_use, got %s", restrictedBody)
+	}
+	if strings.Contains(restrictedBody, "bulk-3") || strings.Contains(restrictedBody, "10.0.2.1") {
+		t.Fatalf("RBAC leak: out-of-scope dependent leaked in %s", restrictedBody)
+	}
+	if !strings.Contains(restrictedBody, "1 other server") {
+		t.Fatalf("expected generic count message, got %s", restrictedBody)
+	}
+
+	// 3. Admin smart same-batch delete of [s1, s3] -> 200 OK, atomic deletion.
+	f.auth.loginUser = auth.Identity{ID: 1, Username: "admin", Role: auth.RoleAdmin, AccessScope: auth.AccessScopeAll}
+	rec = f.post("/api/v1/servers/bulk/delete", map[string]any{"serverIds": []int64{f.s1, f.s3}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 smart same-batch delete, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !f.audit.hasAction(audit.ActionServerBulkDeleted) {
+		t.Fatal("expected bulk delete audit event after smart same-batch delete")
+	}
+	var remaining int
+	if err := f.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM servers`).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 1 {
+		t.Fatalf("expected 1 server remaining (s2), got %d", remaining)
 	}
 }

@@ -202,6 +202,10 @@ func checkOrigin(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+			writeError(w, http.StatusForbidden, "forbidden", "cross-origin request rejected")
+			return
+		}
 		origin := r.Header.Get("Origin")
 		if origin != "" {
 			u, err := url.Parse(origin)
@@ -534,7 +538,7 @@ func handleLogout(d Deps) http.HandlerFunc {
 				d.Logs.Registry.KillUser(id.ID)
 			}
 		}
-		clearSessionCookie(w)
+		clearSessionCookie(w, d)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}
 }
@@ -752,7 +756,7 @@ func handleRevokeSession(d Deps) http.HandlerFunc {
 			if d.Logs != nil && d.Logs.Registry != nil {
 				d.Logs.Registry.KillUser(id.ID)
 			}
-			clearSessionCookie(w)
+			clearSessionCookie(w, d)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":                 true,
@@ -811,7 +815,7 @@ func setSessionCookie(w http.ResponseWriter, d Deps, token string) {
 	})
 }
 
-func clearSessionCookie(w http.ResponseWriter) {
+func clearSessionCookie(w http.ResponseWriter, d Deps) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     auth.SessionCookieName,
 		Value:    "",
@@ -819,5 +823,6 @@ func clearSessionCookie(w http.ResponseWriter) {
 		MaxAge:   -1,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
+		Secure:   d.CookieSecure,
 	})
 }

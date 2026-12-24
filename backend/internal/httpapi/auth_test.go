@@ -299,11 +299,38 @@ func TestCheckOriginBlocksCrossSitePosts(t *testing.T) {
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"username":"a","password":"b"}`))
 	req.RemoteAddr = "203.0.113.7:44444"
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("Sec-Fetch-Site cross-site POST: code = %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"username":"a","password":"b"}`))
+	req.RemoteAddr = "203.0.113.7:44444"
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	req.Header.Set("Origin", "http://example.com:8080")
 	req.Host = "example.com:8080"
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("same-origin POST: code = %d body = %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestLogoutCookieMatchesSecureFlag(t *testing.T) {
+	svc := newFakeAuth(t)
+	h := newAuthHandler(svc, true)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
+	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "sess-token"})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("logout code = %d body = %s", rec.Code, rec.Body.String())
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 || !cookies[0].Secure || cookies[0].MaxAge >= 0 || !cookies[0].HttpOnly {
+		t.Fatalf("expected Secure HttpOnly expiring logout cookie, got %+v", cookies)
 	}
 }
 

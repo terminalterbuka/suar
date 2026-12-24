@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"suar/internal/audit"
@@ -16,9 +18,84 @@ import (
 )
 
 const (
-	maxBackupExportBody = 64 << 10                        // 64 KiB JSON request limit
-	maxBackupUploadBody = backup.MaxBundleBytes + 128<<10 // 10 MiB bundle + multipart overhead
+	maxBackupExportBody      = 64 << 10                        // 64 KiB JSON request limit
+	maxBackupUploadBody      = backup.MaxBundleBytes + 128<<10 // 10 MiB bundle + multipart overhead
+	backupRateWindow         = time.Minute
+	backupRateMaxPerWindow   = 5
+	backupMaxConcurrentOps   = 2
+	backupBusyRetryAfterSecs = 5
 )
+
+type backupLimiter struct {
+	mu       sync.Mutex
+	userHits map[int64][]time.Time
+	sem      chan struct{}
+	now      func() time.Time
+}
+
+func newBackupLimiter(now func() time.Time) *backupLimiter {
+	if now == nil {
+		now = time.Now
+	}
+	return &backupLimiter{
+		userHits: make(map[int64][]time.Time),
+		sem:      make(chan struct{}, backupMaxConcurrentOps),
+		now:      now,
+	}
+}
+
+func (l *backupLimiter) allowRate(userID int64) (bool, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	now := l.now()
+	cutoff := now.Add(-backupRateWindow)
+	hits := l.userHits[userID]
+	kept := hits[:0]
+	for _, ts := range hits {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= backupRateMaxPerWindow {
+		l.userHits[userID] = kept
+		return false, retryAfterSecs(kept[0].Add(backupRateWindow).Sub(now))
+	}
+	l.userHits[userID] = append(kept, now)
+	return true, 0
+}
+
+func (l *backupLimiter) acquireSlot() (release func(), ok bool) {
+	select {
+	case l.sem <- struct{}{}:
+		return func() { <-l.sem }, true
+	default:
+		return nil, false
+	}
+}
+
+func withBackupGuard(limiter *backupLimiter, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		setBackupSecurityHeaders(w)
+		var userID int64
+		if id, ok := IdentityFrom(r.Context()); ok {
+			userID = id.ID
+		}
+		if allowed, retryAfter := limiter.allowRate(userID); !allowed {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			writeErrorWithRetry(w, http.StatusTooManyRequests, "rate_limited", "too many backup requests, try again later", retryAfter)
+			return
+		}
+		release, ok := limiter.acquireSlot()
+		if !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(backupBusyRetryAfterSecs))
+			writeErrorWithRetry(w, http.StatusTooManyRequests, "backup_busy", "too many concurrent backup operations, try again shortly", backupBusyRetryAfterSecs)
+			return
+		}
+		defer release()
+		next(w, r)
+	}
+}
 
 // BackupService is the application contract consumed by the backup HTTP API.
 type BackupService interface {
@@ -28,9 +105,10 @@ type BackupService interface {
 }
 
 func registerBackupRoutes(mux *http.ServeMux, d Deps) {
-	mux.HandleFunc("POST /api/v1/system/backup/export", requireAuth(d.Auth, requireAdmin(handleBackupExport(d))))
-	mux.HandleFunc("POST /api/v1/system/backup/preview", requireAuth(d.Auth, requireAdmin(handleBackupPreview(d))))
-	mux.HandleFunc("POST /api/v1/system/backup/restore", requireAuth(d.Auth, requireAdmin(handleBackupRestore(d))))
+	limiter := newBackupLimiter(d.BackupNow)
+	mux.HandleFunc("POST /api/v1/system/backup/export", requireAuth(d.Auth, requireAdmin(withBackupGuard(limiter, handleBackupExport(d)))))
+	mux.HandleFunc("POST /api/v1/system/backup/preview", requireAuth(d.Auth, requireAdmin(withBackupGuard(limiter, handleBackupPreview(d)))))
+	mux.HandleFunc("POST /api/v1/system/backup/restore", requireAuth(d.Auth, requireAdmin(withBackupGuard(limiter, handleBackupRestore(d)))))
 }
 
 func requireAdmin(next http.HandlerFunc) http.HandlerFunc {

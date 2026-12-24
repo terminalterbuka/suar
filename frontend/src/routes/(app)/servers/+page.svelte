@@ -615,7 +615,10 @@
 							size="sm"
 							class="h-7 px-2.5 text-xs"
 							disabled={bulkBusy}
-							onclick={() => (bulkDeleteOpen = true)}
+							onclick={() => {
+								bulkError = null;
+								bulkDeleteOpen = true;
+							}}
 						>
 							Delete
 						</Button>
@@ -1100,9 +1103,21 @@
 	size="sm"
 	busy={bulkBusy}
 	testId="bulk-delete-modal"
-	onClose={() => (bulkDeleteOpen = false)}
+	onClose={() => {
+		bulkDeleteOpen = false;
+		bulkError = null;
+	}}
 >
-	<Card.Content class="max-h-56 overflow-y-auto px-5 py-4 text-xs">
+	<Card.Content class="max-h-64 space-y-3 overflow-y-auto px-5 py-4 text-xs">
+		{#if bulkError}
+			<div
+				role="alert"
+				data-testid="bulk-delete-error"
+				class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+			>
+				{bulkError}
+			</div>
+		{/if}
 		<ul class="list-disc space-y-1 pl-4 font-mono text-foreground">
 			{#each selectedServers as s (s.id)}
 				<li>{s.name} ({s.hostname})</li>
@@ -1110,7 +1125,16 @@
 		</ul>
 	</Card.Content>
 	<Card.Footer class="justify-end gap-2 border-t border-border px-5 py-3.5">
-		<Button type="button" variant="outline" size="sm" disabled={bulkBusy} onclick={() => (bulkDeleteOpen = false)}>
+		<Button
+			type="button"
+			variant="outline"
+			size="sm"
+			disabled={bulkBusy}
+			onclick={() => {
+				bulkDeleteOpen = false;
+				bulkError = null;
+			}}
+		>
 			Cancel
 		</Button>
 		<Button

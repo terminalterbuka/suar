@@ -120,3 +120,72 @@ func TestServerBulkRepositoryOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestJumpHostDependencyHelpers(t *testing.T) {
+	ctx := context.Background()
+	db := OpenTestDB(t)
+
+	var bastion, web, dbSrv int64
+	if err := db.QueryRowContext(ctx,
+		`INSERT INTO servers (name, hostname, port, username, auth_method, status, created_at, updated_at) VALUES ('jh-bastion', '10.10.0.1', 22, 'ops', 'password', 'unknown', NOW(), NOW()) RETURNING id`,
+	).Scan(&bastion); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx,
+		`INSERT INTO servers (name, hostname, port, username, auth_method, status, jump_host_id, created_at, updated_at) VALUES ('jh-web', '10.10.0.2', 22, 'ops', 'password', 'unknown', $1, NOW(), NOW()) RETURNING id`,
+		bastion,
+	).Scan(&web); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx,
+		`INSERT INTO servers (name, hostname, port, username, auth_method, status, created_at, updated_at) VALUES ('jh-db', '10.10.0.3', 22, 'ops', 'password', 'unknown', NOW(), NOW()) RETURNING id`,
+	).Scan(&dbSrv); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO server_jump_hosts (server_id, jump_host_id, position) VALUES ($1, $2, 1), ($3, $2, 1)`,
+		web, bastion, dbSrv,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Deleting only bastion -> both web (legacy + multi-hop) and dbSrv (multi-hop) reported.
+	deps, err := FindExternalJumpHostDependentsTx(ctx, tx, []int64{bastion})
+	if err != nil {
+		t.Fatalf("FindExternalJumpHostDependentsTx: %v", err)
+	}
+	if len(deps) != 2 {
+		t.Fatalf("expected 2 external dependents, got %+v", deps)
+	}
+
+	// Deleting bastion + web -> only dbSrv remains external.
+	deps, err = FindExternalJumpHostDependentsTx(ctx, tx, []int64{bastion, web})
+	if err != nil {
+		t.Fatalf("FindExternalJumpHostDependentsTx partial: %v", err)
+	}
+	if len(deps) != 1 || deps[0].DependentID != dbSrv {
+		t.Fatalf("expected only jh-db dependent, got %+v", deps)
+	}
+
+	// Deleting bastion + web + dbSrv -> 0 external; clearing internal refs allows atomic bulk delete.
+	allIDs := []int64{bastion, web, dbSrv}
+	deps, err = FindExternalJumpHostDependentsTx(ctx, tx, allIDs)
+	if err != nil || len(deps) != 0 {
+		t.Fatalf("expected 0 external dependents, got %+v err=%v", deps, err)
+	}
+	if err := ClearInternalJumpHostRefsTx(ctx, tx, allIDs); err != nil {
+		t.Fatalf("ClearInternalJumpHostRefsTx: %v", err)
+	}
+	if affected, err := BulkDeleteServersTx(ctx, tx, allIDs); err != nil || affected != 3 {
+		t.Fatalf("BulkDeleteServersTx same-batch: affected=%d err=%v", affected, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}

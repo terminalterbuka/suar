@@ -13,7 +13,24 @@ export default defineConfig({
 			},
 
 			// Static SPA build served by the Go backend (SUAR_WEB_DIR).
-			adapter: adapter({ fallback: 'index.html' })
+			adapter: adapter({ fallback: 'index.html' }),
+
+			// Build-time CSP with per-build script hashes (layer 1; Go middleware adds
+			// frame-ancestors/object-src/base-uri headers without conflicting script-src).
+			csp: {
+				mode: 'hash',
+				directives: {
+					'default-src': ['self'],
+					'script-src': ['self'],
+					'style-src': ['self', 'unsafe-inline'],
+					'connect-src': ['self', 'ws:', 'wss:'],
+					'img-src': ['self', 'data:', 'blob:'],
+					'font-src': ['self', 'data:'],
+					'object-src': ['none'],
+					'base-uri': ['self'],
+					'form-action': ['self']
+				}
+			}
 		})
 	],
 	server: {

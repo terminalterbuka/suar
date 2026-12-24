@@ -69,7 +69,44 @@ const (
 	sqlBulkDeleteServers = `
 		DELETE FROM servers
 		WHERE id = ANY($1)`
+
+	sqlFindExternalJumpHostDependents = `
+		SELECT jh.id, jh.name, jh.hostname, dep.id, dep.name, dep.hostname
+		FROM servers dep
+		JOIN servers jh ON jh.id = dep.jump_host_id
+		WHERE dep.jump_host_id = ANY($1)
+		  AND dep.id != ALL($1)
+		UNION
+		SELECT jh.id, jh.name, jh.hostname, dep.id, dep.name, dep.hostname
+		FROM server_jump_hosts sjh
+		JOIN servers dep ON dep.id = sjh.server_id
+		JOIN servers jh ON jh.id = sjh.jump_host_id
+		WHERE sjh.jump_host_id = ANY($1)
+		  AND sjh.server_id != ALL($1)
+		ORDER BY 1 ASC, 4 ASC`
+
+	sqlClearInternalMultiHopJumpHostRefs = `
+		DELETE FROM server_jump_hosts
+		WHERE server_id = ANY($1)
+		  AND jump_host_id = ANY($1)`
+
+	sqlClearInternalLegacyJumpHostRefs = `
+		UPDATE servers
+		SET jump_host_id = NULL
+		WHERE id = ANY($1)
+		  AND jump_host_id = ANY($1)`
 )
+
+// JumpHostDependency describes a server outside a delete batch that still
+// depends on one of the target servers as an SSH jump host.
+type JumpHostDependency struct {
+	JumpHostID    int64
+	JumpHostName  string
+	JumpHostHost  string
+	DependentID   int64
+	DependentName string
+	DependentHost string
+}
 
 // CountExistingServersTx counts how many of serverIDs exist in servers.
 func CountExistingServersTx(ctx context.Context, tx *sql.Tx, serverIDs []int64) (int, error) {
@@ -159,6 +196,47 @@ func BulkCreateServerSnoozesTx(
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// FindExternalJumpHostDependentsTx returns servers outside serverIDs that
+// still reference any ID in serverIDs via servers.jump_host_id or
+// server_jump_hosts.jump_host_id.
+func FindExternalJumpHostDependentsTx(ctx context.Context, tx *sql.Tx, serverIDs []int64) ([]JumpHostDependency, error) {
+	rows, err := tx.QueryContext(ctx, sqlFindExternalJumpHostDependents, serverIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []JumpHostDependency
+	for rows.Next() {
+		var dep JumpHostDependency
+		if err := rows.Scan(
+			&dep.JumpHostID,
+			&dep.JumpHostName,
+			&dep.JumpHostHost,
+			&dep.DependentID,
+			&dep.DependentName,
+			&dep.DependentHost,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, dep)
+	}
+	return out, rows.Err()
+}
+
+// ClearInternalJumpHostRefsTx clears jump-host references between servers that
+// are all being deleted in the same transaction so FK ON DELETE RESTRICT checks
+// do not reject same-batch deletes.
+func ClearInternalJumpHostRefsTx(ctx context.Context, tx *sql.Tx, serverIDs []int64) error {
+	if _, err := tx.ExecContext(ctx, sqlClearInternalMultiHopJumpHostRefs, serverIDs); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, sqlClearInternalLegacyJumpHostRefs, serverIDs); err != nil {
+		return err
+	}
+	return nil
 }
 
 // BulkDeleteServersTx deletes all servers in serverIDs.
