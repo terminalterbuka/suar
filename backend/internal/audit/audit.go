@@ -31,6 +31,12 @@ const (
 	ActionServerTagsReplaced    = "server.tags_replaced"
 	ActionServerJumpHostUpdated = "server.jump_host_updated"
 
+	ActionServerBulkVisibilityUpdated = "server.bulk_visibility_updated"
+	ActionServerBulkGroupUpdated      = "server.bulk_group_updated"
+	ActionServerBulkTagsUpdated       = "server.bulk_tags_updated"
+	ActionServerBulkSnoozed           = "server.bulk_snoozed"
+	ActionServerBulkDeleted           = "server.bulk_deleted"
+
 	ActionMonitoringRefreshRequested = "monitoring.refresh.requested"
 	ActionMonitoringRefreshCompleted = "monitoring.refresh.completed"
 	ActionMonitoringRefreshFailed    = "monitoring.refresh.failed"

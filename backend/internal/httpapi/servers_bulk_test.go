@@ -1,0 +1,303 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"suar/internal/audit"
+	"suar/internal/auth"
+	"suar/internal/database"
+	"suar/internal/server"
+)
+
+type bulkTestAudit struct {
+	mu     sync.Mutex
+	fail   bool
+	events []audit.Event
+}
+
+func (a *bulkTestAudit) InsertTx(_ context.Context, _ *sql.Tx, e audit.Event) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.fail {
+		return errors.New("audit down")
+	}
+	a.events = append(a.events, e)
+	return nil
+}
+
+func (a *bulkTestAudit) hasAction(action string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, ev := range a.events {
+		if ev.Action == action {
+			return true
+		}
+	}
+	return false
+}
+
+type bulkServerFixture struct {
+	db      *sql.DB
+	handler http.Handler
+	auth    *fakeAuth
+	audit   *bulkTestAudit
+	s1, s2  int64
+	s3      int64
+	g1, g2  int64
+	t1, t2  int64
+}
+
+func newBulkServerFixture(t *testing.T) *bulkServerFixture {
+	t.Helper()
+	ctx := context.Background()
+	db := database.OpenTestDB(t)
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO users (id, username, password_hash, role, created_at, updated_at) VALUES
+			(1, 'admin', 'x', 'admin', NOW(), NOW()),
+			(2, 'op-scoped', 'x', 'operator', NOW(), NOW()),
+			(3, 'viewer', 'x', 'viewer', NOW(), NOW())
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	st := server.NewStore(db)
+	mkSrv := func(name, host string) int64 {
+		s, err := st.Create(ctx, nil, server.Server{
+			Name: name, Hostname: host, Port: 22, Username: "ops",
+			AuthMethod: server.AuthMethodPassword, Status: server.StatusUnknown,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.ID
+	}
+	s1 := mkSrv("bulk-1", "10.0.1.1")
+	s2 := mkSrv("bulk-2", "10.0.1.2")
+	s3 := mkSrv("bulk-3", "10.0.2.1")
+
+	g1, err := st.CreateGroup(ctx, nil, server.Group{Name: "grp-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g2, err := st.CreateGroup(ctx, nil, server.Group{Name: "grp-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1, err := st.CreateTag(ctx, nil, server.Tag{Name: "tag-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2, err := st.CreateTag(ctx, nil, server.Tag{Name: "tag-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := st.ReplaceServerGroups(ctx, nil, s1, []int64{g1.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ReplaceServerTags(ctx, nil, s2, []int64{t1.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ReplaceServerGroups(ctx, nil, s3, []int64{g2.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	f := &bulkServerFixture{
+		db:    db,
+		auth:  &fakeAuth{loginUser: auth.Identity{ID: 1, Username: "admin", Role: auth.RoleAdmin, AccessScope: auth.AccessScopeAll}},
+		audit: &bulkTestAudit{},
+		s1:    s1, s2: s2, s3: s3,
+		g1: g1.ID, g2: g2.ID,
+		t1: t1.ID, t2: t2.ID,
+	}
+	f.handler = NewHandler(Deps{
+		Log:          slog.New(slog.DiscardHandler),
+		Auth:         f.auth,
+		ScopeChecker: st,
+		ServerBulk: &ServerBulkDeps{
+			DB:    db,
+			Audit: f.audit,
+			Now:   func() time.Time { return time.Date(2026, 12, 24, 15, 0, 0, 0, time.UTC) },
+		},
+	})
+	return f
+}
+
+func (f *bulkServerFixture) post(path string, body any) *httptest.ResponseRecorder {
+	var buf bytes.Buffer
+	_ = json.NewEncoder(&buf).Encode(body)
+	req := httptest.NewRequest(http.MethodPost, path, &buf)
+	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "valid-token"})
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestServerBulkEndpointsLifecycleRBACAndAudit(t *testing.T) {
+	f := newBulkServerFixture(t)
+	ctx := context.Background()
+
+	// 1. Validation errors -> 400 (empty, negative ID, >200 IDs, missing tags, invalid duration, invalid group)
+	tooMany := make([]int64, 201)
+	for i := range tooMany {
+		tooMany[i] = int64(i + 1)
+	}
+	for _, tc := range []struct {
+		path string
+		body any
+	}{
+		{"/api/v1/servers/bulk/fleet-visibility", map[string]any{"serverIds": []int64{}, "hiddenFromFleet": true}},
+		{"/api/v1/servers/bulk/fleet-visibility", map[string]any{"serverIds": []int64{-1}, "hiddenFromFleet": true}},
+		{"/api/v1/servers/bulk/fleet-visibility", map[string]any{"serverIds": tooMany, "hiddenFromFleet": true}},
+		{"/api/v1/servers/bulk/group", map[string]any{"serverIds": []int64{f.s1}, "groupId": 0}},
+		{"/api/v1/servers/bulk/tags", map[string]any{"serverIds": []int64{f.s1}}},
+		{"/api/v1/servers/bulk/tags", map[string]any{"serverIds": []int64{f.s1}, "addTagIds": []int64{-2}}},
+		{"/api/v1/servers/bulk/snooze", map[string]any{"serverIds": []int64{f.s1}, "durationMinutes": 0}},
+		{"/api/v1/servers/bulk/delete", map[string]any{"serverIds": []int64{}}},
+	} {
+		if rec := f.post(tc.path, tc.body); rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %s %v, got %d: %s", tc.path, tc.body, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Missing server / group / tag -> 404
+	if rec := f.post("/api/v1/servers/bulk/fleet-visibility", map[string]any{"serverIds": []int64{999999}, "hiddenFromFleet": true}); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 missing server, got %d", rec.Code)
+	}
+	if rec := f.post("/api/v1/servers/bulk/group", map[string]any{"serverIds": []int64{f.s1}, "groupId": 999999}); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 missing group, got %d", rec.Code)
+	}
+	if rec := f.post("/api/v1/servers/bulk/tags", map[string]any{"serverIds": []int64{f.s1}, "addTagIds": []int64{999999}}); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 missing tag, got %d", rec.Code)
+	}
+
+	// 2. Viewer denied -> 403 on all 5 endpoints
+	f.auth.loginUser = auth.Identity{ID: 3, Username: "viewer", Role: auth.RoleViewer, AccessScope: auth.AccessScopeAll}
+	for _, p := range []string{
+		"/api/v1/servers/bulk/fleet-visibility",
+		"/api/v1/servers/bulk/group",
+		"/api/v1/servers/bulk/tags",
+		"/api/v1/servers/bulk/snooze",
+		"/api/v1/servers/bulk/delete",
+	} {
+		if rec := f.post(p, map[string]any{"serverIds": []int64{f.s1}}); rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 viewer on %s, got %d", p, rec.Code)
+		}
+	}
+
+	// 3. Restricted operator (g1 + t1 -> can access s1 & s2, NOT s3):
+	//    all-or-nothing 403 when s3 is included (zero partial mutation!).
+	f.auth.loginUser = auth.Identity{
+		ID:            2,
+		Username:      "op-scoped",
+		Role:          auth.RoleOperator,
+		AccessScope:   auth.AccessScopeRestricted,
+		AllowedGroups: []auth.ScopeRef{{ID: f.g1, Name: "grp-1"}},
+		AllowedTags:   []auth.ScopeRef{{ID: f.t1, Name: "tag-1"}},
+	}
+	if rec := f.post("/api/v1/servers/bulk/fleet-visibility", map[string]any{
+		"serverIds":       []int64{f.s1, f.s2, f.s3},
+		"hiddenFromFleet": true,
+	}); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 all-or-nothing when s3 out of scope, got %d", rec.Code)
+	}
+	var hiddenCount int
+	if err := f.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM servers WHERE hidden_from_fleet = TRUE`).Scan(&hiddenCount); err != nil {
+		t.Fatal(err)
+	}
+	if hiddenCount != 0 {
+		t.Fatalf("expected 0 hidden servers after rejected batch, got %d", hiddenCount)
+	}
+
+	// Allowed batch [s1 (via GroupIDs), s2 (via TagIDs)] with duplicate ID succeeds & dedups.
+	if rec := f.post("/api/v1/servers/bulk/fleet-visibility", map[string]any{
+		"serverIds":       []int64{f.s1, f.s2, f.s1},
+		"hiddenFromFleet": true,
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 scoped visibility batch, got %d: %s", rec.Code, rec.Body.String())
+	} else {
+		var out bulkServerResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.Affected != 2 || len(out.ServerIDs) != 2 {
+			t.Fatalf("expected 2 deduped servers, got %+v", out)
+		}
+	}
+	if !f.audit.hasAction(audit.ActionServerBulkVisibilityUpdated) {
+		t.Fatal("expected bulk visibility audit event")
+	}
+
+	// 4. Audit failure rolls back transaction -> 503 audit_unavailable
+	f.audit.fail = true
+	if rec := f.post("/api/v1/servers/bulk/fleet-visibility", map[string]any{
+		"serverIds":       []int64{f.s1},
+		"hiddenFromFleet": false,
+	}); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on audit failure, got %d", rec.Code)
+	}
+	f.audit.fail = false
+	var s1Hidden bool
+	if err := f.db.QueryRowContext(ctx, `SELECT hidden_from_fleet FROM servers WHERE id = $1`, f.s1).Scan(&s1Hidden); err != nil {
+		t.Fatal(err)
+	}
+	if !s1Hidden {
+		t.Fatal("expected rolled-back visibility update to remain hidden=true")
+	}
+
+	// 5. Admin completes group, tags, snooze (duration + until cleared), and delete batches.
+	f.auth.loginUser = auth.Identity{ID: 1, Username: "admin", Role: auth.RoleAdmin, AccessScope: auth.AccessScopeAll}
+
+	if rec := f.post("/api/v1/servers/bulk/group", map[string]any{"serverIds": []int64{f.s1, f.s2}, "groupId": f.g2}); rec.Code != http.StatusOK {
+		t.Fatalf("bulk group assign failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.post("/api/v1/servers/bulk/group", map[string]any{"serverIds": []int64{f.s1}, "groupId": nil}); rec.Code != http.StatusOK {
+		t.Fatalf("bulk group clear failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if !f.audit.hasAction(audit.ActionServerBulkGroupUpdated) {
+		t.Fatal("expected bulk group audit event")
+	}
+
+	if rec := f.post("/api/v1/servers/bulk/tags", map[string]any{"serverIds": []int64{f.s1, f.s2}, "addTagIds": []int64{f.t2}, "removeTagIds": []int64{f.t1}}); rec.Code != http.StatusOK {
+		t.Fatalf("bulk tags failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if !f.audit.hasAction(audit.ActionServerBulkTagsUpdated) {
+		t.Fatal("expected bulk tags audit event")
+	}
+
+	mins := 60
+	if rec := f.post("/api/v1/servers/bulk/snooze", map[string]any{"serverIds": []int64{f.s1, f.s2}, "durationMinutes": mins, "reason": "patching"}); rec.Code != http.StatusOK {
+		t.Fatalf("bulk snooze timed failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.post("/api/v1/servers/bulk/snooze", map[string]any{"serverIds": []int64{f.s1}, "durationMinutes": nil, "reason": "manual"}); rec.Code != http.StatusOK {
+		t.Fatalf("bulk snooze until-cleared failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if !f.audit.hasAction(audit.ActionServerBulkSnoozed) {
+		t.Fatal("expected bulk snooze audit event")
+	}
+
+	if rec := f.post("/api/v1/servers/bulk/delete", map[string]any{"serverIds": []int64{f.s1, f.s2}}); rec.Code != http.StatusOK {
+		t.Fatalf("bulk delete failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if !f.audit.hasAction(audit.ActionServerBulkDeleted) {
+		t.Fatal("expected bulk delete audit event")
+	}
+	var remaining int
+	if err := f.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM servers`).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 1 {
+		t.Fatalf("expected 1 server remaining (s3), got %d", remaining)
+	}
+}

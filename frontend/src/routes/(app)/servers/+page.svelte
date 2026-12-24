@@ -21,6 +21,15 @@
 		XCircle
 	} from '@lucide/svelte';
 	import * as Card from '$lib/components/ui/card';
+	import AlertSnoozeModal from '$lib/components/alerts/AlertSnoozeModal.svelte';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
+	import {
+		bulkAssignGroup,
+		bulkDeleteServers,
+		bulkSetFleetVisibility,
+		bulkSnoozeServers,
+		bulkUpdateTags
+	} from '$lib/api/servers-bulk';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { Select } from '$lib/components/ui/select';
@@ -69,7 +78,73 @@
 	const canReadLogs = $derived(hasPermission(currentUser, 'logs.read'));
 	const canReadFiles = $derived(hasPermission(currentUser, 'files.read'));
 	const canUpdate = $derived(hasPermission(currentUser, 'servers.update'));
+	const canDelete = $derived(hasPermission(currentUser, 'servers.delete'));
+	const canBulkSelect = $derived(canUpdate || canDelete);
 	const hasRowActions = $derived(canConnect || canReadLogs || canReadFiles || canUpdate);
+
+	let selectedIds = $state<number[]>([]);
+	let bulkNotice = $state<string | null>(null);
+	let bulkError = $state<string | null>(null);
+	let bulkBusy = $state(false);
+	let bulkSnoozeOpen = $state(false);
+	let bulkGroupOpen = $state(false);
+	let bulkGroupTarget = $state<string>('');
+	let bulkTagsOpen = $state(false);
+	let bulkAddTagIds = $state<number[]>([]);
+	let bulkRemoveTagIds = $state<number[]>([]);
+	let bulkDeleteOpen = $state(false);
+	const selectedServers = $derived(servers.filter((s) => selectedIds.includes(s.id)));
+
+	function toggleServerSelection(id: number): void {
+		if (selectedIds.includes(id)) {
+			selectedIds = selectedIds.filter((x) => x !== id);
+		} else {
+			selectedIds = [...selectedIds, id];
+		}
+	}
+
+	function toggleSelectAllVisible(): void {
+		if (allVisibleSelected) {
+			selectedIds = selectedIds.filter((id) => !visibleIds.includes(id));
+		} else {
+			const merged = new Set([...selectedIds, ...visibleIds]);
+			selectedIds = Array.from(merged);
+		}
+	}
+
+	function clearSelection(): void {
+		selectedIds = [];
+	}
+
+	function pruneStaleSelections(nextServers: ServerResponse[]): void {
+		const valid = new Set(nextServers.map((s) => s.id));
+		selectedIds = selectedIds.filter((id) => valid.has(id));
+	}
+
+	async function runBulkAction(fn: () => Promise<string>): Promise<void> {
+		if (bulkBusy || selectedIds.length === 0) return;
+		bulkBusy = true;
+		bulkError = null;
+		bulkNotice = null;
+		try {
+			const msg = await fn();
+			bulkNotice = msg;
+			selectedIds = [];
+			bulkSnoozeOpen = false;
+			bulkGroupOpen = false;
+			bulkTagsOpen = false;
+			bulkDeleteOpen = false;
+			await load();
+		} catch (err) {
+			bulkError = err instanceof Error ? err.message : 'Bulk action failed.';
+		} finally {
+			bulkBusy = false;
+		}
+	}
+
+	function toggleTagId(list: number[], id: number): number[] {
+		return list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+	}
 
 	const groupOptions = $derived([
 		{ value: '', label: 'All groups' },
@@ -118,6 +193,17 @@
 		});
 	});
 
+	const visibleIds = $derived(filteredServers.map((s) => s.id));
+	const selectedVisibleCount = $derived(
+		visibleIds.filter((id) => selectedIds.includes(id)).length
+	);
+	const allVisibleSelected = $derived(
+		visibleIds.length > 0 && selectedVisibleCount === visibleIds.length
+	);
+	const someVisibleSelected = $derived(
+		selectedVisibleCount > 0 && selectedVisibleCount < visibleIds.length
+	);
+
 	function setViewMode(mode: 'list' | 'grid') {
 		viewMode = mode;
 		try {
@@ -157,6 +243,7 @@
 			]);
 			if (seq !== requestSeq || destroyed) return;
 			servers = srvList;
+			pruneStaleSelections(srvList);
 			groups = groupList;
 			tags = tagList;
 			if (fleetRes) {
@@ -416,6 +503,127 @@
 			</div>
 		</div>
 
+		{#if bulkNotice}
+			<div
+				role="status"
+				data-testid="bulk-action-notice"
+				class="flex items-center justify-between gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200"
+			>
+				<span>{bulkNotice}</span>
+				<button type="button" class="text-[11px] underline" onclick={() => (bulkNotice = null)}>Dismiss</button>
+			</div>
+		{/if}
+
+		{#if bulkError}
+			<div
+				role="alert"
+				data-testid="bulk-action-error"
+				class="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+			>
+				<span>{bulkError}</span>
+				<button type="button" class="text-[11px] underline" onclick={() => (bulkError = null)}>Dismiss</button>
+			</div>
+		{/if}
+
+		{#if canBulkSelect && selectedIds.length > 0}
+			<div
+				data-testid="servers-bulk-bar"
+				class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3.5 py-2 text-xs"
+			>
+				<div class="flex items-center gap-2">
+					<span class="font-semibold text-foreground tabular-nums">{selectedIds.length} selected</span>
+					<button
+						type="button"
+						class="text-muted-foreground underline hover:text-foreground"
+						onclick={clearSelection}
+					>
+						Clear
+					</button>
+				</div>
+				<div class="flex flex-wrap items-center gap-1.5">
+					{#if canUpdate}
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							class="h-7 px-2.5 text-xs"
+							disabled={bulkBusy}
+							onclick={() => (bulkSnoozeOpen = true)}
+						>
+							Snooze alerts
+						</Button>
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							class="h-7 px-2.5 text-xs"
+							disabled={bulkBusy}
+							onclick={() =>
+								void runBulkAction(async () => {
+									const res = await bulkSetFleetVisibility(selectedIds, true);
+									return `Hidden ${res.affected} server${res.affected === 1 ? '' : 's'} from Fleet.`;
+								})}
+						>
+							Hide from Fleet
+						</Button>
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							class="h-7 px-2.5 text-xs"
+							disabled={bulkBusy}
+							onclick={() =>
+								void runBulkAction(async () => {
+									const res = await bulkSetFleetVisibility(selectedIds, false);
+									return `Shown ${res.affected} server${res.affected === 1 ? '' : 's'} in Fleet.`;
+								})}
+						>
+							Show in Fleet
+						</Button>
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							class="h-7 px-2.5 text-xs"
+							disabled={bulkBusy}
+							onclick={() => {
+								bulkGroupTarget = '';
+								bulkGroupOpen = true;
+							}}
+						>
+							Assign Group
+						</Button>
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							class="h-7 px-2.5 text-xs"
+							disabled={bulkBusy}
+							onclick={() => {
+								bulkAddTagIds = [];
+								bulkRemoveTagIds = [];
+								bulkTagsOpen = true;
+							}}
+						>
+							Manage Tags
+						</Button>
+					{/if}
+					{#if canDelete}
+						<Button
+							type="button"
+							variant="destructive"
+							size="sm"
+							class="h-7 px-2.5 text-xs"
+							disabled={bulkBusy}
+							onclick={() => (bulkDeleteOpen = true)}
+						>
+							Delete
+						</Button>
+					{/if}
+				</div>
+			</div>
+		{/if}
+
 		{#if filteredServers.length === 0}
 			<div class="rounded-lg border border-border bg-card px-6 py-12 text-center">
 				<p class="text-sm font-medium">
@@ -575,6 +783,19 @@
 					<table class="w-full text-left text-sm">
 						<thead class="border-b border-border bg-muted/40 text-[11px] uppercase tracking-wider text-muted-foreground">
 							<tr>
+								{#if canBulkSelect}
+									<th scope="col" class="w-10 px-4 py-2.5">
+										<input
+											type="checkbox"
+											aria-label="Select all visible servers"
+											data-testid="servers-select-all"
+											checked={allVisibleSelected}
+											indeterminate={someVisibleSelected}
+											onchange={toggleSelectAllVisible}
+											class="size-3.5 rounded border-input"
+										/>
+									</th>
+								{/if}
 								<th scope="col" class="px-4 py-2.5 font-medium">Server</th>
 								<th scope="col" class="px-4 py-2.5 font-medium">Endpoint</th>
 								<th scope="col" class="px-4 py-2.5 font-medium">Status</th>
@@ -589,6 +810,18 @@
 						<tbody class="divide-y divide-border">
 							{#each filteredServers as s (s.id)}
 								<tr class="transition-colors hover:bg-muted/20">
+									{#if canBulkSelect}
+										<td class="w-10 px-4 py-2.5">
+											<input
+												type="checkbox"
+												aria-label={`Select ${s.name}`}
+												data-testid={`server-select-${s.id}`}
+												checked={selectedIds.includes(s.id)}
+												onchange={() => toggleServerSelection(s.id)}
+												class="size-3.5 rounded border-input"
+											/>
+										</td>
+									{/if}
 									<td class="px-4 py-2.5">
 										<a
 											href="/servers/{s.id}"
@@ -729,3 +962,169 @@
 		{/if}
 	{/if}
 </div>
+
+<AlertSnoozeModal
+	open={bulkSnoozeOpen}
+	scopeType="server"
+	targetId={0}
+	targetName={`${selectedIds.length} servers`}
+	descriptionOverride={`Suppress alert notifications for ${selectedIds.length} selected server${selectedIds.length === 1 ? '' : 's'}. Monitoring continues in the background.`}
+	busy={bulkBusy}
+	onClose={() => (bulkSnoozeOpen = false)}
+	onSubmit={({ durationMinutes, reason }) =>
+		void runBulkAction(async () => {
+			const res = await bulkSnoozeServers(selectedIds, durationMinutes, reason);
+			return `Snoozed alerts for ${res.affected} server${res.affected === 1 ? '' : 's'}.`;
+		})}
+/>
+
+<ModalShell
+	open={bulkGroupOpen}
+	title="Assign group"
+	descriptionText={`Set group membership for ${selectedIds.length} selected server${selectedIds.length === 1 ? '' : 's'}.`}
+	size="sm"
+	busy={bulkBusy}
+	testId="bulk-group-modal"
+	onClose={() => (bulkGroupOpen = false)}
+>
+	<form
+		autocomplete="off"
+		onsubmit={(e) => {
+			e.preventDefault();
+			const groupId = bulkGroupTarget ? Number(bulkGroupTarget) : null;
+			void runBulkAction(async () => {
+				const res = await bulkAssignGroup(selectedIds, groupId);
+				return groupId === null
+					? `Cleared group for ${res.affected} server${res.affected === 1 ? '' : 's'}.`
+					: `Updated group for ${res.affected} server${res.affected === 1 ? '' : 's'}.`;
+			});
+		}}
+	>
+		<Card.Content class="space-y-3 px-5 py-4">
+			<label for="bulk-group-select" class="block text-xs font-medium text-foreground">Group</label>
+			<select
+				id="bulk-group-select"
+				bind:value={bulkGroupTarget}
+				disabled={bulkBusy}
+				class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground"
+			>
+				<option value="">No group</option>
+				{#each groups as g (g.id)}
+					<option value={String(g.id)}>{g.name}</option>
+				{/each}
+			</select>
+		</Card.Content>
+		<Card.Footer class="justify-end gap-2 border-t border-border px-5 py-3.5">
+			<Button type="button" variant="outline" size="sm" disabled={bulkBusy} onclick={() => (bulkGroupOpen = false)}>
+				Cancel
+			</Button>
+			<Button type="submit" size="sm" disabled={bulkBusy}>Apply group</Button>
+		</Card.Footer>
+	</form>
+</ModalShell>
+
+<ModalShell
+	open={bulkTagsOpen}
+	title="Manage tags"
+	descriptionText={`Add or remove tags for ${selectedIds.length} selected server${selectedIds.length === 1 ? '' : 's'}.`}
+	size="md"
+	busy={bulkBusy}
+	testId="bulk-tags-modal"
+	onClose={() => (bulkTagsOpen = false)}
+>
+	<form
+		autocomplete="off"
+		onsubmit={(e) => {
+			e.preventDefault();
+			if (bulkAddTagIds.length === 0 && bulkRemoveTagIds.length === 0) {
+				bulkError = 'Select at least one tag to add or remove.';
+				return;
+			}
+			void runBulkAction(async () => {
+				const res = await bulkUpdateTags(selectedIds, bulkAddTagIds, bulkRemoveTagIds);
+				return `Updated tags for ${res.affected} server${res.affected === 1 ? '' : 's'}.`;
+			});
+		}}
+	>
+		<Card.Content class="space-y-4 px-5 py-4 text-xs">
+			{#if tags.length === 0}
+				<p class="text-muted-foreground">No tags available yet.</p>
+			{:else}
+				<div class="space-y-1.5">
+					<p class="font-medium text-foreground">Add tags</p>
+					<div class="flex flex-wrap gap-1.5">
+						{#each tags as t (t.id)}
+							<button
+								type="button"
+								onclick={() => (bulkAddTagIds = toggleTagId(bulkAddTagIds, t.id))}
+								class="rounded-md border px-2.5 py-1 text-xs {bulkAddTagIds.includes(t.id)
+									? 'border-primary bg-primary text-primary-foreground'
+									: 'border-border bg-background text-foreground hover:bg-muted'}"
+							>
+								+ {t.name}
+							</button>
+						{/each}
+					</div>
+				</div>
+				<div class="space-y-1.5">
+					<p class="font-medium text-foreground">Remove tags</p>
+					<div class="flex flex-wrap gap-1.5">
+						{#each tags as t (t.id)}
+							<button
+								type="button"
+								onclick={() => (bulkRemoveTagIds = toggleTagId(bulkRemoveTagIds, t.id))}
+								class="rounded-md border px-2.5 py-1 text-xs {bulkRemoveTagIds.includes(t.id)
+									? 'border-destructive bg-destructive text-destructive-foreground'
+									: 'border-border bg-background text-foreground hover:bg-muted'}"
+							>
+								− {t.name}
+							</button>
+						{/each}
+					</div>
+				</div>
+			{/if}
+		</Card.Content>
+		<Card.Footer class="justify-end gap-2 border-t border-border px-5 py-3.5">
+			<Button type="button" variant="outline" size="sm" disabled={bulkBusy} onclick={() => (bulkTagsOpen = false)}>
+				Cancel
+			</Button>
+			<Button type="submit" size="sm" disabled={bulkBusy || tags.length === 0}>Apply tags</Button>
+		</Card.Footer>
+	</form>
+</ModalShell>
+
+<ModalShell
+	open={bulkDeleteOpen}
+	title="Delete selected servers"
+	descriptionText={`Permanently delete ${selectedIds.length} server${selectedIds.length === 1 ? '' : 's'}? This cannot be undone.`}
+	size="sm"
+	busy={bulkBusy}
+	testId="bulk-delete-modal"
+	onClose={() => (bulkDeleteOpen = false)}
+>
+	<Card.Content class="max-h-56 overflow-y-auto px-5 py-4 text-xs">
+		<ul class="list-disc space-y-1 pl-4 font-mono text-foreground">
+			{#each selectedServers as s (s.id)}
+				<li>{s.name} ({s.hostname})</li>
+			{/each}
+		</ul>
+	</Card.Content>
+	<Card.Footer class="justify-end gap-2 border-t border-border px-5 py-3.5">
+		<Button type="button" variant="outline" size="sm" disabled={bulkBusy} onclick={() => (bulkDeleteOpen = false)}>
+			Cancel
+		</Button>
+		<Button
+			type="button"
+			variant="destructive"
+			size="sm"
+			disabled={bulkBusy}
+			onclick={() =>
+				void runBulkAction(async () => {
+					const res = await bulkDeleteServers(selectedIds);
+					return `Deleted ${res.affected} server${res.affected === 1 ? '' : 's'}.`;
+				})}
+		>
+			{bulkBusy ? 'Deleting…' : 'Delete servers'}
+		</Button>
+	</Card.Footer>
+</ModalShell>

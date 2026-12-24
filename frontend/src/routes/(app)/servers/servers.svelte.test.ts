@@ -15,6 +15,13 @@ import {
 	type Capability,
 	type ServerResponse
 } from '$lib/api/client';
+import {
+	bulkAssignGroup,
+	bulkDeleteServers,
+	bulkSetFleetVisibility,
+	bulkSnoozeServers,
+	bulkUpdateTags
+} from '$lib/api/servers-bulk';
 import ServersList from './+page.svelte';
 import RegisterServer from './new/+page.svelte';
 import ServerDetail from './[id]/+page.svelte';
@@ -24,6 +31,13 @@ import type { SSHKey } from '$lib/ssh-keys/types';
 import { goto } from '$app/navigation';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$lib/api/servers-bulk', () => ({
+	bulkSetFleetVisibility: vi.fn().mockResolvedValue({ affected: 1, serverIds: [42] }),
+	bulkAssignGroup: vi.fn().mockResolvedValue({ affected: 1, serverIds: [42] }),
+	bulkUpdateTags: vi.fn().mockResolvedValue({ affected: 1, serverIds: [42] }),
+	bulkSnoozeServers: vi.fn().mockResolvedValue({ affected: 1, serverIds: [42] }),
+	bulkDeleteServers: vi.fn().mockResolvedValue({ affected: 1, serverIds: [42] })
+}));
 
 let mockParams: Record<string, string> = { id: '42' };
 const testUrl = new URL('http://suar.test/servers');
@@ -234,6 +248,55 @@ describe('servers inventory page', () => {
 		await waitFor(() => {
 			expect(vi.mocked(testServer)).toHaveBeenCalledWith(42);
 		});
+	});
+
+	it('hides bulk checkboxes for viewers and supports bulk select & actions for operators/admins', async () => {
+		const s2: ServerResponse = { ...sampleServer, id: 43, name: 'web-prod-02', hostname: '10.0.0.2' };
+		vi.mocked(listServers).mockResolvedValue([sampleServer, s2]);
+
+		// Viewer -> no checkboxes or bulk bar
+		mockUser = { ...defaultMockUser, role: 'viewer', permissions: ['servers.read'] };
+		const viewerView = render(ServersList);
+		await waitFor(() => expect(screen.getByText('web-prod-01')).toBeTruthy());
+		expect(screen.queryByTestId('servers-select-all')).toBeNull();
+		expect(screen.queryByTestId('servers-bulk-bar')).toBeNull();
+		viewerView.unmount();
+
+		// Admin -> single select sets indeterminate, select all selects both, Hide from Fleet triggers bulk API
+		mockUser = { ...defaultMockUser };
+		render(ServersList);
+		await waitFor(() => expect(screen.getByText('web-prod-02')).toBeTruthy());
+
+		const selectAll = screen.getByTestId('servers-select-all') as HTMLInputElement;
+		const cb1 = screen.getByTestId('server-select-42') as HTMLInputElement;
+		await fireEvent.click(cb1);
+		expect(selectAll.indeterminate).toBe(true);
+		expect(screen.getByTestId('servers-bulk-bar')).toHaveTextContent('1 selected');
+
+		await fireEvent.click(selectAll);
+		expect(selectAll.checked).toBe(true);
+		expect(screen.getByTestId('servers-bulk-bar')).toHaveTextContent('2 selected');
+
+		vi.mocked(bulkSetFleetVisibility).mockResolvedValueOnce({ affected: 2, serverIds: [42, 43] });
+		await fireEvent.click(screen.getByRole('button', { name: 'Hide from Fleet' }));
+		await waitFor(() =>
+			expect(vi.mocked(bulkSetFleetVisibility)).toHaveBeenCalledWith([42, 43], true)
+		);
+		await waitFor(() => expect(screen.queryByTestId('servers-bulk-bar')).toBeNull());
+
+		// Also verify Snooze & Delete modals open and submit
+		await fireEvent.click(screen.getByTestId('server-select-42'));
+		await fireEvent.click(screen.getByRole('button', { name: 'Snooze alerts' }));
+		await fireEvent.click(screen.getByTestId('snooze-submit-button'));
+		await waitFor(() => expect(vi.mocked(bulkSnoozeServers)).toHaveBeenCalled());
+
+		await fireEvent.click(screen.getByTestId('server-select-42'));
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+		expect(screen.getByTestId('bulk-delete-modal')).toHaveTextContent('web-prod-01');
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete servers' }));
+		await waitFor(() => expect(vi.mocked(bulkDeleteServers)).toHaveBeenCalled());
+		expect(bulkAssignGroup).toBeDefined();
+		expect(bulkUpdateTags).toBeDefined();
 	});
 });
 

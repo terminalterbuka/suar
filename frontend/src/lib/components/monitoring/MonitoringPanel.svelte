@@ -145,6 +145,54 @@
 	const health = $derived(data?.overview.health ?? 'unknown');
 	const freshness = $derived(data?.monitoring.freshness ?? 'unknown');
 	const checkedAt = $derived(snapshot?.checkedAt ?? data?.overview.checkedAt ?? null);
+	const inodeSummary = $derived.by(() => {
+		const filesystems = snapshot?.disk?.filesystems ?? [];
+		let maxMount: (typeof filesystems)[number] | null = null;
+		let rootMount: (typeof filesystems)[number] | null = null;
+		for (const fs of filesystems) {
+			if (fs.mountPoint === '/') {
+				rootMount = fs;
+			}
+			if (fs.inodesPercent == null || !Number.isFinite(fs.inodesPercent)) continue;
+			if (!maxMount || fs.inodesPercent > (maxMount.inodesPercent ?? -1)) {
+				maxMount = fs;
+			}
+		}
+		if (maxMount && maxMount.inodesPercent != null) {
+			return {
+				available: true,
+				percent: maxMount.inodesPercent,
+				mountPoint: maxMount.mountPoint,
+				used: maxMount.inodesUsed ?? null,
+				total: maxMount.inodesTotal ?? null,
+				rootMount:
+					rootMount &&
+					rootMount.mountPoint !== maxMount.mountPoint &&
+					rootMount.inodesPercent != null &&
+					Number.isFinite(rootMount.inodesPercent)
+						? { mountPoint: rootMount.mountPoint, percent: rootMount.inodesPercent }
+						: null
+			};
+		}
+		if (snapshot?.disk?.maxInodePercent != null && Number.isFinite(snapshot.disk.maxInodePercent)) {
+			return {
+				available: true,
+				percent: snapshot.disk.maxInodePercent,
+				mountPoint: (snapshot.disk.primary ?? snapshot.disk.root)?.mountPoint ?? '/',
+				used: null,
+				total: null,
+				rootMount: null
+			};
+		}
+		return {
+			available: false,
+			percent: null,
+			mountPoint: null,
+			used: null,
+			total: null,
+			rootMount: null
+		};
+	});
 
 	function metricStatus(name: string): EvaluatedMetricStatus {
 		return evaluateMetricStatus(snapshot?.metricValidity, name).status;
@@ -382,6 +430,37 @@
 					<div><dt class="text-xs text-muted-foreground">Load 5m</dt><dd class="tabular-nums" data-metric-status={metricStatus('load5')} aria-label={metricLabel('load5', snapshot.load.load5 === null ? null : String(snapshot.load.load5))}>{metricValue('load5', snapshot.load.load5 === null ? null : String(snapshot.load.load5))}</dd></div>
 					<div><dt class="text-xs text-muted-foreground">Load 15m</dt><dd class="tabular-nums" data-metric-status={metricStatus('load15')} aria-label={metricLabel('load15', snapshot.load.load15 === null ? null : String(snapshot.load.load15))}>{metricValue('load15', snapshot.load.load15 === null ? null : String(snapshot.load.load15))}</dd></div>
 					<div><dt class="text-xs text-muted-foreground">Disk used ({(snapshot.disk?.primary ?? snapshot.disk?.root)?.mountPoint ?? '—'})</dt><dd class="tabular-nums" data-metric-status={metricStatus('disk')} aria-label={metricLabel('disk', formatPercent((snapshot.disk?.primary ?? snapshot.disk?.root)?.usedPercent))}>{metricValue('disk', formatPercent((snapshot.disk?.primary ?? snapshot.disk?.root)?.usedPercent))}</dd></div>
+					<div data-testid="inode-usage-card">
+						<dt class="text-xs text-muted-foreground">
+							Inode usage{#if inodeSummary.mountPoint} ({inodeSummary.mountPoint}){/if}
+						</dt>
+						<dd class="tabular-nums">
+							{#if inodeSummary.available && inodeSummary.percent !== null}
+								<span
+									class={inodeSummary.percent >= 90
+										? 'font-semibold text-destructive'
+										: inodeSummary.percent >= 80
+											? 'font-semibold text-amber-700 dark:text-amber-300'
+											: 'text-foreground'}
+								>
+									{formatPercent(inodeSummary.percent) ?? '—'}
+								</span>
+								{#if inodeSummary.used !== null && inodeSummary.total !== null}
+									<span class="ml-1 text-xs text-muted-foreground">
+										({inodeSummary.used.toLocaleString()} / {inodeSummary.total.toLocaleString()})
+									</span>
+								{/if}
+								{#if inodeSummary.rootMount}
+									<span class="block text-[11px] text-muted-foreground">
+										/ {formatPercent(inodeSummary.rootMount.percent) ?? '—'}
+									</span>
+								{/if}
+							{:else}
+								<span class="text-muted-foreground">N/A</span>
+								<span class="ml-1 text-[11px] text-muted-foreground">No inode stats</span>
+							{/if}
+						</dd>
+					</div>
 					<div><dt class="text-xs text-muted-foreground">Collection time</dt><dd class="tabular-nums">{formatDurationMs(snapshot.latencyMs) ?? '—'}</dd></div>
 					<div><dt class="text-xs text-muted-foreground">Uptime</dt><dd class="tabular-nums" data-metric-status={metricStatus('uptime')} aria-label={metricLabel('uptime', formatDurationSeconds(snapshot.uptimeSeconds))}>{metricValue('uptime', formatDurationSeconds(snapshot.uptimeSeconds))}</dd></div>
 					<div class="col-span-2"><dt class="text-xs text-muted-foreground">Memory</dt><dd class="tabular-nums" data-metric-status={metricStatus('memory')} aria-label={metricLabel('memory', `${formatBytes(snapshot.memory.availableBytes) ?? '—'} available of ${formatBytes(snapshot.memory.totalBytes) ?? '—'}`)}>{metricValue('memory', `${formatBytes(snapshot.memory.availableBytes) ?? '—'} available of ${formatBytes(snapshot.memory.totalBytes) ?? '—'}`)}</dd></div>

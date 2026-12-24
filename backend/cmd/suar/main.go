@@ -346,6 +346,10 @@ func serve() error {
 			Audit:    auditStore,
 			OnResult: probeObserver,
 		},
+		ServerBulk: &httpapi.ServerBulkDeps{
+			DB:    db,
+			Audit: auditStore,
+		},
 		Triage:       triageSvc,
 		ScopeChecker: serverStore,
 		MCP:          mcpSvc,
