@@ -32,6 +32,7 @@
 		type AlertSnooze
 	} from '$lib/api/snooze';
 	import ServerProbesCard from '$lib/components/probes/ServerProbesCard.svelte';
+	import ServerNetworkCard from '$lib/components/network/ServerNetworkCard.svelte';
 	import ServerStorageCard from '$lib/components/storage/ServerStorageCard.svelte';
 	import ServerWatchlistCard from '$lib/components/watchlist/ServerWatchlistCard.svelte';
 	import {
@@ -1408,6 +1409,7 @@ import type {
 		/>
 		<ServerProbesCard serverId={server.id} canManage={canUpdate} />
 		<ServerStorageCard serverId={server.id} canManage={canUpdate} />
+		<ServerNetworkCard serverId={server.id} canManage={canUpdate} />
 	{/if}
 </div>
 

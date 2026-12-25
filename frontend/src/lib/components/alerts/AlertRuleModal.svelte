@@ -53,6 +53,8 @@
 		{ value: 'zfs_degraded', label: 'ZFS Pool Degraded' },
 		{ value: 'raid_degraded', label: 'RAID (mdadm) Degraded' },
 		{ value: 'smart_failing', label: 'SMART / NVMe Disk Failing' },
+		{ value: 'public_port_drift', label: 'New Public Port Exposed' },
+		{ value: 'firewall_inactive', label: 'Host Firewall Inactive' },
 		{ value: 'cpu_high', label: 'CPU usage high (%)' },
 		{ value: 'memory_high', label: 'Memory usage high (%)' },
 		{ value: 'disk_high', label: 'Disk usage high (%)' },
@@ -419,6 +421,14 @@
 											: 'Triggers when metric reaches or exceeds this percentage (0–100).'}
 							</p>
 						</div>
+					{:else if condition === 'public_port_drift'}
+						<p class="text-[11px] text-muted-foreground" data-testid="alert-rule-condition-hint">
+							Fires when a new wildcard or public listening port is detected outside the server’s acknowledged baseline.
+						</p>
+					{:else if condition === 'firewall_inactive'}
+						<p class="text-[11px] text-muted-foreground" data-testid="alert-rule-condition-hint">
+							Fires when a detected host firewall (ufw, firewalld, nftables, or iptables) reports inactive status.
+						</p>
 					{/if}
 
 					<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">

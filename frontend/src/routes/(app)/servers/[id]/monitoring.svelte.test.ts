@@ -69,6 +69,39 @@ vi.mock('$lib/api/storage', async (importOriginal) => {
 		})
 	};
 });
+vi.mock('$lib/api/network', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/api/network')>();
+	return {
+		...actual,
+		getServerNetwork: vi.fn().mockResolvedValue({
+			collected: false,
+			serverId: 1,
+			overallStatus: 'unknown',
+			socketsCapability: 'unsupported',
+			firewallCapability: 'unsupported',
+			firewallBackend: 'none',
+			firewallStatus: 'unknown',
+			totalListeningCount: 0,
+			wildcardPortCount: 0,
+			publicPortCount: 0,
+			privatePortCount: 0,
+			loopbackPortCount: 0,
+			driftPortCount: 0,
+			sensitiveExposedCount: 0,
+			errorSummary: '',
+			collectedAt: null,
+			payload: {
+				schemaVersion: 1,
+				socketsCapability: 'unsupported',
+				processAttributionAvailable: false,
+				sockets: [],
+				driftPorts: [],
+				firewall: { capability: 'unsupported', backend: 'none', status: 'unknown', ruleCount: 0 }
+			},
+			baseline: { initialized: false, entries: [] }
+		})
+	};
+});
 vi.mock('$lib/monitoring/telemetry', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/monitoring/telemetry')>();
 	return {

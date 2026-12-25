@@ -23,6 +23,7 @@
 	import * as Card from '$lib/components/ui/card';
 	import AlertSnoozeModal from '$lib/components/alerts/AlertSnoozeModal.svelte';
 	import ModalShell from '$lib/components/ui/ModalShell.svelte';
+	import { getNetworkSummary, type ServerNetworkSummaryItem } from '$lib/api/network';
 	import {
 		bulkAssignGroup,
 		bulkDeleteServers,
@@ -57,6 +58,7 @@
 	let serverOrgMeta = $state<
 		Record<number, { groups: Array<{ id: number; name: string }>; tags: Array<{ id: number; name: string }> }>
 	>({});
+	let networkSummaryByServer = $state<Record<number, ServerNetworkSummaryItem>>({});
 	let loading = $state(true);
 	let error = $state<string | null>(null);
 	let requestSeq = 0;
@@ -229,7 +231,7 @@
 		loading = true;
 		error = null;
 		try {
-			const [srvList, fleetRes, groupList, tagList] = await Promise.all([
+			const [srvList, fleetRes, groupList, tagList, netSummary] = await Promise.all([
 				listServers(undefined, { signal: controller.signal }),
 				typeof getFleetOverview === 'function'
 					? getFleetOverview({ pageSize: 100 }, undefined, { signal: controller.signal }).catch(() => null)
@@ -239,13 +241,23 @@
 					: Promise.resolve([]),
 				typeof listTags === 'function'
 					? listTags(undefined, { signal: controller.signal }).catch(() => [])
-					: Promise.resolve([])
+					: Promise.resolve([]),
+				typeof getNetworkSummary === 'function'
+					? getNetworkSummary(undefined, { signal: controller.signal }).catch(() => null)
+					: Promise.resolve(null)
 			]);
 			if (seq !== requestSeq || destroyed) return;
 			servers = srvList;
 			pruneStaleSelections(srvList);
 			groups = groupList;
 			tags = tagList;
+			if (netSummary?.items) {
+				const byServer: Record<number, ServerNetworkSummaryItem> = {};
+				for (const item of netSummary.items) {
+					byServer[item.serverId] = item;
+				}
+				networkSummaryByServer = byServer;
+			}
 			if (fleetRes) {
 				const meta: Record<
 					number,
@@ -692,6 +704,24 @@
 										via {s.jumpHostName}
 									</span>
 								{/if}
+								{#if networkSummaryByServer[s.id]?.driftPortCount > 0}
+									<Badge
+										variant="outline"
+										data-testid="server-network-drift-badge-{s.id}"
+										class="border-amber-500/30 bg-amber-500/10 px-1.5 py-0 text-[10px] text-amber-800 dark:text-amber-300"
+									>
+										Port drift ({networkSummaryByServer[s.id].driftPortCount})
+									</Badge>
+								{/if}
+								{#if networkSummaryByServer[s.id]?.firewallStatus === 'inactive'}
+									<Badge
+										variant="outline"
+										data-testid="server-network-fw-badge-{s.id}"
+										class="border-destructive/30 bg-destructive/10 px-1.5 py-0 text-[10px] text-destructive"
+									>
+										Firewall off
+									</Badge>
+								{/if}
 							</div>
 
 							<div class="text-xs text-muted-foreground">
@@ -832,6 +862,28 @@
 										>
 											{s.name}
 										</a>
+										{#if networkSummaryByServer[s.id]?.driftPortCount > 0 || networkSummaryByServer[s.id]?.firewallStatus === 'inactive'}
+											<div class="mt-0.5 flex flex-wrap items-center gap-1">
+												{#if networkSummaryByServer[s.id]?.driftPortCount > 0}
+													<Badge
+														variant="outline"
+														data-testid="server-network-drift-badge-{s.id}"
+														class="border-amber-500/30 bg-amber-500/10 px-1.5 py-0 text-[10px] text-amber-800 dark:text-amber-300"
+													>
+														Port drift ({networkSummaryByServer[s.id].driftPortCount})
+													</Badge>
+												{/if}
+												{#if networkSummaryByServer[s.id]?.firewallStatus === 'inactive'}
+													<Badge
+														variant="outline"
+														data-testid="server-network-fw-badge-{s.id}"
+														class="border-destructive/30 bg-destructive/10 px-1.5 py-0 text-[10px] text-destructive"
+													>
+														Firewall off
+													</Badge>
+												{/if}
+											</div>
+										{/if}
 									</td>
 									<td class="px-4 py-2.5 font-mono text-xs text-muted-foreground">
 										<div>{s.username}@{s.hostname}:{s.port}</div>

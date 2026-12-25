@@ -21,5 +21,9 @@ describe('service_down alert condition helpers', () => {
 		expect(conditionUsesThreshold('raid_degraded')).toBe(false);
 		expect(formatAlertCondition('smart_failing')).toBe('SMART / NVMe Disk Failing');
 		expect(conditionUsesThreshold('smart_failing')).toBe(false);
+		expect(formatAlertCondition('public_port_drift')).toBe('New Public Port Exposed');
+		expect(conditionUsesThreshold('public_port_drift')).toBe(false);
+		expect(formatAlertCondition('firewall_inactive')).toBe('Host Firewall Inactive');
+		expect(conditionUsesThreshold('firewall_inactive')).toBe(false);
 	});
 });

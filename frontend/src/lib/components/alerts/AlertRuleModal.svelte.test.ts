@@ -1,0 +1,80 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createAlertRule } from '$lib/alerts/client';
+import AlertRuleModal from './AlertRuleModal.svelte';
+
+vi.mock('$lib/alerts/client', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/alerts/client')>();
+	return {
+		...actual,
+		createAlertRule: vi.fn(),
+		updateAlertRule: vi.fn()
+	};
+});
+
+describe('AlertRuleModal network conditions', () => {
+	afterEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it('exposes all 17 conditions and treats public_port_drift and firewall_inactive as binary rules', async () => {
+		vi.mocked(createAlertRule).mockResolvedValue({
+			id: 10,
+			name: 'Port drift watch',
+			enabled: true,
+			severity: 'warning',
+			condition: 'public_port_drift',
+			threshold: null,
+			consecutiveSamples: 2,
+			cooldownMinutes: 15,
+			notifyOnResolve: true,
+			scopeType: 'all',
+			scopeId: null,
+			scopeName: '',
+			channelIds: [],
+			channels: [],
+			createdAt: '2026-12-25T10:00:00Z',
+			updatedAt: '2026-12-25T10:00:00Z'
+		});
+
+		const onSuccess = vi.fn();
+		render(AlertRuleModal, {
+			props: {
+				modal: { kind: 'create' },
+				channels: [],
+				onClose: vi.fn(),
+				onSuccess
+			}
+		});
+
+		const condCombo = screen.getByRole('combobox', { name: 'Condition' });
+		await fireEvent.click(condCombo);
+		const options = await screen.findAllByRole('option');
+		expect(options).toHaveLength(17);
+
+		// Select firewall_inactive -> threshold hidden & hint shown
+		await fireEvent.click(screen.getByRole('option', { name: 'Host Firewall Inactive' }));
+		expect(screen.queryByLabelText(/Threshold/)).not.toBeInTheDocument();
+		expect(screen.getByTestId('alert-rule-condition-hint')).toHaveTextContent('inactive');
+
+		// Switch to public_port_drift -> threshold stays hidden & submits threshold: null
+		await fireEvent.click(condCombo);
+		await fireEvent.click(screen.getByRole('option', { name: 'New Public Port Exposed' }));
+		expect(screen.queryByLabelText(/Threshold/)).not.toBeInTheDocument();
+		expect(screen.getByTestId('alert-rule-condition-hint')).toHaveTextContent('baseline');
+
+		await fireEvent.input(screen.getByLabelText('Rule name'), { target: { value: 'Port drift watch' } });
+		await fireEvent.click(screen.getByRole('button', { name: /Create rule/i }));
+
+		await waitFor(() => {
+			expect(createAlertRule).toHaveBeenCalledWith(
+				expect.objectContaining({
+					name: 'Port drift watch',
+					condition: 'public_port_drift',
+					threshold: null
+				})
+			);
+		});
+		expect(onSuccess).toHaveBeenCalledTimes(1);
+	});
+});

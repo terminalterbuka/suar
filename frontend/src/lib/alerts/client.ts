@@ -229,6 +229,10 @@ export function formatAlertCondition(
 			return 'RAID (mdadm) Degraded';
 		case 'smart_failing':
 			return 'SMART / NVMe Disk Failing';
+		case 'public_port_drift':
+			return 'New Public Port Exposed';
+		case 'firewall_inactive':
+			return 'Host Firewall Inactive';
 		case 'cpu_high':
 			return hasThreshold ? `CPU usage >= ${threshold}%` : 'High CPU usage';
 		case 'memory_high':

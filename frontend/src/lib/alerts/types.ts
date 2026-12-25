@@ -9,6 +9,8 @@ export type AlertCondition =
 	| 'zfs_degraded'
 	| 'raid_degraded'
 	| 'smart_failing'
+	| 'public_port_drift'
+	| 'firewall_inactive'
 	| 'cpu_high'
 	| 'memory_high'
 	| 'disk_high'

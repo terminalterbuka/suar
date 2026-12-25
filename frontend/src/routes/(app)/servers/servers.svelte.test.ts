@@ -15,6 +15,7 @@ import {
 	type Capability,
 	type ServerResponse
 } from '$lib/api/client';
+import { getNetworkSummary } from '$lib/api/network';
 import {
 	bulkAssignGroup,
 	bulkDeleteServers,
@@ -29,6 +30,53 @@ import EditServer from './[id]/edit/+page.svelte';
 import { listSSHKeys } from '$lib/ssh-keys/client';
 import type { SSHKey } from '$lib/ssh-keys/types';
 import { goto } from '$app/navigation';
+
+vi.mock('$lib/api/network', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/api/network')>();
+	return {
+		...actual,
+		getNetworkSummary: vi.fn().mockResolvedValue({
+			counts: {
+				total: 0,
+				healthy: 0,
+				drift: 0,
+				firewallInactive: 0,
+				permissionDenied: 0,
+				unsupported: 0,
+				error: 0,
+				unknown: 0
+			},
+			items: []
+		}),
+		getServerNetwork: vi.fn().mockResolvedValue({
+			collected: false,
+			serverId: 42,
+			overallStatus: 'unknown',
+			socketsCapability: 'unsupported',
+			firewallCapability: 'unsupported',
+			firewallBackend: 'none',
+			firewallStatus: 'unknown',
+			totalListeningCount: 0,
+			wildcardPortCount: 0,
+			publicPortCount: 0,
+			privatePortCount: 0,
+			loopbackPortCount: 0,
+			driftPortCount: 0,
+			sensitiveExposedCount: 0,
+			errorSummary: '',
+			collectedAt: null,
+			payload: {
+				schemaVersion: 1,
+				socketsCapability: 'unsupported',
+				processAttributionAvailable: false,
+				sockets: [],
+				driftPorts: [],
+				firewall: { capability: 'unsupported', backend: 'none', status: 'unknown', ruleCount: 0 }
+			},
+			baseline: { initialized: false, entries: [] }
+		})
+	};
+});
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$lib/api/servers-bulk', () => ({
@@ -743,5 +791,42 @@ describe('edit server page', () => {
 		});
 		expect(screen.getByRole('dialog')).toBeTruthy();
 		expect(goto).not.toHaveBeenCalledWith('/servers');
+	});
+
+	it('renders quiet Fleet network badges only for drift and inactive firewall', async () => {
+		const sHealthy: ServerResponse = { ...sampleServer, id: 101, name: 'healthy-srv', hostname: '10.0.1.1' };
+		const sDrift: ServerResponse = { ...sampleServer, id: 102, name: 'drift-srv', hostname: '10.0.1.2' };
+		const sFwOff: ServerResponse = { ...sampleServer, id: 103, name: 'fwoff-srv', hostname: '10.0.1.3' };
+		const sUnsup: ServerResponse = { ...sampleServer, id: 104, name: 'vps-srv', hostname: '10.0.1.4' };
+
+		vi.mocked(listServers).mockResolvedValue([sHealthy, sDrift, sFwOff, sUnsup]);
+		vi.mocked(getNetworkSummary).mockResolvedValueOnce({
+			counts: {
+				total: 4,
+				healthy: 1,
+				drift: 1,
+				firewallInactive: 1,
+				permissionDenied: 0,
+				unsupported: 1,
+				error: 0,
+				unknown: 0
+			},
+			items: [
+				{ serverId: 101, overallStatus: 'healthy', firewallBackend: 'ufw', firewallStatus: 'active', wildcardPortCount: 1, publicPortCount: 0, driftPortCount: 0, sensitiveExposedCount: 0, errorSummary: '', collectedAt: '2026-12-25T10:00:00Z' },
+				{ serverId: 102, overallStatus: 'drift', firewallBackend: 'ufw', firewallStatus: 'active', wildcardPortCount: 2, publicPortCount: 0, driftPortCount: 2, sensitiveExposedCount: 1, errorSummary: '', collectedAt: '2026-12-25T10:00:00Z' },
+				{ serverId: 103, overallStatus: 'firewall_inactive', firewallBackend: 'ufw', firewallStatus: 'inactive', wildcardPortCount: 1, publicPortCount: 0, driftPortCount: 0, sensitiveExposedCount: 0, errorSummary: '', collectedAt: '2026-12-25T10:00:00Z' },
+				{ serverId: 104, overallStatus: 'unsupported', firewallBackend: 'none', firewallStatus: 'unsupported', wildcardPortCount: 1, publicPortCount: 0, driftPortCount: 0, sensitiveExposedCount: 0, errorSummary: '', collectedAt: '2026-12-25T10:00:00Z' }
+			]
+		});
+
+		render(ServersList);
+		await waitFor(() => expect(screen.getByText('drift-srv')).toBeTruthy());
+
+		expect(screen.getByTestId('server-network-drift-badge-102')).toHaveTextContent('Port drift (2)');
+		expect(screen.getByTestId('server-network-fw-badge-103')).toHaveTextContent('Firewall off');
+		expect(screen.queryByTestId('server-network-drift-badge-101')).toBeNull();
+		expect(screen.queryByTestId('server-network-fw-badge-101')).toBeNull();
+		expect(screen.queryByTestId('server-network-drift-badge-104')).toBeNull();
+		expect(screen.queryByTestId('server-network-fw-badge-104')).toBeNull();
 	});
 });
