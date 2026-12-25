@@ -207,6 +207,14 @@ const (
 		ON CONFLICT (server_id, protocol, port) DO UPDATE SET
 			note       = EXCLUDED.note,
 			updated_at = NOW()`
+
+	sqlListServerIDsDueForNetworkPoll = `
+		SELECT srv.id
+		FROM servers srv
+		LEFT JOIN server_network_snapshots s ON s.server_id = srv.id
+		WHERE s.server_id IS NULL OR s.collected_at <= $1
+		ORDER BY s.collected_at ASC NULLS FIRST, srv.id ASC
+		LIMIT $2`
 )
 
 func UpsertServerNetworkSnapshot(ctx context.Context, db *sql.DB, snap ServerNetworkSnapshotRecord) error {
@@ -408,4 +416,30 @@ func ReplaceServerNetworkBaseline(ctx context.Context, db *sql.DB, serverID int6
 		return nil, err
 	}
 	return GetServerNetworkBaseline(ctx, db, serverID)
+}
+
+// ListServerIDsDueForNetworkPoll returns server IDs that have no network
+// snapshot yet or whose last snapshot was collected at or before staleBefore.
+func ListServerIDsDueForNetworkPoll(ctx context.Context, db *sql.DB, staleBefore time.Time, limit int) ([]int64, error) {
+	if limit <= 0 {
+		return []int64{}, nil
+	}
+	rows, err := db.QueryContext(ctx, sqlListServerIDsDueForNetworkPoll, staleBefore, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	ids := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return ids, nil
 }

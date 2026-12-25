@@ -130,6 +130,7 @@ type shutdownDeps struct {
 	StopCertificates func(context.Context) error
 	StopProbes       func(context.Context) error
 	StopStorage      func(context.Context) error
+	StopNetwork      func(context.Context) error
 	StopTriage       func(context.Context) error
 	StopAlerts       func(context.Context) error
 	StopRunbooks     func(context.Context) error
@@ -214,6 +215,14 @@ func runShutdown(d shutdownDeps) error {
 			unsafe = true
 		}
 		cancelStorage()
+	}
+	if d.StopNetwork != nil {
+		networkCtx, cancelNetwork := context.WithTimeout(context.Background(), d.Timeout)
+		if e := d.StopNetwork(networkCtx); e != nil {
+			err = errors.Join(err, fmt.Errorf("stop network scheduler: %w", e))
+			unsafe = true
+		}
+		cancelNetwork()
 	}
 	if d.StopCertificates != nil {
 		certCtx, cancelCert := context.WithTimeout(context.Background(), d.Timeout)

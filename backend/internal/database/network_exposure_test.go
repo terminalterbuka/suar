@@ -106,6 +106,15 @@ func TestServerNetworkExposureRepositoryAndMigration0030(t *testing.T) {
 		t.Fatalf("empty ListServerNetworkSnapshotsByIDs = %+v err=%v", empty, err)
 	}
 
+	// Due poll query: both s1 (collected at now) and s2 (no snapshot) are due relative to now+1h.
+	if none, err := ListServerIDsDueForNetworkPoll(ctx, db, now, 0); err != nil || len(none) != 0 {
+		t.Fatalf("ListServerIDsDueForNetworkPoll(limit=0) = %+v err=%v", none, err)
+	}
+	due, err := ListServerIDsDueForNetworkPoll(ctx, db, now.Add(time.Hour), 10)
+	if err != nil || len(due) != 2 || due[0] != s2 {
+		t.Fatalf("expected s2 (NULL collected_at) first among due IDs, got %+v err=%v", due, err)
+	}
+
 	// Uninitialized baseline returns Initialized=false.
 	base0, err := GetServerNetworkBaseline(ctx, db, s2)
 	if err != nil || base0.Initialized || len(base0.Entries) != 0 {

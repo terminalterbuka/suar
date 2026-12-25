@@ -543,3 +543,52 @@ func TestStorageHealthConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestNetworkConfigDefaultsOverridesAndValidation(t *testing.T) {
+	cfg, err := FromLookup(withValidDSN(nil))
+	if err != nil {
+		t.Fatalf("unexpected defaults error: %v", err)
+	}
+	if cfg.NetworkPollInterval != 15*time.Minute {
+		t.Errorf("NetworkPollInterval default = %v, want 15m", cfg.NetworkPollInterval)
+	}
+	if cfg.NetworkConcurrency != 4 {
+		t.Errorf("NetworkConcurrency default = %d, want 4", cfg.NetworkConcurrency)
+	}
+
+	for _, tc := range []struct {
+		interval string
+		conc     string
+		wantInt  time.Duration
+		wantConc int
+	}{
+		{"5m", "1", 5 * time.Minute, 1},
+		{"24h", "32", 24 * time.Hour, 32},
+	} {
+		cfg, err = FromLookup(withValidDSN(map[string]string{
+			"SUAR_NETWORK_POLL_INTERVAL": tc.interval,
+			"SUAR_NETWORK_CONCURRENCY":   tc.conc,
+		}))
+		if err != nil {
+			t.Fatalf("unexpected boundary override error (%s, %s): %v", tc.interval, tc.conc, err)
+		}
+		if cfg.NetworkPollInterval != tc.wantInt || cfg.NetworkConcurrency != tc.wantConc {
+			t.Errorf("unexpected network overrides: interval=%v conc=%d", cfg.NetworkPollInterval, cfg.NetworkConcurrency)
+		}
+	}
+
+	for _, tc := range []struct {
+		key string
+		val string
+	}{
+		{"SUAR_NETWORK_POLL_INTERVAL", "4m"},
+		{"SUAR_NETWORK_POLL_INTERVAL", "25h"},
+		{"SUAR_NETWORK_POLL_INTERVAL", "not-a-duration"},
+		{"SUAR_NETWORK_CONCURRENCY", "0"},
+		{"SUAR_NETWORK_CONCURRENCY", "33"},
+	} {
+		if _, err := FromLookup(withValidDSN(map[string]string{tc.key: tc.val})); err == nil || !strings.Contains(err.Error(), tc.key) {
+			t.Errorf("%s=%q expected validation error, got %v", tc.key, tc.val, err)
+		}
+	}
+}

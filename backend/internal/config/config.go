@@ -127,6 +127,11 @@ type Config struct {
 	StoragePollInterval time.Duration
 	// StorageConcurrency bounds concurrent SSH storage health polls (SUAR_STORAGE_CONCURRENCY, default 4, range 1..32).
 	StorageConcurrency int
+	// NetworkPollInterval controls how often network exposure & firewall snapshots
+	// are refreshed per server (SUAR_NETWORK_POLL_INTERVAL, default 15m, range 5m..24h).
+	NetworkPollInterval time.Duration
+	// NetworkConcurrency bounds concurrent SSH network exposure polls (SUAR_NETWORK_CONCURRENCY, default 4, range 1..32).
+	NetworkConcurrency int
 }
 
 // Load reads configuration from the process environment.
@@ -594,6 +599,22 @@ func FromLookupWithReadFile(lookup func(string) (string, bool), readFile func(st
 		errs = append(errs, fmt.Errorf("SUAR_STORAGE_CONCURRENCY: %w", err))
 	} else {
 		cfg.StorageConcurrency = storageConc
+	}
+
+	networkInterval, err := parseBoundedDuration(get("SUAR_NETWORK_POLL_INTERVAL", "15m"), 24*time.Hour)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_NETWORK_POLL_INTERVAL: %w", err))
+	} else if networkInterval < 5*time.Minute {
+		errs = append(errs, errors.New("SUAR_NETWORK_POLL_INTERVAL: must be at least 5m"))
+	} else {
+		cfg.NetworkPollInterval = networkInterval
+	}
+
+	networkConc, err := parseBoundedInt(get("SUAR_NETWORK_CONCURRENCY", "4"), 1, 32)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_NETWORK_CONCURRENCY: %w", err))
+	} else {
+		cfg.NetworkConcurrency = networkConc
 	}
 
 	if len(errs) > 0 {

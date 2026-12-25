@@ -33,6 +33,7 @@ import (
 	"suar/internal/logs"
 	"suar/internal/mcp"
 	"suar/internal/monitorsvc"
+	"suar/internal/network"
 	"suar/internal/probes"
 	"suar/internal/runbooks"
 	"suar/internal/runtime"
@@ -282,6 +283,30 @@ func serve() error {
 	})
 	storageScheduler.Start(cleanupCtx)
 
+	networkStore := network.SQLStore{DB: db}
+	networkCollector := network.NewCollector(network.CollectorOptions{
+		Store: networkStore,
+		Open: func(ctx context.Context, serverID int64) (network.Session, error) {
+			dialReq, _, err := serverSvc.TerminalDialRequest(ctx, serverID)
+			if err != nil {
+				return nil, err
+			}
+			sess, err := sshMgr.OpenRuntimeSession(ctx, dialReq)
+			if err != nil {
+				return nil, err
+			}
+			return &runtimeNetworkSession{sess: sess}, nil
+		},
+	})
+	networkScheduler := network.NewScheduler(network.SchedulerOptions{
+		Store:        networkStore,
+		Collector:    networkCollector,
+		Log:          log,
+		PollInterval: cfg.NetworkPollInterval,
+		Concurrency:  cfg.NetworkConcurrency,
+	})
+	networkScheduler.Start(cleanupCtx)
+
 	certSvc := cert.NewService(cert.ServiceOptions{
 		DB:            db,
 		Audit:         auditStore,
@@ -420,6 +445,7 @@ func serve() error {
 		StopCertificates: certSvc.Stop,
 		StopProbes:       probeScheduler.Stop,
 		StopStorage:      storageScheduler.Stop,
+		StopNetwork:      networkScheduler.Stop,
 		StopTriage:       triageSvc.Stop,
 		StopAlerts:       alertsSvc.Stop,
 		StopRunbooks:     runbooksSvc.Shutdown,
@@ -516,5 +542,30 @@ func (r *runtimeStorageSession) Run(ctx context.Context, cmd string, timeout tim
 }
 
 func (r *runtimeStorageSession) Close() error {
+	return r.sess.Close()
+}
+
+// runtimeNetworkSession adapts *ssh.RuntimeSession to network.Session so the
+// network exposure collector reuses Suar's central SSH dialer and jump-host chains.
+type runtimeNetworkSession struct {
+	sess *ssh.RuntimeSession
+}
+
+func (r *runtimeNetworkSession) Run(ctx context.Context, cmd string, timeout time.Duration, maxBytes int) (network.CommandResult, error) {
+	res, err := r.sess.Run(ctx, cmd, ssh.RuntimeCommandOptions{
+		Timeout:  timeout,
+		MaxBytes: maxBytes,
+	})
+	if err != nil {
+		return network.CommandResult{}, err
+	}
+	return network.CommandResult{
+		Stdout:   string(res.Stdout),
+		Stderr:   res.StderrTail,
+		ExitCode: res.ExitCode,
+	}, nil
+}
+
+func (r *runtimeNetworkSession) Close() error {
 	return r.sess.Close()
 }
