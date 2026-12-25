@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync/atomic"
+	"testing"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -44,6 +45,9 @@ var (
 // EnableFastTestKDF lowers Argon2id cost to (m=8 MiB, t=1, p=1) for non-crypto
 // integration test fixtures. Production code must never call this.
 func EnableFastTestKDF() {
+	if !testing.Testing() {
+		panic("EnableFastTestKDF must only be called from go test")
+	}
 	fastTestKDF.Store(true)
 }
 

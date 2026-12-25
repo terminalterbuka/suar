@@ -12,6 +12,7 @@ import (
 	"io"
 	"strings"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"golang.org/x/crypto/argon2"
@@ -22,6 +23,9 @@ var fastBackupTestKDF atomic.Bool
 // EnableFastTestKDF lowers Argon2id parameters in SealBundle to (m=8 MiB, t=1, p=1)
 // for non-crypto integration test fixtures. Production code must never call this.
 func EnableFastTestKDF() {
+	if !testing.Testing() {
+		panic("EnableFastTestKDF must only be called from go test")
+	}
 	fastBackupTestKDF.Store(true)
 }
 
