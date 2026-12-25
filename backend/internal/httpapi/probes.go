@@ -6,12 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -60,62 +58,6 @@ func (p *ProbesDeps) executor() *probes.Executor {
 		return p.Executor
 	}
 	return probes.NewExecutor(nil)
-}
-
-type probeRunLimiter struct {
-	mu       sync.Mutex
-	probeAt  map[int64]time.Time
-	userHits map[int64][]time.Time
-}
-
-func newProbeRunLimiter() *probeRunLimiter {
-	return &probeRunLimiter{
-		probeAt:  make(map[int64]time.Time),
-		userHits: make(map[int64][]time.Time),
-	}
-}
-
-// allow checks per-probe cooldown (10s) and per-user burst (6 req/min).
-// Returns (true, 0) when allowed, or (false, retryAfterSeconds) when limited.
-func (l *probeRunLimiter) allow(userID, probeID int64, now time.Time) (bool, int) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	if last, ok := l.probeAt[probeID]; ok {
-		elapsed := now.Sub(last)
-		if elapsed < probeRunCooldown {
-			return false, retryAfterSecs(probeRunCooldown - elapsed)
-		}
-	}
-
-	cutoff := now.Add(-probeRunUserWindow)
-	hits := l.userHits[userID]
-	kept := hits[:0]
-	for _, ts := range hits {
-		if ts.After(cutoff) {
-			kept = append(kept, ts)
-		}
-	}
-	if len(kept) >= probeRunUserMaxPerWindow {
-		l.userHits[userID] = kept
-		wait := kept[0].Add(probeRunUserWindow).Sub(now)
-		return false, retryAfterSecs(wait)
-	}
-
-	l.probeAt[probeID] = now
-	l.userHits[userID] = append(kept, now)
-	return true, 0
-}
-
-func retryAfterSecs(d time.Duration) int {
-	if d <= 0 {
-		return 1
-	}
-	secs := int(math.Ceil(d.Seconds()))
-	if secs < 1 {
-		return 1
-	}
-	return secs
 }
 
 type probeResultDTO struct {
@@ -257,7 +199,7 @@ func toProbeDTO(p database.EndpointProbe, history []database.EndpointProbeResult
 }
 
 func registerProbeRoutes(mux *http.ServeMux, d Deps) {
-	limiter := newProbeRunLimiter()
+	limiter := newDualActionLimiter(probeRunCooldown, probeRunUserWindow, probeRunUserMaxPerWindow, d.Probes.clock)
 	read := func(h http.HandlerFunc) http.HandlerFunc {
 		return requirePermission(authz.AlertsRead, d.Auth, h)
 	}
@@ -873,7 +815,7 @@ func handleDeleteProbe(d Deps) http.HandlerFunc {
 	}
 }
 
-func handleRunProbe(d Deps, limiter *probeRunLimiter) http.HandlerFunc {
+func handleRunProbe(d Deps, limiter *dualActionLimiter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		actorID, ok := certActorID(w, r)
 		if !ok {
@@ -892,7 +834,7 @@ func handleRunProbe(d Deps, limiter *probeRunLimiter) http.HandlerFunc {
 			return
 		}
 
-		if allowed, retryAfter := limiter.allow(actorID, probe.ID, d.Probes.clock()); !allowed {
+		if allowed, retryAfter := limiter.allow(actorID, probe.ID); !allowed {
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 			writeErrorWithRetry(w, http.StatusTooManyRequests, "rate_limited", "probe run rate limit exceeded", retryAfter)
 			return

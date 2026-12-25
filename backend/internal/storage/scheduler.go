@@ -15,6 +15,7 @@ const (
 	defaultTickInterval       = time.Minute
 	defaultConcurrency        = 4
 	defaultDueBatchMultiplier = 2
+	defaultRefreshTimeout     = 45 * time.Second
 )
 
 // StorageStore is the persistence contract required by Scheduler.
@@ -41,34 +42,46 @@ func (s SQLStorageStore) UpsertServerStorageSnapshot(ctx context.Context, snap d
 // ResultObserver is invoked only after UpsertServerStorageSnapshot succeeds.
 type ResultObserver func(ctx context.Context, snap database.ServerStorageSnapshot)
 
+type inFlightCall struct {
+	done chan struct{}
+	snap database.ServerStorageSnapshot
+	err  error
+}
+
 // SchedulerOptions configures the storage health background scheduler.
 type SchedulerOptions struct {
-	Store        StorageStore
-	Collector    *Collector
-	Log          *slog.Logger
-	PollInterval time.Duration
-	TickInterval time.Duration
-	Concurrency  int
-	Now          func() time.Time
-	OnResult     ResultObserver
+	Store          StorageStore
+	Collector      *Collector
+	Log            *slog.Logger
+	PollInterval   time.Duration
+	TickInterval   time.Duration
+	RefreshTimeout time.Duration
+	Concurrency    int
+	Now            func() time.Time
+	OnResult       ResultObserver
 }
 
 // Scheduler polls due servers for storage health snapshots with bounded concurrency
-// and per-server single-flight protection.
+// and per-server single-flight coalescing.
 type Scheduler struct {
-	store        StorageStore
-	collector    *Collector
-	log          *slog.Logger
-	pollInterval time.Duration
-	tickInterval time.Duration
-	concurrency  int
-	now          func() time.Time
-	onResult     ResultObserver
+	store          StorageStore
+	collector      *Collector
+	log            *slog.Logger
+	pollInterval   time.Duration
+	tickInterval   time.Duration
+	refreshTimeout time.Duration
+	concurrency    int
+	now            func() time.Time
+	onResult       ResultObserver
+
+	// onSingleFlightJoin is an optional unexported test hook invoked (outside s.mu)
+	// whenever a concurrent caller joins an in-flight collection for serverID.
+	onSingleFlightJoin func(serverID int64)
 
 	sem chan struct{}
 
 	mu       sync.Mutex
-	inFlight map[int64]struct{}
+	inFlight map[int64]*inFlightCall
 	started  bool
 	stopped  bool
 	cancel   context.CancelFunc
@@ -89,6 +102,10 @@ func NewScheduler(opts SchedulerOptions) *Scheduler {
 	if tickInt <= 0 {
 		tickInt = defaultTickInterval
 	}
+	refreshTO := opts.RefreshTimeout
+	if refreshTO <= 0 {
+		refreshTO = defaultRefreshTimeout
+	}
 	log := opts.Log
 	if log == nil {
 		log = slog.Default()
@@ -98,16 +115,17 @@ func NewScheduler(opts SchedulerOptions) *Scheduler {
 		nowFn = time.Now
 	}
 	return &Scheduler{
-		store:        opts.Store,
-		collector:    opts.Collector,
-		log:          log,
-		pollInterval: pollInt,
-		tickInterval: tickInt,
-		concurrency:  conc,
-		now:          nowFn,
-		onResult:     opts.OnResult,
-		sem:          make(chan struct{}, conc),
-		inFlight:     make(map[int64]struct{}),
+		store:          opts.Store,
+		collector:      opts.Collector,
+		log:            log,
+		pollInterval:   pollInt,
+		tickInterval:   tickInt,
+		refreshTimeout: refreshTO,
+		concurrency:    conc,
+		now:            nowFn,
+		onResult:       opts.OnResult,
+		sem:            make(chan struct{}, conc),
+		inFlight:       make(map[int64]*inFlightCall),
 	}
 }
 
@@ -187,21 +205,19 @@ func (s *Scheduler) RunTickOnce(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if !s.tryAcquireInFlight(serverID) {
+		if s.isInFlight(serverID) {
 			continue
 		}
 		select {
 		case s.sem <- struct{}{}:
 		case <-ctx.Done():
-			s.releaseInFlight(serverID)
 			return
 		}
 		s.wg.Add(1)
 		go func(id int64) {
 			defer s.wg.Done()
 			defer func() { <-s.sem }()
-			defer s.releaseInFlight(id)
-			if _, err := s.collectAndStoreLocked(ctx, id); err != nil && ctx.Err() == nil {
+			if _, err := s.doSingleFlight(ctx, id, true); err != nil && ctx.Err() == nil {
 				s.log.WarnContext(ctx, "storage poll failed", "server_id", id, "error", err)
 			}
 		}(serverID)
@@ -209,19 +225,63 @@ func (s *Scheduler) RunTickOnce(ctx context.Context) {
 }
 
 // CollectAndStoreServer collects and persists storage health for a single server.
-// Reused by on-demand refresh endpoints in GATE V270-03.
+// Concurrent calls for the same serverID share one in-flight SSH collection while
+// still honoring each caller's own context cancellation.
 func (s *Scheduler) CollectAndStoreServer(ctx context.Context, serverID int64) (database.ServerStorageSnapshot, error) {
 	if s.store == nil || s.collector == nil {
 		return database.ServerStorageSnapshot{}, sql.ErrConnDone
 	}
-	if !s.tryAcquireInFlight(serverID) {
-		return database.ServerStorageSnapshot{}, context.Canceled
-	}
-	defer s.releaseInFlight(serverID)
-	return s.collectAndStoreLocked(ctx, serverID)
+	return s.doSingleFlight(ctx, serverID, false)
 }
 
-func (s *Scheduler) collectAndStoreLocked(ctx context.Context, serverID int64) (database.ServerStorageSnapshot, error) {
+func (s *Scheduler) doSingleFlight(ctx context.Context, serverID int64, bindToCallerCtx bool) (database.ServerStorageSnapshot, error) {
+	s.mu.Lock()
+	if existing, ok := s.inFlight[serverID]; ok {
+		onJoin := s.onSingleFlightJoin
+		s.mu.Unlock()
+		if onJoin != nil {
+			onJoin(serverID)
+		}
+		select {
+		case <-existing.done:
+			return existing.snap, existing.err
+		case <-ctx.Done():
+			return database.ServerStorageSnapshot{}, ctx.Err()
+		}
+	}
+	call := &inFlightCall{done: make(chan struct{})}
+	s.inFlight[serverID] = call
+	obs := s.onResult
+	s.mu.Unlock()
+
+	baseCtx := ctx
+	if !bindToCallerCtx {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	runCtx, cancel := context.WithTimeout(baseCtx, s.refreshTimeout)
+
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer cancel()
+		snap, err := s.collectAndStoreLocked(runCtx, serverID, obs)
+		call.snap = snap
+		call.err = err
+		s.mu.Lock()
+		delete(s.inFlight, serverID)
+		s.mu.Unlock()
+		close(call.done)
+	}()
+
+	select {
+	case <-call.done:
+		return call.snap, call.err
+	case <-ctx.Done():
+		return database.ServerStorageSnapshot{}, ctx.Err()
+	}
+}
+
+func (s *Scheduler) collectAndStoreLocked(ctx context.Context, serverID int64, obs ResultObserver) (database.ServerStorageSnapshot, error) {
 	snap, err := s.collector.CollectServer(ctx, serverID)
 	if err != nil {
 		return database.ServerStorageSnapshot{}, err
@@ -230,24 +290,15 @@ func (s *Scheduler) collectAndStoreLocked(ctx context.Context, serverID int64) (
 	if err != nil {
 		return database.ServerStorageSnapshot{}, err
 	}
-	if s.onResult != nil {
-		s.onResult(ctx, saved)
+	if obs != nil {
+		obs(ctx, saved)
 	}
 	return saved, nil
 }
 
-func (s *Scheduler) tryAcquireInFlight(serverID int64) bool {
+func (s *Scheduler) isInFlight(serverID int64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, busy := s.inFlight[serverID]; busy {
-		return false
-	}
-	s.inFlight[serverID] = struct{}{}
-	return true
-}
-
-func (s *Scheduler) releaseInFlight(serverID int64) {
-	s.mu.Lock()
-	delete(s.inFlight, serverID)
-	s.mu.Unlock()
+	_, busy := s.inFlight[serverID]
+	return busy
 }

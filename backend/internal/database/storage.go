@@ -27,6 +27,25 @@ type ServerStorageSnapshot struct {
 	UpdatedAt          time.Time
 }
 
+// ServerStorageSnapshotSummary omits the JSONB payload column for O(1) Fleet/summary reads.
+type ServerStorageSnapshotSummary struct {
+	ServerID           int64
+	OverallStatus      string
+	ZFSCapability      string
+	MdadmCapability    string
+	SMARTCapability    string
+	ZFSPoolCount       int
+	ZFSDegradedCount   int
+	MdadmArrayCount    int
+	MdadmDegradedCount int
+	SMARTDeviceCount   int
+	SMARTFailingCount  int
+	SMARTStandbyCount  int
+	ErrorSummary       string
+	CollectedAt        time.Time
+	UpdatedAt          time.Time
+}
+
 const sqlUpsertServerStorageSnapshot = `
 	INSERT INTO server_storage_snapshots (
 		server_id,
@@ -146,6 +165,47 @@ const sqlListServerStorageSnapshotsByServerIDs = `
 	WHERE server_id = ANY($1)
 	ORDER BY server_id ASC`
 
+const sqlListServerStorageSnapshotSummariesAll = `
+	SELECT
+		server_id,
+		overall_status,
+		zfs_capability,
+		mdadm_capability,
+		smart_capability,
+		zfs_pool_count,
+		zfs_degraded_count,
+		mdadm_array_count,
+		mdadm_degraded_count,
+		smart_device_count,
+		smart_failing_count,
+		smart_standby_count,
+		error_summary,
+		collected_at,
+		updated_at
+	FROM server_storage_snapshots
+	ORDER BY server_id ASC`
+
+const sqlListServerStorageSnapshotSummariesByServerIDs = `
+	SELECT
+		server_id,
+		overall_status,
+		zfs_capability,
+		mdadm_capability,
+		smart_capability,
+		zfs_pool_count,
+		zfs_degraded_count,
+		mdadm_array_count,
+		mdadm_degraded_count,
+		smart_device_count,
+		smart_failing_count,
+		smart_standby_count,
+		error_summary,
+		collected_at,
+		updated_at
+	FROM server_storage_snapshots
+	WHERE server_id = ANY($1)
+	ORDER BY server_id ASC`
+
 const sqlListServerIDsDueForStoragePoll = `
 	SELECT srv.id
 	FROM servers srv
@@ -252,6 +312,62 @@ func collectServerStorageSnapshots(rows *sql.Rows) ([]ServerStorageSnapshot, err
 	for rows.Next() {
 		item, err := scanServerStorageSnapshot(rows)
 		if err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListServerStorageSnapshotSummariesAll returns storage snapshot summaries
+// (without JSONB payload) ordered by server_id ascending.
+func ListServerStorageSnapshotSummariesAll(ctx context.Context, db *sql.DB) ([]ServerStorageSnapshotSummary, error) {
+	rows, err := db.QueryContext(ctx, sqlListServerStorageSnapshotSummariesAll)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return collectServerStorageSnapshotSummaries(rows)
+}
+
+// ListServerStorageSnapshotSummariesByServerIDs returns storage snapshot summaries
+// (without JSONB payload) for the requested server IDs.
+func ListServerStorageSnapshotSummariesByServerIDs(ctx context.Context, db *sql.DB, serverIDs []int64) ([]ServerStorageSnapshotSummary, error) {
+	if len(serverIDs) == 0 {
+		return []ServerStorageSnapshotSummary{}, nil
+	}
+	rows, err := db.QueryContext(ctx, sqlListServerStorageSnapshotSummariesByServerIDs, serverIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return collectServerStorageSnapshotSummaries(rows)
+}
+
+func collectServerStorageSnapshotSummaries(rows *sql.Rows) ([]ServerStorageSnapshotSummary, error) {
+	out := make([]ServerStorageSnapshotSummary, 0)
+	for rows.Next() {
+		var item ServerStorageSnapshotSummary
+		if err := rows.Scan(
+			&item.ServerID,
+			&item.OverallStatus,
+			&item.ZFSCapability,
+			&item.MdadmCapability,
+			&item.SMARTCapability,
+			&item.ZFSPoolCount,
+			&item.ZFSDegradedCount,
+			&item.MdadmArrayCount,
+			&item.MdadmDegradedCount,
+			&item.SMARTDeviceCount,
+			&item.SMARTFailingCount,
+			&item.SMARTStandbyCount,
+			&item.ErrorSummary,
+			&item.CollectedAt,
+			&item.UpdatedAt,
+		); err != nil {
 			return nil, err
 		}
 		out = append(out, item)

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"suar/internal/audit"
@@ -27,42 +26,19 @@ const (
 )
 
 type backupLimiter struct {
-	mu       sync.Mutex
-	userHits map[int64][]time.Time
-	sem      chan struct{}
-	now      func() time.Time
+	rate *dualActionLimiter
+	sem  chan struct{}
 }
 
 func newBackupLimiter(now func() time.Time) *backupLimiter {
-	if now == nil {
-		now = time.Now
-	}
 	return &backupLimiter{
-		userHits: make(map[int64][]time.Time),
-		sem:      make(chan struct{}, backupMaxConcurrentOps),
-		now:      now,
+		rate: newDualActionLimiter(0, backupRateWindow, backupRateMaxPerWindow, now),
+		sem:  make(chan struct{}, backupMaxConcurrentOps),
 	}
 }
 
 func (l *backupLimiter) allowRate(userID int64) (bool, int) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	now := l.now()
-	cutoff := now.Add(-backupRateWindow)
-	hits := l.userHits[userID]
-	kept := hits[:0]
-	for _, ts := range hits {
-		if ts.After(cutoff) {
-			kept = append(kept, ts)
-		}
-	}
-	if len(kept) >= backupRateMaxPerWindow {
-		l.userHits[userID] = kept
-		return false, retryAfterSecs(kept[0].Add(backupRateWindow).Sub(now))
-	}
-	l.userHits[userID] = append(kept, now)
-	return true, 0
+	return l.rate.allow(userID, 0)
 }
 
 func (l *backupLimiter) acquireSlot() (release func(), ok bool) {

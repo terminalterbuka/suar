@@ -55,7 +55,7 @@ func TestServerNetworkExposureRepositoryAndMigration0030(t *testing.T) {
 		t.Fatalf("expected sql.ErrNoRows, got %v", err)
 	}
 
-	now := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	snap := ServerNetworkSnapshotRecord{
 		ServerID:              s1,
 		OverallStatus:         "healthy",

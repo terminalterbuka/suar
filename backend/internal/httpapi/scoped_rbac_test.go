@@ -751,8 +751,9 @@ func TestScopedRBACFullStackPostgreSQL(t *testing.T) {
 		_ = json.Unmarshal(admStgRec.Body.Bytes(), &admStgDet)
 
 		// Wait for runs to finish so output is persisted.
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
+		pollTicker := time.NewTicker(20 * time.Millisecond)
+		pollTimer := time.NewTimer(3 * time.Second)
+		for {
 			det, err := f.runbooksSvc.GetRun(ctx, admAllDet.Run.ID)
 			if err == nil && det.Run.Status != runbooks.RunStatusRunning {
 				det2, err2 := f.runbooksSvc.GetRun(ctx, admStgDet.Run.ID)
@@ -760,8 +761,16 @@ func TestScopedRBACFullStackPostgreSQL(t *testing.T) {
 					break
 				}
 			}
-			time.Sleep(20 * time.Millisecond)
+			select {
+			case <-pollTicker.C:
+			case <-pollTimer.C:
+				pollTicker.Stop()
+				pollTimer.Stop()
+				t.Fatal("timed out waiting for runbook runs to finish")
+			}
 		}
+		pollTicker.Stop()
+		pollTimer.Stop()
 
 		// op_prod GET /runbooks/runs/{admAllRunID} sees only srv-prod, never STAGING_SECRET_STDOUT.
 		getMixed := f.do(f.opProdTok, http.MethodGet, fmt.Sprintf("/api/v1/runbooks/runs/%d", admAllDet.Run.ID), "", "")

@@ -11,10 +11,19 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/argon2"
 )
+
+var fastBackupTestKDF atomic.Bool
+
+// EnableFastTestKDF lowers Argon2id parameters in SealBundle to (m=8 MiB, t=1, p=1)
+// for non-crypto integration test fixtures. Production code must never call this.
+func EnableFastTestKDF() {
+	fastBackupTestKDF.Store(true)
+}
 
 const (
 	kdfAlgorithmArgon2id = "argon2id"
@@ -108,6 +117,15 @@ func SealBundle(payload *BundlePayload, passphrase string, suarVersion string, n
 		return nil, fmt.Errorf("generate nonce: %w", err)
 	}
 
+	kdfTime := defaultArgonTime
+	kdfMemory := defaultArgonMemory
+	kdfThreads := defaultArgonThreads
+	if fastBackupTestKDF.Load() {
+		kdfTime = minArgonTime
+		kdfMemory = minArgonMemory
+		kdfThreads = minArgonThreads
+	}
+
 	env := EncryptedBundle{
 		Format:      BundleFormat,
 		Version:     CurrentBundleVersion,
@@ -116,9 +134,9 @@ func SealBundle(payload *BundlePayload, passphrase string, suarVersion string, n
 		KDF: KDFParams{
 			Algorithm: kdfAlgorithmArgon2id,
 			Salt:      base64.StdEncoding.EncodeToString(salt),
-			Time:      defaultArgonTime,
-			Memory:    defaultArgonMemory,
-			Threads:   defaultArgonThreads,
+			Time:      kdfTime,
+			Memory:    kdfMemory,
+			Threads:   kdfThreads,
 		},
 		Cipher: cipherAES256GCM,
 		Nonce:  base64.StdEncoding.EncodeToString(nonce),

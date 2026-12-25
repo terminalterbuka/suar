@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -59,49 +58,6 @@ func (n *NetworkDeps) clock() time.Time {
 		return n.Now().UTC()
 	}
 	return time.Now().UTC()
-}
-
-type networkRefreshLimiter struct {
-	mu           sync.Mutex
-	lastByServer map[int64]time.Time
-	hitsByUser   map[int64][]time.Time
-}
-
-func newNetworkRefreshLimiter() *networkRefreshLimiter {
-	return &networkRefreshLimiter{
-		lastByServer: make(map[int64]time.Time),
-		hitsByUser:   make(map[int64][]time.Time),
-	}
-}
-
-func (l *networkRefreshLimiter) allow(userID, serverID int64, now time.Time) (bool, int) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	if last, ok := l.lastByServer[serverID]; ok {
-		elapsed := now.Sub(last)
-		if elapsed < networkRefreshCooldown {
-			return false, ceilSeconds(networkRefreshCooldown - elapsed)
-		}
-	}
-
-	cutoff := now.Add(-networkRefreshWindow)
-	prev := l.hitsByUser[userID]
-	kept := prev[:0]
-	for _, ts := range prev {
-		if ts.After(cutoff) {
-			kept = append(kept, ts)
-		}
-	}
-	if len(kept) >= networkRefreshMaxBurst {
-		l.hitsByUser[userID] = kept
-		wait := networkRefreshWindow - now.Sub(kept[0])
-		return false, ceilSeconds(wait)
-	}
-
-	l.lastByServer[serverID] = now
-	l.hitsByUser[userID] = append(kept, now)
-	return true, 0
 }
 
 type networkBaselineEntryDTO struct {
@@ -266,7 +222,7 @@ func toNetworkSnapshotResponse(snap *database.ServerNetworkSnapshotRecord, base 
 }
 
 func registerNetworkRoutes(mux *http.ServeMux, d Deps) {
-	limiter := newNetworkRefreshLimiter()
+	limiter := newDualActionLimiter(networkRefreshCooldown, networkRefreshWindow, networkRefreshMaxBurst, d.Network.clock)
 	read := func(h http.HandlerFunc) http.HandlerFunc {
 		return requirePermission(authz.ServersRead, d.Auth, h)
 	}
@@ -280,45 +236,13 @@ func registerNetworkRoutes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("PUT /api/v1/servers/{id}/network/baseline", manage(handleReplaceServerNetworkBaseline(d)))
 }
 
-// ensureNetworkServerAccess verifies that serverID exists AND falls within the
-// caller's AccessScope, returning 404 in both cases so existence never leaks.
-func ensureNetworkServerAccess(w http.ResponseWriter, r *http.Request, d Deps, serverID int64) bool {
-	exists, err := storageServerExists(r.Context(), d.Network.DB, serverID)
-	if err != nil {
-		writeStorageInternalError(w, d, "check network server exists failed", err)
-		return false
-	}
-	if !exists {
-		writeError(w, http.StatusNotFound, "not_found", "server not found")
-		return false
-	}
-	filter := auth.ScopeFilterFrom(r.Context())
-	if filter.Unrestricted {
-		return true
-	}
-	if filter.IsEmpty() || d.ScopeChecker == nil {
-		writeError(w, http.StatusNotFound, "not_found", "server not found")
-		return false
-	}
-	allowed, err := d.ScopeChecker.CanAccessServer(r.Context(), filter, serverID)
-	if err != nil {
-		writeStorageInternalError(w, d, "network server scope check failed", err)
-		return false
-	}
-	if !allowed {
-		writeError(w, http.StatusNotFound, "not_found", "server not found")
-		return false
-	}
-	return true
-}
-
 func handleGetServerNetwork(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		serverID, ok := parseID(w, r)
 		if !ok {
 			return
 		}
-		if !ensureNetworkServerAccess(w, r, d, serverID) {
+		if !ensureScopedServerAccess(w, r, d, d.Network.DB, serverID) {
 			return
 		}
 
@@ -362,7 +286,7 @@ func handleNetworkSummary(d Deps) http.HandlerFunc {
 		} else if filter.IsEmpty() {
 			snaps = []database.ServerNetworkSnapshotSummary{}
 		} else {
-			allowedIDs, scopeErr := listScopedStorageServerIDs(r.Context(), d.Network.DB, filter)
+			allowedIDs, scopeErr := listScopedServerIDs(r.Context(), d.Network.DB, filter)
 			if scopeErr != nil {
 				writeStorageInternalError(w, d, "list scoped network servers failed", scopeErr)
 				return
@@ -412,7 +336,7 @@ func handleNetworkSummary(d Deps) http.HandlerFunc {
 	}
 }
 
-func handleRefreshServerNetwork(d Deps, limiter *networkRefreshLimiter) http.HandlerFunc {
+func handleRefreshServerNetwork(d Deps, limiter *dualActionLimiter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		actorID, ok := certActorID(w, r)
 		if !ok {
@@ -422,7 +346,7 @@ func handleRefreshServerNetwork(d Deps, limiter *networkRefreshLimiter) http.Han
 		if !ok {
 			return
 		}
-		if !ensureNetworkServerAccess(w, r, d, serverID) {
+		if !ensureScopedServerAccess(w, r, d, d.Network.DB, serverID) {
 			return
 		}
 		if d.Network.Refresher == nil {
@@ -430,7 +354,7 @@ func handleRefreshServerNetwork(d Deps, limiter *networkRefreshLimiter) http.Han
 			return
 		}
 
-		if allowed, retryAfter := limiter.allow(actorID, serverID, d.Network.clock()); !allowed {
+		if allowed, retryAfter := limiter.allow(actorID, serverID); !allowed {
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 			writeErrorWithRetry(w, http.StatusTooManyRequests, "rate_limited", "network refresh rate limit exceeded", retryAfter)
 			return
@@ -506,7 +430,7 @@ func handleReplaceServerNetworkBaseline(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if !ensureNetworkServerAccess(w, r, d, serverID) {
+		if !ensureScopedServerAccess(w, r, d, d.Network.DB, serverID) {
 			return
 		}
 

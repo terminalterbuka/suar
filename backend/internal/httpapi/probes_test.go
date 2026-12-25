@@ -701,8 +701,8 @@ func TestProbesErrorPathsAndEdgeCases(t *testing.T) {
 	if nilDeps.clock().IsZero() || nilDeps.executor() == nil {
 		t.Fatal("expected non-zero default clock and non-nil executor")
 	}
-	if got := retryAfterSecs(0); got != 1 {
-		t.Fatalf("expected retryAfterSecs(0) == 1, got %d", got)
+	if got := ceilSeconds(0); got != 1 {
+		t.Fatalf("expected ceilSeconds(0) == 1, got %d", got)
 	}
 }
 

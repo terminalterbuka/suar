@@ -9,9 +9,50 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+var (
+	sharedAdminMu  sync.Mutex
+	sharedAdminDB  *sql.DB
+	sharedAdminDSN string
+
+	testSchemaSeq atomic.Uint64
+
+	schemaPoolMu   sync.Mutex
+	schemaPoolFree []*pooledTestSchema
+)
+
+type pooledTestSchema struct {
+	name        string
+	truncateSQL string
+}
+
+func getSharedAdminDB(t testing.TB, adminDSN string) *sql.DB {
+	t.Helper()
+	sharedAdminMu.Lock()
+	defer sharedAdminMu.Unlock()
+	if sharedAdminDB != nil && sharedAdminDSN == adminDSN {
+		return sharedAdminDB
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	admin, err := Open(ctx, adminDSN, PoolConfig{
+		MaxOpenConns:    4,
+		MaxIdleConns:    2,
+		ConnMaxLifetime: 5 * time.Minute,
+		ConnMaxIdleTime: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("open shared admin test database: %v", err)
+	}
+	sharedAdminDB = admin
+	sharedAdminDSN = adminDSN
+	return sharedAdminDB
+}
 
 // EnvTestDatabaseURL is the environment variable supplying the PostgreSQL DSN
 // for database-backed tests.
@@ -27,11 +68,12 @@ func requireTestDSN(t testing.TB) string {
 }
 
 func randomTestSchema() string {
-	buf := make([]byte, 8)
+	buf := make([]byte, 6)
 	if _, err := rand.Read(buf); err != nil {
 		panic(fmt.Sprintf("generate test schema name: %v", err))
 	}
-	return "suar_test_" + hex.EncodeToString(buf)
+	seq := testSchemaSeq.Add(1)
+	return fmt.Sprintf("suar_test_%d_%d_%s", os.Getpid(), seq, hex.EncodeToString(buf))
 }
 
 func withSearchPath(rawDSN, schema string) (string, error) {
@@ -52,30 +94,19 @@ func errorsNewRedacted(rawDSN string, err error) error {
 func createIsolatedSchema(t testing.TB, adminDSN string) string {
 	t.Helper()
 	schema := randomTestSchema()
+	admin := getSharedAdminDB(t, adminDSN)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	admin, err := Open(ctx, adminDSN, PoolConfig{MaxOpenConns: 1, MaxIdleConns: 0, ConnMaxLifetime: time.Minute})
-	if err != nil {
-		t.Fatalf("open admin test database: %v", err)
-	}
 	if _, err := admin.ExecContext(ctx, fmt.Sprintf(`CREATE SCHEMA "%s"`, schema)); err != nil {
-		_ = admin.Close()
 		t.Fatalf("create test schema %s: %v", schema, err)
 	}
-	_ = admin.Close()
 
 	t.Cleanup(func() {
 		dropCtx, dropCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer dropCancel()
-		dropAdmin, err := Open(dropCtx, adminDSN, PoolConfig{MaxOpenConns: 1, MaxIdleConns: 0, ConnMaxLifetime: time.Minute})
-		if err != nil {
-			t.Logf("cleanup %s: open admin: %v", schema, err)
-			return
-		}
-		defer dropAdmin.Close()
-		if _, err := dropAdmin.ExecContext(dropCtx, fmt.Sprintf(`DROP SCHEMA IF EXISTS "%s" CASCADE`, schema)); err != nil {
+		if _, err := admin.ExecContext(dropCtx, fmt.Sprintf(`DROP SCHEMA IF EXISTS "%s" CASCADE`, schema)); err != nil {
 			t.Logf("cleanup %s: drop schema: %v", schema, err)
 		}
 	})
@@ -110,17 +141,109 @@ func OpenBareTestDB(t testing.TB) *sql.DB {
 	return db
 }
 
-// OpenTestDB creates an isolated PostgreSQL schema, runs all embedded
-// migrations, and returns the ready-to-use pool. Cleanup drops the schema.
+// OpenTestDB borrows or creates an isolated, migrated PostgreSQL schema for t,
+// opens a pool bound to that schema via search_path, and truncates all user
+// tables on t.Cleanup before returning the schema to the per-process pool.
 func OpenTestDB(t testing.TB) *sql.DB {
 	t.Helper()
-	db := OpenBareTestDB(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	if _, err := Migrate(ctx, db, Migrations()); err != nil {
-		t.Fatalf("migrate test database: %v", err)
+	adminDSN := requireTestDSN(t)
+	admin := getSharedAdminDB(t, adminDSN)
+
+	var ps *pooledTestSchema
+	schemaPoolMu.Lock()
+	if n := len(schemaPoolFree); n > 0 {
+		ps = schemaPoolFree[n-1]
+		schemaPoolFree = schemaPoolFree[:n-1]
 	}
+	schemaPoolMu.Unlock()
+
+	if ps == nil {
+		schema := randomTestSchema()
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if _, err := admin.ExecContext(ctx, fmt.Sprintf(`CREATE SCHEMA "%s"`, schema)); err != nil {
+			t.Fatalf("create pooled test schema %s: %v", schema, err)
+		}
+		schemaDSN, err := withSearchPath(adminDSN, schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		migDB, err := Open(ctx, schemaDSN, PoolConfig{MaxOpenConns: 2, MaxIdleConns: 1, ConnMaxLifetime: time.Minute})
+		if err != nil {
+			t.Fatalf("open pooled test schema %s for migration: %v", schema, err)
+		}
+		if _, err := Migrate(ctx, migDB, Migrations()); err != nil {
+			_ = migDB.Close()
+			t.Fatalf("migrate pooled test database: %v", err)
+		}
+		_ = migDB.Close()
+
+		truncSQL, err := buildSchemaTruncateSQL(ctx, admin, schema)
+		if err != nil {
+			t.Fatalf("build truncate SQL for %s: %v", schema, err)
+		}
+		ps = &pooledTestSchema{name: schema, truncateSQL: truncSQL}
+	}
+
+	schemaDSN, err := withSearchPath(adminDSN, ps.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	db, err := Open(ctx, schemaDSN, PoolConfig{
+		MaxOpenConns:    5,
+		MaxIdleConns:    1,
+		ConnMaxLifetime: 5 * time.Minute,
+		ConnMaxIdleTime: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("open pooled test database %s: %v", ps.name, err)
+	}
+
+	t.Cleanup(func() {
+		_ = db.Close()
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanCancel()
+		if ps.truncateSQL != "" {
+			if _, err := admin.ExecContext(cleanCtx, ps.truncateSQL); err != nil {
+				t.Logf("cleanup %s: truncate failed (%v); dropping schema", ps.name, err)
+				_, _ = admin.ExecContext(cleanCtx, fmt.Sprintf(`DROP SCHEMA IF EXISTS "%s" CASCADE`, ps.name))
+				return
+			}
+		}
+		schemaPoolMu.Lock()
+		schemaPoolFree = append(schemaPoolFree, ps)
+		schemaPoolMu.Unlock()
+	})
 	return db
+}
+
+func buildSchemaTruncateSQL(ctx context.Context, admin *sql.DB, schema string) (string, error) {
+	rows, err := admin.QueryContext(ctx,
+		`SELECT tablename FROM pg_tables WHERE schemaname = $1 AND tablename <> 'schema_migrations' ORDER BY tablename`,
+		schema,
+	)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+
+	var tables []string
+	for rows.Next() {
+		var tbl string
+		if err := rows.Scan(&tbl); err != nil {
+			return "", err
+		}
+		tables = append(tables, fmt.Sprintf(`"%s"."%s"`, schema, tbl))
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if len(tables) == 0 {
+		return "", nil
+	}
+	return "TRUNCATE TABLE " + strings.Join(tables, ", ") + " RESTART IDENTITY CASCADE", nil
 }
 
 // OpenTestDBPair creates one isolated, migrated PostgreSQL schema and opens two

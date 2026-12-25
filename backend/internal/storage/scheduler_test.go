@@ -103,13 +103,31 @@ func TestSchedulerBoundedConcurrencySingleFlightAndObserver(t *testing.T) {
 	}()
 	<-bothStarted
 
-	// Concurrent single-flight call for busy server 1 should be rejected cleanly.
-	if _, err := sched.CollectAndStoreServer(ctx, 1); !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected busy server single-flight rejection, got %v", err)
+	// Concurrent single-flight call for busy server 1 should coalesce and receive the same snapshot.
+	joined := make(chan int64, 1)
+	sched.onSingleFlightJoin = func(id int64) {
+		joined <- id
+	}
+	waiterDone := make(chan struct{})
+	var waiterSnap database.ServerStorageSnapshot
+	var waiterErr error
+	go func() {
+		defer close(waiterDone)
+		waiterSnap, waiterErr = sched.CollectAndStoreServer(ctx, 1)
+	}()
+	if gotID := <-joined; gotID != 1 {
+		t.Fatalf("joined server_id = %d, want 1", gotID)
 	}
 
 	close(release)
+	<-waiterDone
 	<-tickDone
+	if waiterErr != nil {
+		t.Fatalf("expected coalesced single-flight success, got %v", waiterErr)
+	}
+	if waiterSnap.ServerID != 1 {
+		t.Fatalf("coalesced snapshot server_id = %d, want 1", waiterSnap.ServerID)
+	}
 
 	stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

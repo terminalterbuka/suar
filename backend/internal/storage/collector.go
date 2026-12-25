@@ -493,7 +493,20 @@ func buildErrorSummary(p SnapshotPayload) string {
 	if p.SMART.Error != "" {
 		parts = append(parts, "smart: "+p.SMART.Error)
 	}
-	return strings.Join(parts, "; ")
+	return sanitizeStorageErrorSummary(strings.Join(parts, "; "))
+}
+
+func sanitizeStorageErrorSummary(raw string) string {
+	s := strings.Join(strings.Fields(raw), " ")
+	const maxBytes = 512
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes - 3
+	for cut > 0 && (s[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	return s[:cut] + "..."
 }
 
 func firstNonEmpty(a, b string) string {

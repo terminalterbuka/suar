@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync/atomic"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -36,7 +37,15 @@ var (
 	ErrMalformedHash = errors.New("malformed password hash")
 
 	hashParts = regexp.MustCompile(`^\$argon2id\$v=(\d+)\$m=(\d+),t=(\d+),p=(\d+)\$([A-Za-z0-9+/=]+)\$([A-Za-z0-9+/=]+)$`)
+
+	fastTestKDF atomic.Bool
 )
+
+// EnableFastTestKDF lowers Argon2id cost to (m=8 MiB, t=1, p=1) for non-crypto
+// integration test fixtures. Production code must never call this.
+func EnableFastTestKDF() {
+	fastTestKDF.Store(true)
+}
 
 // HashPassword derives an Argon2id hash in PHC string format. It never
 // returns the plaintext or an empty hash.
@@ -48,9 +57,17 @@ func HashPassword(password string) (string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return "", fmt.Errorf("generate salt: %w", err)
 	}
-	key := argon2.IDKey([]byte(password), salt, argon2Time, argon2MemoryKiB, argon2Parallel, argon2KeyLen)
+	mem := uint32(argon2MemoryKiB)
+	tCost := uint32(argon2Time)
+	par := uint8(argon2Parallel)
+	if fastTestKDF.Load() {
+		mem = 8 * 1024
+		tCost = 1
+		par = 1
+	}
+	key := argon2.IDKey([]byte(password), salt, tCost, mem, par, argon2KeyLen)
 	return fmt.Sprintf(hashFormat,
-		argon2.Version, argon2MemoryKiB, argon2Time, argon2Parallel,
+		argon2.Version, mem, tCost, par,
 		base64.RawStdEncoding.EncodeToString(salt),
 		base64.RawStdEncoding.EncodeToString(key),
 	), nil

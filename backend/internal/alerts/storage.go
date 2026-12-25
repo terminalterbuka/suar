@@ -161,7 +161,9 @@ func (s *Service) EvaluateStorageSnapshot(ctx context.Context, snap database.Ser
 
 	var payload storage.SnapshotPayload
 	if len(snap.Payload) > 0 {
-		_ = json.Unmarshal(snap.Payload, &payload)
+		if err := json.Unmarshal(snap.Payload, &payload); err != nil && s.log != nil {
+			s.log.WarnContext(ctx, "failed to unmarshal storage snapshot payload for alert evaluation", "server_id", snap.ServerID, "error", err)
+		}
 	}
 
 	for _, rule := range matched {
