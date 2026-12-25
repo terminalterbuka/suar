@@ -73,9 +73,13 @@ export function validateWatchlistUnitName(name: string): string | null {
 
 export async function getServerWatchlist(
 	serverId: number,
-	fetchFn: Fetch = fetch
+	fetchFn: Fetch = fetch,
+	init?: RequestInit
 ): Promise<ServerWatchlistResponse> {
-	const res = await fetchFn(`/api/v1/servers/${serverId}/watchlist`, { credentials: 'include' });
+	const res = await fetchFn(`/api/v1/servers/${serverId}/watchlist`, {
+		credentials: 'include',
+		...init
+	});
 	if (!res.ok) throw new Error(`Failed to load server watchlist (${res.status})`);
 	return (await res.json()) as ServerWatchlistResponse;
 }

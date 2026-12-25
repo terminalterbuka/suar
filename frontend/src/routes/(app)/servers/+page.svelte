@@ -259,11 +259,38 @@
 				networkSummaryByServer = byServer;
 			}
 			if (fleetRes) {
+				const allFleetRows = [...(fleetRes.servers ?? [])];
+				const totalFleet = fleetRes.pagination?.total ?? allFleetRows.length;
+				const pageSize = fleetRes.pagination?.pageSize || 100;
+				const totalPages = fleetRes.pagination?.totalPages ?? Math.ceil(totalFleet / pageSize);
+				if (totalPages > 1 && typeof getFleetOverview === 'function') {
+					const BATCH_SIZE = 4;
+					for (let startPage = 2; startPage <= totalPages; startPage += BATCH_SIZE) {
+						const endPage = Math.min(totalPages, startPage + BATCH_SIZE - 1);
+						const pageNums: number[] = [];
+						for (let p = startPage; p <= endPage; p++) {
+							pageNums.push(p);
+						}
+						const extraPages = await Promise.all(
+							pageNums.map((p) =>
+								getFleetOverview({ page: p, pageSize }, undefined, {
+									signal: controller.signal
+								}).catch(() => null)
+							)
+						);
+						if (seq !== requestSeq || destroyed) return;
+						for (const pageRes of extraPages) {
+							if (pageRes?.servers) {
+								allFleetRows.push(...pageRes.servers);
+							}
+						}
+					}
+				}
 				const meta: Record<
 					number,
 					{ groups: Array<{ id: number; name: string }>; tags: Array<{ id: number; name: string }> }
 				> = {};
-				for (const row of fleetRes.servers ?? []) {
+				for (const row of allFleetRows) {
 					meta[row.id] = {
 						groups: (row.groups ?? []).map((g) => ({ id: g.id, name: g.name })),
 						tags: (row.tags ?? []).map((t) => ({ id: t.id, name: t.name }))

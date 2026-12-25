@@ -281,7 +281,10 @@ describe('settings page', () => {
 
 		await waitFor(() => expect(vi.mocked(setupTwoFactor)).toHaveBeenCalledWith('admin-password'));
 		expect(within(card).getByTestId('twofa-secret')).toHaveTextContent('JBSWY3DPEHPK3PXP');
-		expect(within(card).getByTestId('twofa-qr').querySelector('svg')).toBeTruthy();
+		const qrImg = within(card).getByTestId('twofa-qr').querySelector('img');
+		expect(qrImg).toBeTruthy();
+		expect(qrImg?.getAttribute('src')).toMatch(/^data:image\/svg\+xml;utf8,/);
+		expect(within(card).getByTestId('twofa-qr').querySelector('svg')).toBeNull();
 
 		await fireEvent.input(within(card).getByLabelText('Verification code'), {
 			target: { value: '654321' }

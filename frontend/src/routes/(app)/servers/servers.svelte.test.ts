@@ -4,8 +4,10 @@ import {
 	ApiError,
 	createServer,
 	deleteServer,
+	getFleetOverview,
 	getServer,
 	getServerCapabilities,
+	listGroups,
 	listServers,
 	revokeHostKey,
 	scanHostKey,
@@ -134,7 +136,9 @@ vi.mock('$lib/api/client', async (importOriginal) => {
 		trustHostKey: vi.fn(),
 		revokeHostKey: vi.fn(),
 		testServer: vi.fn(),
-		getServerCapabilities: vi.fn()
+		getServerCapabilities: vi.fn(),
+		getFleetOverview: vi.fn().mockResolvedValue(null),
+		listGroups: vi.fn().mockResolvedValue([])
 	};
 });
 
@@ -828,5 +832,48 @@ describe('edit server page', () => {
 		expect(screen.queryByTestId('server-network-fw-badge-101')).toBeNull();
 		expect(screen.queryByTestId('server-network-drift-badge-104')).toBeNull();
 		expect(screen.queryByTestId('server-network-fw-badge-104')).toBeNull();
+	});
+
+	it('hides Scan Host Key button for viewer role without servers.connect permission', async () => {
+		mockUser = { ...defaultMockUser, role: 'viewer', permissions: ['servers.read'] };
+		vi.mocked(getServer).mockResolvedValue({ ...sampleServer, hostKeyStatus: 'untrusted' });
+		vi.mocked(getServerCapabilities).mockResolvedValue([]);
+
+		render(ServerDetail);
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'web-prod-01' })).toBeTruthy());
+		expect(screen.queryByRole('button', { name: 'Scan Host Key' })).toBeNull();
+	});
+
+	it('paginates fleet overview metadata beyond 100 servers so server #105 gets group badges', async () => {
+		const srv105: ServerResponse = { ...sampleServer, id: 105, name: 'node-105', hostname: '10.0.1.105' };
+		vi.mocked(listServers).mockResolvedValue([srv105]);
+		vi.mocked(listGroups).mockResolvedValue([{ id: 9, name: 'edge-fleet', description: '', createdAt: '', updatedAt: '' }]);
+		vi.mocked(getFleetOverview)
+			.mockResolvedValueOnce({
+				servers: [],
+				summary: { total: 120, online: 120, degraded: 0, offline: 0, unknown: 0 },
+				pagination: { page: 1, pageSize: 100, total: 120, totalPages: 2 },
+				filters: { q: '', groupId: null, tagId: null, health: 'all', freshness: 'all', sort: 'name', dir: 'asc', page: 1, pageSize: 100 }
+			} as never)
+			.mockResolvedValueOnce({
+				servers: [{ id: 105, groups: [{ id: 9, name: 'edge-fleet' }], tags: [] }],
+				summary: { total: 120, online: 120, degraded: 0, offline: 0, unknown: 0 },
+				pagination: { page: 2, pageSize: 100, total: 120, totalPages: 2 },
+				filters: { q: '', groupId: null, tagId: null, health: 'all', freshness: 'all', sort: 'name', dir: 'asc', page: 2, pageSize: 100 }
+			} as never);
+
+		render(ServersList);
+		await waitFor(() => expect(screen.getByText('node-105')).toBeTruthy());
+		await waitFor(() => {
+			expect(vi.mocked(getFleetOverview)).toHaveBeenCalledWith(
+				{ page: 2, pageSize: 100 },
+				undefined,
+				expect.objectContaining({ signal: expect.any(AbortSignal) })
+			);
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'Grid view' }));
+		await waitFor(() => {
+			expect(screen.getAllByText('edge-fleet').length).toBeGreaterThanOrEqual(1);
+		});
 	});
 });

@@ -400,10 +400,14 @@
 
 						<div class="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
 							<div
-								class="inline-flex h-52 w-52 shrink-0 items-center justify-center rounded-lg border border-border bg-white p-3 [&_svg]:block [&_svg]:h-44 [&_svg]:w-44"
+								class="inline-flex h-52 w-52 shrink-0 items-center justify-center rounded-lg border border-border bg-white p-3"
 								data-testid="twofa-qr"
 							>
-								{@html setupData.qrSvg}
+								<img
+									src={`data:image/svg+xml;utf8,${encodeURIComponent(setupData.qrSvg)}`}
+									alt="Two-factor authentication QR code"
+									class="block h-44 w-44"
+								/>
 							</div>
 							<div class="min-w-0 flex-1 space-y-2">
 								<p class="text-xs font-medium text-foreground">Manual setup key</p>

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy } from 'svelte';
 	import {
 		AlertCircle,
 		Check,
@@ -146,41 +146,80 @@
 		}
 	});
 
-	async function load(): Promise<void> {
-		if (!serverId || destroyed) return;
-		loading = true;
-		error = null;
-		try {
-			snapshot = await getServerNetwork(serverId);
-		} catch (err) {
-			if (!destroyed) error = formatNetworkApiError(err, 'Unable to load network exposure.');
-		} finally {
-			if (!destroyed) loading = false;
+	function clearCooldown() {
+		cooldown = 0;
+		if (cooldownTimer !== null) {
+			clearInterval(cooldownTimer);
+			cooldownTimer = null;
 		}
 	}
 
-	onMount(() => {
-		void load();
+	async function load(requestedId: number, signal: AbortSignal): Promise<void> {
+		if (!requestedId || destroyed) return;
+		loading = true;
+		error = null;
+		try {
+			const res = await getServerNetwork(requestedId, fetch, { signal });
+			if (destroyed || signal.aborted || requestedId !== serverId) return;
+			snapshot = res;
+		} catch (err) {
+			if (destroyed || signal.aborted || requestedId !== serverId) return;
+			if (err instanceof DOMException && err.name === 'AbortError') return;
+			error = formatNetworkApiError(err, 'Unable to load network exposure.');
+		} finally {
+			if (!destroyed && !signal.aborted && requestedId === serverId) {
+				loading = false;
+			}
+		}
+	}
+
+	$effect(() => {
+		const currentId = serverId;
+		snapshot = null;
+		error = null;
+		refreshing = false;
+		acceptingBaseline = false;
+		savingBaseline = false;
+		editorOpen = false;
+		editorError = null;
+		draftEntries = [];
+		clearCooldown();
+		if (!currentId) {
+			loading = false;
+			return;
+		}
+		const controller = new AbortController();
+		void load(currentId, controller.signal);
+		return () => {
+			controller.abort();
+		};
 	});
 
 	async function handleRefresh(): Promise<void> {
-		if (!canManage || refreshing || cooldown > 0) return;
+		const requestServerId = serverId;
+		if (!canManage || refreshing || cooldown > 0 || !requestServerId) return;
 		refreshing = true;
 		error = null;
 		try {
-			snapshot = await refreshServerNetwork(serverId);
+			const res = await refreshServerNetwork(requestServerId);
+			if (destroyed || requestServerId !== serverId) return;
+			snapshot = res;
 		} catch (err) {
+			if (destroyed || requestServerId !== serverId) return;
 			if (err instanceof NetworkApiError && err.status === 429) {
 				startCooldown(err.retryAfterSeconds ?? 30);
 			}
 			error = formatNetworkApiError(err, 'Unable to refresh network exposure.');
 		} finally {
-			refreshing = false;
+			if (!destroyed && requestServerId === serverId) {
+				refreshing = false;
+			}
 		}
 	}
 
 	async function handleAcceptCurrentBaseline(): Promise<void> {
-		if (!canManage || !snapshot || acceptingBaseline) return;
+		const requestServerId = serverId;
+		if (!canManage || !snapshot || acceptingBaseline || !requestServerId) return;
 		acceptingBaseline = true;
 		error = null;
 		try {
@@ -188,11 +227,16 @@
 				snapshot.payload.sockets,
 				snapshot.baseline.entries
 			);
-			snapshot = await updateServerNetworkBaseline(serverId, nextEntries);
+			const res = await updateServerNetworkBaseline(requestServerId, nextEntries);
+			if (destroyed || requestServerId !== serverId) return;
+			snapshot = res;
 		} catch (err) {
+			if (destroyed || requestServerId !== serverId) return;
 			error = formatNetworkApiError(err, 'Unable to update network baseline.');
 		} finally {
-			acceptingBaseline = false;
+			if (!destroyed && requestServerId === serverId) {
+				acceptingBaseline = false;
+			}
 		}
 	}
 
@@ -250,16 +294,22 @@
 
 	async function handleSaveBaseline(event: SubmitEvent): Promise<void> {
 		event.preventDefault();
-		if (!canManage || savingBaseline) return;
+		const requestServerId = serverId;
+		if (!canManage || savingBaseline || !requestServerId) return;
 		savingBaseline = true;
 		editorError = null;
 		try {
-			snapshot = await updateServerNetworkBaseline(serverId, draftEntries);
+			const res = await updateServerNetworkBaseline(requestServerId, draftEntries);
+			if (destroyed || requestServerId !== serverId) return;
+			snapshot = res;
 			editorOpen = false;
 		} catch (err) {
+			if (destroyed || requestServerId !== serverId) return;
 			editorError = formatNetworkApiError(err, 'Unable to save network baseline.');
 		} finally {
-			savingBaseline = false;
+			if (!destroyed && requestServerId === serverId) {
+				savingBaseline = false;
+			}
 		}
 	}
 

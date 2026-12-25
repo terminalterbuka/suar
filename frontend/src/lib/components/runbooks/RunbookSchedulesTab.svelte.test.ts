@@ -173,4 +173,29 @@ describe('RunbookSchedulesTab', () => {
 		expect(screen.getByTestId('schedule-row-1')).toHaveTextContent('Override');
 		expect(screen.getByTestId('schedule-row-2')).toHaveTextContent('Default');
 	});
+
+	it('skips 15s polling when document is hidden, refreshes on visibilitychange, and cleans up on unmount', async () => {
+		vi.useFakeTimers();
+		vi.mocked(listRunbookSchedules).mockResolvedValue({ items: [SAMPLE_SCHEDULE] });
+		let hidden = false;
+		Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+
+		const { unmount } = render(RunbookSchedulesTab, {
+			props: { runbooks: [SAMPLE_RUNBOOK], canManage: true, canExecute: true }
+		});
+		await vi.waitFor(() => expect(listRunbookSchedules).toHaveBeenCalledTimes(1));
+
+		hidden = true;
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(listRunbookSchedules).toHaveBeenCalledTimes(1);
+
+		hidden = false;
+		document.dispatchEvent(new Event('visibilitychange'));
+		await vi.waitFor(() => expect(listRunbookSchedules).toHaveBeenCalledTimes(2));
+
+		unmount();
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(listRunbookSchedules).toHaveBeenCalledTimes(2);
+		vi.useRealTimers();
+	});
 });

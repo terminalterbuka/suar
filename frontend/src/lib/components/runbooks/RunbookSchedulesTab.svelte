@@ -53,8 +53,10 @@
 	let editingSchedule = $state<RunbookSchedule | null>(null);
 	let actionBusyId = $state<number | null>(null);
 	let now = $state(Date.now());
+	let refreshing = $state(false);
 	let pollTimer: ReturnType<typeof setInterval> | null = null;
 	let clockTimer: ReturnType<typeof setInterval> | null = null;
+	let visibilityHandler: (() => void) | null = null;
 
 	const filtered = $derived.by(() => {
 		const q = searchQuery.trim().toLowerCase();
@@ -87,7 +89,12 @@
 	}
 
 	async function loadSchedules(background = false) {
-		if (!background) loading = true;
+		if (background) {
+			if (refreshing || loading) return;
+			refreshing = true;
+		} else {
+			loading = true;
+		}
 		errorMsg = null;
 		try {
 			const res = await listRunbookSchedules({}, fetch, { background });
@@ -95,7 +102,11 @@
 		} catch (err) {
 			errorMsg = formatRunbookApiError(err, 'Failed to load runbook schedules.');
 		} finally {
-			if (!background) loading = false;
+			if (background) {
+				refreshing = false;
+			} else {
+				loading = false;
+			}
 		}
 	}
 
@@ -144,13 +155,32 @@
 
 	onMount(() => {
 		void loadSchedules(false);
-		pollTimer = setInterval(() => void loadSchedules(true), 15_000);
+		pollTimer = setInterval(() => {
+			if (document.hidden || loading || refreshing) return;
+			void loadSchedules(true);
+		}, 15_000);
 		clockTimer = setInterval(() => (now = Date.now()), 30_000);
+		visibilityHandler = () => {
+			if (!document.hidden && !loading && !refreshing) {
+				void loadSchedules(true);
+			}
+		};
+		document.addEventListener('visibilitychange', visibilityHandler);
 	});
 
 	onDestroy(() => {
-		if (pollTimer) clearInterval(pollTimer);
-		if (clockTimer) clearInterval(clockTimer);
+		if (pollTimer) {
+			clearInterval(pollTimer);
+			pollTimer = null;
+		}
+		if (clockTimer) {
+			clearInterval(clockTimer);
+			clockTimer = null;
+		}
+		if (visibilityHandler) {
+			document.removeEventListener('visibilitychange', visibilityHandler);
+			visibilityHandler = null;
+		}
 	});
 </script>
 

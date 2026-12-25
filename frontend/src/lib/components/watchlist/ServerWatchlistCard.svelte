@@ -96,7 +96,7 @@
 				</p>
 			{/if}
 		</div>
-		{#if canEdit && watchlist}
+		{#if canEdit && !loading && !error}
 			<Button
 				type="button"
 				variant="outline"
@@ -112,17 +112,17 @@
 	<Card.Content class="space-y-3">
 		{#if loading && !watchlist}
 			<p class="text-xs text-muted-foreground">Loading watchlist…</p>
-		{:else if configuring && watchlist}
+		{:else if configuring}
 			<WatchlistEditor
 				scope="server"
-				items={watchlist.serverItems.map((it) => ({
+				items={(watchlist?.serverItems ?? []).map((it) => ({
 					runtime: it.runtime,
 					unitName: it.unitName,
 					displayName: it.displayName,
 					enabled: it.enabled
 				}))}
-				watchlistMode={watchlist.watchlistMode}
-				inheritedItems={watchlist.effectiveItems.filter((it) => it.source === 'group')}
+				watchlistMode={watchlist?.watchlistMode ?? 'inherit'}
+				inheritedItems={(watchlist?.effectiveItems ?? []).filter((it) => it.source === 'group')}
 				{canEdit}
 				{saving}
 				{error}
@@ -131,7 +131,7 @@
 		{:else if !watchlist || watchlist.effectiveItems.length === 0}
 			<div class="rounded-md border border-dashed border-border px-4 py-6 text-center" data-testid="watchlist-empty-state">
 				<p class="text-xs text-muted-foreground">No watched services or containers configured.</p>
-				{#if canEdit && watchlist}
+				{#if canEdit && !loading && !error}
 					<Button
 						type="button"
 						variant="outline"

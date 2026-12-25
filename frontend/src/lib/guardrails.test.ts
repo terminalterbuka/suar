@@ -44,3 +44,17 @@ describe('anti-autofill password guardrail', () => {
 		expect(violations).toEqual([]);
 	});
 });
+
+describe('zero raw HTML injection guardrail', () => {
+	it('forbids {@html in all Svelte source files', () => {
+		const violations: string[] = [];
+
+		for (const [filePath, source] of Object.entries(svelteSources)) {
+			if (source.includes('{@html')) {
+				violations.push(filePath);
+			}
+		}
+
+		expect(violations).toEqual([]);
+	});
+});

@@ -73,7 +73,11 @@ describe('ServerProbesCard', () => {
 		vi.mocked(listProbes).mockResolvedValue([]);
 		render(ServerProbesCard, { props: { serverId: 42, canManage: true } });
 		await waitFor(() => expect(screen.getByTestId('server-probes-empty')).toBeTruthy());
-		expect(listProbes).toHaveBeenCalledWith({ serverId: 42, historyLimit: 20 });
+		expect(listProbes).toHaveBeenCalledWith(
+			{ serverId: 42, historyLimit: 20 },
+			fetch,
+			expect.objectContaining({ signal: expect.any(AbortSignal) })
+		);
 	});
 
 	it('renders linked probes and handles 429 countdown on Run', async () => {
@@ -91,5 +95,31 @@ describe('ServerProbesCard', () => {
 
 		await vi.advanceTimersByTimeAsync(2000);
 		expect(runBtn).not.toBeDisabled();
+	});
+
+	it('aborts stale Server 1 fetch and resets probes when serverId changes to 2', async () => {
+		let resolveS1!: (val: EndpointProbe[]) => void;
+		let s1Signal: AbortSignal | undefined;
+		vi.mocked(listProbes).mockImplementation((params, _fetchFn, init) => {
+			if (params?.serverId === 1) {
+				s1Signal = init?.signal ?? undefined;
+				return new Promise((r) => {
+					resolveS1 = r;
+				});
+			}
+			return Promise.resolve([{ ...sample, id: 9, serverId: 2, name: 'Node-2 API' }]);
+		});
+
+		const { rerender } = render(ServerProbesCard, { props: { serverId: 1, canManage: true } });
+		await waitFor(() => expect(listProbes).toHaveBeenCalled());
+		await rerender({ serverId: 2, canManage: true });
+
+		expect(s1Signal?.aborted).toBe(true);
+		await waitFor(() => expect(screen.getByText('Node-2 API')).toBeTruthy());
+
+		resolveS1([{ ...sample, id: 7, serverId: 1, name: 'Node-1 Legacy' }]);
+		await Promise.resolve();
+		expect(screen.getByText('Node-2 API')).toBeTruthy();
+		expect(screen.queryByText('Node-1 Legacy')).toBeNull();
 	});
 });

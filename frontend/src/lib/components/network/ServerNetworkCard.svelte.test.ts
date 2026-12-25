@@ -323,4 +323,39 @@ describe('ServerNetworkCard', () => {
 		await waitFor(() => expect(screen.getByText('SSH connection refused')).toBeInTheDocument());
 		expect(screen.getByText('22/tcp')).toBeInTheDocument();
 	});
+
+	it('aborts stale Server 1 fetch and resets state when serverId changes to 2', async () => {
+		let resolveS1!: (val: ReturnType<typeof baseSnapshot>) => void;
+		let s1Signal: AbortSignal | undefined;
+		vi.mocked(getServerNetwork).mockImplementation((id, _fetchFn, init) => {
+			if (id === 1) {
+				s1Signal = init?.signal ?? undefined;
+				return new Promise((r) => {
+					resolveS1 = r;
+				});
+			}
+			return Promise.resolve(
+				baseSnapshot({
+					serverId: 2,
+					payload: {
+						...baseSnapshot().payload,
+						sockets: [{ ...baseSnapshot().payload.sockets[0], port: 8443 }]
+					}
+				})
+			);
+		});
+
+		const { rerender } = render(ServerNetworkCard, { props: { serverId: 1, canManage: true } });
+		await waitFor(() => expect(getServerNetwork).toHaveBeenCalledWith(1, fetch, expect.anything()));
+		await rerender({ serverId: 2, canManage: true });
+
+		expect(s1Signal?.aborted).toBe(true);
+		await waitFor(() => expect(screen.getByText('8443/tcp')).toBeInTheDocument());
+
+		// Late response for server 1 must not overwrite server 2.
+		resolveS1(baseSnapshot({ serverId: 1 }));
+		await Promise.resolve();
+		expect(screen.getByText('8443/tcp')).toBeInTheDocument();
+		expect(screen.queryByText('22/tcp')).not.toBeInTheDocument();
+	});
 });

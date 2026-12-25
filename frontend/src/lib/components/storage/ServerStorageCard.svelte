@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy } from 'svelte';
 	import {
 		AlertCircle,
 		Check,
@@ -79,36 +79,69 @@
 		}
 	});
 
-	async function load(): Promise<void> {
-		if (!serverId || destroyed) return;
-		loading = true;
-		error = null;
-		try {
-			snapshot = await getServerStorage(serverId);
-		} catch (err) {
-			if (!destroyed) error = formatStorageApiError(err, 'Unable to load storage health.');
-		} finally {
-			if (!destroyed) loading = false;
+	function clearCooldown() {
+		cooldown = 0;
+		if (cooldownTimer !== null) {
+			clearInterval(cooldownTimer);
+			cooldownTimer = null;
 		}
 	}
 
-	onMount(() => {
-		void load();
+	async function load(requestedId: number, signal: AbortSignal): Promise<void> {
+		if (!requestedId || destroyed) return;
+		loading = true;
+		error = null;
+		try {
+			const res = await getServerStorage(requestedId, fetch, { signal });
+			if (destroyed || signal.aborted || requestedId !== serverId) return;
+			snapshot = res;
+		} catch (err) {
+			if (destroyed || signal.aborted || requestedId !== serverId) return;
+			if (err instanceof DOMException && err.name === 'AbortError') return;
+			error = formatStorageApiError(err, 'Unable to load storage health.');
+		} finally {
+			if (!destroyed && !signal.aborted && requestedId === serverId) {
+				loading = false;
+			}
+		}
+	}
+
+	$effect(() => {
+		const currentId = serverId;
+		snapshot = null;
+		error = null;
+		refreshing = false;
+		clearCooldown();
+		if (!currentId) {
+			loading = false;
+			return;
+		}
+		const controller = new AbortController();
+		void load(currentId, controller.signal);
+		return () => {
+			controller.abort();
+		};
 	});
 
 	async function handleRefresh(): Promise<void> {
-		if (!canManage || refreshing || cooldown > 0) return;
+		const requestServerId = serverId;
+		if (!canManage || refreshing || cooldown > 0 || !requestServerId) return;
 		refreshing = true;
 		error = null;
 		try {
-			snapshot = await refreshServerStorage(serverId);
+			const res = await refreshServerStorage(requestServerId);
+			if (destroyed || requestServerId !== serverId) return;
+			snapshot = res;
 		} catch (err) {
+			if (destroyed || requestServerId !== serverId) return;
 			if (err instanceof StorageApiError && err.status === 429) {
 				startCooldown(err.retryAfterSeconds ?? 30);
 			}
 			error = formatStorageApiError(err, 'Unable to refresh storage health.');
 		} finally {
-			refreshing = false;
+			if (!destroyed && requestServerId === serverId) {
+				refreshing = false;
+			}
 		}
 	}
 

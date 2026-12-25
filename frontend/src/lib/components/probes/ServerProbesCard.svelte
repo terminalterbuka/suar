@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy } from 'svelte';
 	import { Activity, AlertCircle, ExternalLink, Loader2, Play } from '@lucide/svelte';
 	import {
 		computeTlsDaysRemaining,
@@ -60,21 +60,48 @@
 		}
 	});
 
-	async function load(): Promise<void> {
-		if (!serverId || destroyed) return;
-		loading = true;
-		error = null;
-		try {
-			probes = await listProbes({ serverId, historyLimit: 20 });
-		} catch (err) {
-			if (!destroyed) error = formatProbeApiError(err, 'Unable to load endpoint probes.');
-		} finally {
-			if (!destroyed) loading = false;
+	function clearCooldowns() {
+		cooldowns = {};
+		if (cooldownTimer !== null) {
+			clearInterval(cooldownTimer);
+			cooldownTimer = null;
 		}
 	}
 
-	onMount(() => {
-		void load();
+	async function load(requestedId: number, signal: AbortSignal): Promise<void> {
+		if (!requestedId || destroyed) return;
+		loading = true;
+		error = null;
+		try {
+			const res = await listProbes({ serverId: requestedId, historyLimit: 20 }, fetch, { signal });
+			if (destroyed || signal.aborted || requestedId !== serverId) return;
+			probes = res;
+		} catch (err) {
+			if (destroyed || signal.aborted || requestedId !== serverId) return;
+			if (err instanceof DOMException && err.name === 'AbortError') return;
+			error = formatProbeApiError(err, 'Unable to load endpoint probes.');
+		} finally {
+			if (!destroyed && !signal.aborted && requestedId === serverId) {
+				loading = false;
+			}
+		}
+	}
+
+	$effect(() => {
+		const currentId = serverId;
+		probes = [];
+		error = null;
+		runningId = null;
+		clearCooldowns();
+		if (!currentId) {
+			loading = false;
+			return;
+		}
+		const controller = new AbortController();
+		void load(currentId, controller.signal);
+		return () => {
+			controller.abort();
+		};
 	});
 
 	function toHeartbeats(probe: EndpointProbe): FleetHeartbeat[] {
@@ -93,11 +120,13 @@
 	}
 
 	async function handleRun(probe: EndpointProbe): Promise<void> {
+		const requestServerId = serverId;
 		if (!canManage || runningId !== null || (cooldowns[probe.id] ?? 0) > 0) return;
 		runningId = probe.id;
 		error = null;
 		try {
 			const res = await runProbeNow(probe.id);
+			if (destroyed || requestServerId !== serverId) return;
 			probes = probes.map((p) => {
 				if (p.id !== probe.id) return p;
 				const nextHist = [res.result, ...(p.history ?? []).filter((h) => h.id !== res.result.id)].slice(0, 20);

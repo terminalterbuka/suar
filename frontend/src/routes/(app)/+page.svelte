@@ -170,7 +170,7 @@
 	);
 	const visibleSummary = $derived.by(() => {
 		if (!response) return null;
-		if (hiddenCount === 0) return response.summary;
+		if (showHidden || hiddenCount === 0) return response.summary;
 		return {
 			...response.summary,
 			total: Math.max(0, response.summary.total - hiddenCount),
@@ -439,6 +439,7 @@
 		refreshTimer = setInterval(() => {
 			if (!autoRefresh || document.hidden || loading || backgroundRefreshing || managerOpen) return;
 			void fetchFleet({ background: true });
+			void refreshSnoozes();
 		}, AUTO_REFRESH_INTERVAL_MS);
 	});
 

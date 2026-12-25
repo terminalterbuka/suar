@@ -107,15 +107,21 @@ import type {
 	let watchlistSaving = $state(false);
 	let watchlistError = $state<string | null>(null);
 
-	async function loadWatchlist(id: number) {
+	async function loadWatchlist(requestedId: number, signal?: AbortSignal) {
 		watchlistLoading = true;
 		watchlistError = null;
 		try {
-			watchlist = await getServerWatchlist(id);
+			const res = await getServerWatchlist(requestedId, fetch, signal ? { signal } : undefined);
+			if (signal?.aborted || requestedId !== serverId || deactivated) return;
+			watchlist = res;
 		} catch (err) {
+			if (signal?.aborted || requestedId !== serverId || deactivated) return;
+			if (err instanceof DOMException && err.name === 'AbortError') return;
 			watchlistError = err instanceof Error ? err.message : 'Unable to load watchlist.';
 		} finally {
-			watchlistLoading = false;
+			if (!signal?.aborted && requestedId === serverId && !deactivated) {
+				watchlistLoading = false;
+			}
 		}
 	}
 
@@ -143,10 +149,16 @@ import type {
 		return activeSnoozes.find((z) => z.scopeType === 'group' && groupIds.has(z.targetId)) ?? null;
 	});
 
-	async function loadActiveSnoozes() {
-		if (server) void loadWatchlist(server.id);
+	async function loadActiveSnoozes(signal?: AbortSignal) {
 		if (!canReadAlerts) return;
-		activeSnoozes = await listActiveAlertSnoozes().catch(() => []);
+		try {
+			const list = await listActiveAlertSnoozes();
+			if (signal?.aborted || deactivated) return;
+			activeSnoozes = list;
+		} catch {
+			if (signal?.aborted || deactivated) return;
+			activeSnoozes = [];
+		}
 	}
 
 	async function handleDetailSnoozeSubmit(payload: {
@@ -584,10 +596,19 @@ import type {
 
 	$effect(() => {
 		const id = serverId;
+		const controller = new AbortController();
 		onDeactivateReset();
+		watchlist = null;
+		watchlistError = null;
+		activeSnoozes = [];
 		loadServer();
 		loadMonitoring('initial');
 		void loadLinkedCertificates(id);
+		void loadWatchlist(id, controller.signal);
+		void loadActiveSnoozes(controller.signal);
+		return () => {
+			controller.abort();
+		};
 	});
 
 	function onDeactivateReset() {
@@ -1295,61 +1316,63 @@ import type {
 						{/if}
 
 						<!-- Scan & Trust action flow -->
-						<div class="space-y-3 pt-1">
-							<div class="flex items-center gap-2">
-								<Button variant="outline" size="sm" onclick={handleScan} disabled={scanning}>
-									{#if scanning}
-										<Loader2 class="size-4 animate-spin" aria-hidden="true" />
-										<span>Scanning...</span>
-									{:else}
-										<span>Scan Host Key</span>
-									{/if}
-								</Button>
-							</div>
-
-							{#if scanResult}
-								<div class="space-y-3 rounded-md border border-border bg-muted/20 p-3.5">
-									<h3 class="text-xs font-semibold uppercase text-muted-foreground">Wire Scan Result</h3>
-									{#if scanResult.reason && scanResult.reason !== 'found'}
-										<div class="text-xs text-destructive">
-											Scan outcome: {scanResult.reason}. Unable to capture candidate host key.
-										</div>
-									{:else if scanResult.sha256Fingerprint}
-										<dl class="space-y-2 text-xs">
-											<div>
-												<dt class="text-muted-foreground">Key Algorithm</dt>
-												<dd class="font-mono">{scanResult.algorithm ?? 'unknown'}</dd>
-											</div>
-											<div>
-												<dt class="text-muted-foreground">SHA256 Fingerprint</dt>
-												<dd class="break-all font-mono font-semibold text-foreground select-all">
-													{scanResult.sha256Fingerprint}
-												</dd>
-											</div>
-										</dl>
-										<p class="text-xs text-muted-foreground">
-											Verify this fingerprint out-of-band against the server host key (e.g. via console or known infrastructure fingerprints).
-										</p>
-										{#if canUpdate}
-											<div class="pt-1">
-												<Button
-													size="sm"
-													onclick={() => scanResult?.sha256Fingerprint && handleTrust(scanResult.sha256Fingerprint)}
-													disabled={trusting}
-												>
-													{#if trusting}
-														<Loader2 class="size-3 animate-spin" aria-hidden="true" />
-														<span>Confirming...</span>
-													{:else}
-														<span>Approve & Trust This Key</span>
-													{/if}
-												</Button>
-											</div>
+						{#if canConnect}
+							<div class="space-y-3 pt-1">
+								<div class="flex items-center gap-2">
+									<Button variant="outline" size="sm" onclick={handleScan} disabled={scanning}>
+										{#if scanning}
+											<Loader2 class="size-4 animate-spin" aria-hidden="true" />
+											<span>Scanning...</span>
+										{:else}
+											<span>Scan Host Key</span>
 										{/if}
-									{/if}
+									</Button>
 								</div>
-							{/if}
-						</div>
+
+								{#if scanResult}
+									<div class="space-y-3 rounded-md border border-border bg-muted/20 p-3.5">
+										<h3 class="text-xs font-semibold uppercase text-muted-foreground">Wire Scan Result</h3>
+										{#if scanResult.reason && scanResult.reason !== 'found'}
+											<div class="text-xs text-destructive">
+												Scan outcome: {scanResult.reason}. Unable to capture candidate host key.
+											</div>
+										{:else if scanResult.sha256Fingerprint}
+											<dl class="space-y-2 text-xs">
+												<div>
+													<dt class="text-muted-foreground">Key Algorithm</dt>
+													<dd class="font-mono">{scanResult.algorithm ?? 'unknown'}</dd>
+												</div>
+												<div>
+													<dt class="text-muted-foreground">SHA256 Fingerprint</dt>
+													<dd class="break-all font-mono font-semibold text-foreground select-all">
+														{scanResult.sha256Fingerprint}
+													</dd>
+												</div>
+											</dl>
+											<p class="text-xs text-muted-foreground">
+												Verify this fingerprint out-of-band against the server host key (e.g. via console or known infrastructure fingerprints).
+											</p>
+											{#if canUpdate}
+												<div class="pt-1">
+													<Button
+														size="sm"
+														onclick={() => scanResult?.sha256Fingerprint && handleTrust(scanResult.sha256Fingerprint)}
+														disabled={trusting}
+													>
+														{#if trusting}
+															<Loader2 class="size-3 animate-spin" aria-hidden="true" />
+															<span>Confirming...</span>
+														{:else}
+															<span>Approve & Trust This Key</span>
+														{/if}
+													</Button>
+												</div>
+											{/if}
+										{/if}
+									</div>
+								{/if}
+							</div>
+						{/if}
 					</Card.Content>
 				</Card.Root>
 

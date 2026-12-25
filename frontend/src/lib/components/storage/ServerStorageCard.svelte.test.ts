@@ -205,4 +205,53 @@ describe('ServerStorageCard', () => {
 		// Previous healthy snapshot remains visible.
 		expect(screen.getByText('/dev/sda')).toBeInTheDocument();
 	});
+
+	it('aborts stale Server 1 fetch and resets state when serverId changes to 2', async () => {
+		let resolveS1!: (val: ReturnType<typeof baseSnapshot>) => void;
+		let s1Signal: AbortSignal | undefined;
+		vi.mocked(getServerStorage).mockImplementation((id, _fetchFn, init) => {
+			if (id === 1) {
+				s1Signal = init?.signal ?? undefined;
+				return new Promise((r) => {
+					resolveS1 = r;
+				});
+			}
+			return Promise.resolve(
+				baseSnapshot({
+					serverId: 2,
+					smartCapability: 'available',
+					smartDeviceCount: 1,
+					payload: {
+						schemaVersion: 1,
+						zfs: { capability: 'unsupported', pools: [] },
+						mdadm: { capability: 'unsupported', arrays: [] },
+						smart: {
+							capability: 'available',
+							devices: [
+								{
+									devicePath: '/dev/nvme0n1',
+									protocol: 'NVMe',
+									model: 'NVMe SSD',
+									health: 'passed'
+								}
+							]
+						}
+					}
+				})
+			);
+		});
+
+		const { rerender } = render(ServerStorageCard, { props: { serverId: 1, canManage: true } });
+		await waitFor(() => expect(getServerStorage).toHaveBeenCalledWith(1, fetch, expect.anything()));
+		await rerender({ serverId: 2, canManage: true });
+
+		expect(s1Signal?.aborted).toBe(true);
+		await waitFor(() => expect(screen.getByText('/dev/nvme0n1')).toBeInTheDocument());
+
+		// Late response for server 1 must not overwrite server 2.
+		resolveS1(baseSnapshot({ serverId: 1 }));
+		await Promise.resolve();
+		expect(screen.getByText('/dev/nvme0n1')).toBeInTheDocument();
+		expect(screen.queryByText('/dev/sda')).not.toBeInTheDocument();
+	});
 });
