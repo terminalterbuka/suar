@@ -1,5 +1,31 @@
 # Changelog
 
+## [v2.8.1] — 2026-12-25 — Security Hardening, Backend Performance, Server Detail 4-Tab UX & UI Precision Standardization
+
+Maintenance and hardening release closing all P0/P1/P2 findings from the 360° repository audit — adding defense-in-depth RBAC & fail-closed audit fixes, ~43% faster backend CI tests, `ServerPostureStrip` + 4-tab `/servers/[id]` ergonomics with lazy-loaded panels, Quiet Fleet semantics, and full `ModalShell` + `<form autocomplete>` standardization locked by static guardrails. Zero database migrations (latest migration remains `0030_v280_network_exposure.sql`) and zero new Go/npm dependencies.
+
+### Security & RBAC
+- **Runbook Scheduler Owner Re-Check & Scope Isolation (`P0-01`, `P0-02`):** Fixed `resolveScheduleExecutionContext` to branch explicitly on trigger type (`TriggerScheduled` always re-checks `users.disabled_at`, `role`, `user_server_groups`, and `user_server_tags` in DB; `TriggerScheduleManualNow` honors the caller's scope as-is without escalating to the DB owner). Filtered `ListSchedules` by `auth.ScopeFilterFrom(ctx)`, returned `ErrNotFound` (`404`) for out-of-scope `GetSchedule`, and converted dynamic schedule SQL to static literal SQL.
+- **Uniform `404` Anti-Enumeration Per-ID (`P0-03`):** Standardized per-ID endpoints in `storage`, `probes`, and `alert_snoozes` to return identical `404 Not Found` for both non-existent and out-of-scope IDs while preserving `403 Forbidden` for role/permission denials.
+- **Fail-Closed Transactional Audit (`P0-04`):** Wrapped `PUT /api/v1/servers/{id}/network/baseline` and `triage` run mutations + `audit.InsertTx` in single atomic `*sql.Tx` transactions returning `503 audit_unavailable` if auditing is unavailable or fails.
+- **Zero `{@html}` & Viewer Guard (`P0-FE-03`, `P0-FE-04`):** Replaced the only `{@html}` in `TwoFactorCard.svelte` with `<img src="data:image/svg+xml;utf8,...">` and guarded the Scan Host Key section on `/servers/[id]` behind `canConnect` so `viewer` roles never see mutation controls.
+
+### Reliability & Performance
+- **Persistent Alert States (`P0-05`):** Removed global ephemeral `storageStates`, `networkStates`, and `probeStates` maps; persisted storage and network alert transitions in `alert_states` (restart-safe, visible in `/api/v1/alerts/overview`, and acknowledgeable) and moved probe state to mutex-protected `alerts.Service` fields with lazy hydration from `alert_history`.
+- **Single-Flight Coalescing, Projections & Shared Rate Limiter (`P1-02`–`P1-05`):** Added `ServerStorageSnapshotSummary` projection without JSONB `payload` for `GET /api/v1/storage/summary`; adopted single-flight coalescing (`doSingleFlight` + `onSingleFlightJoin`) in `storage/scheduler.go` and deterministic waiter sync in `network/scheduler_test.go`; extracted shared `httpapi.dualActionLimiter` with injectable clock and periodic map pruning (every 64 calls) across `storage`, `network`, `probes`, and `backup`; consolidated `ensureScopedServerAccess` and `listScopedServerIDs` into `httpapi/scope.go`; and aligned UTF-8-safe 512-byte single-line `error_summary` sanitization.
+- **Backend CI Speedup & Time-Bomb Fix (`P1-01`):** Replaced hardcoded calendar date in `network_exposure_test.go` with relative `time.Now().UTC()`; added per-process migrated schema pooling (`TRUNCATE ... RESTART IDENTITY CASCADE`) + shared admin pool in `database/testutil.go`; added `testing.Testing()`-guarded fast test KDF hook for `httpapi` integration fixtures while keeping full OWASP production constants untouched (cutting full backend `-race` suite time by ~43%).
+- **Lazy-Loaded Monitoring Sub-Panels (`P1-FE-05`):** Converted `RuntimeInspectorPanel` and `DiagnosticsTriagePanel` in `MonitoringPanel.svelte` to on-demand dynamic `import(...)`, reducing the `/servers/[id]` route chunk from `275 KB` to `236 KB` (`-39 KB` net even with the new Posture Strip & 4-tab layout).
+
+### Frontend Fixes & UI Precision
+- **Watchlist, Active Snoozes & Stale Cross-Server Guard (`P0-FE-01`, `P0-FE-02`):** Separated and wired `loadWatchlist` + `loadActiveSnoozes` in `/servers/[id]` with `AbortController`; converted `ServerStorageCard`, `ServerNetworkCard`, and `ServerProbesCard` to reactive `$effect` + state reset + `AbortController` + `requestServerId === serverId` guards on loads and mutations.
+- **Fleet Accuracy & >100 Server Pagination (`P0-FE-05`, `P1-FE-06`):** Synced `refreshSnoozes()` in Fleet 30s auto-refresh, fixed `visibleSummary` when `showHidden` is enabled, paginated `/servers` organization metadata beyond 100 servers, and added `document.hidden` + `visibilitychange` + in-flight guards to `RunbookSchedulesTab.svelte`.
+- **Server Detail 4-Tab Ergonomics & Quiet Fleet (`P1-UI-01`, `P1-UI-02`):** Added `ServerPostureStrip.svelte` (`0px` when healthy) and 4 URL-synced domain tabs (`Telemetry & Uptime`, `Services & Probes`, `Network & Storage`, `Access & Identity`) backed by a single parallel `Promise.allSettled` batch; enforced Quiet Fleet watchlist badges (shown only when `down > 0`), uniform temperature color thresholds (`< 70°C` neutral, `70–84°C` amber, `≥ 85°C` red), and first-run CTAs (`+ Add Server`, `Configure SSH Key Vault`).
+- **UI Primitives & Dead Code Cleanup (`P1-UI-03`, `P1-UI-04`, `P2`):** Migrated all 23 legacy dialogs to `ModalShell`, added explicit `autocomplete` to all 29 `<form>` tags, standardized `h-8` control heights / `font-mono tabular-nums` / contrast tokens, and removed unused `ServerOrganizationCard.svelte`.
+
+### Developer Guardrails
+- Codified backend security/RBAC/concurrency, frontend lifecycle/UI precision, and testing/CI anti-regression standards in `AGENTS.md`.
+- Added 3 static Vitest guardrails in `frontend/src/lib/guardrails.test.ts` enforcing zero `{@html}`, explicit `<form autocomplete>`, and `ModalShell` usage.
+
 ## [v2.8.0] — 2026-12-25 — Agentless Network Exposure & Firewall Visibility
 
 Feature release adding read-only, agentless listening-socket exposure tracking, bind-scope classification, auto-captured port baselines with drift detection, multi-distro host firewall status (`ufw`, `firewalld`, `nftables`, `iptables`), and expansion of binary alert rules from 15 to **17 conditions** — with additive migration `0030_v280_network_exposure.sql` and zero new Go/npm dependencies.
