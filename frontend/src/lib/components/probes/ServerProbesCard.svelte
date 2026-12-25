@@ -18,10 +18,20 @@
 
 	let {
 		serverId,
-		canManage = false
+		canManage = false,
+		externalMode = false,
+		initialProbes = [],
+		externalLoading = false,
+		externalError = null,
+		onProbesChange
 	}: {
 		serverId: number;
 		canManage?: boolean;
+		externalMode?: boolean;
+		initialProbes?: EndpointProbe[];
+		externalLoading?: boolean;
+		externalError?: string | null;
+		onProbesChange?: (next: EndpointProbe[]) => void;
 	} = $props();
 
 	let probes = $state<EndpointProbe[]>([]);
@@ -89,6 +99,14 @@
 
 	$effect(() => {
 		const currentId = serverId;
+		if (externalMode) {
+			probes = initialProbes;
+			loading = externalLoading;
+			error = externalError;
+			runningId = null;
+			clearCooldowns();
+			return;
+		}
 		probes = [];
 		error = null;
 		runningId = null;
@@ -127,11 +145,13 @@
 		try {
 			const res = await runProbeNow(probe.id);
 			if (destroyed || requestServerId !== serverId) return;
-			probes = probes.map((p) => {
+			const nextProbes = probes.map((p) => {
 				if (p.id !== probe.id) return p;
 				const nextHist = [res.result, ...(p.history ?? []).filter((h) => h.id !== res.result.id)].slice(0, 20);
 				return { ...res.probe, history: nextHist };
 			});
+			probes = nextProbes;
+			onProbesChange?.(nextProbes);
 		} catch (err) {
 			if (err instanceof ProbeApiError && err.status === 429) {
 				cooldowns = { ...cooldowns, [probe.id]: err.retryAfterSeconds ?? 10 };

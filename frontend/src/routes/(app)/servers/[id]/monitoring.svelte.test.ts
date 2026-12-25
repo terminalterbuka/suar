@@ -40,6 +40,22 @@ vi.mock('$lib/api/probes', async (importOriginal) => {
 		listProbes: vi.fn().mockResolvedValue([])
 	};
 });
+vi.mock('$lib/api/uptime', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/api/uptime')>();
+	return {
+		...actual,
+		fetchServerUptime: vi.fn().mockResolvedValue({
+			server_id: 42,
+			sla_24h: 100,
+			sla_7d: 100,
+			sla_30d: 100,
+			incident_count: 0,
+			mttr_seconds: 0,
+			active_incident: null,
+			incidents: []
+		})
+	};
+});
 vi.mock('$lib/api/storage', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/api/storage')>();
 	return {
@@ -631,6 +647,7 @@ describe('E-2 management stale-response protection', () => {
 			.mockImplementationOnce(() => new Promise((r) => { resolveA = r; }))
 			.mockImplementationOnce(() => new Promise((r) => { resolveB = r; }));
 		render(ServerDetail);
+		await fireEvent.click(screen.getByTestId('server-tab-access'));
 		await switchServer('43');
 		resolveA(server);
 		await tick();
@@ -1010,6 +1027,7 @@ describe('system identity display', () => {
 		vi.mocked(getMonitoring).mockResolvedValueOnce(mon);
 
 		await renderDetail();
+		await fireEvent.click(screen.getByTestId('server-tab-access'));
 		expect(screen.getAllByText('Debian GNU/Linux 12').length).toBe(1);
 		expect(screen.getAllByText('6.1.0-18').length).toBe(1);
 		expect(screen.getAllByText('aarch64').length).toBe(1);
@@ -1232,6 +1250,7 @@ describe('System Updates summary on server detail', () => {
 		vi.mocked(getMonitoring).mockResolvedValueOnce(monWithUpdates);
 
 		const first = await renderDetail();
+		await fireEvent.click(screen.getByTestId('server-tab-access'));
 		const summary = screen.getByTestId('server-system-updates');
 		expect(summary).toHaveTextContent('7 pending');
 		expect(summary).toHaveTextContent('(2 security)');
@@ -1247,6 +1266,7 @@ describe('System Updates summary on server detail', () => {
 		vi.mocked(getMonitoring).mockResolvedValueOnce(monClean);
 
 		await renderDetail();
+		await fireEvent.click(screen.getByTestId('server-tab-access'));
 		const cleanSummary = screen.getByTestId('server-system-updates');
 		expect(cleanSummary).toHaveTextContent('Up to date');
 		expect(cleanSummary).toHaveTextContent('dnf');
@@ -1271,6 +1291,7 @@ describe('System Updates summary on server detail', () => {
 		vi.mocked(getServerOverview).mockResolvedValueOnce(ovBareMetal);
 
 		await renderDetail();
+		await fireEvent.click(screen.getByTestId('server-tab-access'));
 		expect(screen.getByTestId('server-power-card')).toBeTruthy();
 		expect(screen.getByTestId('server-power-empty')).toHaveTextContent('Power settings');
 	});

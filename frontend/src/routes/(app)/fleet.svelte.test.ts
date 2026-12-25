@@ -159,7 +159,7 @@ describe('fleet loading states', () => {
 	});
 
 	it('shows a distinct empty fleet state for creators, read-only users, and restricted scope', async () => {
-		mocks.user = { permissions: ['servers.read', 'servers.create'] };
+		mocks.user = { permissions: ['servers.read', 'servers.create', 'ssh_keys.read'] };
 		vi.mocked(getFleetOverview).mockResolvedValue(makeResponse({
 			summary: { total: 0, online: 0, degraded: 0, offline: 0, unknown: 0, stale: 0 },
 			servers: []
@@ -167,14 +167,15 @@ describe('fleet loading states', () => {
 		const creatorView = render(Fleet);
 		await navigateTo();
 		await waitFor(() => expect(screen.getByText('No servers registered')).toBeTruthy());
-		expect(screen.getByText('Register a server under Servers to see it here.')).toBeTruthy();
+		expect(screen.getByRole('button', { name: '+ Add Server' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Configure SSH Key Vault' })).toBeTruthy();
 		creatorView.unmount();
 
 		mocks.user = { permissions: ['servers.read'], accessScope: 'all' };
 		const viewerView = render(Fleet);
 		await navigateTo();
 		await waitFor(() => expect(screen.getByText('No servers registered yet.')).toBeTruthy());
-		expect(screen.queryByText('Register a server under Servers to see it here.')).toBeNull();
+		expect(screen.queryByRole('button', { name: '+ Add Server' })).toBeNull();
 		viewerView.unmount();
 
 		mocks.user = {
@@ -1212,7 +1213,7 @@ describe('fleet uptime heartbeat strip', () => {
 		const bmRow = rows.find((r) => r.textContent?.includes('baremetal-01'))!;
 		const bmTemp = within(bmRow).getByTestId('fleet-temp-reading');
 		expect(bmTemp).toHaveTextContent('68.4°C Temp');
-		expect(bmTemp.className).toContain('text-orange-600');
+		expect(bmTemp.className).toContain('text-muted-foreground');
 
 		const hotRow = rows.find((r) => r.textContent?.includes('baremetal-hot'))!;
 		const hotTemp = within(hotRow).getByTestId('fleet-temp-reading');

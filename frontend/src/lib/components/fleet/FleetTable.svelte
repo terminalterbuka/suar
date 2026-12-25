@@ -156,18 +156,14 @@
 										{storageInfo.overallStatus === 'failing' ? 'Storage failing' : 'Storage degraded'}
 									</Badge>
 								{/if}
-								{#if row.watchlistSummary && row.watchlistSummary.total > 0}
+								{#if row.watchlistSummary && row.watchlistSummary.down > 0}
 									<Badge
 										variant="outline"
 										data-testid="fleet-watchlist-badge"
 										title={`${row.watchlistSummary.active}/${row.watchlistSummary.total} watched services active, ${row.watchlistSummary.down} down`}
-										class="shrink-0 px-1.5 py-0 text-[10px] font-medium {row.watchlistSummary.down > 0
-											? 'border-destructive/30 bg-destructive/10 text-destructive'
-											: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'}"
+										class="shrink-0 border-destructive/30 bg-destructive/10 px-1.5 py-0 text-[10px] font-medium text-destructive"
 									>
-										{row.watchlistSummary.down > 0
-											? `${row.watchlistSummary.down} svc down`
-											: `${row.watchlistSummary.active}/${row.watchlistSummary.total} svc`}
+										{row.watchlistSummary.down} svc down
 									</Badge>
 								{/if}
 							</div>
@@ -292,7 +288,9 @@
 									class={`truncate whitespace-nowrap ${
 										tempValue >= 85
 											? 'font-medium text-destructive'
-											: 'text-orange-600 dark:text-amber-400'
+											: tempValue >= 70
+												? 'font-medium text-amber-600 dark:text-amber-400'
+												: 'text-muted-foreground'
 									}`}
 									data-testid="fleet-temp-reading"
 									aria-label={`Temperature: ${formattedTemp}`}
@@ -305,7 +303,7 @@
 					</td>
 					<td class="hidden min-w-[11rem] max-w-[16rem] px-4 py-2.5 align-middle text-xs text-muted-foreground xl:table-cell 2xl:max-w-[20rem]">
 						{#if row.groups.length === 0 && row.tags.length === 0}
-							<span class="text-muted-foreground/60">—</span>
+							<span class="text-muted-foreground">—</span>
 						{:else}
 							<div class="flex flex-col gap-1" data-testid="fleet-row-groups-tags">
 								{#if row.groups.length > 0}

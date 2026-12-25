@@ -61,7 +61,7 @@ describe('FleetTable hidden and snoozed states', () => {
 		expect(onSnoozeClick).toHaveBeenCalledWith(expect.objectContaining({ id: 2 }), true);
 	});
 
-	it('renders watchlistSummary pills for healthy, down, and omits when empty', () => {
+	it('renders watchlistSummary pill only when services are down (Quiet Fleet Rule)', () => {
 		const healthy = { ...makeRow(1, 'ok-srv'), watchlistSummary: { total: 3, active: 3, down: 0 } };
 		const failing = { ...makeRow(2, 'bad-srv'), watchlistSummary: { total: 2, active: 1, down: 1 } };
 		const empty = { ...makeRow(3, 'empty-srv'), watchlistSummary: { total: 0, active: 0, down: 0 } };
@@ -74,9 +74,8 @@ describe('FleetTable hidden and snoozed states', () => {
 		});
 
 		const badges = screen.getAllByTestId('fleet-watchlist-badge');
-		expect(badges).toHaveLength(2);
-		expect(badges[0]).toHaveTextContent('3/3 svc');
-		expect(badges[1]).toHaveTextContent('1 svc down');
+		expect(badges).toHaveLength(1);
+		expect(badges[0]).toHaveTextContent('1 svc down');
 	});
 
 	it('renders storage health badges only for degraded or failing servers', () => {

@@ -67,6 +67,7 @@
 		(page.data?.user as CurrentUserWithPermissions | null | undefined) ?? null
 	);
 	const canCreate = $derived(hasPermission(currentUser, 'servers.create'));
+	const canReadSSHKeys = $derived(hasPermission(currentUser, 'ssh_keys.read'));
 	const canUpdate = $derived(hasPermission(currentUser, 'servers.update'));
 	const canConnect = $derived(hasPermission(currentUser, 'servers.connect'));
 	const canReadLogs = $derived(hasPermission(currentUser, 'logs.read'));
@@ -581,8 +582,18 @@
 				{:else}
 					<p class="text-sm font-medium">No servers registered</p>
 					<p class="mt-1 text-sm text-muted-foreground">
-						Register a server under Servers to see it here.
+						Add your first SSH host to start monitoring telemetry, storage, and network posture.
 					</p>
+					<div class="mt-4 flex flex-wrap items-center justify-center gap-2" data-testid="fleet-first-run-cta">
+						<Button size="sm" onclick={() => goto('/servers/new')}>
+							+ Add Server
+						</Button>
+						{#if canReadSSHKeys}
+							<Button size="sm" variant="outline" onclick={() => goto('/ssh-keys')}>
+								Configure SSH Key Vault
+							</Button>
+						{/if}
+					</div>
 				{/if}
 			</div>
 		{:else}

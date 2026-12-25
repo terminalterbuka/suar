@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onDestroy } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
 	import {
 		AlertCircle,
 		AlertTriangle,
@@ -35,6 +35,22 @@
 	import ServerNetworkCard from '$lib/components/network/ServerNetworkCard.svelte';
 	import ServerStorageCard from '$lib/components/storage/ServerStorageCard.svelte';
 	import ServerWatchlistCard from '$lib/components/watchlist/ServerWatchlistCard.svelte';
+	import ServerPostureStrip, { type ServerDetailTab } from '$lib/components/servers/ServerPostureStrip.svelte';
+	import {
+		formatStorageApiError,
+		getServerStorage,
+		type ServerStorageResponse
+	} from '$lib/api/storage';
+	import {
+		formatNetworkApiError,
+		getServerNetwork,
+		type ServerNetworkResponse
+	} from '$lib/api/network';
+	import {
+		formatProbeApiError,
+		listProbes,
+		type EndpointProbe
+	} from '$lib/api/probes';
 	import {
 		getServerWatchlist,
 		putServerWatchlist,
@@ -106,6 +122,91 @@ import type {
 	let watchlistLoading = $state(false);
 	let watchlistSaving = $state(false);
 	let watchlistError = $state<string | null>(null);
+
+	let storageSnapshot = $state<ServerStorageResponse | null>(null);
+	let storageLoading = $state(false);
+	let storageError = $state<string | null>(null);
+	let networkSnapshot = $state<ServerNetworkResponse | null>(null);
+	let networkLoading = $state(false);
+	let networkError = $state<string | null>(null);
+	let serverProbes = $state<EndpointProbe[]>([]);
+	let probesLoading = $state(false);
+	let probesError = $state<string | null>(null);
+
+	const VALID_DETAIL_TABS: readonly ServerDetailTab[] = ['telemetry', 'services', 'posture', 'access'];
+
+	function parseDetailTab(raw: string | null): ServerDetailTab {
+		if (raw && (VALID_DETAIL_TABS as readonly string[]).includes(raw)) {
+			return raw as ServerDetailTab;
+		}
+		return 'telemetry';
+	}
+
+	let activeDetailTab = $state<ServerDetailTab>(parseDetailTab(page.url?.searchParams?.get('tab') ?? null));
+
+	function selectDetailTab(tab: ServerDetailTab) {
+		activeDetailTab = tab;
+		if (typeof window !== 'undefined' && window.history?.replaceState) {
+			try {
+				const url = new URL(window.location.href);
+				if (tab === 'telemetry') {
+					url.searchParams.delete('tab');
+				} else {
+					url.searchParams.set('tab', tab);
+				}
+				window.history.replaceState(window.history.state, '', url.toString());
+			} catch {
+				// Ignore history errors in restricted test environments.
+			}
+		}
+	}
+
+	async function handlePostureTarget(tab: ServerDetailTab, anchorId?: string) {
+		selectDetailTab(tab);
+		if (!anchorId) return;
+		await tick();
+		const el = typeof document !== 'undefined' ? document.getElementById(anchorId) : null;
+		el?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+	}
+
+	async function loadDomainPostureBatch(requestedId: number, signal: AbortSignal) {
+		if (!requestedId) return;
+		storageLoading = true;
+		storageError = null;
+		networkLoading = true;
+		networkError = null;
+		probesLoading = true;
+		probesError = null;
+
+		const [storageRes, networkRes, probesRes] = await Promise.allSettled([
+			getServerStorage(requestedId, fetch, { signal }),
+			getServerNetwork(requestedId, fetch, { signal }),
+			listProbes({ serverId: requestedId, historyLimit: 20 }, fetch, { signal })
+		]);
+
+		if (signal.aborted || requestedId !== serverId || deactivated) return;
+
+		if (storageRes.status === 'fulfilled') {
+			storageSnapshot = storageRes.value;
+		} else if (!(storageRes.reason instanceof DOMException && storageRes.reason.name === 'AbortError')) {
+			storageError = formatStorageApiError(storageRes.reason, 'Unable to load storage health.');
+		}
+		storageLoading = false;
+
+		if (networkRes.status === 'fulfilled') {
+			networkSnapshot = networkRes.value;
+		} else if (!(networkRes.reason instanceof DOMException && networkRes.reason.name === 'AbortError')) {
+			networkError = formatNetworkApiError(networkRes.reason, 'Unable to load network exposure.');
+		}
+		networkLoading = false;
+
+		if (probesRes.status === 'fulfilled') {
+			serverProbes = probesRes.value;
+		} else if (!(probesRes.reason instanceof DOMException && probesRes.reason.name === 'AbortError')) {
+			probesError = formatProbeApiError(probesRes.reason, 'Unable to load endpoint probes.');
+		}
+		probesLoading = false;
+	}
 
 	async function loadWatchlist(requestedId: number, signal?: AbortSignal) {
 		watchlistLoading = true;
@@ -244,6 +345,40 @@ import type {
 
 	// Monitoring domain: independent from the management state above.
 	let monitoringData = $state<MonitoringData | null>(null);
+
+	const isServerOffline = $derived(
+		server?.status === 'unreachable' || monitoringData?.overview.health === 'offline'
+	);
+	const serverRebootRequired = $derived(
+		Boolean(monitoringData?.monitoring.snapshot?.rebootRequired ?? monitoringData?.overview?.rebootRequired)
+	);
+	const telemetryTabDot = $derived<'critical' | 'warning' | null>(
+		isServerOffline ? 'critical' : serverRebootRequired ? 'warning' : null
+	);
+	const servicesTabDot = $derived.by((): 'critical' | 'warning' | null => {
+		const downSvc = (watchlist?.statuses ?? []).some(
+			(s) => s.status === 'failed' || s.status === 'inactive' || s.status === 'not_found'
+		);
+		const downProbe = serverProbes.some((p) => p.enabled && p.lastStatus === 'down');
+		const expiredCert = linkedCertificates.some((c) => c.status === 'expired');
+		if (downSvc || downProbe || expiredCert) return 'critical';
+		const expiringCert = linkedCertificates.some(
+			(c) => c.status !== 'expired' && c.daysRemaining != null && c.daysRemaining >= 0 && c.daysRemaining <= 14
+		);
+		return expiringCert ? 'warning' : null;
+	});
+	const postureTabDot = $derived.by((): 'critical' | 'warning' | null => {
+		const storageCrit =
+			storageSnapshot?.collected === true &&
+			(storageSnapshot.overallStatus === 'failing' || (storageSnapshot.smartFailingCount ?? 0) > 0);
+		const fwOff = networkSnapshot?.collected === true && networkSnapshot.firewallStatus === 'inactive';
+		if (storageCrit || fwOff) return 'critical';
+		const driftOrSens =
+			networkSnapshot?.collected === true &&
+			((networkSnapshot.driftPortCount ?? 0) > 0 || (networkSnapshot.sensitiveExposedCount ?? 0) > 0);
+		const storageDeg = storageSnapshot?.collected === true && storageSnapshot.overallStatus === 'degraded';
+		return driftOrSens || storageDeg ? 'warning' : null;
+	});
 	let monitoringAttempt = $state<MonitoringAttempt>({ status: 'idle', reason: null, error: null });
 	let monitoringEpoch = 0;
 	let managementSeq = 0;
@@ -601,11 +736,18 @@ import type {
 		watchlist = null;
 		watchlistError = null;
 		activeSnoozes = [];
+		storageSnapshot = null;
+		storageError = null;
+		networkSnapshot = null;
+		networkError = null;
+		serverProbes = [];
+		probesError = null;
 		loadServer();
 		loadMonitoring('initial');
 		void loadLinkedCertificates(id);
 		void loadWatchlist(id, controller.signal);
 		void loadActiveSnoozes(controller.signal);
+		void loadDomainPostureBatch(id, controller.signal);
 		return () => {
 			controller.abort();
 		};
@@ -795,7 +937,7 @@ import type {
 				<div class="flex items-center gap-2 font-medium">
 					{#if testResult.reachable}
 						<CheckCircle2 class="size-5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-						<span>Connection successful ({testResult.latencyMs} ms)</span>
+						<span>Connection successful (<span class="font-mono tabular-nums">{testResult.latencyMs} ms</span>)</span>
 					{:else}
 						<AlertCircle class="size-5 text-destructive" aria-hidden="true" />
 						<span>Connection attempt failed: {testResult.reason}</span>
@@ -814,8 +956,69 @@ import type {
 		</div>
 	{/if}
 
-	<div class="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
-		<div class="space-y-5 xl:col-span-8">
+	<ServerPostureStrip
+		isOffline={isServerOffline}
+		rebootRequired={serverRebootRequired}
+		{watchlist}
+		storage={storageSnapshot}
+		network={networkSnapshot}
+		probes={serverProbes}
+		certificates={linkedCertificates}
+		activeSnooze={serverActiveSnooze}
+		onSelectTarget={handlePostureTarget}
+		onSnoozeClick={() => {
+			if (serverActiveSnooze && canManageAlerts) {
+				void handleDetailUnsnooze(serverActiveSnooze.id);
+			} else if (canManageAlerts) {
+				snoozeModalOpen = true;
+			}
+		}}
+	/>
+
+	<div
+		role="tablist"
+		aria-label="Server detail sections"
+		data-testid="server-detail-tabs"
+		class="flex items-center gap-1 overflow-x-auto whitespace-nowrap border-b border-border"
+	>
+		{#each [
+			{ id: 'telemetry', label: 'Telemetry & Uptime', dot: telemetryTabDot },
+			{ id: 'services', label: 'Services & Probes', dot: servicesTabDot },
+			{ id: 'posture', label: 'Network & Storage', dot: postureTabDot },
+			{ id: 'access', label: 'Access & Identity', dot: null }
+		] as const as tab (tab.id)}
+			<button
+				type="button"
+				role="tab"
+				aria-selected={activeDetailTab === tab.id}
+				data-testid={`server-tab-${tab.id}`}
+				onclick={() => selectDetailTab(tab.id)}
+				class={`relative inline-flex shrink-0 items-center gap-2 border-b-2 px-3.5 py-2.5 text-sm font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+					activeDetailTab === tab.id
+						? 'border-primary text-foreground'
+						: 'border-transparent text-muted-foreground hover:border-border hover:text-foreground'
+				}`}
+			>
+				<span>{tab.label}</span>
+				{#if tab.dot === 'critical'}
+					<span
+						class="size-2 rounded-full bg-destructive"
+						aria-label="Critical anomaly"
+						data-testid={`server-tab-dot-${tab.id}`}
+					></span>
+				{:else if tab.dot === 'warning'}
+					<span
+						class="size-2 rounded-full bg-amber-500"
+						aria-label="Warning anomaly"
+						data-testid={`server-tab-dot-${tab.id}`}
+					></span>
+				{/if}
+			</button>
+		{/each}
+	</div>
+
+	{#if activeDetailTab === 'telemetry'}
+		<div class="space-y-5" role="tabpanel" data-testid="server-tabpanel-telemetry">
 			<MonitoringPanel
 				serverId={serverId}
 				data={monitoringData}
@@ -834,7 +1037,114 @@ import type {
 				<ServerUptimePanel {serverId} />
 			{/if}
 
-			{#if loading && !server}
+			{#if serverRebootRequired}
+				<Card.Root id="card-updates" class="border-amber-500/30 bg-amber-500/5">
+					<Card.Content class="flex items-center gap-2.5 py-3 text-sm text-amber-800 dark:text-amber-300">
+						<AlertTriangle class="size-4 shrink-0" aria-hidden="true" />
+						<span>A system reboot is required to complete pending OS or kernel updates.</span>
+					</Card.Content>
+				</Card.Root>
+			{/if}
+		</div>
+	{:else if activeDetailTab === 'services'}
+		<div class="space-y-5" role="tabpanel" data-testid="server-tabpanel-services">
+			{#if server}
+				<div id="card-watchlist">
+					<ServerWatchlistCard
+						{watchlist}
+						loading={watchlistLoading}
+						canEdit={canUpdate}
+						saving={watchlistSaving}
+						error={watchlistError}
+						onSave={handleWatchlistSave}
+					/>
+				</div>
+				<div id="card-probes">
+					<ServerProbesCard
+						serverId={server.id}
+						canManage={canUpdate}
+						externalMode={true}
+						initialProbes={serverProbes}
+						externalLoading={probesLoading}
+						externalError={probesError}
+						onProbesChange={(next) => (serverProbes = next)}
+					/>
+				</div>
+				{#if linkedCertificates.length > 0}
+					<Card.Root id="card-certificates" data-testid="server-certificates-card">
+						<Card.Header class="pb-2">
+							<div class="flex items-center justify-between gap-2">
+								<div class="flex items-center gap-2">
+									<ShieldCheck class="size-4 text-muted-foreground" aria-hidden="true" />
+									<Card.Title class="text-sm">SSL Certificates</Card.Title>
+								</div>
+								<a href="/certificates" class="text-xs font-medium text-primary hover:underline">
+									Manage
+								</a>
+							</div>
+						</Card.Header>
+						<Card.Content class="space-y-2 text-xs">
+							{#each linkedCertificates as cert (cert.id)}
+								<div class="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/20 px-2.5 py-2">
+									<div class="min-w-0">
+										<p class="truncate font-medium text-foreground">{cert.name}</p>
+										<p class="truncate font-mono text-[11px] text-muted-foreground">
+											{cert.host}:{cert.port}
+										</p>
+									</div>
+									<div class="flex shrink-0 items-center gap-2">
+										<span class="font-mono tabular-nums text-muted-foreground">
+											{formatDaysRemaining(cert.daysRemaining)}
+										</span>
+										<Badge
+											variant={cert.status === 'expired' || cert.status === 'error' ? 'destructive' : 'outline'}
+											class={cert.status === 'valid'
+												? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+												: cert.status === 'expiring'
+													? 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+													: ''}
+										>
+											{formatCertificateStatus(cert.status)}
+										</Badge>
+									</div>
+								</div>
+							{/each}
+						</Card.Content>
+					</Card.Root>
+				{/if}
+			{/if}
+		</div>
+	{:else if activeDetailTab === 'posture'}
+		<div class="space-y-5" role="tabpanel" data-testid="server-tabpanel-posture">
+			{#if server}
+				<div id="card-network">
+					<ServerNetworkCard
+						serverId={server.id}
+						canManage={canUpdate}
+						externalMode={true}
+						initialSnapshot={networkSnapshot}
+						externalLoading={networkLoading}
+						externalError={networkError}
+						onSnapshotChange={(next) => (networkSnapshot = next)}
+					/>
+				</div>
+				<div id="card-storage">
+					<ServerStorageCard
+						serverId={server.id}
+						canManage={canUpdate}
+						externalMode={true}
+						initialSnapshot={storageSnapshot}
+						externalLoading={storageLoading}
+						externalError={storageError}
+						onSnapshotChange={(next) => (storageSnapshot = next)}
+					/>
+				</div>
+			{/if}
+		</div>
+	{:else}
+		<div class="grid grid-cols-1 items-start gap-5 xl:grid-cols-12" role="tabpanel" data-testid="server-tabpanel-access">
+			<div class="space-y-5 xl:col-span-8">
+				{#if loading && !server}
 				<Card.Root>
 					<Card.Content class="flex items-center justify-center py-16">
 						<div class="flex items-center gap-2 text-sm text-muted-foreground">
@@ -1129,7 +1439,7 @@ import type {
 									</h3>
 
 									{#if credError}
-										<p class="text-xs text-destructive">{credError}</p>
+										<p role="alert" class="text-xs text-destructive">{credError}</p>
 									{/if}
 
 									{#if server.authMethod === 'password'}
@@ -1218,15 +1528,7 @@ import type {
 										</div>
 									{/if}
 
-									<div class="flex items-center gap-2 pt-2">
-										<Button type="submit" size="sm" disabled={updatingCred}>
-											{#if updatingCred}
-												<Loader2 class="size-3 animate-spin" aria-hidden="true" />
-												<span>Saving...</span>
-											{:else}
-												<span>Save Credential</span>
-											{/if}
-										</Button>
+									<div class="flex items-center justify-end gap-2 pt-2">
 										<Button
 											type="button"
 											variant="ghost"
@@ -1238,6 +1540,14 @@ import type {
 											disabled={updatingCred}
 										>
 											Cancel
+										</Button>
+										<Button type="submit" size="sm" disabled={updatingCred}>
+											{#if updatingCred}
+												<Loader2 class="size-3 animate-spin" aria-hidden="true" />
+												<span>Saving...</span>
+											{:else}
+												<span>Save Credential</span>
+											{/if}
 										</Button>
 									</div>
 								</form>
@@ -1333,7 +1643,7 @@ import type {
 									<div class="space-y-3 rounded-md border border-border bg-muted/20 p-3.5">
 										<h3 class="text-xs font-semibold uppercase text-muted-foreground">Wire Scan Result</h3>
 										{#if scanResult.reason && scanResult.reason !== 'found'}
-											<div class="text-xs text-destructive">
+											<div role="alert" class="text-xs text-destructive">
 												Scan outcome: {scanResult.reason}. Unable to capture candidate host key.
 											</div>
 										{:else if scanResult.sha256Fingerprint}
@@ -1375,64 +1685,9 @@ import type {
 						{/if}
 					</Card.Content>
 				</Card.Root>
-
-				{#if linkedCertificates.length > 0}
-					<Card.Root data-testid="server-certificates-card">
-						<Card.Header class="pb-2">
-							<div class="flex items-center justify-between gap-2">
-								<div class="flex items-center gap-2">
-									<ShieldCheck class="size-4 text-muted-foreground" aria-hidden="true" />
-									<Card.Title class="text-sm">SSL Certificates</Card.Title>
-								</div>
-								<a href="/certificates" class="text-xs font-medium text-primary hover:underline">
-									Manage
-								</a>
-							</div>
-						</Card.Header>
-						<Card.Content class="space-y-2 text-xs">
-							{#each linkedCertificates as cert (cert.id)}
-								<div class="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/20 px-2.5 py-2">
-									<div class="min-w-0">
-										<p class="truncate font-medium text-foreground">{cert.name}</p>
-										<p class="truncate font-mono text-[11px] text-muted-foreground">
-											{cert.host}:{cert.port}
-										</p>
-									</div>
-									<div class="flex shrink-0 items-center gap-2">
-										<span class="font-mono tabular-nums text-muted-foreground">
-											{formatDaysRemaining(cert.daysRemaining)}
-										</span>
-										<Badge
-											variant={cert.status === 'expired' || cert.status === 'error' ? 'destructive' : 'outline'}
-											class={cert.status === 'valid'
-												? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-												: cert.status === 'expiring'
-													? 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300'
-													: ''}
-										>
-											{formatCertificateStatus(cert.status)}
-										</Badge>
-									</div>
-								</div>
-							{/each}
-						</Card.Content>
-					</Card.Root>
-				{/if}
 			</div>
 		{/if}
-	</div>
-	{#if server}
-		<ServerWatchlistCard
-			{watchlist}
-			loading={watchlistLoading}
-			canEdit={canUpdate}
-			saving={watchlistSaving}
-			error={watchlistError}
-			onSave={handleWatchlistSave}
-		/>
-		<ServerProbesCard serverId={server.id} canManage={canUpdate} />
-		<ServerStorageCard serverId={server.id} canManage={canUpdate} />
-		<ServerNetworkCard serverId={server.id} canManage={canUpdate} />
+		</div>
 	{/if}
 </div>
 

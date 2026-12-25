@@ -1,11 +1,9 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, type Component } from 'svelte';
 	import { AlertCircle, Loader2, Radio, RefreshCw } from '@lucide/svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
-	import RuntimeInspectorPanel from '$lib/components/monitoring/RuntimeInspectorPanel.svelte';
 	import TelemetryHistoryPanel from '$lib/components/monitoring/TelemetryHistoryPanel.svelte';
-	import DiagnosticsTriagePanel from '$lib/components/triage/DiagnosticsTriagePanel.svelte';
 	import {
 		formatAbsoluteTime,
 		formatBytes,
@@ -59,6 +57,61 @@
 	let liveWatch = $state(false);
 	let runtimeRefreshKey = $state(0);
 	let triageRefreshKey = $state(0);
+
+	type RuntimePanelProps = {
+		serverId: number;
+		canManageRuntime?: boolean;
+		canReadLogs?: boolean;
+		refreshSignal?: number;
+	};
+	type TriagePanelProps = {
+		serverId: number;
+		canRun?: boolean;
+		refreshSignal?: number;
+	};
+
+	let RuntimePanelComponent = $state<Component<RuntimePanelProps> | null>(null);
+	let runtimeLoadError = $state<string | null>(null);
+	let runtimeLoading = $state(false);
+	let TriagePanelComponent = $state<Component<TriagePanelProps> | null>(null);
+	let triageLoadError = $state<string | null>(null);
+	let triageLoading = $state(false);
+
+	async function ensureRuntimePanel() {
+		if (RuntimePanelComponent || runtimeLoading) return;
+		runtimeLoading = true;
+		runtimeLoadError = null;
+		try {
+			const mod = await import('$lib/components/monitoring/RuntimeInspectorPanel.svelte');
+			RuntimePanelComponent = mod.default as Component<RuntimePanelProps>;
+		} catch (err) {
+			runtimeLoadError = err instanceof Error ? err.message : 'Failed to load Runtime Inspector panel.';
+		} finally {
+			runtimeLoading = false;
+		}
+	}
+
+	async function ensureTriagePanel() {
+		if (TriagePanelComponent || triageLoading) return;
+		triageLoading = true;
+		triageLoadError = null;
+		try {
+			const mod = await import('$lib/components/triage/DiagnosticsTriagePanel.svelte');
+			TriagePanelComponent = mod.default as Component<TriagePanelProps>;
+		} catch (err) {
+			triageLoadError = err instanceof Error ? err.message : 'Failed to load Diagnostics Triage panel.';
+		} finally {
+			triageLoading = false;
+		}
+	}
+
+	$effect(() => {
+		if (activeTab === 'runtime') {
+			void ensureRuntimePanel();
+		} else if (activeTab === 'triage') {
+			void ensureTriagePanel();
+		}
+	});
 
 	let reloadTimer: ReturnType<typeof setTimeout> | null = null;
 	let cooldownTimer: ReturnType<typeof setTimeout> | null = null;
@@ -680,18 +733,42 @@
 							<p class="py-4 text-sm text-muted-foreground">No collector or capability details recorded in this snapshot yet.</p>
 						{/if}
 					{:else if activeTab === 'runtime'}
-						<RuntimeInspectorPanel
-							{serverId}
-							{canManageRuntime}
-							{canReadLogs}
-							refreshSignal={runtimeRefreshKey}
-						/>
+						{#if RuntimePanelComponent}
+							<RuntimePanelComponent
+								{serverId}
+								{canManageRuntime}
+								{canReadLogs}
+								refreshSignal={runtimeRefreshKey}
+							/>
+						{:else if runtimeLoadError}
+							<div role="alert" class="flex items-center justify-between gap-3 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+								<span>{runtimeLoadError}</span>
+								<Button variant="outline" size="sm" onclick={() => void ensureRuntimePanel()}>Retry</Button>
+							</div>
+						{:else}
+							<div class="flex items-center gap-2 py-8 text-xs text-muted-foreground" data-testid="runtime-panel-loading">
+								<Loader2 class="size-4 animate-spin" aria-hidden="true" />
+								<span>Loading Runtime Inspector…</span>
+							</div>
+						{/if}
 					{:else}
-						<DiagnosticsTriagePanel
-							{serverId}
-							canRun={canRefresh}
-							refreshSignal={triageRefreshKey}
-						/>
+						{#if TriagePanelComponent}
+							<TriagePanelComponent
+								{serverId}
+								canRun={canRefresh}
+								refreshSignal={triageRefreshKey}
+							/>
+						{:else if triageLoadError}
+							<div role="alert" class="flex items-center justify-between gap-3 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+								<span>{triageLoadError}</span>
+								<Button variant="outline" size="sm" onclick={() => void ensureTriagePanel()}>Retry</Button>
+							</div>
+						{:else}
+							<div class="flex items-center gap-2 py-8 text-xs text-muted-foreground" data-testid="triage-panel-loading">
+								<Loader2 class="size-4 animate-spin" aria-hidden="true" />
+								<span>Loading Diagnostics & Triage…</span>
+							</div>
+						{/if}
 					{/if}
 				</div>
 			</div>

@@ -39,10 +39,20 @@
 
 	let {
 		serverId,
-		canManage = false
+		canManage = false,
+		externalMode = false,
+		initialSnapshot = null,
+		externalLoading = false,
+		externalError = null,
+		onSnapshotChange
 	}: {
 		serverId: number;
 		canManage?: boolean;
+		externalMode?: boolean;
+		initialSnapshot?: ServerNetworkResponse | null;
+		externalLoading?: boolean;
+		externalError?: string | null;
+		onSnapshotChange?: (snap: ServerNetworkResponse) => void;
 	} = $props();
 
 	const SUDOERS_SNIPPET =
@@ -175,6 +185,19 @@
 
 	$effect(() => {
 		const currentId = serverId;
+		if (externalMode) {
+			snapshot = initialSnapshot;
+			loading = externalLoading;
+			error = externalError;
+			refreshing = false;
+			acceptingBaseline = false;
+			savingBaseline = false;
+			editorOpen = false;
+			editorError = null;
+			draftEntries = [];
+			clearCooldown();
+			return;
+		}
 		snapshot = null;
 		error = null;
 		refreshing = false;
@@ -204,6 +227,7 @@
 			const res = await refreshServerNetwork(requestServerId);
 			if (destroyed || requestServerId !== serverId) return;
 			snapshot = res;
+			onSnapshotChange?.(res);
 		} catch (err) {
 			if (destroyed || requestServerId !== serverId) return;
 			if (err instanceof NetworkApiError && err.status === 429) {
@@ -230,6 +254,7 @@
 			const res = await updateServerNetworkBaseline(requestServerId, nextEntries);
 			if (destroyed || requestServerId !== serverId) return;
 			snapshot = res;
+			onSnapshotChange?.(res);
 		} catch (err) {
 			if (destroyed || requestServerId !== serverId) return;
 			error = formatNetworkApiError(err, 'Unable to update network baseline.');
@@ -302,6 +327,7 @@
 			const res = await updateServerNetworkBaseline(requestServerId, draftEntries);
 			if (destroyed || requestServerId !== serverId) return;
 			snapshot = res;
+			onSnapshotChange?.(res);
 			editorOpen = false;
 		} catch (err) {
 			if (destroyed || requestServerId !== serverId) return;

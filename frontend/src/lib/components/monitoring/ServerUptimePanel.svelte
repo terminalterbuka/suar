@@ -84,13 +84,13 @@
 		{#if loading && !data}
 			<div class="text-sm text-muted-foreground">Loading uptime metrics…</div>
 		{:else if error && !data}
-			<div class="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-700 dark:text-red-300">
+			<div role="alert" class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
 				{error}
 			</div>
 		{:else if data}
 			{#if data.active_incident}
 				<div
-					class="flex items-start gap-2.5 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-800 dark:border-red-400/30 dark:bg-red-500/15 dark:text-red-200"
+					class="flex items-start gap-2.5 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
 					role="status"
 				>
 					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0" />
@@ -107,29 +107,29 @@
 			<div class="grid grid-cols-2 gap-3 sm:grid-cols-5">
 				<div class="rounded-md border bg-muted/30 p-3">
 					<div class="text-xs text-muted-foreground">24h SLA</div>
-					<div class="mt-1 font-mono text-lg font-semibold {slaClass(data.sla_24h)}">
+					<div class="mt-1 font-mono text-lg font-semibold tabular-nums {slaClass(data.sla_24h)}">
 						{data.sla_24h.toFixed(2)}%
 					</div>
 				</div>
 				<div class="rounded-md border bg-muted/30 p-3">
 					<div class="text-xs text-muted-foreground">7d SLA</div>
-					<div class="mt-1 font-mono text-lg font-semibold {slaClass(data.sla_7d)}">
+					<div class="mt-1 font-mono text-lg font-semibold tabular-nums {slaClass(data.sla_7d)}">
 						{data.sla_7d.toFixed(2)}%
 					</div>
 				</div>
 				<div class="rounded-md border bg-muted/30 p-3">
 					<div class="text-xs text-muted-foreground">30d SLA</div>
-					<div class="mt-1 font-mono text-lg font-semibold {slaClass(data.sla_30d)}">
+					<div class="mt-1 font-mono text-lg font-semibold tabular-nums {slaClass(data.sla_30d)}">
 						{data.sla_30d.toFixed(2)}%
 					</div>
 				</div>
 				<div class="rounded-md border bg-muted/30 p-3">
 					<div class="text-xs text-muted-foreground">Incidents (30d)</div>
-					<div class="mt-1 font-mono text-lg font-semibold">{data.incident_count}</div>
+					<div class="mt-1 font-mono text-lg font-semibold tabular-nums">{data.incident_count}</div>
 				</div>
 				<div class="rounded-md border bg-muted/30 p-3">
 					<div class="text-xs text-muted-foreground">MTTR</div>
-					<div class="mt-1 font-mono text-lg font-semibold">
+					<div class="mt-1 font-mono text-lg font-semibold tabular-nums">
 						{formatDurationSeconds(data.mttr_seconds)}
 					</div>
 				</div>

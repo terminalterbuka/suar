@@ -444,6 +444,9 @@ describe('server detail page', () => {
 
 		await waitFor(() => {
 			expect(screen.getByRole('heading', { name: 'web-prod-01' })).toBeTruthy();
+		});
+		await fireEvent.click(screen.getByTestId('server-tab-access'));
+		await waitFor(() => {
 			expect(screen.getByText('Debian 13')).toBeTruthy();
 			expect(screen.getByText('systemctl')).toBeTruthy();
 			expect(screen.getByText('Docker version 27.1.1')).toBeTruthy();
@@ -462,6 +465,7 @@ describe('server detail page', () => {
 		vi.mocked(trustHostKey).mockResolvedValue(sampleServer);
 
 		render(ServerDetail);
+		await fireEvent.click(screen.getByTestId('server-tab-access'));
 
 		await waitFor(() => {
 			expect(screen.getByRole('button', { name: 'Scan Host Key' })).toBeTruthy();
@@ -489,6 +493,7 @@ describe('server detail page', () => {
 		});
 
 		render(ServerDetail);
+		await fireEvent.click(screen.getByTestId('server-tab-access'));
 
 		await waitFor(() => {
 			expect(screen.getByRole('button', { name: 'Revoke Trust' })).toBeTruthy();
@@ -549,6 +554,7 @@ describe('server detail page', () => {
 		});
 
 		render(ServerDetail);
+		await fireEvent.click(screen.getByTestId('server-tab-access'));
 
 		await waitFor(() => {
 			expect(screen.getByText('Method: SSH Key Vault')).toBeTruthy();
@@ -705,6 +711,7 @@ describe('edit server page', () => {
 		// Detail page displays `via bastion-01` link
 		vi.mocked(getServer).mockResolvedValue(chainedTarget);
 		const detailView = render(ServerDetail);
+		await fireEvent.click(screen.getByTestId('server-tab-access'));
 		await waitFor(() => {
 			expect(screen.getByTestId('server-jump-host-link')).toHaveTextContent('via bastion-01');
 		});
@@ -841,6 +848,7 @@ describe('edit server page', () => {
 
 		render(ServerDetail);
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'web-prod-01' })).toBeTruthy());
+		await fireEvent.click(screen.getByTestId('server-tab-access'));
 		expect(screen.queryByRole('button', { name: 'Scan Host Key' })).toBeNull();
 	});
 

@@ -26,10 +26,20 @@
 
 	let {
 		serverId,
-		canManage = false
+		canManage = false,
+		externalMode = false,
+		initialSnapshot = null,
+		externalLoading = false,
+		externalError = null,
+		onSnapshotChange
 	}: {
 		serverId: number;
 		canManage?: boolean;
+		externalMode?: boolean;
+		initialSnapshot?: ServerStorageResponse | null;
+		externalLoading?: boolean;
+		externalError?: string | null;
+		onSnapshotChange?: (snap: ServerStorageResponse) => void;
 	} = $props();
 
 	const SUDOERS_SNIPPET = `suar ALL=(root) NOPASSWD: /usr/sbin/smartctl, /usr/sbin/nvme, /sbin/zpool, /usr/sbin/zpool`;
@@ -108,6 +118,14 @@
 
 	$effect(() => {
 		const currentId = serverId;
+		if (externalMode) {
+			snapshot = initialSnapshot;
+			loading = externalLoading;
+			error = externalError;
+			refreshing = false;
+			clearCooldown();
+			return;
+		}
 		snapshot = null;
 		error = null;
 		refreshing = false;
@@ -132,6 +150,7 @@
 			const res = await refreshServerStorage(requestServerId);
 			if (destroyed || requestServerId !== serverId) return;
 			snapshot = res;
+			onSnapshotChange?.(res);
 		} catch (err) {
 			if (destroyed || requestServerId !== serverId) return;
 			if (err instanceof StorageApiError && err.status === 429) {

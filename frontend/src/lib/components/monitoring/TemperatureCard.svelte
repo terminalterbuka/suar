@@ -369,7 +369,16 @@
 	<dl class="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums">
 		<div class="flex items-center gap-1">
 			<dt class="text-muted-foreground">CPU Now</dt>
-			<dd class="font-medium text-orange-600 dark:text-amber-400" data-testid="temp-stat-cpu-now">
+			<dd
+				class={`font-medium ${
+					cpuNow != null && cpuNow >= 85
+						? 'text-destructive'
+						: cpuNow != null && cpuNow >= 70
+							? 'text-amber-600 dark:text-amber-400'
+							: 'text-muted-foreground'
+				}`}
+				data-testid="temp-stat-cpu-now"
+			>
 				{formatTemp(cpuNow)}
 			</dd>
 		</div>
@@ -381,7 +390,16 @@
 		</div>
 		<div class="flex items-center gap-1">
 			<dt class="text-muted-foreground">Max Peak</dt>
-			<dd class="font-medium text-destructive dark:text-rose-400" data-testid="temp-stat-max-peak">
+			<dd
+				class={`font-medium ${
+					maxPeak != null && maxPeak >= 85
+						? 'text-destructive'
+						: maxPeak != null && maxPeak >= 70
+							? 'text-amber-600 dark:text-amber-400'
+							: 'text-muted-foreground'
+				}`}
+				data-testid="temp-stat-max-peak"
+			>
 				{formatTemp(maxPeak)}
 			</dd>
 		</div>
