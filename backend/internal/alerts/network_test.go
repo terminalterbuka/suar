@@ -14,9 +14,6 @@ import (
 )
 
 func TestNetworkAlertRulesLifecycleSnoozeAndNoFalsePositives(t *testing.T) {
-	ResetNetworkAlertStates()
-	t.Cleanup(ResetNetworkAlertStates)
-
 	ctx := context.Background()
 	db := database.OpenTestDB(t)
 	v := newTestVault(t)
@@ -87,7 +84,7 @@ func TestNetworkAlertRulesLifecycleSnoozeAndNoFalsePositives(t *testing.T) {
 	}
 
 	// Create valid binary rules.
-	if _, err := svc.CreateRule(ctx, userID, CreateRuleInput{
+	driftRule, err := svc.CreateRule(ctx, userID, CreateRuleInput{
 		Name:            "port-drift-rule",
 		Enabled:         &enabled,
 		Severity:        SeverityWarning,
@@ -96,7 +93,8 @@ func TestNetworkAlertRulesLifecycleSnoozeAndNoFalsePositives(t *testing.T) {
 		ScopeType:       ScopeGroup,
 		ScopeID:         &grpID,
 		ChannelIDs:      []int64{ch.ID},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("CreateRule public_port_drift: %v", err)
 	}
 	if _, err := svc.CreateRule(ctx, userID, CreateRuleInput{
@@ -219,12 +217,13 @@ func TestNetworkAlertRulesLifecycleSnoozeAndNoFalsePositives(t *testing.T) {
 	}
 
 	// Resolve with notifyOnResolve=false clears state silently.
-	k := networkAlertKey{ruleID: 999, serverID: srvID}
-	if ev := nextNetworkEventType(k, true, false, false); ev != EventFiring {
-		t.Fatalf("expected firing, got %q", ev)
+	ev, err := svc.applySimpleAlertStateTransition(ctx, driftRule.ID, srvID, true, false, false, "drift", now)
+	if err != nil || ev != EventFiring {
+		t.Fatalf("expected firing, got %q (err=%v)", ev, err)
 	}
-	if ev := nextNetworkEventType(k, false, false, false); ev != "" {
-		t.Fatalf("expected silent resolve when notifyOnResolve=false, got %q", ev)
+	ev, err = svc.applySimpleAlertStateTransition(ctx, driftRule.ID, srvID, false, false, false, "ok", now)
+	if err != nil || ev != "" {
+		t.Fatalf("expected silent resolve when notifyOnResolve=false, got %q (err=%v)", ev, err)
 	}
 
 	// Non-matching server scope and nil receiver return nil cleanly.
@@ -258,9 +257,6 @@ func TestNetworkAlertRulesLifecycleSnoozeAndNoFalsePositives(t *testing.T) {
 }
 
 func TestEvaluateNetworkSnapshotNoRulesAndCancel(t *testing.T) {
-	ResetNetworkAlertStates()
-	t.Cleanup(ResetNetworkAlertStates)
-
 	db := database.OpenTestDB(t)
 	svc := NewService(ServiceOptions{DB: db, Vault: newTestVault(t), Audit: &failingAuditWriter{}})
 	if err := svc.EvaluateNetworkSnapshot(context.Background(), network.CollectedResult{ServerID: 1}); err != nil {
@@ -269,4 +265,108 @@ func TestEvaluateNetworkSnapshotNoRulesAndCancel(t *testing.T) {
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 	svc.NotifyNetworkSnapshot(cancelled, network.CollectedResult{ServerID: 1})
+}
+
+func TestNetworkAlertPersistenceAcrossRestartAndOverview(t *testing.T) {
+	ctx := context.Background()
+	db := database.OpenTestDB(t)
+	v := newTestVault(t)
+	auditW := &failingAuditWriter{}
+
+	var webhookHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		webhookHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	mkSvc := func() *Service {
+		return NewService(ServiceOptions{
+			DB:                db,
+			Vault:             v,
+			Audit:             auditW,
+			AllowInsecureHTTP: true,
+			HTTPTimeout:       3 * time.Second,
+			Clock:             func() time.Time { return now },
+		})
+	}
+
+	var userID, srvID int64
+	if err := db.QueryRowContext(ctx,
+		`INSERT INTO users (username, password_hash, role, created_at, updated_at) VALUES ('admin', 'x', 'admin', NOW(), NOW()) RETURNING id`,
+	).Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx,
+		`INSERT INTO servers (name, hostname, port, username, auth_method, status, created_at, updated_at) VALUES ('edge-restart', '10.0.50.9', 22, 'ops', 'password', 'reachable', NOW(), NOW()) RETURNING id`,
+	).Scan(&srvID); err != nil {
+		t.Fatal(err)
+	}
+
+	svc1 := mkSvc()
+	enabled := true
+	notifyResolve := true
+	ch, err := svc1.CreateChannel(ctx, userID, CreateChannelInput{
+		Name: "net-wh", Kind: KindWebhook, Enabled: &enabled,
+		Webhook: &WebhookChannelInput{URL: srv.URL},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule, err := svc1.CreateRule(ctx, userID, CreateRuleInput{
+		Name: "port-drift", Enabled: &enabled, Severity: SeverityWarning,
+		Condition: ConditionPublicPortDrift, NotifyOnResolve: &notifyResolve,
+		ScopeType: ScopeAll, ChannelIDs: []int64{ch.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	driftRes := network.CollectedResult{
+		ServerID: srvID,
+		Snapshot: database.ServerNetworkSnapshotRecord{ServerID: srvID, DriftPortCount: 1},
+		Payload: network.SnapshotPayload{
+			SocketsCapability: network.CapabilityAvailable,
+			DriftPorts:        []network.DriftPort{{Protocol: "tcp", Port: 6379}},
+		},
+	}
+	if err := svc1.EvaluateNetworkSnapshot(ctx, driftRes); err != nil {
+		t.Fatal(err)
+	}
+	if webhookHits.Load() != 1 {
+		t.Fatalf("expected 1 firing webhook, got %d", webhookHits.Load())
+	}
+
+	// Simulate restart with a second Service instance.
+	svc2 := mkSvc()
+	if err := svc2.EvaluateNetworkSnapshot(ctx, driftRes); err != nil {
+		t.Fatal(err)
+	}
+	if webhookHits.Load() != 1 {
+		t.Fatalf("expected no duplicate firing after restart, got %d hits", webhookHits.Load())
+	}
+
+	ov, err := svc2.Overview(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ov.Summary.FiringCount != 1 || len(ov.Firing) != 1 || ov.Firing[0].RuleID != rule.ID || ov.Firing[0].ServerID != srvID {
+		t.Fatalf("expected firing network alert in Overview, got %+v", ov)
+	}
+	if _, err := svc2.AcknowledgeState(ctx, userID, rule.ID, srvID); err != nil {
+		t.Fatalf("AcknowledgeState: %v", err)
+	}
+
+	cleanRes := network.CollectedResult{
+		ServerID: srvID,
+		Snapshot: database.ServerNetworkSnapshotRecord{ServerID: srvID, DriftPortCount: 0},
+		Payload:  network.SnapshotPayload{SocketsCapability: network.CapabilityAvailable},
+	}
+	if err := svc2.EvaluateNetworkSnapshot(ctx, cleanRes); err != nil {
+		t.Fatal(err)
+	}
+	if webhookHits.Load() != 2 {
+		t.Fatalf("expected resolve webhook after drift cleared, got %d hits", webhookHits.Load())
+	}
 }

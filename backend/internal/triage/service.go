@@ -133,6 +133,9 @@ func (s *Service) RunServerTriage(
 	if s.dialer == nil {
 		return TriageRun{}, fmt.Errorf("triage session dialer not configured")
 	}
+	if s.audit == nil {
+		return TriageRun{}, fmt.Errorf("%w: audit recorder not configured", ErrAuditUnavailable)
+	}
 
 	requestedIDs := make([]string, 0, len(checks))
 	for _, chk := range checks {
@@ -147,7 +150,7 @@ func (s *Service) RunServerTriage(
 
 	startedAt := s.now().UTC()
 	corrID := newCorrelationID()
-	s.recordAudit(ctx, audit.Event{
+	if err := s.recordAuditStrict(ctx, audit.Event{
 		UserID:        actorID,
 		Action:        audit.ActionTriageRunStarted,
 		ResourceType:  audit.ResourceTypeServer,
@@ -162,7 +165,9 @@ func (s *Service) RunServerTriage(
 			"checks":         requestedIDs,
 		},
 		CreatedAt: startedAt,
-	})
+	}); err != nil {
+		return TriageRun{}, err
+	}
 
 	input := CheckInput{
 		ServerID:    serverID,
@@ -223,26 +228,11 @@ func (s *Service) RunServerTriage(
 		DurationMS:        durationMS,
 	}
 
-	if s.store != nil {
-		saved, err := s.store.InsertRun(ctx, run)
-		if err != nil {
-			return TriageRun{}, err
-		}
-		saved.ServerName = serverName
-		run = saved
-	}
-
-	resType := audit.ResourceTypeTriageRun
-	resID := run.ID
-	if resID <= 0 {
-		resType = audit.ResourceTypeServer
-		resID = serverID
-	}
-	s.recordAudit(ctx, audit.Event{
+	completedEvent := audit.Event{
 		UserID:        actorID,
 		Action:        audit.ActionTriageRunCompleted,
-		ResourceType:  resType,
-		ResourceID:    &resID,
+		ResourceType:  audit.ResourceTypeServer,
+		ResourceID:    &serverID,
 		Outcome:       audit.OutcomeSuccess,
 		CorrelationID: corrID,
 		Source:        audit.SourceWeb,
@@ -254,7 +244,21 @@ func (s *Service) RunServerTriage(
 			"checks":         requestedIDs,
 		},
 		CreatedAt: completedAt,
-	})
+	}
+
+	if s.store != nil {
+		saved, err := s.store.InsertRunWithAudit(ctx, run, completedEvent)
+		if err != nil {
+			return TriageRun{}, err
+		}
+		saved.ServerName = serverName
+		run = saved
+		return run, nil
+	}
+
+	if err := s.recordAuditStrict(ctx, completedEvent); err != nil {
+		return TriageRun{}, err
+	}
 
 	return run, nil
 }
@@ -313,6 +317,21 @@ func (s *Service) DeleteSchedule(ctx context.Context, actorID *int64, id int64) 
 		return ErrNotFound
 	}
 	return s.store.DeleteSchedule(ctx, actorID, id)
+}
+
+func (s *Service) recordAuditStrict(ctx context.Context, event audit.Event) error {
+	if s.audit == nil {
+		return fmt.Errorf("%w: audit recorder not configured", ErrAuditUnavailable)
+	}
+	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditWriteTimeout)
+	defer cancel()
+	if err := s.audit.Insert(auditCtx, event); err != nil {
+		if s.log != nil {
+			s.log.Warn("triage audit insert failed", "action", event.Action, "error", err)
+		}
+		return fmt.Errorf("%w: %v", ErrAuditUnavailable, err)
+	}
+	return nil
 }
 
 func (s *Service) recordAudit(ctx context.Context, event audit.Event) {

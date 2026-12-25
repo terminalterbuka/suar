@@ -12,9 +12,6 @@ import (
 )
 
 func TestProbeAlertRulesLifecycleSnoozeAndDelivery(t *testing.T) {
-	ResetProbeAlertStates()
-	t.Cleanup(ResetProbeAlertStates)
-
 	ctx := context.Background()
 	db := database.OpenTestDB(t)
 	v := newTestVault(t)
@@ -171,9 +168,6 @@ func TestProbeAlertRulesLifecycleSnoozeAndDelivery(t *testing.T) {
 }
 
 func TestProbeAlertEdgeBranchesAndDefaultThresholds(t *testing.T) {
-	ResetProbeAlertStates()
-	t.Cleanup(ResetProbeAlertStates)
-
 	ctx := context.Background()
 	// Nil receiver is a safe no-op.
 	var nilSvc *Service
@@ -376,4 +370,95 @@ func TestProbeAlertEdgeBranchesAndDefaultThresholds(t *testing.T) {
 	if _, _, summary := evaluateProbeCondition(probeAlertRule{Condition: "cpu_high"}, evDown); summary != "" {
 		t.Fatalf("expected empty summary for non-probe condition, got %q", summary)
 	}
+}
+
+func TestProbeAlertInstanceIsolationAndHydrationAcrossRestart(t *testing.T) {
+	ctx := context.Background()
+	db := database.OpenTestDB(t)
+	v := newTestVault(t)
+	auditW := &failingAuditWriter{}
+
+	var webhookHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		webhookHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	now := time.Date(2026, 12, 24, 18, 0, 0, 0, time.UTC)
+	mkSvc := func() *Service {
+		return NewService(ServiceOptions{
+			DB:                db,
+			Vault:             v,
+			Audit:             auditW,
+			AllowInsecureHTTP: true,
+			HTTPTimeout:       3 * time.Second,
+			Clock:             func() time.Time { return now },
+		})
+	}
+
+	var userID int64
+	if err := db.QueryRowContext(ctx,
+		`INSERT INTO users (username, password_hash, role, created_at, updated_at) VALUES ('admin', 'x', 'admin', NOW(), NOW()) RETURNING id`,
+	).Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
+
+	svc1 := mkSvc()
+	enabled := true
+	notifyResolve := true
+	ch, err := svc1.CreateChannel(ctx, userID, CreateChannelInput{
+		Name: "probe-wh", Kind: KindWebhook, Enabled: &enabled,
+		Webhook: &WebhookChannelInput{URL: srv.URL},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule, err := svc1.CreateRule(ctx, userID, CreateRuleInput{
+		Name: "probe-down-rule", Enabled: &enabled, Severity: SeverityCritical,
+		Condition: ConditionProbeDown, NotifyOnResolve: &notifyResolve,
+		ScopeType: ScopeAll, ChannelIDs: []int64{ch.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	evDown := ProbeAlertEvent{
+		ProbeID: 77, ProbeName: "api-health", ProbeType: "https",
+		Target: "https://api.example.test", Status: "down", ErrorCode: "timeout",
+	}
+	if err := svc1.NotifyProbeResult(ctx, evDown); err != nil {
+		t.Fatal(err)
+	}
+	if webhookHits.Load() != 1 {
+		t.Fatalf("expected 1 firing webhook, got %d", webhookHits.Load())
+	}
+
+	// Simulate restart: new Service instance hydrates StateFiring from alert_deliveries.
+	svc2 := mkSvc()
+	if err := svc2.NotifyProbeResult(ctx, evDown); err != nil {
+		t.Fatal(err)
+	}
+	if webhookHits.Load() != 1 {
+		t.Fatalf("expected no duplicate firing after restart hydration, got %d hits", webhookHits.Load())
+	}
+
+	// Recovery on restarted instance sends resolved notification.
+	evUp := ProbeAlertEvent{
+		ProbeID: 77, ProbeName: "api-health", ProbeType: "https",
+		Target: "https://api.example.test", Status: "up",
+	}
+	if err := svc2.NotifyProbeResult(ctx, evUp); err != nil {
+		t.Fatal(err)
+	}
+	if webhookHits.Load() != 2 {
+		t.Fatalf("expected resolve webhook after recovery, got %d hits", webhookHits.Load())
+	}
+
+	// Prune helpers clean up cached keys safely.
+	svc2.PruneProbeState(77)
+	svc2.PruneProbeRuleState(rule.ID)
+	var nilSvc *Service
+	nilSvc.PruneProbeState(77)
+	nilSvc.PruneProbeRuleState(rule.ID)
 }

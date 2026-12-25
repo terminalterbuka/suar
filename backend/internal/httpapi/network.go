@@ -40,9 +40,9 @@ type NetworkAlertEvaluator interface {
 	EvaluateNetworkSnapshot(ctx context.Context, res network.CollectedResult) error
 }
 
-// NetworkAuditWriter persists network baseline change audit events.
+// NetworkAuditWriter persists network baseline change audit events inside the write transaction (fail-closed).
 type NetworkAuditWriter interface {
-	Insert(ctx context.Context, e audit.Event) error
+	InsertTx(ctx context.Context, tx *sql.Tx, e audit.Event) error
 }
 
 // NetworkDeps configures the network exposure & firewall visibility HTTP endpoints.
@@ -525,30 +525,54 @@ func handleReplaceServerNetworkBaseline(d Deps) http.HandlerFunc {
 			return
 		}
 
-		updatedBase, err := database.ReplaceServerNetworkBaseline(r.Context(), d.Network.DB, serverID, entries)
+		if d.Network.Audit == nil {
+			writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable")
+			return
+		}
+
+		tx, err := d.Network.DB.BeginTx(r.Context(), nil)
 		if err != nil {
+			writeStorageInternalError(w, d, "begin network baseline tx failed", err)
+			return
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		if err := database.ReplaceServerNetworkBaselineTx(r.Context(), tx, serverID, entries); err != nil {
 			writeStorageInternalError(w, d, "replace network baseline failed", err)
 			return
 		}
 
-		if d.Network.Audit != nil {
-			uid := actorID
-			sid := serverID
-			if aerr := d.Network.Audit.Insert(r.Context(), audit.Event{
-				UserID:       &uid,
-				Action:       audit.ActionNetworkBaselineUpdated,
-				ResourceType: audit.ResourceTypeServer,
-				ResourceID:   &sid,
-				Outcome:      audit.OutcomeSuccess,
-				Source:       audit.SourceWeb,
-				Metadata: map[string]any{
-					"server_id":   serverID,
-					"entry_count": len(entries),
-				},
-				CreatedAt: d.Network.clock(),
-			}); aerr != nil && d.Log != nil {
-				d.Log.WarnContext(r.Context(), "network baseline audit insert failed", "server_id", serverID, "error", aerr)
+		uid := actorID
+		sid := serverID
+		if aerr := d.Network.Audit.InsertTx(r.Context(), tx, audit.Event{
+			UserID:       &uid,
+			Action:       audit.ActionNetworkBaselineUpdated,
+			ResourceType: audit.ResourceTypeServer,
+			ResourceID:   &sid,
+			Outcome:      audit.OutcomeSuccess,
+			Source:       audit.SourceWeb,
+			Metadata: map[string]any{
+				"server_id":   serverID,
+				"entry_count": len(entries),
+			},
+			CreatedAt: d.Network.clock(),
+		}); aerr != nil {
+			if d.Log != nil {
+				d.Log.ErrorContext(r.Context(), "network baseline audit insert failed", "server_id", serverID, "error", aerr)
 			}
+			writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable")
+			return
+		}
+
+		if err := tx.Commit(); err != nil {
+			writeStorageInternalError(w, d, "commit network baseline tx failed", err)
+			return
+		}
+
+		updatedBase, err := database.GetServerNetworkBaseline(r.Context(), d.Network.DB, serverID)
+		if err != nil {
+			writeStorageInternalError(w, d, "get updated network baseline failed", err)
+			return
 		}
 
 		snap, err := database.GetServerNetworkSnapshot(r.Context(), d.Network.DB, serverID)

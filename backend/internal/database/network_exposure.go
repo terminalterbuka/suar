@@ -391,6 +391,24 @@ func InitializeServerNetworkBaselineIfUnset(ctx context.Context, db *sql.DB, ser
 	return true, nil
 }
 
+// ReplaceServerNetworkBaselineTx replaces a server's baseline entries inside an
+// existing transaction and marks the baseline state as initialized with source='manual'.
+func ReplaceServerNetworkBaselineTx(ctx context.Context, tx *sql.Tx, serverID int64, entries []NetworkBaselineEntry) error {
+	var updatedAt time.Time
+	if err := tx.QueryRowContext(ctx, sqlUpsertManualNetworkBaselineState, serverID).Scan(&updatedAt); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, sqlDeleteServerNetworkBaselines, serverID); err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if _, err := tx.ExecContext(ctx, sqlInsertServerNetworkBaselineEntry, serverID, e.Protocol, e.Port, e.Note); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ReplaceServerNetworkBaseline atomically replaces a server's baseline entries
 // and marks the baseline state as initialized with source='manual'.
 func ReplaceServerNetworkBaseline(ctx context.Context, db *sql.DB, serverID int64, entries []NetworkBaselineEntry) (*ServerNetworkBaselineRecord, error) {
@@ -400,17 +418,8 @@ func ReplaceServerNetworkBaseline(ctx context.Context, db *sql.DB, serverID int6
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var updatedAt time.Time
-	if err := tx.QueryRowContext(ctx, sqlUpsertManualNetworkBaselineState, serverID).Scan(&updatedAt); err != nil {
+	if err := ReplaceServerNetworkBaselineTx(ctx, tx, serverID, entries); err != nil {
 		return nil, err
-	}
-	if _, err := tx.ExecContext(ctx, sqlDeleteServerNetworkBaselines, serverID); err != nil {
-		return nil, err
-	}
-	for _, e := range entries {
-		if _, err := tx.ExecContext(ctx, sqlInsertServerNetworkBaselineEntry, serverID, e.Protocol, e.Port, e.Note); err != nil {
-			return nil, err
-		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err

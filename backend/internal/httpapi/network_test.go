@@ -46,12 +46,16 @@ func (f *fakeNetworkAlertEval) EvaluateNetworkSnapshot(_ context.Context, res ne
 type fakeNetworkAudit struct {
 	mu     sync.Mutex
 	events []audit.Event
+	err    error
 }
 
-func (f *fakeNetworkAudit) Insert(_ context.Context, e audit.Event) error {
+func (f *fakeNetworkAudit) InsertTx(_ context.Context, _ *sql.Tx, e audit.Event) error {
 	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
 	f.events = append(f.events, e)
-	f.mu.Unlock()
 	return nil
 }
 
@@ -527,4 +531,69 @@ func TestAlertRulesAcceptNetworkConditions(t *testing.T) {
 			t.Fatalf("%s: expected %d, got %d: %s", tc.name, tc.want, rec.Code, rec.Body.String())
 		}
 	}
+}
+
+func TestNetworkBaselineFailClosedAudit(t *testing.T) {
+	ctx := context.Background()
+	db, s1, _, _, _, _ := seedNetworkTestFixture(t)
+	authSvc := &fakeAuth{loginUser: auth.Identity{ID: 1, Username: "admin", Role: auth.RoleAdmin, AccessScope: auth.AccessScopeAll}}
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+
+	t.Run("nil audit returns 503 and leaves baseline unchanged", func(t *testing.T) {
+		h := NewHandler(Deps{
+			Log:          slog.New(slog.DiscardHandler),
+			Auth:         authSvc,
+			ScopeChecker: server.NewStore(db),
+			Network: &NetworkDeps{
+				DB:    db,
+				Audit: nil,
+				Now:   func() time.Time { return now },
+			},
+		})
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/servers/"+strconv.FormatInt(s1, 10)+"/network/baseline",
+			strings.NewReader(`{"entries":[{"protocol":"tcp","port":443,"note":"https"}]}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "tok"})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 with nil audit, got %d: %s", rec.Code, rec.Body.String())
+		}
+		base, err := database.GetServerNetworkBaseline(ctx, db, s1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if base.Initialized || len(base.Entries) != 0 {
+			t.Fatalf("expected baseline untouched on nil audit, got %+v", base)
+		}
+	})
+
+	t.Run("failing InsertTx returns 503 and rolls back baseline", func(t *testing.T) {
+		h := NewHandler(Deps{
+			Log:          slog.New(slog.DiscardHandler),
+			Auth:         authSvc,
+			ScopeChecker: server.NewStore(db),
+			Network: &NetworkDeps{
+				DB:    db,
+				Audit: &fakeNetworkAudit{err: errors.New("audit disk full")},
+				Now:   func() time.Time { return now },
+			},
+		})
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/servers/"+strconv.FormatInt(s1, 10)+"/network/baseline",
+			strings.NewReader(`{"entries":[{"protocol":"tcp","port":443,"note":"https"}]}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "tok"})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 on failing InsertTx, got %d: %s", rec.Code, rec.Body.String())
+		}
+		base, err := database.GetServerNetworkBaseline(ctx, db, s1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if base.Initialized || len(base.Entries) != 0 {
+			t.Fatalf("expected baseline rolled back on InsertTx failure, got %+v", base)
+		}
+	})
 }

@@ -14,9 +14,6 @@ import (
 )
 
 func TestStorageAlertRulesLifecycleScopeSnoozeAndNoFalsePositives(t *testing.T) {
-	ResetStorageAlertStates()
-	t.Cleanup(ResetStorageAlertStates)
-
 	ctx := context.Background()
 	db := database.OpenTestDB(t)
 	v := newTestVault(t)
@@ -269,5 +266,111 @@ func TestStorageAlertEmptyDetailsAndScopeHelpers(t *testing.T) {
 	var nilSvc *Service
 	if err := nilSvc.EvaluateStorageSnapshot(context.Background(), snap); err != nil {
 		t.Fatalf("nil service returned error: %v", err)
+	}
+}
+
+func TestStorageAlertPersistenceAcrossRestartAndOverview(t *testing.T) {
+	ctx := context.Background()
+	db := database.OpenTestDB(t)
+	v := newTestVault(t)
+	auditW := &failingAuditWriter{}
+
+	var webhookHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		webhookHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	now := time.Date(2026, 12, 24, 16, 0, 0, 0, time.UTC)
+	mkSvc := func() *Service {
+		return NewService(ServiceOptions{
+			DB:                db,
+			Vault:             v,
+			Audit:             auditW,
+			AllowInsecureHTTP: true,
+			HTTPTimeout:       3 * time.Second,
+			Clock:             func() time.Time { return now },
+		})
+	}
+
+	var userID, srvID int64
+	if err := db.QueryRowContext(ctx,
+		`INSERT INTO users (username, password_hash, role, created_at, updated_at) VALUES ('admin', 'x', 'admin', NOW(), NOW()) RETURNING id`,
+	).Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx,
+		`INSERT INTO servers (name, hostname, port, username, auth_method, status, created_at, updated_at) VALUES ('nas-restart', '10.0.0.11', 22, 'ops', 'password', 'reachable', NOW(), NOW()) RETURNING id`,
+	).Scan(&srvID); err != nil {
+		t.Fatal(err)
+	}
+
+	svc1 := mkSvc()
+	enabled := true
+	notifyResolve := true
+	ch, err := svc1.CreateChannel(ctx, userID, CreateChannelInput{
+		Name: "wh", Kind: KindWebhook, Enabled: &enabled,
+		Webhook: &WebhookChannelInput{URL: srv.URL},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule, err := svc1.CreateRule(ctx, userID, CreateRuleInput{
+		Name: "zfs-deg", Enabled: &enabled, Severity: SeverityCritical,
+		Condition: ConditionZFSDegraded, NotifyOnResolve: &notifyResolve,
+		ScopeType: ScopeAll, ChannelIDs: []int64{ch.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	degradedSnap := database.ServerStorageSnapshot{
+		ServerID: srvID, OverallStatus: "degraded", ZFSCapability: "available",
+		ZFSPoolCount: 1, ZFSDegradedCount: 1,
+	}
+	if err := svc1.EvaluateStorageSnapshot(ctx, degradedSnap); err != nil {
+		t.Fatal(err)
+	}
+	if webhookHits.Load() != 1 {
+		t.Fatalf("expected 1 firing webhook, got %d", webhookHits.Load())
+	}
+
+	// Simulate restart with a brand-new Service instance over the same DB.
+	svc2 := mkSvc()
+	if err := svc2.EvaluateStorageSnapshot(ctx, degradedSnap); err != nil {
+		t.Fatal(err)
+	}
+	if webhookHits.Load() != 1 {
+		t.Fatalf("expected no duplicate firing after restart, got %d hits", webhookHits.Load())
+	}
+
+	ov, err := svc2.Overview(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ov.Summary.FiringCount != 1 || len(ov.Firing) != 1 || ov.Firing[0].RuleID != rule.ID || ov.Firing[0].ServerID != srvID {
+		t.Fatalf("expected firing storage alert in Overview, got %+v", ov)
+	}
+	if _, err := svc2.AcknowledgeState(ctx, userID, rule.ID, srvID); err != nil {
+		t.Fatalf("AcknowledgeState: %v", err)
+	}
+
+	healthySnap := database.ServerStorageSnapshot{
+		ServerID: srvID, OverallStatus: "healthy", ZFSCapability: "available",
+		ZFSPoolCount: 1, ZFSDegradedCount: 0,
+	}
+	if err := svc2.EvaluateStorageSnapshot(ctx, healthySnap); err != nil {
+		t.Fatal(err)
+	}
+	if webhookHits.Load() != 2 {
+		t.Fatalf("expected resolve webhook after recovery, got %d hits", webhookHits.Load())
+	}
+	ov2, err := svc2.Overview(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ov2.Summary.FiringCount != 0 {
+		t.Fatalf("expected 0 firing after resolve, got %d", ov2.Summary.FiringCount)
 	}
 }

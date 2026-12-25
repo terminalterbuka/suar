@@ -48,6 +48,9 @@ type Service struct {
 
 	evalMu sync.Mutex
 
+	probeStatesMu sync.Mutex
+	probeStates   map[probeAlertKey]string
+
 	bgMu           sync.Mutex
 	started        bool
 	stopped        bool
@@ -89,6 +92,7 @@ func NewService(opts ServiceOptions) *Service {
 		allowInsecureHTTP: opts.AllowInsecureHTTP,
 		workers:           workers,
 		queueSize:         queueSize,
+		probeStates:       make(map[probeAlertKey]string),
 		pendingServers:    make(map[int64]struct{}),
 		wakeCh:            make(chan struct{}, 1),
 	}

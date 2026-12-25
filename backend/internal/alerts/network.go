@@ -6,27 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
 
 	"suar/internal/network"
 )
-
-type networkAlertKey struct {
-	ruleID   int64
-	serverID int64
-}
-
-var (
-	networkStatesMu sync.Mutex
-	networkStates   = map[networkAlertKey]string{}
-)
-
-// ResetNetworkAlertStates clears in-memory network transition states (used by tests).
-func ResetNetworkAlertStates() {
-	networkStatesMu.Lock()
-	networkStates = map[networkAlertKey]string{}
-	networkStatesMu.Unlock()
-}
 
 const sqlListEnabledNetworkAlertRules = `
 	SELECT id, name, severity, condition, notify_on_resolve, scope_type, scope_id
@@ -105,7 +87,10 @@ func (s *Service) EvaluateNetworkSnapshot(ctx context.Context, res network.Colle
 			continue
 		}
 
-		eventType := nextNetworkEventType(networkAlertKey{ruleID: rule.ID, serverID: res.ServerID}, firing, rule.NotifyOnResolve, snoozed)
+		eventType, err := s.applySimpleAlertStateTransition(ctx, rule.ID, res.ServerID, firing, rule.NotifyOnResolve, snoozed, summary, now)
+		if err != nil {
+			return err
+		}
 		if eventType == "" {
 			continue
 		}
@@ -162,31 +147,6 @@ func (s *Service) EvaluateNetworkSnapshot(ctx context.Context, res network.Colle
 		}
 	}
 	return nil
-}
-
-func nextNetworkEventType(key networkAlertKey, firing, notifyOnResolve, snoozed bool) string {
-	networkStatesMu.Lock()
-	defer networkStatesMu.Unlock()
-
-	prev := networkStates[key]
-	if prev == "" {
-		prev = StateOK
-	}
-	if firing && prev == StateOK {
-		if snoozed {
-			return ""
-		}
-		networkStates[key] = StateFiring
-		return EventFiring
-	}
-	if !firing && prev == StateFiring {
-		networkStates[key] = StateOK
-		if !notifyOnResolve || snoozed {
-			return ""
-		}
-		return EventResolved
-	}
-	return ""
 }
 
 func evaluateNetworkCondition(condition, serverName string, res network.CollectedResult) (evaluated bool, firing bool, summary string) {

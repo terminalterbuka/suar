@@ -3,8 +3,8 @@ package alerts
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
-	"sync"
 )
 
 // ProbeAlertEvent carries one persisted endpoint probe outcome into the alert engine.
@@ -27,16 +27,54 @@ type probeAlertKey struct {
 	probeID int64
 }
 
-var (
-	probeStatesMu sync.Mutex
-	probeStates   = map[probeAlertKey]string{}
-)
+const sqlLastProbeAlertEvent = `
+	SELECT event_type
+	FROM alert_deliveries
+	WHERE rule_id = $1 AND server_name = $2 AND event_type IN ('firing', 'resolved')
+	ORDER BY created_at DESC, id DESC
+	LIMIT 1`
 
-// ResetProbeAlertStates clears in-memory probe transition states (used by tests).
-func ResetProbeAlertStates() {
-	probeStatesMu.Lock()
-	probeStates = map[probeAlertKey]string{}
-	probeStatesMu.Unlock()
+// PruneProbeRuleState removes cached probe transition states for a deleted rule.
+func (s *Service) PruneProbeRuleState(ruleID int64) {
+	if s == nil {
+		return
+	}
+	s.probeStatesMu.Lock()
+	for k := range s.probeStates {
+		if k.ruleID == ruleID {
+			delete(s.probeStates, k)
+		}
+	}
+	s.probeStatesMu.Unlock()
+}
+
+// PruneProbeState removes cached transition states for a deleted probe.
+func (s *Service) PruneProbeState(probeID int64) {
+	if s == nil {
+		return
+	}
+	s.probeStatesMu.Lock()
+	for k := range s.probeStates {
+		if k.probeID == probeID {
+			delete(s.probeStates, k)
+		}
+	}
+	s.probeStatesMu.Unlock()
+}
+
+func (s *Service) hydrateProbeState(ctx context.Context, ruleID int64, probeName string) (string, error) {
+	var lastEvent string
+	err := s.store.db.QueryRowContext(ctx, sqlLastProbeAlertEvent, ruleID, probeName).Scan(&lastEvent)
+	if errors.Is(err, sql.ErrNoRows) {
+		return StateOK, nil
+	}
+	if err != nil {
+		return "", classifyDBError(err)
+	}
+	if lastEvent == EventFiring {
+		return StateFiring, nil
+	}
+	return StateOK, nil
 }
 
 type probeAlertRule struct {
@@ -177,28 +215,44 @@ func (s *Service) NotifyProbeResult(ctx context.Context, ev ProbeAlertEvent) err
 		}
 		key := probeAlertKey{ruleID: rule.ID, probeID: ev.ProbeID}
 
-		probeStatesMu.Lock()
-		prev := probeStates[key]
-		if prev == "" {
-			prev = StateOK
+		s.probeStatesMu.Lock()
+		if s.probeStates == nil {
+			s.probeStates = make(map[probeAlertKey]string)
+		}
+		prev, exists := s.probeStates[key]
+		s.probeStatesMu.Unlock()
+
+		if !exists {
+			hydrated, err := s.hydrateProbeState(ctx, rule.ID, ev.ProbeName)
+			if err != nil {
+				return err
+			}
+			prev = hydrated
+		}
+
+		s.probeStatesMu.Lock()
+		if existing, ok := s.probeStates[key]; ok {
+			prev = existing
+		} else {
+			s.probeStates[key] = prev
 		}
 		var eventType string
 		if firing && prev == StateOK {
 			if snoozed {
-				probeStatesMu.Unlock()
+				s.probeStatesMu.Unlock()
 				continue
 			}
-			probeStates[key] = StateFiring
+			s.probeStates[key] = StateFiring
 			eventType = EventFiring
 		} else if !firing && prev == StateFiring {
-			probeStates[key] = StateOK
+			s.probeStates[key] = StateOK
 			if !rule.NotifyOnResolve || snoozed {
-				probeStatesMu.Unlock()
+				s.probeStatesMu.Unlock()
 				continue
 			}
 			eventType = EventResolved
 		}
-		probeStatesMu.Unlock()
+		s.probeStatesMu.Unlock()
 
 		if eventType == "" {
 			continue

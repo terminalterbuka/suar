@@ -108,7 +108,7 @@ func classifyTriageDBError(err error) error {
 
 func (s *Store) writeScheduleAuditTx(ctx context.Context, tx *sql.Tx, actorID *int64, action string, resourceID *int64, outcome string, metadata map[string]any) error {
 	if s == nil || s.audit == nil {
-		return nil
+		return fmt.Errorf("%w: audit recorder not configured", ErrAuditUnavailable)
 	}
 	ev := audit.Event{
 		UserID:        actorID,
@@ -131,6 +131,81 @@ func (s *Store) writeScheduleAuditTx(ctx context.Context, tx *sql.Tx, actorID *i
 		return fmt.Errorf("%w: %v", ErrAuditUnavailable, err)
 	}
 	return nil
+}
+
+// InsertRunWithAudit atomically persists a completed triage run and writes its
+// audit event in the same database transaction (fail-closed).
+func (s *Store) InsertRunWithAudit(ctx context.Context, run TriageRun, ev audit.Event) (TriageRun, error) {
+	if s == nil || s.db == nil {
+		return TriageRun{}, errors.New("triage store database is nil")
+	}
+	if s.audit == nil {
+		return TriageRun{}, fmt.Errorf("%w: audit recorder not configured", ErrAuditUnavailable)
+	}
+	if run.ServerID <= 0 {
+		return TriageRun{}, fmt.Errorf("%w: server_id must be positive", ErrInvalidInput)
+	}
+	if run.ChecksRequested == nil {
+		run.ChecksRequested = []string{}
+	}
+	if run.Results == nil {
+		run.Results = []CheckResult{}
+	}
+	checksJSON, err := json.Marshal(run.ChecksRequested)
+	if err != nil {
+		return TriageRun{}, fmt.Errorf("marshal checks_requested: %w", err)
+	}
+	resultsJSON, err := json.Marshal(run.Results)
+	if err != nil {
+		return TriageRun{}, fmt.Errorf("marshal results: %w", err)
+	}
+	if run.StartedAt.IsZero() {
+		run.StartedAt = time.Now().UTC()
+	}
+	if run.CompletedAt.IsZero() {
+		run.CompletedAt = run.StartedAt
+	}
+	if run.DurationMS < 0 {
+		run.DurationMS = 0
+	}
+
+	var saved TriageRun
+	err = s.runTx(ctx, func(tx *sql.Tx) error {
+		out := run
+		if err := tx.QueryRowContext(ctx, `
+			INSERT INTO triage_runs (
+				server_id, schedule_id, trigger_source, triggered_by_user_id,
+				overall_status, window_hours, checks_requested, results,
+				summary_text, started_at, completed_at, duration_ms
+			)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			RETURNING id`,
+			out.ServerID, out.ScheduleID, out.TriggerSource, out.TriggeredByUserID,
+			string(out.OverallStatus), out.WindowHours, string(checksJSON), string(resultsJSON),
+			out.SummaryText, out.StartedAt.UTC(), out.CompletedAt.UTC(), out.DurationMS,
+		).Scan(&out.ID); err != nil {
+			return fmt.Errorf("insert triage run: %w", err)
+		}
+		out.StartedAt = out.StartedAt.UTC()
+		out.CompletedAt = out.CompletedAt.UTC()
+
+		resID := out.ID
+		ev.ResourceType = audit.ResourceTypeTriageRun
+		ev.ResourceID = &resID
+		if txAud, ok := s.audit.(txAuditRecorder); ok {
+			if err := txAud.InsertTx(ctx, tx, ev); err != nil {
+				return fmt.Errorf("%w: %v", ErrAuditUnavailable, err)
+			}
+		} else if err := s.audit.Insert(ctx, ev); err != nil {
+			return fmt.Errorf("%w: %v", ErrAuditUnavailable, err)
+		}
+		saved = out
+		return nil
+	})
+	if err != nil {
+		return TriageRun{}, err
+	}
+	return saved, nil
 }
 
 // InsertRun persists one completed triage run and returns it with its assigned ID.

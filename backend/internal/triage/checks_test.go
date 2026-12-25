@@ -2,12 +2,14 @@ package triage
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"suar/internal/audit"
+	"suar/internal/database"
 )
 
 type fakeRunner struct {
@@ -420,6 +422,69 @@ func TestRegistryAndServicePluggability(t *testing.T) {
 	if len(aud.events) != 2 || aud.events[0].Action != audit.ActionTriageRunStarted || aud.events[1].Action != audit.ActionTriageRunCompleted {
 		t.Fatalf("unexpected audit events: %+v", aud.events)
 	}
+}
+
+type failingTriageAudit struct {
+	insertErr   error
+	insertTxErr error
+}
+
+func (f failingTriageAudit) Insert(_ context.Context, _ audit.Event) error {
+	return f.insertErr
+}
+
+func (f failingTriageAudit) InsertTx(_ context.Context, _ *sql.Tx, _ audit.Event) error {
+	return f.insertTxErr
+}
+
+func TestTriageRunFailClosedAudit(t *testing.T) {
+	ctx := context.Background()
+	reg := NewRegistry()
+	_ = reg.Register(customCheck{id: "custom_probe"})
+	dialer := fakeDialer{
+		name: "prod-01",
+		sess: fakeRunner{fn: func(_ context.Context, _ string, _ time.Duration, _ int) (CommandResult, error) {
+			return CommandResult{ExitCode: 0}, nil
+		}},
+	}
+	actorID := int64(7)
+
+	t.Run("nil audit fails closed with ErrAuditUnavailable", func(t *testing.T) {
+		svc := NewService(ServiceOptions{Registry: reg, Dialer: dialer, Audit: nil})
+		_, err := svc.RunServerTriage(ctx, &actorID, 42, TriggerManual, nil, RunServerRequest{Checks: []string{"custom_probe"}})
+		if !errors.Is(err, ErrAuditUnavailable) {
+			t.Fatalf("expected ErrAuditUnavailable, got %v", err)
+		}
+	})
+
+	t.Run("failing InsertTx rolls back triage_runs row", func(t *testing.T) {
+		db := database.OpenTestDB(t)
+		var srvID int64
+		if err := db.QueryRowContext(ctx, `
+			INSERT INTO servers (name, hostname, port, username, auth_method, status, created_at, updated_at)
+			VALUES ('triage-fc', '10.0.0.99', 22, 'ops', 'password', 'reachable', NOW(), NOW())
+			RETURNING id`,
+		).Scan(&srvID); err != nil {
+			t.Fatal(err)
+		}
+		svc := NewService(ServiceOptions{
+			Registry: reg,
+			Store:    NewStore(db),
+			Dialer:   dialer,
+			Audit:    failingTriageAudit{insertErr: nil, insertTxErr: errors.New("audit tx failed")},
+		})
+		_, err := svc.RunServerTriage(ctx, nil, srvID, TriggerManual, nil, RunServerRequest{Checks: []string{"custom_probe"}})
+		if !errors.Is(err, ErrAuditUnavailable) {
+			t.Fatalf("expected ErrAuditUnavailable on InsertTx failure, got %v", err)
+		}
+		var count int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM triage_runs WHERE server_id = $1`, srvID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("expected triage_runs rolled back (0 rows), got %d", count)
+		}
+	})
 }
 
 func boolPtr(b bool) *bool { return &b }

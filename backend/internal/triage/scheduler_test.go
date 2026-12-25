@@ -544,6 +544,7 @@ func TestTriageSchedulerStartStopLifecycle(t *testing.T) {
 	svc := NewService(ServiceOptions{
 		Store:        store,
 		Dialer:       dialer,
+		Audit:        &fakeAudit{},
 		Alerts:       sender,
 		PollInterval: 20 * time.Millisecond,
 	})

@@ -4,31 +4,52 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
+	"time"
 
 	"suar/internal/database"
 	"suar/internal/storage"
 )
 
-type storageAlertKey struct {
-	ruleID   int64
-	serverID int64
-}
+const (
+	sqlSelectAlertStateStatusForUpdate = `
+		SELECT status
+		FROM alert_states
+		WHERE rule_id = $1 AND server_id = $2
+		FOR UPDATE`
 
-var (
-	storageStatesMu sync.Mutex
-	storageStates   = map[storageAlertKey]string{}
+	sqlUpsertSimpleFiringAlertState = `
+		INSERT INTO alert_states (
+			rule_id, server_id, status, breach_count, last_value,
+			summary, fired_at, last_notified_at, acknowledged_at, acknowledged_by, updated_at
+		)
+		VALUES ($1, $2, $3, 1, NULL, $4, $5, $5, NULL, NULL, $5)
+		ON CONFLICT (rule_id, server_id) DO UPDATE SET
+			status = EXCLUDED.status,
+			breach_count = 1,
+			last_value = NULL,
+			summary = EXCLUDED.summary,
+			fired_at = COALESCE(alert_states.fired_at, EXCLUDED.fired_at),
+			last_notified_at = EXCLUDED.last_notified_at,
+			acknowledged_at = NULL,
+			acknowledged_by = NULL,
+			updated_at = EXCLUDED.updated_at`
+
+	sqlRefreshFiringAlertStateSummary = `
+		UPDATE alert_states
+		SET summary = $1, updated_at = $2
+		WHERE rule_id = $3 AND server_id = $4`
+
+	sqlResolveSimpleAlertState = `
+		UPDATE alert_states
+		SET status = $1, breach_count = 0, last_value = NULL, summary = $2,
+		    fired_at = NULL, last_notified_at = NULL,
+		    acknowledged_at = NULL, acknowledged_by = NULL, updated_at = $3
+		WHERE rule_id = $4 AND server_id = $5`
 )
-
-// ResetStorageAlertStates clears in-memory storage transition states (used by tests).
-func ResetStorageAlertStates() {
-	storageStatesMu.Lock()
-	storageStates = map[storageAlertKey]string{}
-	storageStatesMu.Unlock()
-}
 
 type storageAlertRule struct {
 	ID              int64
@@ -149,7 +170,10 @@ func (s *Service) EvaluateStorageSnapshot(ctx context.Context, snap database.Ser
 			continue
 		}
 
-		eventType := nextStorageEventType(storageAlertKey{ruleID: rule.ID, serverID: snap.ServerID}, firing, rule.NotifyOnResolve, snoozed)
+		eventType, err := s.applySimpleAlertStateTransition(ctx, rule.ID, snap.ServerID, firing, rule.NotifyOnResolve, snoozed, summary, now)
+		if err != nil {
+			return err
+		}
 		if eventType == "" {
 			continue
 		}
@@ -208,29 +232,53 @@ func (s *Service) EvaluateStorageSnapshot(ctx context.Context, snap database.Ser
 	return nil
 }
 
-func nextStorageEventType(key storageAlertKey, firing, notifyOnResolve, snoozed bool) string {
-	storageStatesMu.Lock()
-	defer storageStatesMu.Unlock()
+func (s *Service) applySimpleAlertStateTransition(
+	ctx context.Context,
+	ruleID, serverID int64,
+	firing, notifyOnResolve, snoozed bool,
+	summary string,
+	now time.Time,
+) (string, error) {
+	var eventType string
+	err := s.store.runTx(ctx, func(tx *sql.Tx) error {
+		var prevStatus string
+		rowExists := true
+		err := tx.QueryRowContext(ctx, sqlSelectAlertStateStatusForUpdate, ruleID, serverID).Scan(&prevStatus)
+		if errors.Is(err, sql.ErrNoRows) {
+			rowExists = false
+			prevStatus = StateOK
+		} else if err != nil {
+			return err
+		}
 
-	prev := storageStates[key]
-	if prev == "" {
-		prev = StateOK
-	}
-	if firing && prev == StateOK {
-		if snoozed {
-			return ""
+		if firing {
+			if !rowExists || prevStatus == StateOK {
+				if snoozed {
+					return nil
+				}
+				if _, err := tx.ExecContext(ctx, sqlUpsertSimpleFiringAlertState, ruleID, serverID, StateFiring, summary, now); err != nil {
+					return err
+				}
+				eventType = EventFiring
+				return nil
+			}
+			if _, err := tx.ExecContext(ctx, sqlRefreshFiringAlertStateSummary, summary, now, ruleID, serverID); err != nil {
+				return err
+			}
+			return nil
 		}
-		storageStates[key] = StateFiring
-		return EventFiring
-	}
-	if !firing && prev == StateFiring {
-		storageStates[key] = StateOK
-		if !notifyOnResolve || snoozed {
-			return ""
+
+		if rowExists && prevStatus == StateFiring {
+			if _, err := tx.ExecContext(ctx, sqlResolveSimpleAlertState, StateOK, summary, now, ruleID, serverID); err != nil {
+				return err
+			}
+			if notifyOnResolve && !snoozed {
+				eventType = EventResolved
+			}
 		}
-		return EventResolved
-	}
-	return ""
+		return nil
+	})
+	return eventType, err
 }
 
 func evaluateStorageCondition(condition, serverName string, snap database.ServerStorageSnapshot, payload storage.SnapshotPayload) (evaluated bool, firing bool, summary string) {
