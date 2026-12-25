@@ -304,6 +304,7 @@ func serve() error {
 		Log:          log,
 		PollInterval: cfg.NetworkPollInterval,
 		Concurrency:  cfg.NetworkConcurrency,
+		OnResult:     alertsSvc.NotifyNetworkSnapshot,
 	})
 	networkScheduler.Start(cleanupCtx)
 
@@ -398,6 +399,12 @@ func serve() error {
 		Storage: &httpapi.StorageDeps{
 			DB:        db,
 			Refresher: storageScheduler,
+		},
+		Network: &httpapi.NetworkDeps{
+			DB:             db,
+			Refresher:      networkScheduler,
+			AlertEvaluator: alertsSvc,
+			Audit:          auditStore,
 		},
 		ServerBulk: &httpapi.ServerBulkDeps{
 			DB:    db,

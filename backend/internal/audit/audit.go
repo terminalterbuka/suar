@@ -110,6 +110,8 @@ const (
 	ActionProbeUpdated = "probe.updated"
 	ActionProbeDeleted = "probe.deleted"
 
+	ActionNetworkBaselineUpdated = "network.baseline.updated"
+
 	ActionTriageRunStarted       = "triage.run.started"
 	ActionTriageRunCompleted     = "triage.run.completed"
 	ActionTriageScheduleCreated  = "triage.schedule.created"

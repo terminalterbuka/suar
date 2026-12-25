@@ -82,6 +82,8 @@ type Deps struct {
 	Probes *ProbesDeps
 	// Storage, if non-nil (and Auth is set), enables storage health endpoints.
 	Storage *StorageDeps
+	// Network, if non-nil (and Auth is set), enables network exposure & firewall endpoints.
+	Network *NetworkDeps
 	// ServerBulk, if non-nil (and Auth is set), enables atomic bulk server actions.
 	ServerBulk *ServerBulkDeps
 	// Triage, if non-nil (and Auth is set), enables diagnostics triage endpoints.
@@ -169,6 +171,9 @@ func NewHandler(d Deps) http.Handler {
 	}
 	if d.Storage != nil && d.Auth != nil {
 		registerStorageRoutes(mux, d)
+	}
+	if d.Network != nil && d.Auth != nil {
+		registerNetworkRoutes(mux, d)
 	}
 	if d.ServerBulk != nil && d.Auth != nil {
 		registerServerBulkRoutes(mux, d)
