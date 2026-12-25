@@ -512,16 +512,17 @@ func (s *Store) checkScopeForRunNow(ctx context.Context, sc RunbookSchedule) ([]
 	})
 }
 
-func (s *Store) resolveScheduleExecutionContext(ctx context.Context, tx *sql.Tx, sc claimedSchedule) (context.Context, error) {
-	// For Run Now, caller context already holds the authenticated user's ScopeFilter.
-	if f := auth.ScopeFilterFrom(ctx); !f.IsEmpty() {
+func (s *Store) resolveScheduleExecutionContext(ctx context.Context, tx *sql.Tx, sc claimedSchedule, triggerType string) (context.Context, error) {
+	// For manual Run Now, always honor the authenticated caller's own ScopeFilter
+	// (including an empty restricted filter) — never fall back to the DB owner.
+	if triggerType == TriggerScheduleManualNow {
 		return ctx, nil
 	}
+
 	// Least-privilege re-check for background scheduled execution:
 	// Look up the owner (updated_by preferred, else created_by). If the owner
-	// exists and is disabled, deny execution. If owner is unrestricted admin or
-	// deleted (NULL), allow with unrestricted filter limited to the schedule's
-	// explicitly configured target scope.
+	// is missing or disabled, deny execution. If owner is an unrestricted admin,
+	// allow with unrestricted filter limited to the schedule's configured target scope.
 	var ownerID *int64
 	if sc.UpdatedBy != nil {
 		ownerID = sc.UpdatedBy
@@ -540,7 +541,7 @@ func (s *Store) resolveScheduleExecutionContext(ctx context.Context, tx *sql.Tx,
 	err := tx.QueryRowContext(ctx, `
 		SELECT role, access_scope, disabled_at FROM users WHERE id = $1`, *ownerID).Scan(&role, &accessScope, &disabledAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return auth.WithScopeFilter(ctx, auth.AccessScopeFilter{Unrestricted: true}), nil
+		return nil, ErrForbidden
 	}
 	if err != nil {
 		return nil, err
@@ -553,7 +554,7 @@ func (s *Store) resolveScheduleExecutionContext(ctx context.Context, tx *sql.Tx,
 	}
 
 	// Load restricted user's allowed groups & tags for re-check.
-	gRows, err := tx.QueryContext(ctx, `SELECT group_id FROM user_allowed_groups WHERE user_id = $1`, *ownerID)
+	gRows, err := tx.QueryContext(ctx, `SELECT group_id FROM user_server_groups WHERE user_id = $1`, *ownerID)
 	if err != nil {
 		return nil, err
 	}
@@ -570,7 +571,7 @@ func (s *Store) resolveScheduleExecutionContext(ctx context.Context, tx *sql.Tx,
 		return nil, err
 	}
 
-	tRows, err := tx.QueryContext(ctx, `SELECT tag_id FROM user_allowed_tags WHERE user_id = $1`, *ownerID)
+	tRows, err := tx.QueryContext(ctx, `SELECT tag_id FROM user_server_tags WHERE user_id = $1`, *ownerID)
 	if err != nil {
 		return nil, err
 	}
@@ -586,7 +587,7 @@ func (s *Store) resolveScheduleExecutionContext(ctx context.Context, tx *sql.Tx,
 	if err := tRows.Err(); err != nil {
 		return nil, err
 	}
-	return auth.WithScopeFilter(ctx, auth.AccessScopeFilter{GroupIDs: gIDs, TagIDs: tIDs}), nil
+	return auth.WithScopeFilter(ctx, auth.AccessScopeFilter{Unrestricted: false, GroupIDs: gIDs, TagIDs: tIDs}), nil
 }
 
 func (s *Store) prepareScheduledRun(
@@ -695,7 +696,7 @@ func (s *Store) prepareScheduledRun(
 		}
 
 		// Re-verify least-privilege scope for scheduled runs.
-		scopeCtx, err := s.resolveScheduleExecutionContext(ctx, tx, sc)
+		scopeCtx, err := s.resolveScheduleExecutionContext(ctx, tx, sc, triggerType)
 		if err != nil {
 			if errors.Is(err, ErrForbidden) && triggerType == TriggerScheduled {
 				reason := "schedule owner is disabled or lacks target scope"

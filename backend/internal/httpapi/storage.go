@@ -232,22 +232,43 @@ func storageServerExists(ctx context.Context, db *sql.DB, serverID int64) (bool,
 	return exists, nil
 }
 
+func ensureStorageServerAccess(w http.ResponseWriter, r *http.Request, d Deps, serverID int64) bool {
+	exists, err := storageServerExists(r.Context(), d.Storage.DB, serverID)
+	if err != nil {
+		writeStorageInternalError(w, d, "check server exists failed", err)
+		return false
+	}
+	if !exists {
+		writeError(w, http.StatusNotFound, "not_found", "server not found")
+		return false
+	}
+	filter := auth.ScopeFilterFrom(r.Context())
+	if filter.Unrestricted {
+		return true
+	}
+	if d.ScopeChecker == nil {
+		writeError(w, http.StatusNotFound, "not_found", "server not found")
+		return false
+	}
+	inScope, err := d.ScopeChecker.CanAccessServer(r.Context(), filter, serverID)
+	if err != nil {
+		writeStorageInternalError(w, d, "check server scope failed", err)
+		return false
+	}
+	if !inScope {
+		writeError(w, http.StatusNotFound, "not_found", "server not found")
+		return false
+	}
+	return true
+}
+
 func handleGetServerStorage(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		serverID, ok := parseID(w, r)
 		if !ok {
 			return
 		}
-		exists, err := storageServerExists(r.Context(), d.Storage.DB, serverID)
-		if err != nil {
-			writeStorageInternalError(w, d, "check server exists failed", err)
-			return
-		}
-		if !exists {
-			writeError(w, http.StatusNotFound, "not_found", "server not found")
-			return
-		}
-		if !enforceServerScope(w, r, d, serverID) {
+		if !ensureStorageServerAccess(w, r, d, serverID) {
 			return
 		}
 
@@ -377,16 +398,7 @@ func handleRefreshServerStorage(d Deps, limiter *storageRefreshLimiter) http.Han
 		if !ok {
 			return
 		}
-		exists, err := storageServerExists(r.Context(), d.Storage.DB, serverID)
-		if err != nil {
-			writeStorageInternalError(w, d, "check server exists failed", err)
-			return
-		}
-		if !exists {
-			writeError(w, http.StatusNotFound, "not_found", "server not found")
-			return
-		}
-		if !enforceServerScope(w, r, d, serverID) {
+		if !ensureStorageServerAccess(w, r, d, serverID) {
 			return
 		}
 		if d.Storage.Refresher == nil {

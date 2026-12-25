@@ -382,16 +382,16 @@ func TestProbesRBACMatrixAndGlobalIsolation(t *testing.T) {
 		t.Fatalf("expected only prod-group probe (%d), got %+v", prodGrpID, listResp.Probes)
 	}
 
-	// Global & out-of-scope access denied (403)
+	// Global & out-of-scope per-ID access returns 404 (anti-enumeration)
 	for _, id := range []int64{globalID, stgSrvID} {
-		if rec := f.do(http.MethodGet, fmt.Sprintf("/api/v1/probes/%d", id), nil); rec.Code != http.StatusForbidden {
-			t.Fatalf("expected 403 GET probe %d, got %d", id, rec.Code)
+		if rec := f.do(http.MethodGet, fmt.Sprintf("/api/v1/probes/%d", id), nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 GET probe %d, got %d", id, rec.Code)
 		}
-		if rec := f.do(http.MethodDelete, fmt.Sprintf("/api/v1/probes/%d", id), nil); rec.Code != http.StatusForbidden {
-			t.Fatalf("expected 403 DELETE probe %d, got %d", id, rec.Code)
+		if rec := f.do(http.MethodDelete, fmt.Sprintf("/api/v1/probes/%d", id), nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 DELETE probe %d, got %d", id, rec.Code)
 		}
-		if rec := f.do(http.MethodPost, fmt.Sprintf("/api/v1/probes/%d/run", id), nil); rec.Code != http.StatusForbidden {
-			t.Fatalf("expected 403 RUN probe %d, got %d", id, rec.Code)
+		if rec := f.do(http.MethodPost, fmt.Sprintf("/api/v1/probes/%d/run", id), nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 RUN probe %d, got %d", id, rec.Code)
 		}
 	}
 
@@ -418,8 +418,8 @@ func TestProbesRBACMatrixAndGlobalIsolation(t *testing.T) {
 	if rec := f.do(http.MethodGet, fmt.Sprintf("/api/v1/probes/%d", prodGrpID), nil); rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 viewer read in-scope, got %d", rec.Code)
 	}
-	if rec := f.do(http.MethodGet, fmt.Sprintf("/api/v1/probes/%d", globalID), nil); rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 viewer read global, got %d", rec.Code)
+	if rec := f.do(http.MethodGet, fmt.Sprintf("/api/v1/probes/%d", globalID), nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 viewer read global, got %d", rec.Code)
 	}
 	if rec := f.do(http.MethodPost, fmt.Sprintf("/api/v1/probes/%d/run", prodGrpID), nil); rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 viewer run probe, got %d", rec.Code)
@@ -493,10 +493,10 @@ func TestProbesTagIDsRestrictedScopeIsolation(t *testing.T) {
 		t.Fatalf("expected 403 filtering by out-of-scope group_id, got %d", rec.Code)
 	}
 
-	// Global and out-of-scope probes are denied.
+	// Global and out-of-scope probes return 404 (anti-enumeration).
 	for _, id := range []int64{globalID, prodGrpID, prodSrvID} {
-		if rec := f.do(http.MethodGet, fmt.Sprintf("/api/v1/probes/%d", id), nil); rec.Code != http.StatusForbidden {
-			t.Fatalf("expected 403 GET out-of-scope probe %d, got %d", id, rec.Code)
+		if rec := f.do(http.MethodGet, fmt.Sprintf("/api/v1/probes/%d", id), nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 GET out-of-scope probe %d, got %d", id, rec.Code)
 		}
 	}
 

@@ -360,6 +360,40 @@ func enforceProbeScope(w http.ResponseWriter, r *http.Request, d Deps, serverID,
 	return false
 }
 
+// ensureProbeAccessOrNotFound enforces AccessScope on per-ID probe endpoints,
+// returning 404 Not Found for out-of-scope probes to prevent ID enumeration.
+func ensureProbeAccessOrNotFound(w http.ResponseWriter, r *http.Request, d Deps, serverID, groupID *int64) bool {
+	filter := auth.ScopeFilterFrom(r.Context())
+	if filter.Unrestricted {
+		return true
+	}
+	if serverID == nil && groupID == nil {
+		writeError(w, http.StatusNotFound, "not_found", "probe not found")
+		return false
+	}
+	if serverID != nil {
+		if d.ScopeChecker == nil {
+			writeError(w, http.StatusNotFound, "not_found", "probe not found")
+			return false
+		}
+		inScope, err := d.ScopeChecker.CanAccessServer(r.Context(), filter, *serverID)
+		if err != nil {
+			writeProbeDBError(w, d, err)
+			return false
+		}
+		if !inScope {
+			writeError(w, http.StatusNotFound, "not_found", "probe not found")
+			return false
+		}
+		return true
+	}
+	if slices.Contains(filter.GroupIDs, *groupID) {
+		return true
+	}
+	writeError(w, http.StatusNotFound, "not_found", "probe not found")
+	return false
+}
+
 func defaultProbeInput() database.EndpointProbeInput {
 	return database.EndpointProbeInput{
 		IntervalSec:       300,
@@ -620,7 +654,7 @@ func handleGetProbe(d Deps) http.HandlerFunc {
 			writeProbeDBError(w, d, err)
 			return
 		}
-		if !enforceProbeScope(w, r, d, probe.ServerID, probe.GroupID) {
+		if !ensureProbeAccessOrNotFound(w, r, d, probe.ServerID, probe.GroupID) {
 			return
 		}
 		historyMap, err := database.ListRecentEndpointProbeResults(r.Context(), d.Probes.DB, []int64{probe.ID}, limit)
@@ -710,7 +744,7 @@ func handleUpdateProbe(d Deps) http.HandlerFunc {
 			writeProbeDBError(w, d, err)
 			return
 		}
-		if !enforceProbeScope(w, r, d, existing.ServerID, existing.GroupID) {
+		if !ensureProbeAccessOrNotFound(w, r, d, existing.ServerID, existing.GroupID) {
 			return
 		}
 
@@ -796,7 +830,7 @@ func handleDeleteProbe(d Deps) http.HandlerFunc {
 			writeProbeDBError(w, d, err)
 			return
 		}
-		if !enforceProbeScope(w, r, d, existing.ServerID, existing.GroupID) {
+		if !ensureProbeAccessOrNotFound(w, r, d, existing.ServerID, existing.GroupID) {
 			return
 		}
 		if d.Probes.Audit == nil {
@@ -854,7 +888,7 @@ func handleRunProbe(d Deps, limiter *probeRunLimiter) http.HandlerFunc {
 			writeProbeDBError(w, d, err)
 			return
 		}
-		if !enforceProbeScope(w, r, d, probe.ServerID, probe.GroupID) {
+		if !ensureProbeAccessOrNotFound(w, r, d, probe.ServerID, probe.GroupID) {
 			return
 		}
 

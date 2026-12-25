@@ -183,6 +183,18 @@ func TestAlertSnoozeRestrictedScopeFiltering(t *testing.T) {
 		t.Fatalf("filtered snoozes = %+v, want IDs [1, 3]", resp.Snoozes)
 	}
 
+	// Out-of-scope DELETE returns 404 (anti-enumeration), not 403.
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/v1/alerts/snoozes/2", nil)
+	delReq.SetPathValue("id", "2")
+	delRec := httptest.NewRecorder()
+	handleClearAlertSnooze(Deps{
+		Alerts:       svc,
+		ScopeChecker: staticScopeChecker{allowedServer: 10},
+	}).ServeHTTP(delRec, delReq.WithContext(ctx))
+	if delRec.Code != http.StatusNotFound {
+		t.Fatalf("out-of-scope DELETE snooze status = %d, want 404 (body=%s)", delRec.Code, delRec.Body.String())
+	}
+
 	// Cover error branches (invalid JSON, bad path ID, 500 from service).
 	errSvc := &snoozeStubAlertsService{
 		listErr:   errors.New("db down"),

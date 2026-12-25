@@ -181,15 +181,15 @@ func TestStorageGetAndSummaryRBACScoping(t *testing.T) {
 	if r := fix.do(http.MethodGet, "/api/v1/servers/"+strconv.FormatInt(fix.srvProd, 10)+"/storage"); r.Code != http.StatusOK {
 		t.Fatalf("grp-op in-scope get = %d", r.Code)
 	}
-	if r := fix.do(http.MethodGet, "/api/v1/servers/"+strconv.FormatInt(fix.srvOther, 10)+"/storage"); r.Code != http.StatusForbidden {
-		t.Fatalf("grp-op out-of-scope get = %d, want 403", r.Code)
+	if r := fix.do(http.MethodGet, "/api/v1/servers/"+strconv.FormatInt(fix.srvOther, 10)+"/storage"); r.Code != http.StatusNotFound {
+		t.Fatalf("grp-op out-of-scope get = %d, want 404", r.Code)
 	}
 	fix.as(tagOp)
 	if r := fix.do(http.MethodGet, "/api/v1/servers/"+strconv.FormatInt(fix.srvTag, 10)+"/storage"); r.Code != http.StatusOK {
 		t.Fatalf("tag-op in-scope get = %d", r.Code)
 	}
-	if r := fix.do(http.MethodGet, "/api/v1/servers/"+strconv.FormatInt(fix.srvProd, 10)+"/storage"); r.Code != http.StatusForbidden {
-		t.Fatalf("tag-op out-of-scope get = %d, want 403", r.Code)
+	if r := fix.do(http.MethodGet, "/api/v1/servers/"+strconv.FormatInt(fix.srvProd, 10)+"/storage"); r.Code != http.StatusNotFound {
+		t.Fatalf("tag-op out-of-scope get = %d, want 404", r.Code)
 	}
 
 	// Admin summary sees all 3.
@@ -245,14 +245,14 @@ func TestStorageRefreshRBACRateLimitAndErrors(t *testing.T) {
 	viewer := auth.Identity{ID: 3, Username: "viewer", Role: auth.RoleViewer, AccessScope: auth.AccessScopeAll}
 	grpOp := auth.Identity{ID: 4, Username: "grp-op", Role: auth.RoleOperator, AccessScope: auth.AccessScopeRestricted, AllowedGroups: []auth.ScopeRef{{ID: fix.grpProd}}}
 
-	// Viewer -> 403, restricted out-of-scope -> 403, missing -> 404.
+	// Viewer -> 403, restricted out-of-scope -> 404 (anti-enumeration), missing -> 404.
 	fix.as(viewer)
 	if r := fix.do(http.MethodPost, prodPath); r.Code != http.StatusForbidden {
 		t.Fatalf("viewer refresh = %d, want 403", r.Code)
 	}
 	fix.as(grpOp)
-	if r := fix.do(http.MethodPost, otherPath); r.Code != http.StatusForbidden {
-		t.Fatalf("out-of-scope refresh = %d, want 403", r.Code)
+	if r := fix.do(http.MethodPost, otherPath); r.Code != http.StatusNotFound {
+		t.Fatalf("out-of-scope refresh = %d, want 404", r.Code)
 	}
 	fix.as(admin)
 	if r := fix.do(http.MethodPost, "/api/v1/servers/999999/storage/refresh"); r.Code != http.StatusNotFound {

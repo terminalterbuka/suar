@@ -104,11 +104,29 @@ func handleClearAlertSnooze(d Deps) http.HandlerFunc {
 			writeError(w, http.StatusInternalServerError, "internal_error", "unable to load alert snooze")
 			return
 		}
-		if existing.ScopeType == alerts.SnoozeScopeServer && !enforceServerScope(w, r, d, existing.TargetID) {
-			return
-		}
-		if existing.ScopeType == alerts.SnoozeScopeGroup && !enforceGroupScope(w, r, existing.TargetID) {
-			return
+		filter := auth.ScopeFilterFrom(r.Context())
+		if !filter.Unrestricted {
+			if existing.ScopeType == alerts.SnoozeScopeServer {
+				if filter.IsEmpty() || d.ScopeChecker == nil {
+					writeError(w, http.StatusNotFound, "not_found", "alert snooze not found")
+					return
+				}
+				allowed, scopeErr := d.ScopeChecker.CanAccessServer(r.Context(), filter, existing.TargetID)
+				if scopeErr != nil {
+					d.Log.Error("alert snooze scope check failed", "server_id", existing.TargetID, "error", scopeErr)
+					writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+					return
+				}
+				if !allowed {
+					writeError(w, http.StatusNotFound, "not_found", "alert snooze not found")
+					return
+				}
+			} else if existing.ScopeType == alerts.SnoozeScopeGroup {
+				if !slices.Contains(filter.GroupIDs, existing.TargetID) {
+					writeError(w, http.StatusNotFound, "not_found", "alert snooze not found")
+					return
+				}
+			}
 		}
 		var actorID *int64
 		if identity, ok := IdentityFrom(r.Context()); ok {

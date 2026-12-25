@@ -524,3 +524,124 @@ func TestScheduleScopeModeInheritVsOverrideAndPreview(t *testing.T) {
 		t.Fatal("expected error for override with missing scopeId")
 	}
 }
+
+func TestScheduleRBACOwnerRecheckAndScopeFiltering(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	runner := &fakeRunner{fn: func(_ context.Context, _ server.TestRequest, _ ssh.RunbookCommandOptions) (ssh.RunbookCommandResult, error) {
+		return ssh.RunbookCommandResult{ExitCode: 0, Output: []byte("ok\n")}, nil
+	}}
+	svc, _, adminActor, rbID, srv1ID := setupScheduleTestFixture(t, clock, runner)
+	defer func() { _ = svc.Shutdown(context.Background()) }()
+
+	adminCtx := auth.WithScopeFilter(context.Background(), auth.AccessScopeFilter{Unrestricted: true})
+	srv2ID := insertTestServer(t, svc.store.db, "sched-node-2", "10.0.0.2")
+
+	// Create two groups and assign srv1 -> grpA, srv2 -> grpB.
+	var grpAID, grpBID int64
+	if err := svc.store.db.QueryRowContext(adminCtx, `INSERT INTO server_groups (name, name_key) VALUES ('grp-a', 'grp-a') RETURNING id`).Scan(&grpAID); err != nil {
+		t.Fatalf("insert grp-a: %v", err)
+	}
+	if err := svc.store.db.QueryRowContext(adminCtx, `INSERT INTO server_groups (name, name_key) VALUES ('grp-b', 'grp-b') RETURNING id`).Scan(&grpBID); err != nil {
+		t.Fatalf("insert grp-b: %v", err)
+	}
+	if _, err := svc.store.db.ExecContext(adminCtx, `INSERT INTO server_group_members (server_id, group_id) VALUES ($1, $2)`, srv1ID, grpAID); err != nil {
+		t.Fatalf("assign srv1: %v", err)
+	}
+	if _, err := svc.store.db.ExecContext(adminCtx, `INSERT INTO server_group_members (server_id, group_id) VALUES ($1, $2)`, srv2ID, grpBID); err != nil {
+		t.Fatalf("assign srv2: %v", err)
+	}
+
+	// Create restricted operator in grp-a.
+	var opID int64
+	if err := svc.store.db.QueryRowContext(adminCtx, `
+		INSERT INTO users (username, password_hash, role, access_scope)
+		VALUES ('sched-op', 'hash', 'operator', 'restricted')
+		RETURNING id
+	`).Scan(&opID); err != nil {
+		t.Fatalf("insert operator: %v", err)
+	}
+	if _, err := svc.store.db.ExecContext(adminCtx, `INSERT INTO user_server_groups (user_id, group_id) VALUES ($1, $2)`, opID, grpAID); err != nil {
+		t.Fatalf("insert user_server_groups: %v", err)
+	}
+
+	cron := "0 * * * *"
+	sc1, err := svc.CreateSchedule(adminCtx, adminActor, ScheduleCreateRequest{
+		Name:         "GrpA Schedule",
+		RunbookID:    rbID,
+		ScheduleType: ScheduleTypeRecurring,
+		CronExpr:     &cron,
+		Timezone:     "UTC",
+		ScopeMode:    ScopeModeOverride,
+		ScopeType:    ScopeServer,
+		ScopeID:      &srv1ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateSchedule sc1: %v", err)
+	}
+	sc2, err := svc.CreateSchedule(adminCtx, adminActor, ScheduleCreateRequest{
+		Name:         "GrpB Schedule",
+		RunbookID:    rbID,
+		ScheduleType: ScheduleTypeRecurring,
+		CronExpr:     &cron,
+		Timezone:     "UTC",
+		ScopeMode:    ScopeModeOverride,
+		ScopeType:    ScopeServer,
+		ScopeID:      &srv2ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateSchedule sc2: %v", err)
+	}
+
+	// P0-02: ListSchedules & GetSchedule enforce AccessScope and return ErrNotFound for out-of-scope.
+	opCtx := auth.WithScopeFilter(context.Background(), auth.AccessScopeFilter{
+		Unrestricted: false,
+		GroupIDs:     []int64{grpAID},
+	})
+	visible, err := svc.ListSchedules(opCtx, ScheduleListFilter{})
+	if err != nil {
+		t.Fatalf("ListSchedules op: %v", err)
+	}
+	if len(visible) != 1 || visible[0].ID != sc1.ID {
+		t.Fatalf("expected only sc1 (%d) in op ListSchedules, got %+v", sc1.ID, visible)
+	}
+	if _, err := svc.GetSchedule(opCtx, sc2.ID); err != ErrNotFound {
+		t.Fatalf("GetSchedule out-of-scope err = %v, want ErrNotFound", err)
+	}
+
+	// P0-01a: TriggerScheduleManualNow with empty restricted caller must NOT escalate to DB owner.
+	emptyCtx := auth.WithScopeFilter(context.Background(), auth.AccessScopeFilter{Unrestricted: false})
+	if _, err := svc.RunNowSchedule(emptyCtx, Actor{ID: opID, Username: "sched-op"}, sc1.ID); err == nil {
+		t.Fatal("expected RunNowSchedule with empty restricted caller to be rejected")
+	}
+
+	// P0-01b: TriggerScheduled with restricted operator owner resolves user_server_groups without SQL error.
+	tx, err := svc.store.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	scOwnedByOp := claimedSchedule{RunbookSchedule: sc1, CreatedBy: &opID}
+	execCtx, err := svc.store.resolveScheduleExecutionContext(context.Background(), tx, scOwnedByOp, TriggerScheduled)
+	_ = tx.Rollback()
+	if err != nil {
+		t.Fatalf("resolveScheduleExecutionContext restricted operator failed: %v", err)
+	}
+	f := auth.ScopeFilterFrom(execCtx)
+	if f.Unrestricted || len(f.GroupIDs) != 1 || f.GroupIDs[0] != grpAID {
+		t.Fatalf("unexpected resolved operator scope: %+v", f)
+	}
+
+	// P0-01c: TriggerScheduled with disabled owner is rejected with ErrForbidden.
+	if _, err := svc.store.db.ExecContext(adminCtx, `UPDATE users SET disabled_at = NOW() WHERE id = $1`, opID); err != nil {
+		t.Fatalf("disable operator: %v", err)
+	}
+	tx2, err := svc.store.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("BeginTx2: %v", err)
+	}
+	_, err = svc.store.resolveScheduleExecutionContext(context.Background(), tx2, scOwnedByOp, TriggerScheduled)
+	_ = tx2.Rollback()
+	if err != ErrForbidden {
+		t.Fatalf("disabled owner resolveScheduleExecutionContext err = %v, want ErrForbidden", err)
+	}
+}

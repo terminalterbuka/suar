@@ -297,29 +297,175 @@ func validateScheduleFields(
 	}, nil
 }
 
-// ListSchedules lists runbook schedules matching filter.
-func (s *Store) ListSchedules(ctx context.Context, filter ScheduleListFilter) ([]RunbookSchedule, error) {
-	var (
-		clauses []string
-		args    []any
-	)
-	if filter.RunbookID > 0 {
-		args = append(args, filter.RunbookID)
-		clauses = append(clauses, fmt.Sprintf("s.runbook_id = $%d", len(args)))
-	}
-	if filter.Enabled != nil {
-		args = append(args, *filter.Enabled)
-		clauses = append(clauses, fmt.Sprintf("s.enabled = $%d", len(args)))
-	}
-	where := ""
-	if len(clauses) > 0 {
-		where = " WHERE " + strings.Join(clauses, " AND ")
-	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT `+scheduleSelectCols+`
+const (
+	sqlListRunbookSchedulesAll = `
+		SELECT
+			s.id, s.name, s.runbook_id, rb.name, s.enabled,
+			s.schedule_type, s.cron_expr, s.run_at, s.timezone,
+			s.scope_mode, s.scope_type, s.scope_id, s.server_ids, s.parameter_values,
+			s.overlap_policy, s.misfire_policy, s.timeout_seconds,
+			s.next_run_at, s.last_run_at, s.last_status,
+			s.created_by, s.updated_by, s.created_at, s.updated_at
 		FROM runbook_schedules s
-		INNER JOIN runbooks rb ON rb.id = s.runbook_id`+where+`
-		ORDER BY s.enabled DESC, s.next_run_at ASC NULLS LAST, s.id DESC`, args...)
+		INNER JOIN runbooks rb ON rb.id = s.runbook_id
+		ORDER BY s.enabled DESC, s.next_run_at ASC NULLS LAST, s.id DESC`
+
+	sqlListRunbookSchedulesByRunbook = `
+		SELECT
+			s.id, s.name, s.runbook_id, rb.name, s.enabled,
+			s.schedule_type, s.cron_expr, s.run_at, s.timezone,
+			s.scope_mode, s.scope_type, s.scope_id, s.server_ids, s.parameter_values,
+			s.overlap_policy, s.misfire_policy, s.timeout_seconds,
+			s.next_run_at, s.last_run_at, s.last_status,
+			s.created_by, s.updated_by, s.created_at, s.updated_at
+		FROM runbook_schedules s
+		INNER JOIN runbooks rb ON rb.id = s.runbook_id
+		WHERE s.runbook_id = $1
+		ORDER BY s.enabled DESC, s.next_run_at ASC NULLS LAST, s.id DESC`
+
+	sqlListRunbookSchedulesByEnabled = `
+		SELECT
+			s.id, s.name, s.runbook_id, rb.name, s.enabled,
+			s.schedule_type, s.cron_expr, s.run_at, s.timezone,
+			s.scope_mode, s.scope_type, s.scope_id, s.server_ids, s.parameter_values,
+			s.overlap_policy, s.misfire_policy, s.timeout_seconds,
+			s.next_run_at, s.last_run_at, s.last_status,
+			s.created_by, s.updated_by, s.created_at, s.updated_at
+		FROM runbook_schedules s
+		INNER JOIN runbooks rb ON rb.id = s.runbook_id
+		WHERE s.enabled = $1
+		ORDER BY s.enabled DESC, s.next_run_at ASC NULLS LAST, s.id DESC`
+
+	sqlListRunbookSchedulesByRunbookAndEnabled = `
+		SELECT
+			s.id, s.name, s.runbook_id, rb.name, s.enabled,
+			s.schedule_type, s.cron_expr, s.run_at, s.timezone,
+			s.scope_mode, s.scope_type, s.scope_id, s.server_ids, s.parameter_values,
+			s.overlap_policy, s.misfire_policy, s.timeout_seconds,
+			s.next_run_at, s.last_run_at, s.last_status,
+			s.created_by, s.updated_by, s.created_at, s.updated_at
+		FROM runbook_schedules s
+		INNER JOIN runbooks rb ON rb.id = s.runbook_id
+		WHERE s.runbook_id = $1 AND s.enabled = $2
+		ORDER BY s.enabled DESC, s.next_run_at ASC NULLS LAST, s.id DESC`
+
+	sqlGetRunbookScheduleByID = `
+		SELECT
+			s.id, s.name, s.runbook_id, rb.name, s.enabled,
+			s.schedule_type, s.cron_expr, s.run_at, s.timezone,
+			s.scope_mode, s.scope_type, s.scope_id, s.server_ids, s.parameter_values,
+			s.overlap_policy, s.misfire_policy, s.timeout_seconds,
+			s.next_run_at, s.last_run_at, s.last_status,
+			s.created_by, s.updated_by, s.created_at, s.updated_at
+		FROM runbook_schedules s
+		INNER JOIN runbooks rb ON rb.id = s.runbook_id
+		WHERE s.id = $1`
+
+	sqlGetRunbookDefaultScopeByID = `
+		SELECT default_scope_type, default_scope_id
+		FROM runbooks
+		WHERE id = $1`
+
+	sqlCountScopedServersByIDs = `
+		SELECT COUNT(*)
+		FROM servers s
+		WHERE s.id = ANY($1)
+		  AND (
+			EXISTS (SELECT 1 FROM server_group_members sgm WHERE sgm.server_id = s.id AND sgm.group_id = ANY($2))
+			OR EXISTS (SELECT 1 FROM server_tag_members stm WHERE stm.server_id = s.id AND stm.tag_id = ANY($3))
+		  )`
+)
+
+func (s *Store) isScheduleVisibleInScope(ctx context.Context, sc RunbookSchedule, scopeFilter auth.AccessScopeFilter) (bool, error) {
+	if scopeFilter.Unrestricted {
+		return true, nil
+	}
+	if scopeFilter.IsEmpty() {
+		return false, nil
+	}
+
+	scopeType := sc.ScopeType
+	scopeID := sc.ScopeID
+	serverIDs := sc.ServerIDs
+	if sc.ScopeMode == ScopeModeInherit {
+		var defType string
+		var defID sql.NullInt64
+		err := s.db.QueryRowContext(ctx, sqlGetRunbookDefaultScopeByID, sc.RunbookID).Scan(&defType, &defID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, classifyDBError(err)
+		}
+		scopeType = defType
+		if defID.Valid {
+			v := defID.Int64
+			scopeID = &v
+		} else {
+			scopeID = nil
+		}
+		serverIDs = nil
+	}
+
+	switch scopeType {
+	case ScopeAll:
+		return false, nil
+	case ScopeGroup:
+		return scopeID != nil && scopeFilter.HasGroup(*scopeID), nil
+	case ScopeTag:
+		return scopeID != nil && scopeFilter.HasTag(*scopeID), nil
+	case ScopeServer:
+		if scopeID == nil || *scopeID <= 0 {
+			return false, nil
+		}
+		return s.allServerIDsInScope(ctx, []int64{*scopeID}, scopeFilter)
+	case ScopeCustom:
+		if len(serverIDs) == 0 {
+			return false, nil
+		}
+		return s.allServerIDsInScope(ctx, serverIDs, scopeFilter)
+	default:
+		return false, nil
+	}
+}
+
+func (s *Store) allServerIDsInScope(ctx context.Context, serverIDs []int64, scopeFilter auth.AccessScopeFilter) (bool, error) {
+	groupIDs := scopeFilter.GroupIDs
+	if groupIDs == nil {
+		groupIDs = []int64{}
+	}
+	tagIDs := scopeFilter.TagIDs
+	if tagIDs == nil {
+		tagIDs = []int64{}
+	}
+	var allowedCount int
+	if err := s.db.QueryRowContext(ctx, sqlCountScopedServersByIDs, serverIDs, groupIDs, tagIDs).Scan(&allowedCount); err != nil {
+		return false, classifyDBError(err)
+	}
+	return allowedCount == len(serverIDs), nil
+}
+
+// ListSchedules lists runbook schedules matching filter and visible within the caller's AccessScope.
+func (s *Store) ListSchedules(ctx context.Context, filter ScheduleListFilter) ([]RunbookSchedule, error) {
+	scopeFilter := auth.ScopeFilterFrom(ctx)
+	if scopeFilter.IsEmpty() {
+		return []RunbookSchedule{}, nil
+	}
+
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	switch {
+	case filter.RunbookID > 0 && filter.Enabled != nil:
+		rows, err = s.db.QueryContext(ctx, sqlListRunbookSchedulesByRunbookAndEnabled, filter.RunbookID, *filter.Enabled)
+	case filter.RunbookID > 0:
+		rows, err = s.db.QueryContext(ctx, sqlListRunbookSchedulesByRunbook, filter.RunbookID)
+	case filter.Enabled != nil:
+		rows, err = s.db.QueryContext(ctx, sqlListRunbookSchedulesByEnabled, *filter.Enabled)
+	default:
+		rows, err = s.db.QueryContext(ctx, sqlListRunbookSchedulesAll)
+	}
 	if err != nil {
 		return nil, classifyDBError(err)
 	}
@@ -336,24 +482,48 @@ func (s *Store) ListSchedules(ctx context.Context, filter ScheduleListFilter) ([
 	if err := rows.Err(); err != nil {
 		return nil, classifyDBError(err)
 	}
-	return items, nil
+	if scopeFilter.Unrestricted {
+		return items, nil
+	}
+	visible := make([]RunbookSchedule, 0, len(items))
+	for _, sc := range items {
+		ok, err := s.isScheduleVisibleInScope(ctx, sc, scopeFilter)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			visible = append(visible, sc)
+		}
+	}
+	return visible, nil
 }
 
 // GetSchedule returns one schedule and up to 20 recent executions linked to it.
+// Returns ErrNotFound when the schedule does not exist or falls outside the caller's AccessScope.
 func (s *Store) GetSchedule(ctx context.Context, id int64) (ScheduleDetail, error) {
 	if id <= 0 {
 		return ScheduleDetail{}, ErrNotFound
 	}
-	sc, err := scanRunbookSchedule(s.db.QueryRowContext(ctx, `
-		SELECT `+scheduleSelectCols+`
-		FROM runbook_schedules s
-		INNER JOIN runbooks rb ON rb.id = s.runbook_id
-		WHERE s.id = $1`, id))
+	scopeFilter := auth.ScopeFilterFrom(ctx)
+	if scopeFilter.IsEmpty() {
+		return ScheduleDetail{}, ErrNotFound
+	}
+
+	sc, err := scanRunbookSchedule(s.db.QueryRowContext(ctx, sqlGetRunbookScheduleByID, id))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ScheduleDetail{}, ErrNotFound
 		}
 		return ScheduleDetail{}, classifyDBError(err)
+	}
+	if !scopeFilter.Unrestricted {
+		visible, err := s.isScheduleVisibleInScope(ctx, sc, scopeFilter)
+		if err != nil {
+			return ScheduleDetail{}, err
+		}
+		if !visible {
+			return ScheduleDetail{}, ErrNotFound
+		}
 	}
 	runsPage, err := s.ListRuns(ctx, RunListFilter{
 		Page:       1,
@@ -361,11 +531,7 @@ func (s *Store) GetSchedule(ctx context.Context, id int64) (ScheduleDetail, erro
 		ScheduleID: id,
 	})
 	if err != nil {
-		if errors.Is(err, ErrForbidden) {
-			runsPage = RunListPage{Items: []RunbookRun{}}
-		} else {
-			return ScheduleDetail{}, err
-		}
+		return ScheduleDetail{}, err
 	}
 	return ScheduleDetail{
 		Schedule:   sc,
