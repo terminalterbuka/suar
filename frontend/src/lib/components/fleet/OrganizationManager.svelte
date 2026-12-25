@@ -243,31 +243,17 @@
 />
 
 {#if open}
-	<div
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="org-manager-title"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-xs"
+	<ModalShell
+		{open}
+		title="Groups & tags"
+		titleId="org-manager-title"
+		descriptionText="Organize fleet inventory with groups and lightweight tags."
+		size="2xl"
+		panelClass="flex max-h-[85vh] flex-col"
+		{busy}
+		{onClose}
 	>
-		<Card.Root class="flex max-h-[85vh] w-full max-w-3xl flex-col shadow-lg">
-			<Card.Header class="flex flex-row items-start justify-between gap-4 border-b pb-4">
-				<div>
-					<Card.Title id="org-manager-title">Groups &amp; tags</Card.Title>
-					<Card.Description>Organize fleet inventory with groups and lightweight tags.</Card.Description>
-				</div>
-				<Button
-					type="button"
-					variant="ghost"
-					size="sm"
-					onclick={onClose}
-					disabled={busy}
-					aria-label="Close"
-				>
-					<X class="size-4" aria-hidden="true" />
-				</Button>
-			</Card.Header>
-
-			<Card.Content class="flex-1 space-y-4 overflow-y-auto pt-4">
+			<Card.Content class="flex-1 space-y-4 overflow-y-auto px-5 py-4">
 				{#if errorMsg}
 					<div
 						role="alert"
@@ -286,7 +272,7 @@
 							<h3 id="org-groups-heading" class="text-sm font-semibold">Groups</h3>
 						</div>
 
-						<form onsubmit={handleCreateGroup} class="space-y-2 rounded-md border bg-muted/20 p-2.5">
+						<form autocomplete="off" onsubmit={handleCreateGroup} class="space-y-2 rounded-md border bg-muted/20 p-2.5">
 							<input
 								type="text"
 								aria-label="New group name"
@@ -320,7 +306,7 @@
 								{#each groups as group (group.id)}
 									<li class="p-2.5 text-xs">
 										{#if editingGroupId === group.id}
-											<form onsubmit={(e) => handleSaveGroup(e, group.id)} class="space-y-2">
+											<form autocomplete="off" onsubmit={(e) => handleSaveGroup(e, group.id)} class="space-y-2">
 												<input
 													type="text"
 													aria-label="Edit group name"
@@ -446,7 +432,7 @@
 							<h3 id="org-tags-heading" class="text-sm font-semibold">Tags</h3>
 						</div>
 
-						<form onsubmit={handleCreateTag} class="flex gap-2 rounded-md border bg-muted/20 p-2.5">
+						<form autocomplete="off" onsubmit={handleCreateTag} class="flex gap-2 rounded-md border bg-muted/20 p-2.5">
 							<input
 								type="text"
 								aria-label="New tag name"
@@ -469,7 +455,7 @@
 								{#each tags as tag (tag.id)}
 									<li class="p-2.5 text-xs">
 										{#if editingTagId === tag.id}
-											<form onsubmit={(e) => handleSaveTag(e, tag.id)} class="flex items-center gap-1.5">
+											<form autocomplete="off" onsubmit={(e) => handleSaveTag(e, tag.id)} class="flex items-center gap-1.5">
 												<input
 													type="text"
 													aria-label="Edit tag name"
@@ -551,8 +537,7 @@
 					</section>
 				</div>
 			</Card.Content>
-		</Card.Root>
-	</div>
+	</ModalShell>
 {/if}
 
 {#if watchlistGroup}

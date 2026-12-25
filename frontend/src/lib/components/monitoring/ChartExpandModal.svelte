@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { X } from '@lucide/svelte';
 	import { Button } from '$lib/components/ui/button';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 
 	let {
 		open,
@@ -42,49 +43,18 @@
 	}
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
-
-{#if open}
-	<div
-		class="fixed inset-0 z-50 flex items-center justify-center p-4"
-		data-testid="chart-expand-modal-root"
-	>
-		<button
-			type="button"
-			tabindex="-1"
-			aria-label="Dismiss expanded chart"
-			data-testid="chart-expand-backdrop"
-			class="fixed inset-0 bg-background/80 backdrop-blur-xs"
-			onclick={onClose}
-		></button>
-
-		<div
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby={titleId}
-			class="relative z-10 max-h-[90vh] w-[95vw] max-w-6xl overflow-y-auto rounded-lg border border-border bg-card shadow-xl"
-		>
-			<div class="flex items-start justify-between gap-3 border-b border-border px-5 py-3.5">
-				<div class="min-w-0 space-y-0.5">
-					<h2 id={titleId} class="truncate text-base font-semibold text-foreground">
-						{title}
-					</h2>
-					{#if subtitle}
-						<p class="truncate text-xs text-muted-foreground">{subtitle}</p>
-					{/if}
-				</div>
-
-				<Button
-					type="button"
-					variant="ghost"
-					size="icon-sm"
-					onclick={onClose}
-					aria-label="Close expanded chart"
-					title="Close"
-				>
-					<X class="size-4" aria-hidden="true" />
-				</Button>
-			</div>
+<ModalShell
+	{open}
+	{title}
+	{titleId}
+	descriptionText={subtitle ?? undefined}
+	size="6xl"
+	panelClass="max-h-[90vh] overflow-y-auto"
+	closeOnBackdrop={true}
+	closeLabel="Close expanded chart"
+	testId="chart-expand-modal-root"
+	{onClose}
+>
 
 			{#if showToolbar}
 				<div
@@ -147,6 +117,4 @@
 			<div class="p-5">
 				{@render children()}
 			</div>
-		</div>
-	</div>
-{/if}
+</ModalShell>

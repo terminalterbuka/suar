@@ -58,3 +58,58 @@ describe('zero raw HTML injection guardrail', () => {
 		expect(violations).toEqual([]);
 	});
 });
+
+// Explicit allowlist of non-modal full-viewport overlays (never modal dialogs).
+const NON_MODAL_FIXED_OVERLAY_ALLOWLIST = [
+	'/src/lib/components/ui/ModalShell.svelte',
+	// Full-viewport decorative canvas backdrop on the login/setup pages (pointer-events-none).
+	'/src/lib/components/auth/LoginBeaconBackdrop.svelte',
+	// Fullscreen radar wallboard/kiosk mode toggle (not a modal dialog).
+	'/src/routes/(app)/radar/+page.svelte'
+];
+
+describe('form autocomplete guardrail', () => {
+	it('ensures every <form> declares autocomplete (and non-login forms use autocomplete="off")', () => {
+		const violations: string[] = [];
+
+		for (const [filePath, source] of Object.entries(svelteSources)) {
+			const formTags = source.match(/<form\b[\s\S]*?>/g) ?? [];
+			const isAuthRoute = AUTH_PASSWORD_ALLOWLIST.some((prefix) => filePath.includes(prefix));
+			for (const tag of formTags) {
+				const hasAutocomplete = /\bautocomplete=["'](on|off)["']/.test(tag);
+				if (!hasAutocomplete) {
+					violations.push(`${filePath}: missing autocomplete on ${tag.replace(/\s+/g, ' ').slice(0, 140)}`);
+					continue;
+				}
+				if (!isAuthRoute && !/\bautocomplete=["']off["']/.test(tag)) {
+					violations.push(`${filePath}: non-auth form must use autocomplete="off": ${tag.replace(/\s+/g, ' ').slice(0, 140)}`);
+				}
+			}
+		}
+
+		expect(violations).toEqual([]);
+	});
+});
+
+describe('ModalShell standardization guardrail', () => {
+	it('forbids raw role="dialog" or custom modal fixed inset-0 overlays outside ModalShell', () => {
+		const violations: string[] = [];
+
+		for (const [filePath, source] of Object.entries(svelteSources)) {
+			if (filePath.includes('/src/lib/components/ui/ModalShell.svelte')) {
+				continue;
+			}
+			if (/role=["']dialog["']/.test(source)) {
+				violations.push(`${filePath}: raw role="dialog" outside ModalShell`);
+			}
+			if (
+				!NON_MODAL_FIXED_OVERLAY_ALLOWLIST.some((allowed) => filePath.includes(allowed)) &&
+				/\bfixed\s+inset-0\b/.test(source)
+			) {
+				violations.push(`${filePath}: custom fixed inset-0 overlay outside ModalShell`);
+			}
+		}
+
+		expect(violations).toEqual([]);
+	});
+});

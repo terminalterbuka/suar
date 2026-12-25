@@ -56,7 +56,7 @@ describe('ChartExpandModal', () => {
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		expect(onClose).toHaveBeenCalledTimes(2);
 
-		await fireEvent.click(screen.getByTestId('chart-expand-backdrop'));
+		await fireEvent.click(screen.getByTestId('chart-expand-modal-root'));
 		expect(onClose).toHaveBeenCalledTimes(3);
 	});
 

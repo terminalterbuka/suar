@@ -18,6 +18,7 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 	import { Select } from '$lib/components/ui/select';
 	import {
 		getRuntimeOverview,
@@ -833,75 +834,72 @@
 </div>
 
 {#if pendingConfirm}
-	<div
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="runtime-confirm-title"
-		data-testid="runtime-confirm-dialog"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-xs"
+	<ModalShell
+		open={true}
+		title={pendingConfirm.kind === 'service'
+			? `Confirm ${pendingConfirm.action} on ${pendingConfirm.unit}`
+			: `Confirm ${pendingConfirm.action} on ${pendingConfirm.containerName}`}
+		titleId="runtime-confirm-title"
+		titleClass="text-destructive"
+		size="sm"
+		panelClass="border-destructive/30"
+		busy={actionPendingKey !== null}
+		testId="runtime-confirm-dialog"
+		onClose={cancelPendingAction}
 	>
-		<Card.Root class="w-full max-w-md border-destructive/30 shadow-lg">
-			<Card.Header>
-				<Card.Title id="runtime-confirm-title" class="flex items-center gap-2 text-base text-destructive">
-					<AlertTriangle class="size-4 shrink-0" aria-hidden="true" />
-					<span>
-						{pendingConfirm.kind === 'service'
-							? `Confirm ${pendingConfirm.action} on ${pendingConfirm.unit}`
-							: `Confirm ${pendingConfirm.action} on ${pendingConfirm.containerName}`}
-					</span>
-				</Card.Title>
-				<Card.Description>
-					{#if pendingConfirm.kind === 'service'}
-						You are about to run <span class="font-mono font-medium text-foreground">{pendingConfirm.action}</span> on service
-						<span class="font-mono font-medium text-foreground">{pendingConfirm.unit}</span>.
-					{:else}
-						You are about to run <span class="font-mono font-medium text-foreground">{pendingConfirm.action}</span> on
-						{formatRuntimeLabel(pendingConfirm.runtime)} container
-						<span class="font-mono font-medium text-foreground">{pendingConfirm.containerName}</span>.
-					{/if}
-				</Card.Description>
-			</Card.Header>
-			<Card.Content>
-				{#if pendingConfirm.kind === 'service' && pendingConfirm.isCriticalSsh}
-					<div
-						role="alert"
-						class="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
-					>
-						SSH disconnect risk: modifying <span class="font-mono font-semibold">{pendingConfirm.unit}</span> may interrupt active SSH connections and lock out remote access from Suar.
-					</div>
+		{#snippet headerIcon()}
+			<AlertTriangle class="size-4 text-destructive" aria-hidden="true" />
+		{/snippet}
+		{#snippet description()}
+			{#if pendingConfirm?.kind === 'service'}
+				You are about to run <span class="font-mono font-medium text-foreground">{pendingConfirm.action}</span> on service
+				<span class="font-mono font-medium text-foreground">{pendingConfirm.unit}</span>.
+			{:else if pendingConfirm}
+				You are about to run <span class="font-mono font-medium text-foreground">{pendingConfirm.action}</span> on
+				{formatRuntimeLabel(pendingConfirm.runtime)} container
+				<span class="font-mono font-medium text-foreground">{pendingConfirm.containerName}</span>.
+			{/if}
+		{/snippet}
+		<Card.Content class="px-5 py-4">
+			{#if pendingConfirm.kind === 'service' && pendingConfirm.isCriticalSsh}
+				<div
+					role="alert"
+					class="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+				>
+					SSH disconnect risk: modifying <span class="font-mono font-semibold">{pendingConfirm.unit}</span> may interrupt active SSH connections and lock out remote access from Suar.
+				</div>
+			{:else}
+				<p class="text-xs text-muted-foreground">
+					Stopping a running workload interrupts active requests and processes until started again.
+				</p>
+			{/if}
+		</Card.Content>
+		<Card.Footer class="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
+			<Button
+				type="button"
+				variant="outline"
+				size="sm"
+				onclick={cancelPendingAction}
+				disabled={actionPendingKey !== null}
+			>
+				Cancel
+			</Button>
+			<Button
+				type="button"
+				variant="destructive"
+				size="sm"
+				onclick={confirmPendingAction}
+				disabled={actionPendingKey !== null}
+			>
+				{#if actionPendingKey !== null}
+					<Loader2 class="size-4 animate-spin" aria-hidden="true" />
+					<span>Running…</span>
 				{:else}
-					<p class="text-xs text-muted-foreground">
-						Stopping a running workload interrupts active requests and processes until started again.
-					</p>
+					<span>Confirm</span>
 				{/if}
-			</Card.Content>
-			<Card.Footer class="flex items-center justify-end gap-2 border-t px-6 py-4">
-				<Button
-					type="button"
-					variant="outline"
-					size="sm"
-					onclick={cancelPendingAction}
-					disabled={actionPendingKey !== null}
-				>
-					Cancel
-				</Button>
-				<Button
-					type="button"
-					variant="destructive"
-					size="sm"
-					onclick={confirmPendingAction}
-					disabled={actionPendingKey !== null}
-				>
-					{#if actionPendingKey !== null}
-						<Loader2 class="size-4 animate-spin" aria-hidden="true" />
-						<span>Running…</span>
-					{:else}
-						<span>Confirm</span>
-					{/if}
-				</Button>
-			</Card.Footer>
-		</Card.Root>
-	</div>
+			</Button>
+		</Card.Footer>
+	</ModalShell>
 {/if}
 
 {#if logModalTarget}

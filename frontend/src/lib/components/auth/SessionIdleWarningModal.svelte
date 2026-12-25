@@ -3,6 +3,8 @@
 	import { Clock, Loader2, LogOut } from '@lucide/svelte';
 	import { keepaliveSession } from '$lib/auth/sessions';
 	import { Button } from '$lib/components/ui/button';
+	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 
 	let {
 		idleTimeoutSeconds,
@@ -139,42 +141,36 @@
 	});
 </script>
 
-{#if modalOpen}
-	<div
-		class="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-xs"
-		data-testid="session-idle-warning-modal"
-	>
-		<div
-			role="alertdialog"
-			aria-modal="true"
-			aria-labelledby="session-idle-warning-title"
-			aria-describedby="session-idle-warning-desc"
-			class="w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-lg"
-		>
-			<div class="flex items-start gap-3">
-				<div class="flex size-9 shrink-0 items-center justify-center rounded-full border border-amber-300 bg-amber-100 text-orange-600 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-400">
-					<Clock class="size-4" aria-hidden="true" />
-				</div>
-				<div class="space-y-1.5">
-					<h2 id="session-idle-warning-title" class="text-base font-semibold text-foreground">
-						Session expiring soon
-					</h2>
-					<p id="session-idle-warning-desc" class="text-sm text-muted-foreground">
-						You have been inactive. Your session will sign out automatically in
-						<span class="font-mono font-semibold text-foreground tabular-nums" data-testid="session-idle-countdown">
-							{formatCountdown(remainingSeconds)}
-						</span>.
-					</p>
-				</div>
-			</div>
-
-			{#if errorMessage}
-				<p role="alert" class="mt-3 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-					{errorMessage}
-				</p>
-			{/if}
-
-			<div class="mt-5 flex flex-wrap items-center justify-end gap-2">
+<ModalShell
+	open={modalOpen}
+	role="alertdialog"
+	title="Session expiring soon"
+	titleId="session-idle-warning-title"
+	ariaDescribedBy="session-idle-warning-desc"
+	size="sm"
+	busy={keepingAlive}
+	closeOnEscape={false}
+	hideCloseButton={true}
+	testId="session-idle-warning-modal"
+	onClose={() => {}}
+>
+	{#snippet headerIcon()}
+		<Clock class="size-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+	{/snippet}
+	<Card.Content class="space-y-3 px-5 py-4">
+		<p id="session-idle-warning-desc" class="text-sm text-muted-foreground">
+			You have been inactive. Your session will sign out automatically in
+			<span class="font-mono font-semibold text-foreground tabular-nums" data-testid="session-idle-countdown">
+				{formatCountdown(remainingSeconds)}
+			</span>.
+		</p>
+		{#if errorMessage}
+			<p role="alert" class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+				{errorMessage}
+			</p>
+		{/if}
+	</Card.Content>
+	<Card.Footer class="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
 				<Button
 					type="button"
 					variant="outline"
@@ -197,7 +193,5 @@
 					{/if}
 					<span>Stay signed in</span>
 				</Button>
-			</div>
-		</div>
-	</div>
-{/if}
+	</Card.Footer>
+</ModalShell>

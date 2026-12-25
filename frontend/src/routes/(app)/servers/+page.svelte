@@ -755,7 +755,7 @@
 								{#if s.os}
 									<span>{s.os} ({s.architecture ?? 'unknown'})</span>
 								{:else}
-									<span class="text-muted-foreground/60">OS not detected</span>
+									<span class="text-muted-foreground">OS not detected</span>
 								{/if}
 							</div>
 
@@ -776,7 +776,7 @@
 
 							{#if testFeedback[s.id]}
 								<div class="text-[11px] text-muted-foreground">
-									{testFeedback[s.id].reason} ({testFeedback[s.id].latencyMs}ms)
+									{testFeedback[s.id].reason} (<span class="font-mono tabular-nums">{testFeedback[s.id].latencyMs} ms</span>)
 								</div>
 							{/if}
 						</Card.Content>
@@ -940,7 +940,7 @@
 										</Badge>
 										{#if testFeedback[s.id]}
 											<div class="mt-1 text-[11px] text-muted-foreground">
-												{testFeedback[s.id].reason} ({testFeedback[s.id].latencyMs}ms)
+												{testFeedback[s.id].reason} (<span class="font-mono tabular-nums">{testFeedback[s.id].latencyMs} ms</span>)
 											</div>
 										{/if}
 									</td>
@@ -1084,17 +1084,17 @@
 	>
 		<Card.Content class="space-y-3 px-5 py-4">
 			<label for="bulk-group-select" class="block text-xs font-medium text-foreground">Group</label>
-			<select
+			<Select
 				id="bulk-group-select"
-				bind:value={bulkGroupTarget}
+				aria-label="Group"
+				value={bulkGroupTarget}
 				disabled={bulkBusy}
-				class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground"
-			>
-				<option value="">No group</option>
-				{#each groups as g (g.id)}
-					<option value={String(g.id)}>{g.name}</option>
-				{/each}
-			</select>
+				options={[
+					{ value: '', label: 'No group' },
+					...groups.map((g) => ({ value: String(g.id), label: g.name }))
+				]}
+				onchange={(val) => (bulkGroupTarget = val)}
+			/>
 		</Card.Content>
 		<Card.Footer class="justify-end gap-2 border-t border-border px-5 py-3.5">
 			<Button type="button" variant="outline" size="sm" disabled={bulkBusy} onclick={() => (bulkGroupOpen = false)}>

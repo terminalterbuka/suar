@@ -2,6 +2,8 @@
 	import { onMount, tick } from 'svelte';
 	import { Plus, X } from '@lucide/svelte';
 	import { Button } from '$lib/components/ui/button';
+	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 	import TerminalView from '$lib/terminal/TerminalView.svelte';
 	import type { TerminalCloseInfo, TerminalStatus } from '$lib/terminal/client';
 	import { describeClose, describeErrorFrame } from '$lib/terminal/protocol';
@@ -317,26 +319,29 @@
 </div>
 
 {#if confirmingTab}
-	<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs dark:bg-black/70">
-		<div
-			role="alertdialog"
-			tabindex="-1"
-			aria-modal="true"
-			aria-labelledby="close-dialog-title"
-			aria-describedby="close-dialog-description"
-			onkeydown={onDialogKeydown}
-			class="w-full max-w-sm rounded-xl border border-border bg-card p-5 text-card-foreground shadow-xl outline-none"
-		>
-			<h2 id="close-dialog-title" class="text-sm font-medium">Close {confirmingTab.label}?</h2>
-			<p id="close-dialog-description" class="mt-1 text-xs text-muted-foreground">
-				The active shell session will be terminated. This cannot be undone.
-			</p>
-			<div class="mt-4 flex justify-end gap-2">
+	<ModalShell
+		open={true}
+		role="alertdialog"
+		title={`Close ${confirmingTab.label}?`}
+		titleId="close-dialog-title"
+		ariaDescribedBy="close-dialog-description"
+		size="sm"
+		hideCloseButton={true}
+		onClose={cancelClose}
+	>
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
+		<div onkeydown={onDialogKeydown}>
+			<Card.Content class="px-5 py-4">
+				<p id="close-dialog-description" class="text-xs text-muted-foreground">
+					The active shell session will be terminated. This cannot be undone.
+				</p>
+			</Card.Content>
+			<Card.Footer class="flex justify-end gap-2 border-t border-border px-5 py-3">
 				<Button bind:ref={cancelButton} variant="outline" size="sm" onclick={cancelClose}>Cancel</Button>
 				<Button bind:ref={confirmButton} variant="destructive" size="sm" onclick={confirmClose}>
 					Close session
 				</Button>
-			</div>
+			</Card.Footer>
 		</div>
-	</div>
+	</ModalShell>
 {/if}

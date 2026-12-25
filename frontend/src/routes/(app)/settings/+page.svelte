@@ -488,7 +488,7 @@
 							<h4 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
 								Change password
 							</h4>
-							<form class="mt-3 space-y-3" onsubmit={submitPasswordChange} novalidate>
+							<form autocomplete="on" class="mt-3 space-y-3" onsubmit={submitPasswordChange} novalidate>
 								{#if passwordError}
 									<div
 										role="alert"

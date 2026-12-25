@@ -431,7 +431,7 @@
 							</div>
 						</div>
 
-						<form class="space-y-3" onsubmit={handleConfirm} novalidate>
+						<form autocomplete="off" class="space-y-3" onsubmit={handleConfirm} novalidate>
 							<div class="space-y-1.5">
 								<label for="twofa-confirm-code" class="block text-xs font-medium text-foreground">
 									Verification code
@@ -462,7 +462,7 @@
 						</form>
 					</div>
 				{:else}
-					<form class="space-y-3 border-t border-border pt-4" onsubmit={handleSetup} novalidate>
+					<form autocomplete="off" class="space-y-3 border-t border-border pt-4" onsubmit={handleSetup} novalidate>
 						<p class="text-xs text-muted-foreground">
 							Protect your account with a time-based one-time password (TOTP) authenticator app.
 						</p>
@@ -517,6 +517,7 @@
 
 					{#if activePanel === 'regenerate'}
 						<form
+							autocomplete="off"
 							class="space-y-3 rounded-md border border-border bg-muted/30 p-3"
 							onsubmit={handleRegenerate}
 							novalidate
@@ -576,6 +577,7 @@
 						</form>
 					{:else if activePanel === 'disable'}
 						<form
+							autocomplete="off"
 							class="space-y-3 rounded-md border border-destructive/30 bg-destructive/5 p-3"
 							onsubmit={handleDisable}
 							novalidate

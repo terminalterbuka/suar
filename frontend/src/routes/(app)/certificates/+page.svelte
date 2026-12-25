@@ -42,6 +42,7 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 	import { Select, type SelectOption } from '$lib/components/ui/select';
 	import { formatAbsoluteTime, formatUtcTime } from '$lib/fleet/format';
 
@@ -579,56 +580,53 @@
 />
 
 {#if deleteTarget}
-	<div
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="cert-delete-title"
-		data-testid="certificate-delete-dialog"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-xs"
+	<ModalShell
+		open={true}
+		title="Delete certificate target"
+		titleId="cert-delete-title"
+		titleClass="text-destructive"
+		size="sm"
+		panelClass="border-destructive/30"
+		busy={deleteBusy}
+		testId="certificate-delete-dialog"
+		onClose={() => (deleteTarget = null)}
 	>
-		<div class="w-full max-w-md rounded-lg border border-destructive/30 bg-card shadow-lg">
-			<div class="border-b border-border px-4 py-3">
-				<h2 id="cert-delete-title" class="text-sm font-semibold text-destructive">
-					Delete certificate target
-				</h2>
-			</div>
-			<div class="space-y-3 px-4 py-4 text-xs">
-				{#if deleteError}
-					<div
-						role="alert"
-						class="rounded border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive"
-					>
-						{deleteError}
-					</div>
+		<Card.Content class="space-y-3 px-5 py-4 text-xs">
+			{#if deleteError}
+				<div
+					role="alert"
+					class="rounded border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive"
+				>
+					{deleteError}
+				</div>
+			{/if}
+			<p class="text-muted-foreground">
+				Remove <span class="font-semibold text-foreground">{deleteTarget.name}</span>
+				(<span class="font-mono">{deleteTarget.host}:{deleteTarget.port}</span>) from SSL/TLS monitoring?
+			</p>
+		</Card.Content>
+		<Card.Footer class="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
+			<Button
+				type="button"
+				variant="outline"
+				size="sm"
+				onclick={() => (deleteTarget = null)}
+				disabled={deleteBusy}
+			>
+				Cancel
+			</Button>
+			<Button
+				type="button"
+				variant="destructive"
+				size="sm"
+				onclick={confirmDelete}
+				disabled={deleteBusy}
+			>
+				{#if deleteBusy}
+					<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
 				{/if}
-				<p class="text-muted-foreground">
-					Remove <span class="font-semibold text-foreground">{deleteTarget.name}</span>
-					(<span class="font-mono">{deleteTarget.host}:{deleteTarget.port}</span>) from SSL/TLS monitoring?
-				</p>
-			</div>
-			<div class="flex items-center justify-end gap-2 border-t border-border px-4 py-3">
-				<Button
-					type="button"
-					variant="outline"
-					size="sm"
-					onclick={() => (deleteTarget = null)}
-					disabled={deleteBusy}
-				>
-					Cancel
-				</Button>
-				<Button
-					type="button"
-					variant="destructive"
-					size="sm"
-					onclick={confirmDelete}
-					disabled={deleteBusy}
-				>
-					{#if deleteBusy}
-						<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
-					{/if}
-					<span>Delete</span>
-				</Button>
-			</div>
-		</div>
-	</div>
+				<span>Delete</span>
+			</Button>
+		</Card.Footer>
+	</ModalShell>
 {/if}

@@ -197,7 +197,7 @@
 	{onClose}
 >
 	{#if runbook}
-			<form onsubmit={handleSubmit} novalidate>
+			<form autocomplete="off" onsubmit={handleSubmit} novalidate>
 				<Card.Content class="max-h-[76vh] space-y-4 overflow-y-auto px-5 py-4">
 					{#if errorMsg}
 						<div

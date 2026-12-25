@@ -203,7 +203,7 @@
 				{/if}
 
 				{#if challengeToken}
-					<form onsubmit={submitTwoFactor} novalidate aria-busy={submitting}>
+					<form autocomplete="off" onsubmit={submitTwoFactor} novalidate aria-busy={submitting}>
 						<div class="space-y-5">
 							<div class="space-y-2">
 								<label for="twofa-code" class="block text-sm font-medium leading-none">
@@ -285,7 +285,7 @@
 						</div>
 					</form>
 				{:else}
-					<form onsubmit={submit} novalidate aria-busy={submitting}>
+					<form autocomplete="on" onsubmit={submit} novalidate aria-busy={submitting}>
 						<div class="space-y-5">
 							<div class="space-y-2">
 								<label for="username" class="block text-sm font-medium leading-none">Username</label>

@@ -15,6 +15,8 @@
 		updateCertificate
 	} from '$lib/certificates/client';
 	import { Button } from '$lib/components/ui/button';
+	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 	import { Select, type SelectOption } from '$lib/components/ui/select';
 
 	let {
@@ -149,30 +151,20 @@
 		'h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50';
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
-
 {#if modalState}
-	<div
-		class="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-xs"
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="cert-modal-title"
-		data-testid="certificate-modal"
+	<ModalShell
+		open={true}
+		title={modalState.kind === 'create' ? 'Add SSL/TLS certificate' : 'Edit SSL/TLS certificate'}
+		titleId="cert-modal-title"
+		size="md"
+		{busy}
+		testId="certificate-modal"
+		{onClose}
 	>
-		<div class="w-full max-w-lg rounded-lg border border-border bg-card shadow-lg">
-			<div class="flex items-center justify-between border-b border-border px-4 py-3">
-				<div class="flex items-center gap-2">
-					<ShieldCheck class="size-4 text-muted-foreground" aria-hidden="true" />
-					<h2 id="cert-modal-title" class="text-sm font-semibold text-foreground">
-						{modalState.kind === 'create' ? 'Add SSL/TLS certificate' : 'Edit SSL/TLS certificate'}
-					</h2>
-				</div>
-				<Button type="button" variant="ghost" size="icon-xs" onclick={onClose} disabled={busy} aria-label="Close">
-					<X class="size-4" aria-hidden="true" />
-				</Button>
-			</div>
-
-			<form class="space-y-4 px-4 py-4" onsubmit={handleSubmit} novalidate>
+		{#snippet headerIcon()}
+			<ShieldCheck class="size-4" aria-hidden="true" />
+		{/snippet}
+		<form autocomplete="off" class="space-y-4 px-5 py-4" onsubmit={handleSubmit} novalidate>
 				{#if error}
 					<div
 						role="alert"
@@ -303,6 +295,5 @@
 					</Button>
 				</div>
 			</form>
-		</div>
-	</div>
+	</ModalShell>
 {/if}

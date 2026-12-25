@@ -5,6 +5,7 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 	import { formatUserApiError, updateUserScope } from '$lib/users/client';
 	import type { AccessScope, UpdateUserScopeInput, UserRecord } from '$lib/users/types';
 
@@ -152,40 +153,26 @@
 />
 
 {#if user}
-	<div
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="user-scope-modal-title"
-		data-testid="user-scope-modal"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs dark:bg-black/70"
+	<ModalShell
+		open={true}
+		title="Server access scope"
+		titleId="user-scope-modal-title"
+		size="md"
+		{busy}
+		testId="user-scope-modal"
+		{onClose}
 	>
-		<Card.Root class="w-full max-w-lg gap-0 py-0 shadow-lg">
-			<Card.Header class="flex flex-row items-start justify-between gap-4 border-b border-border px-5 py-4">
-				<div class="space-y-0.5">
-					<div class="flex items-center gap-2">
-						<Shield class="size-4 text-muted-foreground" aria-hidden="true" />
-						<Card.Title id="user-scope-modal-title" class="text-base">
-							Server access scope
-						</Card.Title>
-					</div>
-					<Card.Description class="flex items-center gap-2 text-xs">
-						<span class="font-mono text-foreground">{user.username}</span>
-						<Badge variant="outline" class="text-[11px] capitalize">{user.role}</Badge>
-					</Card.Description>
-				</div>
-				<Button
-					type="button"
-					variant="ghost"
-					size="icon-sm"
-					onclick={onClose}
-					disabled={busy}
-					aria-label="Close"
-				>
-					<X class="size-4" aria-hidden="true" />
-				</Button>
-			</Card.Header>
+		{#snippet headerIcon()}
+			<Shield class="size-4" aria-hidden="true" />
+		{/snippet}
+		{#snippet description()}
+			<span class="inline-flex items-center gap-2">
+				<span class="font-mono text-foreground">{user?.username}</span>
+				<Badge variant="outline" class="text-[11px] capitalize">{user?.role}</Badge>
+			</span>
+		{/snippet}
 
-			<form onsubmit={handleSubmit} novalidate>
+			<form autocomplete="off" onsubmit={handleSubmit} novalidate>
 				<Card.Content class="space-y-4 px-5 py-4">
 					{#if errorMsg}
 						<div
@@ -382,6 +369,5 @@
 					</Button>
 				</Card.Footer>
 			</form>
-		</Card.Root>
-	</div>
+	</ModalShell>
 {/if}

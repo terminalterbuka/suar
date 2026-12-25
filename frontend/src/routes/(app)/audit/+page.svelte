@@ -289,7 +289,7 @@
 		</div>
 
 		<div class="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
-			<form class="flex w-full gap-2 lg:max-w-sm" onsubmit={onSearchSubmit} role="search">
+			<form autocomplete="off" class="flex w-full gap-2 lg:max-w-sm" onsubmit={onSearchSubmit} role="search">
 				<label class="sr-only" for="audit-search">Search audit events</label>
 				<div class="relative min-w-0 flex-1">
 					<Search

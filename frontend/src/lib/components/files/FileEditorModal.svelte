@@ -15,6 +15,7 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 	import { readFileContent, saveFileContent } from '$lib/files/client';
 	import { MAX_EDIT_FILE_BYTES, type FileContentSaveResponse } from '$lib/files/types';
 	import { formatFileError } from '$lib/files/utils';
@@ -253,65 +254,55 @@
 <svelte:window onkeydown={handleWindowKeydown} />
 
 {#if open && filePath}
-	<div
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="inline-file-editor-title"
-		data-testid="file-editor-modal"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-xs sm:p-4 dark:bg-black/70"
+	<ModalShell
+		open={true}
+		title={filePath}
+		titleId="inline-file-editor-title"
+		size="3xl"
+		panelClass="flex max-h-[90vh] flex-col overflow-hidden"
+		busy={saving}
+		closeOnEscape={false}
+		closeLabel="Close editor"
+		testId="file-editor-modal"
+		onClose={requestClose}
 	>
-		<Card.Root class="flex max-h-[90vh] w-full max-w-4xl flex-col gap-0 overflow-hidden py-0 shadow-xl">
-			<Card.Header class="border-b border-border px-4 py-3.5 sm:px-5">
-				<div class="flex items-start justify-between gap-3">
-					<div class="min-w-0 space-y-1">
-						<div class="flex flex-wrap items-center gap-2">
-							<FileCode2 class="size-4 shrink-0 text-primary" aria-hidden="true" />
-							<Card.Title
-								id="inline-file-editor-title"
-								data-testid="editor-file-path"
-								title={filePath}
-								class="max-w-full truncate font-mono text-xs font-semibold sm:text-sm"
-							>
-								{filePath}
-							</Card.Title>
-							{#if !canWrite}
-								<Badge variant="outline" class="text-[11px]" data-testid="editor-readonly-badge">
-									Read-only
-								</Badge>
-							{/if}
-							{#if isDirty}
-								<Badge variant="secondary" class="text-[11px]" data-testid="editor-dirty-badge">
-									Unsaved changes
-								</Badge>
-							{/if}
-						</div>
-						<div class="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
-							<span class="tabular-nums" data-testid="editor-file-size" title="{displaySize} bytes">
-								{formatBytes(displaySize) ?? `${displaySize} B`}
-							</span>
-							{#if loadedMode}
-								<span class="font-mono">{loadedMode}</span>
-							{/if}
-							{#if loadedModTime}
-								<time class="tabular-nums" datetime={loadedModTime}>
-									{formatAbsoluteTime(loadedModTime) ?? loadedModTime}
-								</time>
-							{/if}
-						</div>
-					</div>
-
-					<Button
-						type="button"
-						variant="ghost"
-						size="icon-sm"
-						onclick={requestClose}
-						aria-label="Close editor"
-						disabled={saving}
-					>
-						<X class="size-4" aria-hidden="true" />
-					</Button>
-				</div>
-			</Card.Header>
+		{#snippet titleSlot()}
+			<div class="flex flex-wrap items-center gap-2">
+				<FileCode2 class="size-4 shrink-0 text-primary" aria-hidden="true" />
+				<span
+					data-testid="editor-file-path"
+					title={filePath}
+					class="max-w-full truncate font-mono text-xs font-semibold sm:text-sm"
+				>
+					{filePath}
+				</span>
+				{#if !canWrite}
+					<Badge variant="outline" class="text-[11px]" data-testid="editor-readonly-badge">
+						Read-only
+					</Badge>
+				{/if}
+				{#if isDirty}
+					<Badge variant="secondary" class="text-[11px]" data-testid="editor-dirty-badge">
+						Unsaved changes
+					</Badge>
+				{/if}
+			</div>
+		{/snippet}
+		{#snippet description()}
+			<div class="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
+				<span class="tabular-nums" data-testid="editor-file-size" title="{displaySize} bytes">
+					{formatBytes(displaySize) ?? `${displaySize} B`}
+				</span>
+				{#if loadedMode}
+					<span class="font-mono">{loadedMode}</span>
+				{/if}
+				{#if loadedModTime}
+					<time class="tabular-nums" datetime={loadedModTime}>
+						{formatAbsoluteTime(loadedModTime) ?? loadedModTime}
+					</time>
+				{/if}
+			</div>
+		{/snippet}
 
 			<Card.Content class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3.5 sm:px-5">
 				{#if confirmDiscard}
@@ -487,6 +478,5 @@
 					{/if}
 				</div>
 			</Card.Footer>
-		</Card.Root>
-	</div>
+	</ModalShell>
 {/if}

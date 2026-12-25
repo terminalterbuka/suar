@@ -63,6 +63,7 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 	import { Select, type SelectOption } from '$lib/components/ui/select';
 	import { formatAbsoluteTime, formatPercent, formatRelativeTime, formatUtcTime } from '$lib/fleet/format';
 
@@ -1380,76 +1381,57 @@
 />
 
 {#if deleteTarget}
-	<div
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="alert-delete-title"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs dark:bg-black/70"
+	<ModalShell
+		open={true}
+		title={deleteTarget.kind === 'rule' ? 'Delete alert rule' : 'Delete notification channel'}
+		titleId="alert-delete-title"
+		descriptionText={deleteTarget.kind === 'rule' ? deleteTarget.rule.name : deleteTarget.channel.name}
+		size="sm"
+		busy={deleteBusy}
+		onClose={() => {
+			deleteTarget = null;
+			deleteError = null;
+		}}
 	>
-		<Card.Root class="w-full max-w-md gap-0 py-0 shadow-lg">
-			<Card.Header class="flex flex-row items-start justify-between gap-4 border-b border-border px-5 py-4">
-				<div>
-					<Card.Title id="alert-delete-title" class="text-base">
-						{deleteTarget.kind === 'rule' ? 'Delete alert rule' : 'Delete notification channel'}
-					</Card.Title>
-					<Card.Description class="mt-0.5 text-xs">
-						{deleteTarget.kind === 'rule' ? deleteTarget.rule.name : deleteTarget.channel.name}
-					</Card.Description>
+		<Card.Content class="space-y-3 px-5 py-4">
+			{#if deleteError}
+				<div
+					role="alert"
+					class="flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+				>
+					<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+					<span>{deleteError}</span>
 				</div>
-				<Button
-					type="button"
-					variant="ghost"
-					size="icon-sm"
-					onclick={() => {
-						deleteTarget = null;
-						deleteError = null;
-					}}
-					disabled={deleteBusy}
-					aria-label="Close"
-				>
-					<X class="size-4" aria-hidden="true" />
-				</Button>
-			</Card.Header>
-			<Card.Content class="space-y-3 px-5 py-4">
-				{#if deleteError}
-					<div
-						role="alert"
-						class="flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-					>
-						<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
-						<span>{deleteError}</span>
-					</div>
+			{/if}
+			<p class="text-xs text-muted-foreground">
+				{#if deleteTarget.kind === 'rule'}
+					Deleting rule <span class="font-medium text-foreground">{deleteTarget.rule.name}</span>
+					removes any active firing state for this rule. Delivery history logs are preserved.
+				{:else}
+					Deleting channel <span class="font-medium text-foreground">{deleteTarget.channel.name}</span>
+					unlinks it from all alert rules immediately.
 				{/if}
-				<p class="text-xs text-muted-foreground">
-					{#if deleteTarget.kind === 'rule'}
-						Deleting rule <span class="font-medium text-foreground">{deleteTarget.rule.name}</span>
-						removes any active firing state for this rule. Delivery history logs are preserved.
-					{:else}
-						Deleting channel <span class="font-medium text-foreground">{deleteTarget.channel.name}</span>
-						unlinks it from all alert rules immediately.
-					{/if}
-				</p>
-			</Card.Content>
-			<Card.Footer class="flex justify-end gap-2 border-t border-border px-5 py-3.5 [.border-t]:pt-3.5">
-				<Button
-					type="button"
-					variant="outline"
-					size="sm"
-					onclick={() => {
-						deleteTarget = null;
-						deleteError = null;
-					}}
-					disabled={deleteBusy}
-				>
-					Cancel
-				</Button>
-				<Button type="button" variant="destructive" size="sm" onclick={confirmDelete} disabled={deleteBusy}>
-					{#if deleteBusy}
-						<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
-					{/if}
-					<span>Delete</span>
-				</Button>
-			</Card.Footer>
-		</Card.Root>
-	</div>
+			</p>
+		</Card.Content>
+		<Card.Footer class="flex justify-end gap-2 border-t border-border px-5 py-3.5 [.border-t]:pt-3.5">
+			<Button
+				type="button"
+				variant="outline"
+				size="sm"
+				onclick={() => {
+					deleteTarget = null;
+					deleteError = null;
+				}}
+				disabled={deleteBusy}
+			>
+				Cancel
+			</Button>
+			<Button type="button" variant="destructive" size="sm" onclick={confirmDelete} disabled={deleteBusy}>
+				{#if deleteBusy}
+					<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
+				{/if}
+				<span>Delete</span>
+			</Button>
+		</Card.Footer>
+	</ModalShell>
 {/if}

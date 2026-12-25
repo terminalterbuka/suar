@@ -11,6 +11,7 @@
 	import { listGroups, listServers, listTags } from '$lib/api/client';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 	import { Select, type SelectOption } from '$lib/components/ui/select';
 	import { createRunbook, formatRunbookApiError, updateRunbook } from '$lib/runbooks/client';
 	import type {
@@ -295,33 +296,16 @@
 />
 
 {#if modal}
-	<div
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="runbook-editor-modal-title"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs dark:bg-black/70"
+	<ModalShell
+		open={true}
+		{title}
+		titleId="runbook-editor-modal-title"
+		descriptionText="Define a reusable shell runbook, execution limits, default fleet scope, and parameters."
+		size="xl"
+		{busy}
+		{onClose}
 	>
-		<Card.Root class="w-full max-w-2xl gap-0 py-0 shadow-lg">
-			<Card.Header class="flex flex-row items-start justify-between gap-4 border-b border-border px-5 py-4">
-				<div>
-					<Card.Title id="runbook-editor-modal-title" class="text-base">{title}</Card.Title>
-					<Card.Description class="mt-0.5 text-xs">
-						Define a reusable shell runbook, execution limits, default fleet scope, and parameters.
-					</Card.Description>
-				</div>
-				<Button
-					type="button"
-					variant="ghost"
-					size="icon-sm"
-					onclick={onClose}
-					disabled={busy}
-					aria-label="Close"
-				>
-					<X class="size-4" aria-hidden="true" />
-				</Button>
-			</Card.Header>
-
-			<form onsubmit={handleSubmit} novalidate>
+			<form autocomplete="off" onsubmit={handleSubmit} novalidate>
 				<Card.Content class="max-h-[76vh] space-y-4 overflow-y-auto px-5 py-4">
 					{#if errorMsg}
 						<div
@@ -629,6 +613,5 @@
 					</Button>
 				</Card.Footer>
 			</form>
-		</Card.Root>
-	</div>
+	</ModalShell>
 {/if}

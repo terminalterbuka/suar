@@ -194,7 +194,7 @@
 				aria-label="Search schedules"
 				placeholder="Search schedules…"
 				bind:value={searchQuery}
-				class="w-full rounded-md border border-input bg-background py-1.5 pr-3 pl-8 text-xs text-foreground placeholder:text-muted-foreground"
+				class="h-8 w-full rounded-md border border-input bg-background pr-3 pl-8 text-xs text-foreground placeholder:text-muted-foreground"
 			/>
 		</div>
 		<div class="flex items-center gap-2">

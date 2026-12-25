@@ -7,6 +7,8 @@
 	import type { Certificate } from '$lib/certificates/types';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
+	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 	import { formatAbsoluteTime, formatUtcTime } from '$lib/fleet/format';
 
 	let {
@@ -44,40 +46,34 @@
 	}
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
-
 {#if certificate}
-	<div
-		class="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-xs"
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="cert-detail-title"
-		data-testid="certificate-detail-modal"
+	<ModalShell
+		open={true}
+		title={certificate.name}
+		titleId="cert-detail-title"
+		size="lg"
+		panelClass="max-h-[90vh] overflow-y-auto"
+		closeLabel="Close details"
+		testId="certificate-detail-modal"
+		{onClose}
 	>
-		<div class="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-lg border border-border bg-card shadow-lg">
-			<div class="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
-				<div class="min-w-0">
-					<h2 id="cert-detail-title" class="truncate text-sm font-semibold text-foreground">
-						{certificate.name}
-					</h2>
-					<p class="truncate font-mono text-xs text-muted-foreground">
-						{certificate.host}:{certificate.port}
-						{#if certificate.sni}
-							· SNI: {certificate.sni}
-						{/if}
-					</p>
-				</div>
-				<div class="flex items-center gap-2">
-					<Badge variant="outline" class={statusBadgeClass(certificate.status)}>
-						{formatCertificateStatus(certificate.status)}
-					</Badge>
-					<Button type="button" variant="ghost" size="icon-xs" onclick={onClose} aria-label="Close details">
-						<X class="size-4" aria-hidden="true" />
-					</Button>
-				</div>
+		{#snippet titleSlot()}
+			<div class="flex flex-wrap items-center gap-2">
+				<span class="truncate">{certificate.name}</span>
+				<Badge variant="outline" class={statusBadgeClass(certificate.status)}>
+					{formatCertificateStatus(certificate.status)}
+				</Badge>
 			</div>
-
-			<div class="space-y-4 px-4 py-4 text-xs">
+		{/snippet}
+		{#snippet description()}
+			<span class="font-mono">
+				{certificate.host}:{certificate.port}
+				{#if certificate.sni}
+					· SNI: {certificate.sni}
+				{/if}
+			</span>
+		{/snippet}
+		<Card.Content class="space-y-4 px-5 py-4 text-xs">
 				{#if certificate.lastError}
 					<div
 						role="alert"
@@ -192,7 +188,6 @@
 					{/if}
 					<Button type="button" size="sm" onclick={onClose}>Close</Button>
 				</div>
-			</div>
-		</div>
-	</div>
+			</Card.Content>
+	</ModalShell>
 {/if}

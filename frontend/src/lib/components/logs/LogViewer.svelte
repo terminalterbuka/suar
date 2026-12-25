@@ -1063,6 +1063,7 @@
 		<!-- Viewport filter & output utilities -->
 		<div class="flex flex-wrap items-center justify-between gap-2">
 			<form
+				autocomplete="off"
 				class="flex min-w-[14rem] flex-1 max-w-md items-center gap-1.5"
 				onsubmit={(e) => {
 					e.preventDefault();

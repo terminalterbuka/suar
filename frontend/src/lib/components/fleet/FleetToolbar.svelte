@@ -66,6 +66,7 @@
 
 <div class="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
 	<form
+		autocomplete="off"
 		class="flex w-full gap-2 lg:max-w-sm"
 		onsubmit={(event) => {
 			event.preventDefault();

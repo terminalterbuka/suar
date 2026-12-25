@@ -26,6 +26,8 @@
 	} from '$lib/mcp/types';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
+	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 	import { formatAbsoluteTime, formatUtcTime } from '$lib/fleet/format';
 
 	type ClientTab = 'claude' | 'cursor' | 'gemini';
@@ -344,7 +346,7 @@
 				secrets.
 			</p>
 
-			<form class="space-y-3 rounded-md border border-border bg-muted/20 p-3" onsubmit={handleCreateToken} novalidate>
+			<form autocomplete="off" class="space-y-3 rounded-md border border-border bg-muted/20 p-3" onsubmit={handleCreateToken} novalidate>
 				<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
 					<div class="space-y-1.5">
 						<label for="mcp-token-name" class="block text-xs font-medium text-foreground">
@@ -531,33 +533,19 @@
 </section>
 
 {#if createdSecret}
-	<div
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="mcp-secret-modal-title"
-		data-testid="mcp-copy-once-modal"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-xs"
+	<ModalShell
+		open={true}
+		title="MCP Token Created — Copy Once"
+		titleId="mcp-secret-modal-title"
+		size="lg"
+		closeLabel="Close token modal"
+		testId="mcp-copy-once-modal"
+		onClose={closeSecretModal}
 	>
-		<div class="w-full max-w-xl rounded-lg border border-border bg-card shadow-lg">
-			<div class="flex items-center justify-between border-b border-border px-4 py-3">
-				<div class="flex items-center gap-2">
-					<KeyRound class="size-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-					<h3 id="mcp-secret-modal-title" class="text-sm font-semibold text-foreground">
-						MCP Token Created — Copy Once
-					</h3>
-				</div>
-				<Button
-					type="button"
-					variant="ghost"
-					size="icon-sm"
-					aria-label="Close token modal"
-					onclick={closeSecretModal}
-				>
-					<X class="size-4" aria-hidden="true" />
-				</Button>
-			</div>
-
-			<div class="space-y-4 px-4 py-4 text-xs">
+		{#snippet headerIcon()}
+			<KeyRound class="size-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+		{/snippet}
+		<Card.Content class="space-y-4 px-5 py-4 text-xs">
 				<p class="text-muted-foreground">
 					Store this token now — for your security, Suar only stores its SHA-256 hash and will
 					not display the token again after you close this window.
@@ -674,7 +662,6 @@
 						<Button type="button" size="sm" onclick={closeSecretModal}>Done</Button>
 					</div>
 				</div>
-			</div>
-		</div>
-	</div>
+			</Card.Content>
+	</ModalShell>
 {/if}

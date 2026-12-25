@@ -5,6 +5,7 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 	import { Select } from '$lib/components/ui/select';
 	import { getContainerLogs } from '$lib/runtime/client';
 	import type { ContainerLogsResponse, ContainerRuntime } from '$lib/runtime/types';
@@ -133,49 +134,35 @@
 	const headingTitle = $derived(containerName || container);
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
-
-{#if open}
-	<div
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="container-logs-modal-title"
-		data-testid="container-logs-modal"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-xs"
-	>
-		<Card.Root class="flex max-h-[85vh] w-full max-w-4xl flex-col shadow-lg">
-			<Card.Header class="flex flex-row items-start justify-between gap-3 border-b pb-3">
-				<div class="min-w-0 space-y-1">
-					<div class="flex flex-wrap items-center gap-2">
-						<Card.Title id="container-logs-modal-title" class="truncate text-base">
-							Container logs: <span class="font-mono">{headingTitle}</span>
-						</Card.Title>
-						<Badge variant="secondary" class="text-[11px]">{runtimeLabel}</Badge>
-						{#if logs?.truncated}
-							<Badge
-								variant="outline"
-								data-testid="container-logs-truncated-badge"
-								class="border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-800 dark:border-amber-400/40 dark:bg-amber-500/15 dark:text-amber-300"
-							>
-								Truncated
-							</Badge>
-						{/if}
-					</div>
-					<Card.Description class="font-mono text-xs text-muted-foreground">
-						Target: {container}
-					</Card.Description>
-				</div>
-				<Button
-					type="button"
-					variant="ghost"
-					size="icon-sm"
-					onclick={onClose}
-					aria-label="Close"
-					title="Close"
+<ModalShell
+	{open}
+	title={`Container logs: ${headingTitle}`}
+	titleId="container-logs-modal-title"
+	size="3xl"
+	panelClass="flex max-h-[85vh] flex-col"
+	testId="container-logs-modal"
+	{onClose}
+>
+	{#snippet titleSlot()}
+		<div class="flex flex-wrap items-center gap-2">
+			<span class="truncate">
+				Container logs: <span class="font-mono">{headingTitle}</span>
+			</span>
+			<Badge variant="secondary" class="text-[11px]">{runtimeLabel}</Badge>
+			{#if logs?.truncated}
+				<Badge
+					variant="outline"
+					data-testid="container-logs-truncated-badge"
+					class="border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-800 dark:border-amber-400/40 dark:bg-amber-500/15 dark:text-amber-300"
 				>
-					<X class="size-4" aria-hidden="true" />
-				</Button>
-			</Card.Header>
+					Truncated
+				</Badge>
+			{/if}
+		</div>
+	{/snippet}
+	{#snippet description()}
+		<span class="font-mono">Target: {container}</span>
+	{/snippet}
 
 			<div class="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/20 px-6 py-2.5">
 				<div class="flex items-center gap-2">
@@ -285,6 +272,4 @@
 					{/if}
 				</div>
 			</Card.Content>
-		</Card.Root>
-	</div>
-{/if}
+</ModalShell>

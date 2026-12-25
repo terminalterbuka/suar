@@ -24,6 +24,7 @@
 	} from '@lucide/svelte';
 	import { formatAbsoluteTime, formatKWh, formatUtcTime, formatWatts, powerSourceBadge } from '$lib/fleet/format';
 	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 	import AlertSnoozeModal from '$lib/components/alerts/AlertSnoozeModal.svelte';
 	import {
 		clearAlertSnooze,
@@ -1704,53 +1705,55 @@ import type {
 	/>
 {/if}
 {#if showDeleteConfirm && server}
-	<div
-		role="dialog"
-		aria-modal="true"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-xs p-4"
+	<ModalShell
+		open={true}
+		title="Delete Server"
+		titleClass="text-destructive"
+		size="sm"
+		panelClass="border-destructive/30"
+		busy={deleting}
+		onClose={() => {
+			showDeleteConfirm = false;
+			deleteError = null;
+		}}
 	>
-		<Card.Root class="w-full max-w-md shadow-lg border-destructive/30">
-			<Card.Header>
-				<Card.Title class="text-destructive">Delete Server</Card.Title>
-				<Card.Description>
-					Are you sure you want to delete <span class="font-semibold text-foreground">{server.name}</span>?
-				</Card.Description>
-			</Card.Header>
-			<Card.Content class="space-y-3">
-				{#if deleteError}
-					<div
-						role="alert"
-						data-testid="delete-server-error"
-						class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-					>
-						{deleteError}
-					</div>
-				{/if}
-				<p class="text-xs text-muted-foreground">
-					This will permanently remove the server registration, encrypted credentials, trusted host keys, and all capability records from Suar. This action cannot be undone.
-				</p>
-			</Card.Content>
-			<Card.Footer class="flex items-center justify-end gap-2 border-t px-6 py-4">
-				<Button
-					variant="outline"
-					size="sm"
-					onclick={() => {
-						showDeleteConfirm = false;
-						deleteError = null;
-					}}
-					disabled={deleting}
+		{#snippet description()}
+			Are you sure you want to delete <span class="font-semibold text-foreground">{server?.name}</span>?
+		{/snippet}
+		<Card.Content class="space-y-3 px-5 py-4">
+			{#if deleteError}
+				<div
+					role="alert"
+					data-testid="delete-server-error"
+					class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
 				>
-					Cancel
-				</Button>
-				<Button variant="destructive" size="sm" onclick={handleDelete} disabled={deleting}>
-					{#if deleting}
-						<Loader2 class="size-4 animate-spin" aria-hidden="true" />
-						<span>Deleting...</span>
-					{:else}
-						<span>Delete Server</span>
-					{/if}
-				</Button>
-			</Card.Footer>
-		</Card.Root>
-	</div>
+					{deleteError}
+				</div>
+			{/if}
+			<p class="text-xs text-muted-foreground">
+				This will permanently remove the server registration, encrypted credentials, trusted host keys, and all capability records from Suar. This action cannot be undone.
+			</p>
+		</Card.Content>
+		<Card.Footer class="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
+			<Button
+				variant="outline"
+				size="sm"
+				onclick={() => {
+					showDeleteConfirm = false;
+					deleteError = null;
+				}}
+				disabled={deleting}
+			>
+				Cancel
+			</Button>
+			<Button variant="destructive" size="sm" onclick={handleDelete} disabled={deleting}>
+				{#if deleting}
+					<Loader2 class="size-4 animate-spin" aria-hidden="true" />
+					<span>Deleting...</span>
+				{:else}
+					<span>Delete Server</span>
+				{/if}
+			</Button>
+		</Card.Footer>
+	</ModalShell>
 {/if}

@@ -14,6 +14,7 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 	import { formatAbsoluteTime, formatUtcTime } from '$lib/fleet/format';
 	import { formatSSHKeyApiError, formatSSHKeyType, getSSHKey } from '$lib/ssh-keys/client';
 	import type { SSHKey, SSHKeyDetail } from '$lib/ssh-keys/types';
@@ -107,38 +108,29 @@
 />
 
 {#if sshKey && displayedKey}
-	<div
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="ssh-key-detail-title"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs dark:bg-black/70"
+	<ModalShell
+		open={true}
+		title={displayedKey.name}
+		titleId="ssh-key-detail-title"
+		descriptionText={displayedKey.description || undefined}
+		size="lg"
+		{onClose}
 	>
-		<Card.Root class="w-full max-w-xl gap-0 py-0 shadow-lg">
-			<Card.Header class="flex flex-row items-start justify-between gap-4 border-b border-border px-5 py-4">
-				<div class="min-w-0 space-y-1">
-					<div class="flex flex-wrap items-center gap-2">
-						<KeyRound class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-						<Card.Title id="ssh-key-detail-title" class="truncate text-base">
-							{displayedKey.name}
-						</Card.Title>
-						<Badge variant="secondary" class="text-[10px]">
-							{formatSSHKeyType(displayedKey.keyType)}
-						</Badge>
-						{#if displayedKey.hasPassphrase}
-							<Badge variant="outline" class="gap-1 text-[10px]">
-								<Lock class="size-2.5" aria-hidden="true" />
-								Passphrase
-							</Badge>
-						{/if}
-					</div>
-					{#if displayedKey.description}
-						<Card.Description class="text-xs">{displayedKey.description}</Card.Description>
-					{/if}
-				</div>
-				<Button type="button" variant="ghost" size="icon-sm" onclick={onClose} aria-label="Close">
-					<X class="size-4" aria-hidden="true" />
-				</Button>
-			</Card.Header>
+		{#snippet titleSlot()}
+			<div class="flex flex-wrap items-center gap-2">
+				<KeyRound class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+				<span class="truncate">{displayedKey.name}</span>
+				<Badge variant="secondary" class="text-[10px]">
+					{formatSSHKeyType(displayedKey.keyType)}
+				</Badge>
+				{#if displayedKey.hasPassphrase}
+					<Badge variant="outline" class="gap-1 text-[10px]">
+						<Lock class="size-2.5" aria-hidden="true" />
+						Passphrase
+					</Badge>
+				{/if}
+			</div>
+		{/snippet}
 
 			<Card.Content class="space-y-4 px-5 py-4">
 				<div class="space-y-1.5">
@@ -243,6 +235,5 @@
 			<Card.Footer class="flex items-center justify-end border-t border-border px-5 py-3">
 				<Button type="button" variant="outline" size="sm" onclick={onClose}>Close</Button>
 			</Card.Footer>
-		</Card.Root>
-	</div>
+	</ModalShell>
 {/if}

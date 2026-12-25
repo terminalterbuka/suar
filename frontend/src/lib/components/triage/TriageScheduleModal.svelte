@@ -348,7 +348,7 @@
 	{busy}
 	{onClose}
 >
-			<form onsubmit={handleSubmit} novalidate>
+			<form autocomplete="off" onsubmit={handleSubmit} novalidate>
 				<Card.Content class="max-h-[75vh] space-y-3.5 overflow-y-auto px-5 py-4">
 					{#if errorMsg}
 						<div

@@ -26,6 +26,7 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 	import { formatAbsoluteTime, formatRelativeTime, formatUtcTime } from '$lib/fleet/format';
 	import {
 		deleteSSHKey,
@@ -559,79 +560,79 @@
 />
 
 {#if deleteTarget}
-	<div
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="ssh-key-delete-title"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs dark:bg-black/70"
+	<ModalShell
+		open={true}
+		title="Delete SSH Key"
+		titleId="ssh-key-delete-title"
+		titleClass="text-destructive"
+		size="sm"
+		panelClass="border-destructive/30"
+		busy={deleteBusy}
+		onClose={() => {
+			deleteTarget = null;
+			deleteError = null;
+		}}
 	>
-		<Card.Root class="w-full max-w-md gap-0 border-destructive/30 py-0 shadow-lg">
-			<Card.Header class="border-b border-border px-5 py-4">
-				<Card.Title id="ssh-key-delete-title" class="text-base text-destructive">
-					Delete SSH Key
-				</Card.Title>
-				<Card.Description class="mt-0.5 text-xs">
-					Are you sure you want to delete
-					<span class="font-semibold text-foreground">{deleteTarget.name}</span>?
-				</Card.Description>
-			</Card.Header>
-			<Card.Content class="space-y-3 px-5 py-4">
-				{#if deleteTarget.attachedServerCount > 0}
-					<div
-						class="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
-					>
-						<AlertTriangle class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-						<span>
-							This key is currently attached to
-							<span class="font-semibold tabular-nums">{deleteTarget.attachedServerCount}</span>
-							server{deleteTarget.attachedServerCount === 1 ? '' : 's'}. Reassign those servers before deleting it.
-						</span>
-					</div>
-				{/if}
-
-				{#if deleteError}
-					<div
-						role="alert"
-						data-testid="ssh-key-delete-error"
-						class="flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-					>
-						<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
-						<span>{deleteError}</span>
-					</div>
-				{/if}
-
-				<p class="text-xs text-muted-foreground">
-					This permanently removes the encrypted private key and public key metadata from the vault.
-				</p>
-			</Card.Content>
-			<Card.Footer class="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
-				<Button
-					type="button"
-					variant="outline"
-					size="sm"
-					onclick={() => {
-						deleteTarget = null;
-						deleteError = null;
-					}}
-					disabled={deleteBusy}
+		{#snippet description()}
+			Are you sure you want to delete
+			<span class="font-semibold text-foreground">{deleteTarget?.name}</span>?
+		{/snippet}
+		<Card.Content class="space-y-3 px-5 py-4">
+			{#if deleteTarget.attachedServerCount > 0}
+				<div
+					class="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
 				>
-					Cancel
-				</Button>
-				<Button
-					type="button"
-					variant="destructive"
-					size="sm"
-					onclick={confirmDelete}
-					disabled={deleteBusy}
+					<AlertTriangle class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+					<span>
+						This key is currently attached to
+						<span class="font-semibold tabular-nums">{deleteTarget.attachedServerCount}</span>
+						server{deleteTarget.attachedServerCount === 1 ? '' : 's'}. Reassign those servers before deleting it.
+					</span>
+				</div>
+			{/if}
+
+			{#if deleteError}
+				<div
+					role="alert"
+					data-testid="ssh-key-delete-error"
+					class="flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
 				>
-					{#if deleteBusy}
-						<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
-						<span>Deleting…</span>
-					{:else}
-						<span>Confirm Delete</span>
-					{/if}
-				</Button>
-			</Card.Footer>
-		</Card.Root>
-	</div>
+					<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+					<span>{deleteError}</span>
+				</div>
+			{/if}
+
+			<p class="text-xs text-muted-foreground">
+				This permanently removes the encrypted private key and public key metadata from the vault.
+			</p>
+		</Card.Content>
+		<Card.Footer class="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
+			<Button
+				type="button"
+				variant="outline"
+				size="sm"
+				onclick={() => {
+					deleteTarget = null;
+					deleteError = null;
+				}}
+				disabled={deleteBusy}
+			>
+				Cancel
+			</Button>
+			<Button
+				type="button"
+				variant="destructive"
+				size="sm"
+				onclick={confirmDelete}
+				disabled={deleteBusy}
+			>
+				{#if deleteBusy}
+					<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
+					<span>Deleting…</span>
+				{:else}
+					<span>Confirm Delete</span>
+				{/if}
+			</Button>
+		</Card.Footer>
+	</ModalShell>
 {/if}

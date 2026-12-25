@@ -13,6 +13,7 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 	import {
 		formatSSHKeyApiError,
 		formatSSHKeyType,
@@ -153,34 +154,18 @@
 />
 
 {#if sshKey}
-	<div
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="ssh-key-rotate-title"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs dark:bg-black/70"
+	<ModalShell
+		open={true}
+		title={rotatedKey ? 'SSH Key Rotated' : 'Rotate SSH Key'}
+		titleId="ssh-key-rotate-title"
+		descriptionText={sshKey.name}
+		size="md"
+		{busy}
+		{onClose}
 	>
-		<Card.Root class="w-full max-w-lg gap-0 py-0 shadow-lg">
-			<Card.Header class="flex flex-row items-start justify-between gap-4 border-b border-border px-5 py-4">
-				<div class="min-w-0">
-					<Card.Title id="ssh-key-rotate-title" class="flex items-center gap-2 text-base">
-						<RefreshCw class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-						<span>{rotatedKey ? 'SSH Key Rotated' : 'Rotate SSH Key'}</span>
-					</Card.Title>
-					<Card.Description class="mt-0.5 truncate text-xs">
-						{sshKey.name}
-					</Card.Description>
-				</div>
-				<Button
-					type="button"
-					variant="ghost"
-					size="icon-sm"
-					onclick={onClose}
-					disabled={busy}
-					aria-label="Close"
-				>
-					<X class="size-4" aria-hidden="true" />
-				</Button>
-			</Card.Header>
+		{#snippet headerIcon()}
+			<RefreshCw class="size-4" aria-hidden="true" />
+		{/snippet}
 
 			{#if rotatedKey}
 				<Card.Content class="space-y-4 px-5 py-4">
@@ -248,7 +233,7 @@
 					<Button type="button" size="sm" onclick={onClose}>Done</Button>
 				</Card.Footer>
 			{:else}
-				<form onsubmit={handleSubmit} novalidate>
+				<form autocomplete="off" onsubmit={handleSubmit} novalidate>
 					<Card.Content class="space-y-3.5 px-5 py-4">
 						{#if errorMsg}
 							<div
@@ -382,6 +367,5 @@
 					</Card.Footer>
 				</form>
 			{/if}
-		</Card.Root>
-	</div>
+	</ModalShell>
 {/if}

@@ -25,6 +25,7 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 	import {
 		createDirectory,
 		deleteFile,
@@ -743,7 +744,7 @@
 			</div>
 
 			<div class="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5">
-				<form onsubmit={handleGoToPath} class="flex min-w-[14rem] flex-1 items-center gap-1.5">
+				<form autocomplete="off" onsubmit={handleGoToPath} class="flex min-w-[14rem] flex-1 items-center gap-1.5">
 					<label for="sftp-goto-path" class="sr-only">Go to path</label>
 					<input
 						id="sftp-goto-path"
@@ -1183,13 +1184,15 @@
 
 <!-- Safe write confirmation / input modals -->
 {#if activeModal}
-	<div
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="sftp-modal-title"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs dark:bg-black/70"
+	<ModalShell
+		open={true}
+		title=""
+		titleId="sftp-modal-title"
+		size="sm"
+		busy={modalBusy}
+		hideHeader={true}
+		onClose={closeModal}
 	>
-		<Card.Root class="w-full max-w-md gap-0 py-0 shadow-lg">
 			{#if activeModal.kind === 'upload-overwrite'}
 				<Card.Header class="border-b px-5 py-4">
 					<Card.Title id="sftp-modal-title" class="text-base">File already exists</Card.Title>
@@ -1198,6 +1201,7 @@
 					</Card.Description>
 				</Card.Header>
 				<form
+					autocomplete="off"
 					onsubmit={(e) => {
 						e.preventDefault();
 						if (activeModal?.kind === 'upload-overwrite') {
@@ -1232,7 +1236,7 @@
 						Create a folder inside <span class="font-mono text-xs">{currentPath}</span>.
 					</Card.Description>
 				</Card.Header>
-				<form onsubmit={submitMkdir}>
+				<form autocomplete="off" onsubmit={submitMkdir}>
 					<Card.Content class="space-y-3 px-5 py-4">
 						{#if activeModal.error}
 							<div
@@ -1277,6 +1281,7 @@
 					</Card.Description>
 				</Card.Header>
 				<form
+					autocomplete="off"
 					onsubmit={(e) => {
 						e.preventDefault();
 						if (activeModal?.kind === 'rename') {
@@ -1340,6 +1345,7 @@
 					</Card.Description>
 				</Card.Header>
 				<form
+					autocomplete="off"
 					onsubmit={(e) => {
 						e.preventDefault();
 						if (activeModal?.kind === 'delete') {
@@ -1383,8 +1389,7 @@
 					</Card.Footer>
 				</form>
 			{/if}
-		</Card.Root>
-	</div>
+	</ModalShell>
 {/if}
 
 <FileEditorModal

@@ -16,6 +16,7 @@
 	import { AlertCircle, Loader2, X } from '@lucide/svelte';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
+	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 	import { Select } from '$lib/components/ui/select';
 	import {
 		createUser,
@@ -192,39 +193,23 @@
 />
 
 {#if modal}
-	<div
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="user-modal-title"
-		class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs dark:bg-black/70"
+	<ModalShell
+		open={true}
+		{title}
+		titleId="user-modal-title"
+		size="sm"
+		{busy}
+		{onClose}
 	>
-		<Card.Root class="w-full max-w-md gap-0 py-0 shadow-lg">
-			<Card.Header class="flex flex-row items-start justify-between gap-4 border-b border-border px-5 py-4">
-				<div>
-					<Card.Title id="user-modal-title" class="text-base">{title}</Card.Title>
-					{#if modal.kind !== 'create'}
-						<Card.Description class="mt-0.5 font-mono text-xs">
-							{modal.user.username}
-						</Card.Description>
-					{:else}
-						<Card.Description class="mt-0.5 text-xs">
-							Create a local user account with role-based permissions.
-						</Card.Description>
-					{/if}
-				</div>
-				<Button
-					type="button"
-					variant="ghost"
-					size="icon-sm"
-					onclick={onClose}
-					disabled={busy}
-					aria-label="Close"
-				>
-					<X class="size-4" aria-hidden="true" />
-				</Button>
-			</Card.Header>
+		{#snippet description()}
+			{#if modal && modal.kind !== 'create'}
+				<span class="font-mono">{modal.user.username}</span>
+			{:else}
+				Create a local user account with role-based permissions.
+			{/if}
+		{/snippet}
 
-			<form onsubmit={handleSubmit} novalidate>
+			<form autocomplete="off" onsubmit={handleSubmit} novalidate>
 				<Card.Content class="space-y-3.5 px-5 py-4">
 					{#if errorMsg}
 						<div
@@ -429,6 +414,5 @@
 					{/if}
 				</Card.Footer>
 			</form>
-		</Card.Root>
-	</div>
+	</ModalShell>
 {/if}
