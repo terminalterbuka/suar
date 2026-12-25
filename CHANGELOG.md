@@ -1,5 +1,23 @@
 # Changelog
 
+## [v2.8.0] — 2026-12-25 — Agentless Network Exposure & Firewall Visibility
+
+Feature release adding read-only, agentless listening-socket exposure tracking, bind-scope classification, auto-captured port baselines with drift detection, multi-distro host firewall status (`ufw`, `firewalld`, `nftables`, `iptables`), and expansion of binary alert rules from 15 to **17 conditions** — with additive migration `0030_v280_network_exposure.sql` and zero new Go/npm dependencies.
+
+### Added
+- **Database & Pure Go Network Exposure Engine (Migration `0030`):**
+  - Added migration `0030_v280_network_exposure.sql` creating `server_network_snapshots`, `server_network_baseline_state`, and `server_network_baselines` (all `ON DELETE CASCADE` to `servers(id)`) and expanding `alert_rules_condition_check` from 15 to **17 conditions** (`public_port_drift`, `firewall_inactive`).
+  - Added static-SQL repository (`backend/internal/database/network_exposure.go`) and zero-dependency pure Go parsers (`backend/internal/network/`) for `ss`/`netstat` listening sockets, 4-scope bind address classification via `net/netip` (`wildcard`, `public`, `private` including CGNAT `100.64.0.0/10`, `loopback`), sensitive exposed port highlights (`Telnet`, `SMB`, `Docker API`, `etcd`, `MySQL/MariaDB`, `PostgreSQL`, `Redis`, `Elasticsearch`, `Memcached`, `MongoDB`), multi-distro firewall parsers (`ufw`, `firewalld`, `nftables`, `iptables`), and baseline diff engine excluding ephemeral UDP ports (`>= 32768`).
+- **Agentless SSH Collector, Slow Scheduler & Config:**
+  - Added read-only SSH collector reusing Suar's central SSH runtime (automatic multi-hop jump-host support, static commands only, `10s` timeout & `512 KiB` output cap per command, non-root graceful fallback without false `permission_denied` on `ss`, and race-safe atomic auto-baseline capture on first scan).
+  - Added bounded-concurrency slow scheduler with per-server single-flight and graceful shutdown, configured via `SUAR_NETWORK_POLL_INTERVAL` (default `15m`, `5m..24h`) and `SUAR_NETWORK_CONCURRENCY` (default `4`, `1..32`).
+- **REST API, Alerting (17 Conditions) & `.suarbak` Compatibility:**
+  - Added `GET /api/v1/servers/{id}/network`, `GET /api/v1/network/summary` (O(1) RBAC-scoped), `POST /api/v1/servers/{id}/network/refresh` (dual injectable-clock rate limiter `30s`/server & `6 req/min`/user → `429` + `Retry-After`), and `PUT /api/v1/servers/{id}/network/baseline` (atomic replace with immediate snapshot re-evaluation, audit `network.baseline.updated`, and automatic `public_port_drift` alert resolution).
+  - Extended binary alert rules to 17 conditions (`public_port_drift` and `firewall_inactive`, zero false-positives on `unsupported`/`permission_denied`/`error`, honoring Active Snooze, RBAC scope, deduplication, and `NotifyOnResolve`) and added both conditions to `.suarbak` backup validation.
+- **Frontend UI (`ServerNetworkCard`, Quiet Fleet Badge & `AlertRuleModal`):**
+  - Added `ServerNetworkCard` on Server Detail with scope filters (`All`/`Exposed`/`Private`/`Loopback`), sensitive port & drift highlights, **Accept Current as Baseline** & modal baseline editor, contextual `/etc/sudoers.d/suar-network` callout (only on `permission_denied`), and `429` countdown handling.
+  - Added Quiet Fleet Badges on `/servers` (shown only when `driftPortCount > 0` or `firewallStatus === 'inactive'`) and updated `AlertRuleModal` to support all 17 alert conditions.
+
 ## [v2.7.2] — 2026-12-25 — Step-Up Authentication for .suarbak Export & Restore
 
 Patch release adding mandatory step-up authentication (admin account password + TOTP anti-replay when 2FA is enabled) for `.suarbak` export and restore operations, closing Audit `H-01` — with zero database migrations (latest migration remains `0029_v270_storage_health.sql`) and zero new Go/npm dependencies.
