@@ -55,13 +55,14 @@ type Scheduler struct {
 
 	sem chan struct{}
 
-	mu       sync.Mutex
-	onResult ResultObserver
-	inFlight map[int64]*inFlightCall
-	started  bool
-	stopped  bool
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
+	mu                 sync.Mutex
+	onResult           ResultObserver
+	onSingleFlightJoin func(serverID int64) // unexported test hook
+	inFlight           map[int64]*inFlightCall
+	started            bool
+	stopped            bool
+	cancel             context.CancelFunc
+	wg                 sync.WaitGroup
 }
 
 // NewScheduler constructs a Scheduler with safe defaults.
@@ -218,7 +219,11 @@ func (s *Scheduler) RefreshServer(ctx context.Context, serverID int64) (*Collect
 func (s *Scheduler) doSingleFlight(ctx context.Context, serverID int64, persistErrorOnFail bool) (*CollectedResult, error) {
 	s.mu.Lock()
 	if existing, ok := s.inFlight[serverID]; ok {
+		onJoin := s.onSingleFlightJoin
 		s.mu.Unlock()
+		if onJoin != nil {
+			onJoin(serverID)
+		}
 		select {
 		case <-existing.done:
 			return existing.res, existing.err

@@ -123,6 +123,15 @@ func TestSchedulerConcurrencySingleFlightAndObserver(t *testing.T) {
 		Collector: sfCol,
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
+	sfJoined := make(chan struct{}, 1)
+	sfSched.onSingleFlightJoin = func(id int64) {
+		if id == 42 {
+			select {
+			case sfJoined <- struct{}{}:
+			default:
+			}
+		}
+	}
 
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	err1Ch := make(chan error, 1)
@@ -140,6 +149,13 @@ func TestSchedulerConcurrencySingleFlightAndObserver(t *testing.T) {
 		res2Ch <- res
 		err2Ch <- err
 	}()
+
+	// Wait deterministically until caller 2 has joined the in-flight entry before releasing the leader.
+	select {
+	case <-sfJoined:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for caller 2 to join single-flight")
+	}
 
 	// Cancel caller 1 -> caller 1 returns context.Canceled, leader keeps running for caller 2.
 	cancel1()
