@@ -1,5 +1,32 @@
 [
   {
+    "version": "2.9.0",
+    "date": "2026-12-26",
+    "title": "In-App Notification Center, Live SSE Feed & Offline What's New",
+    "highlights": [
+      {
+        "category": "Features",
+        "text": "Added a real-time In-App Notification Center (NotificationBell, live toast stack, dynamic unread tab title) backed by scoped SSE (GET /api/v1/events) and persistent PostgreSQL read state (migration 0031)."
+      },
+      {
+        "category": "Features",
+        "text": "Added opt-in Browser Desktop Notifications (HTTPS/localhost) and a zero-asset Web Audio API alert chime that works over LAN HTTP with 6s anti-storm cooldown, auto-arm after reload, and BroadcastChannel multi-tab deduplication."
+      },
+      {
+        "category": "UI & UX",
+        "text": "Added fullscreen /radar wallboard controls with a quick audio mute/arm toggle, compact mini notification bell, single-toast overlay, and Live feed reconnecting banner."
+      },
+      {
+        "category": "Features",
+        "text": "Added an offline post-upgrade What's New modal (ModalShell, zero external calls) and an admin-only backend update checker supporting SUAR_UPDATE_CHECK=false for air-gapped deployments."
+      },
+      {
+        "category": "Security",
+        "text": "Enforced strict AccessScope isolation on notification history, unread counters, and live SSE streams, plus per-user SSE connection limits (429) and graceful shutdown draining."
+      }
+    ]
+  },
+  {
     "version": "2.8.1",
     "date": "2026-12-25",
     "title": "Security Hardening, Server Detail Tabs & UI Precision",

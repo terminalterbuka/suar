@@ -160,6 +160,10 @@ server {
 }
 ```
 
+> **Server-Sent Events (`/api/v1/events`):** Suar sends `X-Accel-Buffering: no` automatically for the live notification stream. If you use a custom Nginx configuration or another reverse proxy that ignores `X-Accel-Buffering`, disable response buffering (`proxy_buffering off;`) and keep a generous `proxy_read_timeout` (e.g. `3600s`) so SSE connections stay open cleanly.
+>
+> **Desktop Notifications vs. Alert Sound:** Browser Desktop Notifications require HTTPS or `localhost` (browser *Secure Context* policy). Over plain LAN HTTP, the In-App Notification Bell, live toast stack, and zero-asset Web Audio API alert chime continue to work in full.
+
 ---
 
 ## Security Architecture
@@ -192,6 +196,7 @@ server {
 | `SUAR_STORAGE_CONCURRENCY` | `4` | Maximum concurrent SSH Storage Health polls (`1..32`). |
 | `SUAR_NETWORK_POLL_INTERVAL` | `15m` | Interval between automatic Network Exposure & Firewall polls per server (`5m..24h`). |
 | `SUAR_NETWORK_CONCURRENCY` | `4` | Maximum concurrent SSH Network Exposure polls (`1..32`). |
+| `SUAR_UPDATE_CHECK` | `true` | Enables admin-only cached backend checks against GitHub Releases (12h cache). Set to `false` (`0`/`no`/`off`) for air-gapped or offline deployments. |
 
 > **Optional read-only sudoers for Storage Health:** Non-root SSH accounts can inspect SMART, NVMe, and ZFS telemetry without full root privileges by adding a minimal-privilege `/etc/sudoers.d/suar-storage` drop-in:
 > ```sudoers
