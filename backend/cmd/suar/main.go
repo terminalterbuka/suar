@@ -31,6 +31,7 @@ import (
 	"suar/internal/health"
 	"suar/internal/httpapi"
 	"suar/internal/logs"
+	"suar/internal/maintenance"
 	"suar/internal/mcp"
 	"suar/internal/monitorsvc"
 	"suar/internal/network"
@@ -163,6 +164,8 @@ func serve() error {
 	// recovery closes sessions whose backend died mid-session with a
 	// synthetic "interrupted" close event.
 	auditStore := audit.NewStore(db)
+	maintenanceSvc := maintenance.NewService(db, auditStore, nil)
+	serverStore.SetMaintenanceProvider(maintenanceSvc)
 	serverSvc.SetAuditWriter(auditStore)
 	authSvc.ConfigureTwoFactor(v, auditStore)
 	recovered, err := auditStore.CloseInterruptedSessions(startupCtx, time.Now().UTC())
@@ -242,6 +245,7 @@ func serve() error {
 		AllowInsecureHTTP:  cfg.AlertAllowInsecureHTTP,
 		HTTPTimeout:        cfg.AlertHTTPTimeout,
 		InApp:              &inAppAlertBridge{store: notifStore, hub: notifHub},
+		Maintenance:        maintenanceSvc,
 	})
 	alertsSvc.Start()
 	probePolicy, err := probes.NewIPPolicy(cfg.ProbeAllowedCIDRs)
@@ -403,6 +407,7 @@ func serve() error {
 		Users:        userSvc,
 		AuditQuery:   auditStore,
 		Alerts:       alertsSvc,
+		Maintenance:  maintenanceSvc,
 		Watchlist:    watchlistStore,
 		Runtime:      runtimeSvc,
 		Runbooks:     runbooksSvc,

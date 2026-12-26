@@ -11,14 +11,21 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"suar/internal/auth"
+	"suar/internal/maintenance"
 )
+
+// MaintenanceSLAProvider supplies merged SLA exclusion intervals for a server.
+type MaintenanceSLAProvider interface {
+	SLAExclusionIntervalsForServer(ctx context.Context, serverID int64, rangeStart, rangeEnd time.Time) ([]maintenance.Interval, error)
+}
 
 // Store persists servers and capabilities in PostgreSQL with TIMESTAMPTZ UTC
 // timestamps.
 type Store struct {
 	db *sql.DB
 	// now is injectable for deterministic timestamp tests.
-	now func() time.Time
+	now         func() time.Time
+	maintenance MaintenanceSLAProvider
 }
 
 // NewStore wraps db for server-inventory persistence.
@@ -26,6 +33,9 @@ func NewStore(db *sql.DB) *Store { return &Store{db: db, now: time.Now} }
 
 // SetClock replaces the time source (tests only).
 func (s *Store) SetClock(now func() time.Time) { s.now = now }
+
+// SetMaintenanceProvider configures the optional maintenance SLA exclusion provider.
+func (s *Store) SetMaintenanceProvider(p MaintenanceSLAProvider) { s.maintenance = p }
 
 // clock returns the current time, truncated to seconds.
 func (s *Store) clock() time.Time { return s.now().UTC().Truncate(time.Second) }

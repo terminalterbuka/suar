@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"suar/internal/maintenance"
 	"suar/internal/network"
 )
 
@@ -74,6 +75,17 @@ func (s *Service) EvaluateNetworkSnapshot(ctx context.Context, res network.Colle
 	var snoozed bool
 	if err := s.store.db.QueryRowContext(ctx, sqlCheckStorageServerSnoozed, now, res.ServerID, groupIDs).Scan(&snoozed); err != nil {
 		return classifyDBError(err)
+	}
+	if !snoozed && s.maintenance != nil {
+		m, mErr := s.maintenance.SuppressedServerIDs(ctx, []maintenance.ServerTarget{{
+			ServerID: res.ServerID,
+			GroupIDs: groupIDs,
+			TagIDs:   tagIDs,
+		}}, now)
+		if mErr != nil {
+			return mErr
+		}
+		snoozed = m[res.ServerID]
 	}
 
 	channelsByRule, err := s.loadProbeRuleChannels(ctx, ruleIDs)

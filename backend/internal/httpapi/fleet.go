@@ -77,6 +77,7 @@ type fleetRowDTO struct {
 	JumpHostID        *int64                    `json:"jumpHostId"`
 	JumpHostName      *string                   `json:"jumpHostName"`
 	HiddenFromFleet   bool                      `json:"hiddenFromFleet"`
+	InMaintenance     bool                      `json:"in_maintenance"`
 	WatchlistSummary  *watchlist.ServiceSummary `json:"watchlistSummary,omitempty"`
 	OS                *string                   `json:"os"`
 	Architecture      *string                   `json:"architecture"`
@@ -298,16 +299,25 @@ func handleFleetOverview(d Deps) http.HandlerFunc {
 			return
 		}
 		resp := toFleetResponse(page, query)
-		if d.Watchlist != nil && len(resp.Servers) > 0 {
+		if (d.Watchlist != nil || d.Maintenance != nil) && len(resp.Servers) > 0 {
 			ids := make([]int64, len(resp.Servers))
 			for i := range resp.Servers {
 				ids[i] = resp.Servers[i].ID
 			}
-			if sums, err := d.Watchlist.LoadServiceSummaries(r.Context(), ids); err == nil {
-				for i := range resp.Servers {
-					if sum, ok := sums[resp.Servers[i].ID]; ok {
-						s := sum
-						resp.Servers[i].WatchlistSummary = &s
+			if d.Watchlist != nil {
+				if sums, err := d.Watchlist.LoadServiceSummaries(r.Context(), ids); err == nil {
+					for i := range resp.Servers {
+						if sum, ok := sums[resp.Servers[i].ID]; ok {
+							s := sum
+							resp.Servers[i].WatchlistSummary = &s
+						}
+					}
+				}
+			}
+			if d.Maintenance != nil {
+				if inMaint, err := d.Maintenance.InMaintenanceByServerIDs(r.Context(), ids, d.Maintenance.Now()); err == nil {
+					for i := range resp.Servers {
+						resp.Servers[i].InMaintenance = inMaint[resp.Servers[i].ID]
 					}
 				}
 			}
@@ -330,7 +340,13 @@ func handleServerOverview(d Deps) http.HandlerFunc {
 			writeFleetError(w, d.Log, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, toServerOverviewDTO(overview))
+		dto := toServerOverviewDTO(overview)
+		if d.Maintenance != nil {
+			if inMaint, err := d.Maintenance.InMaintenanceByServerIDs(r.Context(), []int64{id}, d.Maintenance.Now()); err == nil {
+				dto.InMaintenance = inMaint[id]
+			}
+		}
+		writeJSON(w, http.StatusOK, dto)
 	}
 }
 
@@ -425,6 +441,7 @@ type serverOverviewDTO struct {
 	// compatibility. Use StaleAfterMs for precise client calculations.
 	StaleAfterSeconds int64 `json:"staleAfterSeconds"`
 	StaleAfterMs      int64 `json:"staleAfterMs"`
+	InMaintenance     bool  `json:"in_maintenance"`
 }
 
 func toServerOverviewDTO(v server.ServerOverview) serverOverviewDTO {

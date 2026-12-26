@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"suar/internal/database"
+	"suar/internal/maintenance"
 	"suar/internal/storage"
 )
 
@@ -152,6 +153,17 @@ func (s *Service) EvaluateStorageSnapshot(ctx context.Context, snap database.Ser
 	var snoozed bool
 	if err := s.store.db.QueryRowContext(ctx, sqlCheckStorageServerSnoozed, now, snap.ServerID, groupIDs).Scan(&snoozed); err != nil {
 		return classifyDBError(err)
+	}
+	if !snoozed && s.maintenance != nil {
+		m, mErr := s.maintenance.SuppressedServerIDs(ctx, []maintenance.ServerTarget{{
+			ServerID: snap.ServerID,
+			GroupIDs: groupIDs,
+			TagIDs:   tagIDs,
+		}}, now)
+		if mErr != nil {
+			return mErr
+		}
+		snoozed = m[snap.ServerID]
 	}
 
 	channelsByRule, err := s.loadProbeRuleChannels(ctx, ruleIDs)

@@ -6,6 +6,8 @@ import (
 	"math"
 	"strings"
 	"time"
+
+	"suar/internal/maintenance"
 )
 
 // UptimeIncident represents one persisted downtime episode for a server.
@@ -22,14 +24,15 @@ type UptimeIncident struct {
 
 // UptimeSummary is the response payload for GET /api/v1/servers/{id}/uptime.
 type UptimeSummary struct {
-	ServerID       int64            `json:"server_id"`
-	SLA24h         float64          `json:"sla_24h"`
-	SLA7d          float64          `json:"sla_7d"`
-	SLA30d         float64          `json:"sla_30d"`
-	MTTRSeconds    *int64           `json:"mttr_seconds"`
-	IncidentCount  int              `json:"incident_count"`
-	ActiveIncident *UptimeIncident  `json:"active_incident"`
-	Incidents      []UptimeIncident `json:"incidents"`
+	ServerID                   int64            `json:"server_id"`
+	SLA24h                     float64          `json:"sla_24h"`
+	SLA7d                      float64          `json:"sla_7d"`
+	SLA30d                     float64          `json:"sla_30d"`
+	MaintenanceExcludedSeconds int64            `json:"maintenance_excluded_seconds"`
+	MTTRSeconds                *int64           `json:"mttr_seconds"`
+	IncidentCount              int              `json:"incident_count"`
+	ActiveIncident             *UptimeIncident  `json:"active_incident"`
+	Incidents                  []UptimeIncident `json:"incidents"`
 }
 
 func extractMaxInodePtr(d *DiskData) *float64 {
@@ -99,42 +102,96 @@ func (s *Store) CloseOpenUptimeIncident(ctx context.Context, serverID int64, at 
 // over window ending at now, clamped to serverCreatedAt so new servers are not
 // distorted. Open incidents (EndedAt == nil) count downtime through now.
 func ComputeSLA(now, serverCreatedAt time.Time, incidents []UptimeIncident, window time.Duration) float64 {
-	windowStart := now.Add(-window)
+	sla, _ := ComputeSLAWithExclusions(now, serverCreatedAt, incidents, nil, window)
+	return sla
+}
+
+// ComputeSLAWithExclusions calculates uptime percentage (0..100, rounded to 2
+// decimal places) over window ending at now after subtracting merged maintenance
+// exclusion intervals from outage intervals. It also returns the number of
+// outage seconds excluded by maintenance within the effective window.
+func ComputeSLAWithExclusions(now, serverCreatedAt time.Time, incidents []UptimeIncident, exclusions []maintenance.Interval, window time.Duration) (float64, int64) {
+	nowUTC := now.UTC()
+	windowStart := nowUTC.Add(-window)
 	effectiveStart := windowStart
-	if serverCreatedAt.After(effectiveStart) {
-		effectiveStart = serverCreatedAt
+	if serverCreatedAt.UTC().After(effectiveStart) {
+		effectiveStart = serverCreatedAt.UTC()
 	}
-	totalDur := now.Sub(effectiveStart)
+	totalDur := nowUTC.Sub(effectiveStart)
 	if totalDur <= 0 {
-		return 100.0
+		return 100.0, 0
 	}
 
-	var downtime time.Duration
+	rawOutages := make([]maintenance.Interval, 0, len(incidents))
 	for _, inc := range incidents {
-		start := inc.StartedAt
+		start := inc.StartedAt.UTC()
 		if start.Before(effectiveStart) {
 			start = effectiveStart
 		}
-		end := now
+		end := nowUTC
 		if inc.EndedAt != nil {
-			end = *inc.EndedAt
-			if end.After(now) {
-				end = now
+			end = inc.EndedAt.UTC()
+			if end.After(nowUTC) {
+				end = nowUTC
 			}
 		}
 		if end.After(start) {
-			downtime += end.Sub(start)
+			rawOutages = append(rawOutages, maintenance.Interval{Start: start, End: end})
 		}
 	}
 
-	if downtime <= 0 {
-		return 100.0
+	mergedOutages := maintenance.MergeIntervals(rawOutages)
+	if len(mergedOutages) == 0 {
+		return 100.0, 0
 	}
-	if downtime >= totalDur {
-		return 0.0
+
+	var rawDowntime time.Duration
+	for _, iv := range mergedOutages {
+		rawDowntime += iv.End.Sub(iv.Start)
 	}
-	pct := (1.0 - float64(downtime)/float64(totalDur)) * 100.0
-	return math.Round(pct*100) / 100
+
+	effectiveOutages := mergedOutages
+	if len(exclusions) > 0 {
+		clippedExcl := make([]maintenance.Interval, 0, len(exclusions))
+		for _, ex := range exclusions {
+			s := ex.Start.UTC()
+			e := ex.End.UTC()
+			if s.Before(effectiveStart) {
+				s = effectiveStart
+			}
+			if e.After(nowUTC) {
+				e = nowUTC
+			}
+			if e.After(s) {
+				clippedExcl = append(clippedExcl, maintenance.Interval{Start: s, End: e})
+			}
+		}
+		effectiveOutages = maintenance.SubtractIntervals(mergedOutages, clippedExcl)
+	}
+
+	var effectiveDowntime time.Duration
+	for _, iv := range effectiveOutages {
+		effectiveDowntime += iv.End.Sub(iv.Start)
+	}
+	excludedDur := rawDowntime - effectiveDowntime
+	if excludedDur < 0 {
+		excludedDur = 0
+	}
+	excludedSeconds := int64(excludedDur / time.Second)
+
+	if effectiveDowntime <= 0 {
+		return 100.0, excludedSeconds
+	}
+	if effectiveDowntime >= totalDur {
+		return 0.0, excludedSeconds
+	}
+	pct := (1.0 - float64(effectiveDowntime)/float64(totalDur)) * 100.0
+	if pct < 0 {
+		pct = 0
+	} else if pct > 100 {
+		pct = 100
+	}
+	return math.Round(pct*100) / 100, excludedSeconds
 }
 
 // ComputeMTTR returns the average duration in seconds of closed incidents whose
@@ -189,7 +246,7 @@ func (s *Store) GetServerUptime(ctx context.Context, serverID int64, days, limit
 		return UptimeSummary{}, err
 	}
 
-	now := time.Now().UTC()
+	now := s.clock()
 	slaWindow := 30 * 24 * time.Hour
 	if queryWindow := time.Duration(days) * 24 * time.Hour; queryWindow > slaWindow {
 		slaWindow = queryWindow
@@ -253,15 +310,28 @@ func (s *Store) GetServerUptime(ctx context.Context, serverID int64, days, limit
 		list = append(list, all[i])
 	}
 
+	var exclusions []maintenance.Interval
+	if s.maintenance != nil {
+		exclusions, err = s.maintenance.SLAExclusionIntervalsForServer(ctx, serverID, now.Add(-30*24*time.Hour), now)
+		if err != nil {
+			return UptimeSummary{}, err
+		}
+	}
+
+	sla24h, _ := ComputeSLAWithExclusions(now, createdAt.UTC(), all, exclusions, 24*time.Hour)
+	sla7d, _ := ComputeSLAWithExclusions(now, createdAt.UTC(), all, exclusions, 7*24*time.Hour)
+	sla30d, excluded30d := ComputeSLAWithExclusions(now, createdAt.UTC(), all, exclusions, 30*24*time.Hour)
+
 	return UptimeSummary{
-		ServerID:       serverID,
-		SLA24h:         ComputeSLA(now, createdAt.UTC(), all, 24*time.Hour),
-		SLA7d:          ComputeSLA(now, createdAt.UTC(), all, 7*24*time.Hour),
-		SLA30d:         ComputeSLA(now, createdAt.UTC(), all, 30*24*time.Hour),
-		MTTRSeconds:    ComputeMTTR(now, all, 30*24*time.Hour),
-		IncidentCount:  incidentCount30d,
-		ActiveIncident: active,
-		Incidents:      list,
+		ServerID:                   serverID,
+		SLA24h:                     sla24h,
+		SLA7d:                      sla7d,
+		SLA30d:                     sla30d,
+		MaintenanceExcludedSeconds: excluded30d,
+		MTTRSeconds:                ComputeMTTR(now, all, 30*24*time.Hour),
+		IncidentCount:              incidentCount30d,
+		ActiveIncident:             active,
+		Incidents:                  list,
 	}, nil
 }
 

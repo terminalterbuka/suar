@@ -13,9 +13,16 @@ import (
 	"time"
 
 	"suar/internal/audit"
+	"suar/internal/maintenance"
 	"suar/internal/server"
 	"suar/internal/vault"
 )
+
+// MaintenanceSuppressor checks whether servers are covered by an active
+// maintenance window with suppress_alerts enabled.
+type MaintenanceSuppressor interface {
+	SuppressedServerIDs(ctx context.Context, targets []maintenance.ServerTarget, at time.Time) (map[int64]bool, error)
+}
 
 const (
 	defaultWorkers   = 4
@@ -35,6 +42,7 @@ type ServiceOptions struct {
 	QueueSize          int
 	Clock              func() time.Time
 	InApp              InAppNotifier
+	Maintenance        MaintenanceSuppressor
 }
 
 // Service coordinates alerting CRUD, state evaluation, notification dispatch,
@@ -43,6 +51,7 @@ type Service struct {
 	store             *Store
 	notifier          *Notifier
 	inApp             InAppNotifier
+	maintenance       MaintenanceSuppressor
 	log               *slog.Logger
 	allowInsecureHTTP bool
 	workers           int
@@ -91,6 +100,7 @@ func NewService(opts ServiceOptions) *Service {
 		store:             store,
 		notifier:          notifier,
 		inApp:             opts.InApp,
+		maintenance:       opts.Maintenance,
 		log:               log,
 		allowInsecureHTTP: opts.AllowInsecureHTTP,
 		workers:           workers,
@@ -421,6 +431,29 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 	if err != nil {
 		return err
 	}
+	var activeMaint map[int64]bool
+	if s.maintenance != nil && len(servers) > 0 {
+		targets := make([]maintenance.ServerTarget, 0, len(servers))
+		for _, srv := range servers {
+			gids := make([]int64, 0, len(srv.Groups))
+			for gid := range srv.Groups {
+				gids = append(gids, gid)
+			}
+			tids := make([]int64, 0, len(srv.Tags))
+			for tid := range srv.Tags {
+				tids = append(tids, tid)
+			}
+			targets = append(targets, maintenance.ServerTarget{
+				ServerID: srv.ID,
+				GroupIDs: gids,
+				TagIDs:   tids,
+			})
+		}
+		activeMaint, err = s.maintenance.SuppressedServerIDs(ctx, targets, s.store.clock())
+		if err != nil {
+			return err
+		}
+	}
 	downServices, err := s.loadDownServicesByServerIDs(ctx, serverIDs)
 	if err != nil {
 		return err
@@ -461,13 +494,14 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 			}
 			now := s.store.clock()
 			_, snoozed := activeSnoozes[srv.ID]
-			if transitionEvent != "" && !snoozed {
+			maintSuppressed := activeMaint[srv.ID]
+			if transitionEvent != "" && !snoozed && !(transitionEvent == EventFiring && maintSuppressed) {
 				sid := srv.ID
 				s.emitInAppAlert(ctx, transitionEvent, rule.Name, rule.Severity, rule.Condition, rule.ID, &sid, nil, srv.Name, summary)
 			}
 			switch action {
 			case evalActionNotify:
-				if snoozed {
+				if snoozed || (eventType == EventFiring && maintSuppressed) {
 					continue
 				}
 				if len(rule.EnabledChannels) == 0 {
