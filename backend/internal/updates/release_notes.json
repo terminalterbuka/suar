@@ -1,5 +1,28 @@
 [
   {
+    "version": "3.0.0",
+    "date": "2026-12-26",
+    "title": "Incident Operations, OIDC/SSO, Native ntfy/SMTP & MCP Server v2",
+    "highlights": [
+      {
+        "category": "Incident Operations",
+        "text": "Added Scheduled Maintenance Windows (one-time and 5-field cron with IANA timezones, alert suppression, 24h/7d/30d Uptime SLA exclusion, and Quiet Fleet badges) plus Auto-Forensics Snapshots and Incident Postmortems (bounded read-only SSH capture on OK to Firing transitions, 32 KiB cap, and Markdown export)."
+      },
+      {
+        "category": "Ecosystem & Identity",
+        "text": "Added native pure-Go ntfy and SMTP alert channels over anti-SSRF SafeDialer, priority-based alert routing rules with .suarbak cross-host re-encryption, and OIDC / SSO (PKCE S256, fail-closed group-to-role/scope mappings, and break-glass local bootstrap admin login)."
+      },
+      {
+        "category": "MCP Server v2",
+        "text": "Expanded the MCP Server to 27 tools across 6 granular scopes (observability:read default plus 5 opt-in scopes), enforced admin-only runbooks.mcp_allowed double-lock, and preserved fail-closed audit_events.source='mcp' logging."
+      },
+      {
+        "category": "Upgrade Notes",
+        "text": "Applies additive PostgreSQL migrations 0032 through 0036. Legacy suar_mcp_ tokens inherit observability:read only, existing runbooks default to mcp_allowed = false, and legacy alert dispatch remains unchanged until an enabled routing rule is added."
+      }
+    ]
+  },
+  {
     "version": "2.9.0",
     "date": "2026-12-26",
     "title": "In-App Notification Center, Live SSE Feed & Offline What's New",

@@ -1,5 +1,49 @@
 # Changelog
 
+## [v3.0.0] — 2026-12-26 — Incident Operations, OIDC/SSO, Native ntfy/SMTP & MCP Server v2
+
+Major release introducing end-to-end **Incident Operations** (Scheduled Maintenance Windows with SLA exclusion and Auto-Forensics Snapshots with Incident Postmortems), **Ecosystem & Identity** (native pure-Go `ntfy` and `SMTP` channels over anti-SSRF `SafeDialer`, priority-based alert routing integrated with `.suarbak`, and OIDC / SSO with PKCE `S256` and fail-closed group mappings), and **MCP Server v2** (27-tool catalog, 6 granular scopes, and `runbooks.mcp_allowed` double-lock) — with additive PostgreSQL migrations `0032`–`0036`.
+
+### Added
+- **Scheduled Maintenance Windows & SLA Exclusion (Migration `0032`, Gates `V300-01A`–`V300-01B`):**
+  - Added `0032_maintenance_windows.sql` and `backend/internal/maintenance` (zero global mutable state, injectable clock, 100% static literal SQL) supporting `one_time` and 5-field `recurring` cron schedules in IANA timezones with midnight-crossing and DST-safe expansion.
+  - Wired maintenance windows into alert evaluation (`suppress_alerts`) to suppress firing notifications cleanly alongside quick snooze, and into `24h` / `7d` / `30d` Uptime SLA calculations (`exclude_from_sla`) with `maintenance_excluded_seconds` and `in_maintenance` response fields.
+  - Added `/api/v1/maintenance-windows` CRUD + `/active` endpoints with `ScopeFilter` isolation (`target_type = 'all'` restricted to unrestricted callers) and fail-closed transactional audit logging.
+  - Added the **Maintenance** tab in `/alerts`, `MaintenanceWindowModal` (`ModalShell` + `TargetScopePicker`), Quiet Fleet `in_maintenance` badges across Fleet Overview and Server Detail, and excluded maintenance duration indicators on the Uptime SLA card.
+- **Auto-Forensics Snapshots & Incident Postmortems (Migration `0033`, Gates `V300-02A`–`V300-02B`):**
+  - Added `0033_forensics_and_postmortems.sql` (`alert_events`, `forensic_snapshots`, `incident_postmortems`) and `backend/internal/forensics` with a struct-owned bounded concurrency collector (semaphore + 10s capture timeout + per-server dedup cooldown + graceful `Close()`), capturing read-only diagnostics (`uptime_load`, `top_cpu`, `top_mem`, `memory_disk`, `sockets_logs`) over Suar's central SSH/jump-host client on `OK → Firing` alert transitions with a strict **32 KiB** UTF-8 cap (`truncated` flag).
+  - Added `/api/v1/alerts/events`, `/forensics`, `/postmortem` (`GET`/`PUT` with fail-closed audit), and `/postmortem/export` (pure Markdown report download).
+  - Added the **Incidents** tab in `/alerts` (`IncidentsTab.svelte`) and `IncidentPostmortemModal.svelte` (`ModalShell`) with collapsible read-only snapshot sections, truncation warnings, postmortem draft/final editing, and one-click `.md` export.
+- **Native `ntfy` & `SMTP` Channels, Alert Routing & `.suarbak` Integration (Migration `0034`, Gates `V300-03A`–`V300-03B`):**
+  - Added `0034_ntfy_smtp_and_alert_routing.sql` extending alert channels to natively support `ntfy` and `smtp` and creating `alert_routing_rules` (priority-ordered severity and server-group routing with optional `stop_on_match`).
+  - Built zero-dependency pure-Go `ntfy` (Bearer/Basic/None auth, severity priority mapping, CRLF header sanitization) and `SMTP` (`starttls`/`smtps`/`none`, `net/mail` validation, header injection guard) notifiers dialing strictly through Suar's anti-SSRF `SafeDialer` with encrypted-at-rest secrets and `POST /api/v1/alerts/channels/{id}/test` (*Send Test*).
+  - Integrated `ntfy`/`smtp` channels (with cross-host secret re-encryption) and `alert_routing_rules` cleanly into `.suarbak` encrypted backup export, dry-run preview, and atomic restore while keeping older archives backward-compatible.
+  - Added `ntfy`/`SMTP` channel configuration forms, *Send Test* latency/error feedback, and the Alert Routing Rules management UI (`AlertRoutingSection` + `AlertRoutingRuleModal`) in `/alerts`.
+- **OIDC / SSO Authentication & Admin Configuration (Migration `0035`, Gates `V300-04`–`V300-05`):**
+  - Added `0035_oidc_sso.sql` (`oidc_config`, `oidc_group_mappings`, `oidc_identities`, `oidc_auth_states`), `github.com/coreos/go-oidc/v3` + `golang.org/x/oauth2`, and `backend/internal/oidc` with PKCE `S256`, single-use hashed state/nonce verification, `SafeDialer`-backed discovery/JWKS/token exchange, encrypted `client_secret`, and fail-closed exact OIDC group-to-role/scope mappings.
+  - Added `/api/v1/auth/oidc/{status,login,callback}` and unrestricted-admin-only `/api/v1/settings/oidc` (`GET`/`PUT`) + `/test` discovery verification with fail-closed audit logging and optional `disable_local_login` (preserving break-glass local sign-in for the primary bootstrap admin).
+  - Updated `/login` with conditional **Sign in with SSO**, break-glass local admin disclosure when local login is disabled, and sanitized `oidc_error` banners; added the unrestricted-admin **SSO / OIDC** settings panel (`OIDCSettingsPanel.svelte`) with callback URI copy, discovery testing, and group mapping editor.
+- **MCP Server v2: 27-Tool Catalog, 6 Granular Scopes & Runbook Double-Lock (Migration `0036`, Gates `V300-06A`–`V300-06B`):**
+  - Added `0036_mcp_v2_scopes.sql` adding `scopes TEXT[] NOT NULL DEFAULT ARRAY['observability:read']` to MCP tokens, `mcp_allowed BOOLEAN NOT NULL DEFAULT FALSE` to `runbooks`, and ensuring `audit_events.source` (`web` / `mcp`) tracking.
+  - Expanded MCP Server from 8 to **27 tools** across **6 canonical scopes**: `observability:read` (18 read-only tools covering full v2.x/v3.0.0 telemetry, storage, network, probes, watchlist, SLA, alerts/incidents, maintenance, forensics, and runbooks), plus 5 opt-in scopes (`logs:read`, `triage:run`, `alerts:manage`, `maintenance:manage`, `runbooks:execute`).
+  - Added admin-only `mcp_allowed` double-lock on runbooks (`execute_runbook` refuses non-allowed runbooks with `mcp_not_allowed` + audit entry, with zero inline script overrides).
+  - Updated **Settings → MCP Access** with the Granular Scope Permission Matrix (`available_scopes` / `tool_details` from `GET /api/mcp/status`) and added the admin-only **Allow MCP execution** toggle and `MCP Allowed` audit badge in `/runbooks`.
+
+### Changed
+- Updated `scripts/check-guardrails.sh` migration cap through `0036` and aligned migration count assertions across backend database test suites.
+- Updated `docs/MCP.md`, `README.md`, `README.id.md` (new Indonesian counterpart), and embedded `backend/internal/updates/release_notes.json` for `v3.0.0`.
+
+### Security
+- Enforced anti-SSRF `SafeDialer` on all outbound `ntfy`, `SMTP`, and OIDC discovery/JWKS/token requests with strict timeouts, bounded response reads, and sanitized client-facing errors.
+- Enforced fail-closed OIDC authorization (unmatched OIDC groups denied), subject-bound `(issuer, subject)` identity linking (preventing email takeover), and lockout guard refusing `disable_local_login = true` without at least one admin group mapping.
+- Locked permanent MCP security red lines via unit tests: zero WebSSH/arbitrary shell, zero SSH Credential Vault access, zero `.suarbak` backup/restore, zero User/RBAC/OIDC/Settings management, and zero server deletion tools; every MCP tool call enforces token scope + live user RBAC + `AccessScope` + fail-closed `audit_events.source = 'mcp'`.
+
+### Upgrade Notes
+- **Additive Migrations (`0032`–`0036`):** Run automatically on startup with full backward compatibility.
+- **MCP Tokens:** Existing `suar_mcp_` tokens automatically inherit `ARRAY['observability:read']` only — zero unintended privilege escalation on upgrade.
+- **Runbooks:** All existing runbooks default to `mcp_allowed = false`; an admin must explicitly opt in per runbook before `execute_runbook` can invoke it.
+- **Alert Routing:** Existing alert dispatch to rule-linked enabled channels continues unchanged when zero enabled routing rules exist; priority-based routing activates once at least one enabled rule is configured.
+
 ## [v2.9.0] — 2026-12-26 — In-App Notification Center, Live SSE Feed, Web Audio Chime & Offline What's New
 
 Minor feature release introducing a real-time **In-App Notification Center** backed by RBAC-scoped Server-Sent Events (`GET /api/v1/events`), opt-in Browser Desktop Notifications and zero-asset Web Audio API alert chimes with `BroadcastChannel` multi-tab deduplication, fullscreen `/radar` notification & audio controls, an embedded offline **What's New** modal (`//go:embed`), and an admin-only cached backend update checker (`SUAR_UPDATE_CHECK`) — with additive PostgreSQL migration `0031_notifications_and_release_prefs.sql` and zero new Go or npm dependencies.
