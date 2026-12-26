@@ -35,6 +35,7 @@
 		onZoomOut?: () => void;
 		onResetView?: () => void;
 		onToggleFullscreen?: () => void;
+		extraControls?: import('svelte').Snippet;
 	}
 
 	let {
@@ -55,7 +56,8 @@
 		onZoomIn,
 		onZoomOut,
 		onResetView,
-		onToggleFullscreen
+		onToggleFullscreen,
+		extraControls
 	}: Props = $props();
 
 	const zoomPercent = $derived(`${Math.round(zoom * 100)}%`);
@@ -275,5 +277,9 @@
 				<span class="hidden sm:inline">NOC</span>
 			{/if}
 		</button>
+
+		{#if extraControls}
+			{@render extraControls()}
+		{/if}
 	</div>
 </div>

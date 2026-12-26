@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { onDestroy, onMount } from 'svelte';
-	import { AlertCircle, RefreshCw } from '@lucide/svelte';
+	import { AlertCircle, RefreshCw, Volume2, VolumeX } from '@lucide/svelte';
 	import {
 		ApiError,
 		type CurrentUserWithPermissions
@@ -14,9 +14,11 @@
 		type RadarStatusFilter
 	} from '$lib/api/radar';
 	import { hasPermission } from '$lib/auth/permissions';
+	import NotificationBell from '$lib/components/notifications/NotificationBell.svelte';
 	import RadarCanvas from '$lib/components/radar/RadarCanvas.svelte';
 	import RadarInspector from '$lib/components/radar/RadarInspector.svelte';
 	import RadarToolbar from '$lib/components/radar/RadarToolbar.svelte';
+	import { notificationsStore } from '$lib/stores/notifications.svelte';
 
 	const PREFS_STORAGE_KEY = 'suar.radar.prefs.v1';
 	const DEFAULT_POLL_MS = 30_000;
@@ -278,8 +280,13 @@
 		}
 	});
 
+	$effect(() => {
+		notificationsStore.setRadarFullscreen(isFullscreen);
+	});
+
 	onDestroy(() => {
 		destroyed = true;
+		notificationsStore.setRadarFullscreen(false);
 		if (pollTimer !== null) {
 			clearInterval(pollTimer);
 			pollTimer = null;
@@ -337,7 +344,54 @@
 			onZoomOut={handleZoomOut}
 			onResetView={handleResetView}
 			onToggleFullscreen={handleToggleFullscreen}
-		/>
+		>
+			{#snippet extraControls()}
+				{#if isFullscreen}
+					{#if notificationsStore.reconnecting}
+						<span
+							role="status"
+							data-testid="radar-reconnecting-pill"
+							class="inline-flex h-8 items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 text-xs font-medium text-amber-800 dark:text-amber-300"
+						>
+							<span class="size-2 rounded-full bg-amber-500" aria-hidden="true"></span>
+							Live feed reconnecting…
+						</span>
+					{/if}
+
+					{#if notificationsStore.sound.needsArming}
+						<button
+							type="button"
+							data-testid="radar-arm-audio-pill"
+							onclick={() => void notificationsStore.armSound()}
+							class="inline-flex h-8 items-center gap-1.5 rounded-md border border-amber-500/50 bg-amber-500/20 px-2.5 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-500/30 dark:text-amber-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+						>
+							<Volume2 class="size-3.5" aria-hidden="true" />
+							Click anywhere to arm audio
+						</button>
+					{:else if notificationsStore.sound.supported}
+						<button
+							type="button"
+							data-testid="radar-audio-toggle"
+							aria-pressed={notificationsStore.sound.enabled}
+							aria-label={notificationsStore.sound.enabled ? 'Mute alert audio' : 'Enable alert audio'}
+							onclick={() =>
+								void notificationsStore.setSoundEnabled(!notificationsStore.sound.enabled)}
+							class="inline-flex h-8 items-center gap-1.5 rounded-md border border-input bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+						>
+							{#if notificationsStore.sound.enabled}
+								<Volume2 class="size-3.5 text-emerald-500" aria-hidden="true" />
+								<span class="hidden sm:inline">Armed</span>
+							{:else}
+								<VolumeX class="size-3.5 text-muted-foreground" aria-hidden="true" />
+								<span class="hidden sm:inline">Muted</span>
+							{/if}
+						</button>
+					{/if}
+
+					<NotificationBell compact popoverClass="z-50" />
+				{/if}
+			{/snippet}
+		</RadarToolbar>
 
 		{#if refreshError}
 			<div

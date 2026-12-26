@@ -39,10 +39,13 @@
 	} from '$lib/auth/session-marker';
 	import SessionIdleWarningModal from '$lib/components/auth/SessionIdleWarningModal.svelte';
 	import HelpMenu from '$lib/components/layout/HelpMenu.svelte';
+	import NotificationBell from '$lib/components/notifications/NotificationBell.svelte';
+	import NotificationToastStack from '$lib/components/notifications/NotificationToastStack.svelte';
 	import ThemeSwitcher from '$lib/components/ThemeSwitcher.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
+	import { notificationsStore } from '$lib/stores/notifications.svelte';
 	import type { PageData } from './$types';
 
 	const SIDEBAR_STORAGE_KEY = 'suar-sidebar-collapsed';
@@ -164,6 +167,18 @@
 		};
 	});
 
+	$effect(() => {
+		const authenticated = Boolean(data.user && !data.bootstrapIssue);
+		if (!authenticated) {
+			notificationsStore.stop();
+			return;
+		}
+		notificationsStore.start();
+		return () => {
+			notificationsStore.stop();
+		};
+	});
+
 	function toggleSidebar() {
 		sidebarCollapsed = !sidebarCollapsed;
 		try {
@@ -187,6 +202,7 @@
 		if (signingOut) return;
 		signingOut = true;
 		beginManualSignOut();
+		notificationsStore.stop();
 		try {
 			await logout();
 		} catch {
@@ -305,6 +321,7 @@
 			</div>
 
 			<div class="flex items-center gap-2.5 sm:gap-3">
+				<NotificationBell />
 				<ThemeSwitcher compact />
 				<HelpMenu />
 
@@ -397,4 +414,5 @@
 			onExpired={handleSessionExpired}
 		/>
 	{/if}
+	<NotificationToastStack compact={notificationsStore.radarFullscreen} />
 {/if}
