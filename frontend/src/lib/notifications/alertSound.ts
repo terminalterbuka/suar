@@ -198,12 +198,11 @@ export class AlertSoundController {
 
 	dispose(): void {
 		this.detachArmListeners();
-		if (this.ctx && typeof this.ctx.close === 'function') {
-			try {
-				void this.ctx.close();
-			} catch {
+		const ctx = this.ctx;
+		if (ctx && typeof ctx.close === 'function') {
+			void Promise.resolve(ctx.close()).catch(() => {
 				// Ignore teardown errors.
-			}
+			});
 		}
 		this.ctx = null;
 		this.lastPlayedAt = 0;

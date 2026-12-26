@@ -84,11 +84,21 @@ function computeDesktopPermission(): DesktopPermissionState {
 	return 'unsupported';
 }
 
+let fallbackTabSeq = 0;
+
 function generateTabId(): string {
-	if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-		return crypto.randomUUID();
+	if (typeof crypto !== 'undefined') {
+		if (typeof crypto.randomUUID === 'function') {
+			return crypto.randomUUID();
+		}
+		if (typeof crypto.getRandomValues === 'function') {
+			const buf = new Uint32Array(2);
+			crypto.getRandomValues(buf);
+			return `tab-${buf[0].toString(36)}-${buf[1].toString(36)}`;
+		}
 	}
-	return `tab-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+	fallbackTabSeq += 1;
+	return `tab-${Date.now()}-${fallbackTabSeq}`;
 }
 
 export function createNotificationsStore(deps: NotificationsStoreDeps = {}) {
