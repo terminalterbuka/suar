@@ -59,6 +59,7 @@ export interface Runbook {
 	defaultScopeType: RunbookDefaultScopeType;
 	defaultScopeId: number | null;
 	parameters: ParameterDef[];
+	mcp_allowed?: boolean;
 	createdBy: number | null;
 	updatedBy: number | null;
 	createdAt: string;
@@ -76,6 +77,7 @@ export interface RunbookInput {
 	defaultScopeType: RunbookDefaultScopeType;
 	defaultScopeId: number | null;
 	parameters: ParameterDef[];
+	mcp_allowed?: boolean;
 }
 
 export interface RunbooksSummary {

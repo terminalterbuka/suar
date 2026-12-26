@@ -7,9 +7,9 @@
 		KeyRound,
 		Loader2,
 		Plus,
+		ShieldAlert,
 		Terminal,
-		Trash2,
-		X
+		Trash2
 	} from '@lucide/svelte';
 	import { ApiError } from '$lib/api/client';
 	import {
@@ -18,11 +18,17 @@
 		listMCPTokens,
 		revokeMCPToken
 	} from '$lib/mcp/client';
-	import { formatMcpToolLabel, getMcpToolMetadata } from '$lib/mcp/tools';
+	import {
+		formatMcpToolLabel,
+		getMcpToolMetadata,
+		isMutatingMcpScope
+	} from '$lib/mcp/tools';
 	import type {
 		CreateMCPTokenResponse,
+		MCPScopeDescriptor,
 		MCPStatusResponse,
-		MCPTokenRecord
+		MCPTokenRecord,
+		MCPToolDetail
 	} from '$lib/mcp/types';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -49,6 +55,7 @@
 
 	let tokenName = $state('');
 	let expiresInDays = $state(30);
+	let selectedScopes = $state<string[]>(['observability:read']);
 	let selectedTools = $state<string[]>([]);
 	let creating = $state(false);
 	let revokingId = $state<number | null>(null);
@@ -59,6 +66,42 @@
 	let activeClientTab = $state<ClientTab>('claude');
 	let tokenCopied = $state(false);
 	let snippetCopied = $state(false);
+
+	const availableScopes = $derived<MCPScopeDescriptor[]>(status?.available_scopes ?? []);
+	const hasScopeMatrix = $derived(availableScopes.length > 0);
+	const toolDetailsByName = $derived.by(() => {
+		const map = new Map<string, MCPToolDetail>();
+		for (const td of status?.tool_details ?? []) {
+			map.set(td.name, td);
+		}
+		return map;
+	});
+	const toolsByScope = $derived.by(() => {
+		const map = new Map<string, MCPToolDetail[]>();
+		for (const td of status?.tool_details ?? []) {
+			const sc = td.scope || 'observability:read';
+			const list = map.get(sc) ?? [];
+			list.push(td);
+			map.set(sc, list);
+		}
+		return map;
+	});
+	const filteredAvailableTools = $derived.by(() => {
+		const all = status?.available_tools ?? [];
+		if (!hasScopeMatrix) return all;
+		const scopeSet = new Set(selectedScopes);
+		return all.filter((name) => {
+			const td = toolDetailsByName.get(name);
+			if (!td?.scope) return scopeSet.has('observability:read');
+			return scopeSet.has(td.scope);
+		});
+	});
+	const hasMutatingScopeSelected = $derived(
+		selectedScopes.some((sc) => {
+			const desc = availableScopes.find((item) => item.scope === sc);
+			return desc ? desc.mutating : isMutatingMcpScope(sc);
+		})
+	);
 
 	const mcpEndpointUrl = $derived.by(() => {
 		if (typeof window !== 'undefined' && window.location?.origin) {
@@ -138,6 +181,12 @@
 			if (signal?.aborted) return;
 			status = st;
 			tokens = list;
+			if (st.available_scopes && st.available_scopes.length > 0) {
+				const defaults = st.available_scopes.filter((s) => s.default).map((s) => s.scope);
+				selectedScopes = defaults.length > 0 ? defaults : [st.available_scopes[0].scope];
+			} else {
+				selectedScopes = ['observability:read'];
+			}
 		} catch (err) {
 			if (err instanceof ApiError && err.code === 'aborted') return;
 			if (err instanceof ApiError && err.status === 401) {
@@ -158,6 +207,20 @@
 		void loadMCP(controller.signal);
 		return () => controller.abort();
 	});
+
+	function toggleScopeSelection(scope: string): void {
+		if (selectedScopes.includes(scope)) {
+			selectedScopes = selectedScopes.filter((s) => s !== scope);
+		} else {
+			selectedScopes = [...selectedScopes, scope];
+		}
+		// Drop any explicitly selected allowed_tools that no longer belong to an active scope.
+		const nextSet = new Set(selectedScopes);
+		selectedTools = selectedTools.filter((tool) => {
+			const td = toolDetailsByName.get(tool);
+			return nextSet.has(td?.scope || 'observability:read');
+		});
+	}
 
 	function toggleToolSelection(tool: string): void {
 		if (selectedTools.includes(tool)) {
@@ -183,12 +246,17 @@
 			actionError = 'Expiration must be between 1 and 365 days.';
 			return;
 		}
+		if (hasScopeMatrix && selectedScopes.length === 0) {
+			actionError = 'Select at least one permission scope.';
+			return;
+		}
 
 		creating = true;
 		try {
 			const res = await createMCPToken({
 				name,
 				expires_in_days: days,
+				...(hasScopeMatrix ? { scopes: [...selectedScopes] } : {}),
 				...(selectedTools.length > 0 ? { allowed_tools: selectedTools } : {})
 			});
 			createdSecret = res;
@@ -198,6 +266,10 @@
 			tokens = [res.token_info, ...tokens];
 			tokenName = '';
 			selectedTools = [];
+			if (availableScopes.length > 0) {
+				const defaults = availableScopes.filter((s) => s.default).map((s) => s.scope);
+				selectedScopes = defaults.length > 0 ? defaults : [availableScopes[0].scope];
+			}
 		} catch (err) {
 			if (err instanceof ApiError && err.status === 401) {
 				onUnauthorized?.();
@@ -341,9 +413,9 @@
 			</div>
 		{:else if status && status.enabled}
 			<p class="text-xs text-muted-foreground">
-				Issue read-only Bearer tokens (<code class="font-mono">suar_mcp_…</code>) for AI coding
-				assistants. MCP queries PostgreSQL only and never opens SSH connections or accesses Vault
-				secrets.
+				Issue scoped Bearer tokens (<code class="font-mono">suar_mcp_…</code>) for AI coding
+				assistants. Tokens default to least-privilege <code class="font-mono">observability:read</code>;
+				every invocation is RBAC-enforced and fail-closed audited (<code class="font-mono">source=mcp</code>).
 			</p>
 
 			<form autocomplete="off" class="space-y-3 rounded-md border border-border bg-muted/20 p-3" onsubmit={handleCreateToken} novalidate>
@@ -395,7 +467,78 @@
 					</div>
 				</div>
 
-				{#if status.available_tools.length > 0}
+				{#if hasScopeMatrix}
+					<div class="space-y-2" data-testid="mcp-scope-matrix">
+						<div class="flex items-center justify-between text-xs">
+							<span class="font-medium text-foreground">Permission scopes</span>
+							<span class="text-[11px] text-muted-foreground">
+								{selectedScopes.length} selected
+							</span>
+						</div>
+
+						<div class="space-y-2">
+							{#each availableScopes as sc (sc.scope)}
+								{@const scopeTools = toolsByScope.get(sc.scope) ?? []}
+								<label
+									data-testid={`mcp-scope-option-${sc.scope}`}
+									class="flex cursor-pointer items-start gap-2.5 rounded-md border border-border/80 bg-background px-3 py-2.5 text-xs transition-colors hover:bg-muted/30"
+								>
+									<input
+										type="checkbox"
+										checked={selectedScopes.includes(sc.scope)}
+										onchange={() => toggleScopeSelection(sc.scope)}
+										disabled={creating}
+										data-testid={`mcp-scope-checkbox-${sc.scope}`}
+										class="mt-0.5 size-3.5 shrink-0 accent-primary"
+									/>
+									<div class="min-w-0 flex-1 space-y-1">
+										<div class="flex flex-wrap items-center gap-1.5">
+											<span class="font-medium text-foreground">{sc.label}</span>
+											<code class="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-foreground">
+												{sc.scope}
+											</code>
+											{#if sc.mutating}
+												<Badge
+													variant="outline"
+													class="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-800 dark:text-amber-300"
+												>
+													Mutating / Opt-in
+												</Badge>
+											{:else}
+												<Badge variant="secondary" class="text-[10px]">
+													{sc.default ? 'Read-only · Default' : 'Read-only · Opt-in'}
+												</Badge>
+											{/if}
+										</div>
+										<p class="text-[11px] text-muted-foreground">{sc.description}</p>
+										{#if scopeTools.length > 0}
+											<p class="text-[10px] text-muted-foreground">
+												Covers {scopeTools.length} {scopeTools.length === 1 ? 'tool' : 'tools'}:
+												<span class="font-mono text-foreground/80">
+													{scopeTools.map((t) => t.name).join(', ')}
+												</span>
+											</p>
+										{/if}
+									</div>
+								</label>
+							{/each}
+						</div>
+
+						{#if hasMutatingScopeSelected}
+							<div
+								data-testid="mcp-mutating-warning"
+								class="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200"
+							>
+								<ShieldAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+								<span>
+									Opt-in mutating scopes remain bound by your Suar RBAC role and access scope, are fail-closed audited (<code class="font-mono">source=mcp</code>), and <code class="font-mono">runbooks:execute</code> only runs runbooks explicitly marked <strong>Allow MCP execution</strong>.
+								</span>
+							</div>
+						{/if}
+					</div>
+				{/if}
+
+				{#if filteredAvailableTools.length > 0}
 					<div class="space-y-1.5">
 						<div class="flex items-center justify-between text-xs">
 							<span class="font-medium text-foreground">Allowed tools (optional subset)</span>
@@ -406,7 +549,7 @@
 							</span>
 						</div>
 						<div class="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="mcp-tool-checkboxes">
-							{#each status.available_tools as tool (tool)}
+							{#each filteredAvailableTools as tool (tool)}
 								{@const toolMeta = getMcpToolMetadata(tool)}
 								<label
 									title={tool}
@@ -474,6 +617,18 @@
 								<tr data-testid={`mcp-token-row-${tok.id}`}>
 									<td class="px-3 py-2 font-medium text-foreground">
 										<div>{tok.name}</div>
+										<div class="mt-1 flex flex-wrap gap-1" data-testid={`mcp-token-scopes-${tok.id}`}>
+											{#each (tok.scopes && tok.scopes.length > 0 ? tok.scopes : ['observability:read']) as sc (sc)}
+												<Badge
+													variant="outline"
+													class="font-mono text-[10px] font-normal {isMutatingMcpScope(sc)
+														? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+														: 'border-border bg-muted/40 text-muted-foreground'}"
+												>
+													{sc}
+												</Badge>
+											{/each}
+										</div>
 										{#if tok.allowed_tools && tok.allowed_tools.length > 0}
 											<div class="mt-1 flex flex-wrap gap-1" data-testid={`mcp-token-tools-${tok.id}`}>
 												{#each tok.allowed_tools as tool (tool)}
@@ -576,6 +731,24 @@
 						</Button>
 					</div>
 				</div>
+
+				{#if createdSecret.token_info.scopes && createdSecret.token_info.scopes.length > 0}
+					<div class="space-y-1.5" data-testid="mcp-created-token-scopes">
+						<span class="block font-medium text-foreground">Granted Scopes</span>
+						<div class="flex flex-wrap gap-1.5">
+							{#each createdSecret.token_info.scopes as sc (sc)}
+								<Badge
+									variant="outline"
+									class="font-mono text-[11px] font-normal {isMutatingMcpScope(sc)
+										? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+										: ''}"
+								>
+									{sc}
+								</Badge>
+							{/each}
+						</div>
+					</div>
+				{/if}
 
 				{#if createdSecret.token_info.allowed_tools && createdSecret.token_info.allowed_tools.length > 0}
 					<div class="space-y-1.5" data-testid="mcp-created-token-tools">

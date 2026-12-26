@@ -7,8 +7,9 @@
 </script>
 
 <script lang="ts">
-	import { AlertCircle, Loader2, Plus, Trash2, X } from '@lucide/svelte';
+	import { AlertCircle, Bot, Loader2, Plus, Trash2 } from '@lucide/svelte';
 	import { listGroups, listServers, listTags } from '$lib/api/client';
+	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
 	import ModalShell from '$lib/components/ui/ModalShell.svelte';
@@ -25,10 +26,12 @@
 
 	let {
 		modal,
+		isAdmin = false,
 		onClose,
 		onSuccess
 	}: {
 		modal: RunbookEditorModalState | null;
+		isAdmin?: boolean;
 		onClose: () => void;
 		onSuccess: (notice: string) => Promise<void> | void;
 	} = $props();
@@ -60,6 +63,7 @@
 	let maxConcurrency = $state<string | number>('5');
 	let parameters = $state<ParamDraft[]>([]);
 	let script = $state('');
+	let mcpAllowed = $state(false);
 
 	let scopeOptions = $state<SelectOption[]>([]);
 	let scopeLoading = $state(false);
@@ -118,6 +122,7 @@
 			maxConcurrency = '5';
 			parameters = [];
 			script = '';
+			mcpAllowed = false;
 			scopeOptions = [];
 			scopeLoading = false;
 			scopeError = null;
@@ -142,6 +147,7 @@
 				uid: nextParamUid++
 			}));
 			script = rb.script;
+			mcpAllowed = Boolean(rb.mcp_allowed);
 			void loadScopeTargets(rb.defaultScopeType);
 		}
 	});
@@ -264,7 +270,8 @@
 			maxConcurrency: concNum,
 			defaultScopeType,
 			defaultScopeId: parsedScopeId,
-			parameters: cleanedParams
+			parameters: cleanedParams,
+			...(isAdmin ? { mcp_allowed: mcpAllowed } : {})
 		};
 
 		busy = true;
@@ -599,6 +606,32 @@
 							class="w-full rounded-md border border-input bg-surface-code p-3 font-mono text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 						></textarea>
 					</div>
+
+					{#if isAdmin}
+						<div class="space-y-1 rounded-md border border-border bg-muted/20 p-3">
+							<label class="flex items-center gap-2 text-xs font-medium text-foreground">
+								<input
+									type="checkbox"
+									bind:checked={mcpAllowed}
+									disabled={busy}
+									data-testid="runbook-mcp-allowed"
+									class="size-3.5 rounded border border-input accent-primary"
+								/>
+								<span>Allow MCP execution</span>
+							</label>
+							<p class="text-[11px] text-muted-foreground">
+								Allows MCP tokens with the <code class="font-mono">runbooks:execute</code> scope to trigger this runbook. Disabled by default.
+							</p>
+						</div>
+					{:else if isEdit && modal?.kind === 'edit' && modal.runbook.mcp_allowed}
+						<div class="flex items-center gap-2 rounded-md border border-border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+							<Bot class="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
+							<Badge variant="secondary" data-testid="runbook-mcp-allowed-readonly" class="text-[10px]">
+								MCP Allowed
+							</Badge>
+							<span>Only administrators can modify MCP execution eligibility.</span>
+						</div>
+					{/if}
 				</Card.Content>
 
 				<Card.Footer class="flex justify-end gap-2 border-t border-border px-5 py-3.5 [.border-t]:pt-3.5">

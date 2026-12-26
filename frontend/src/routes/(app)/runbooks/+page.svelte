@@ -78,6 +78,7 @@
 	const canReadRunbooks = $derived(hasPermission(currentUser, 'runbooks.read'));
 	const canExecuteRunbooks = $derived(hasPermission(currentUser, 'runbooks.execute'));
 	const canManageRunbooks = $derived(hasPermission(currentUser, 'runbooks.manage'));
+	const isAdmin = $derived(currentUser?.role === 'admin');
 	const hasAnyLibraryAction = $derived(canExecuteRunbooks || canManageRunbooks);
 	const isEmptyRestrictedScope = $derived(
 		currentUser?.accessScope === 'restricted' &&
@@ -674,7 +675,18 @@
 									{#each filteredRunbooks as rb (rb.id)}
 										<tr class="transition-colors hover:bg-muted/20" data-testid={`runbook-row-${rb.id}`}>
 											<td class="px-4 py-2.5 align-middle">
-												<div class="text-xs font-medium text-foreground">{rb.name}</div>
+												<div class="flex flex-wrap items-center gap-1.5">
+													<span class="text-xs font-medium text-foreground">{rb.name}</span>
+													{#if rb.mcp_allowed}
+														<Badge
+															variant="outline"
+															data-testid={`runbook-mcp-badge-${rb.id}`}
+															class="border-sky-500/40 bg-sky-500/10 text-[10px] text-sky-800 dark:text-sky-300"
+														>
+															MCP Allowed
+														</Badge>
+													{/if}
+												</div>
 												{#if rb.description}
 													<div class="max-w-md truncate text-[11px] text-muted-foreground">
 														{rb.description}
@@ -1038,6 +1050,7 @@
 
 <RunbookEditorModal
 	modal={editorModal}
+	{isAdmin}
 	onClose={() => (editorModal = null)}
 	onSuccess={handleEditorSuccess}
 />

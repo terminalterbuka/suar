@@ -493,7 +493,8 @@ describe('runbooks page', () => {
 						required: true,
 						secret: false
 					}
-				]
+				],
+				mcp_allowed: false
 			});
 		});
 		expect(screen.queryByRole('dialog')).toBeNull();
@@ -654,5 +655,26 @@ describe('runbooks page', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Cancel run 202' }));
 		await waitFor(() => expect(vi.mocked(cancelRunbookRun)).toHaveBeenCalledWith(202));
 		expect(screen.getByTestId('runbooks-status-notice')).toHaveTextContent('Canceled run #202.');
+	});
+
+	it('renders MCP Allowed badge only on runbooks with mcp_allowed=true', async () => {
+		vi.mocked(listRunbooks).mockResolvedValueOnce({
+			items: [
+				{ ...sampleRunbooks[0], mcp_allowed: true },
+				{ ...sampleRunbooks[1], mcp_allowed: false }
+			],
+			summary: {
+				totalRunbooks: 2,
+				activeRuns: 0,
+				completed24h: 0,
+				failedOrPartial24h: 0
+			}
+		});
+
+		render(RunbooksPage);
+		await waitFor(() => expect(screen.getByTestId('runbook-row-1')).toBeTruthy());
+
+		expect(screen.getByTestId('runbook-mcp-badge-1')).toHaveTextContent('MCP Allowed');
+		expect(screen.queryByTestId('runbook-mcp-badge-2')).toBeNull();
 	});
 });
