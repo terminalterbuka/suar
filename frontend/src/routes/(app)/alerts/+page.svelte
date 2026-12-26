@@ -58,6 +58,7 @@
 	import AlertRuleModal, {
 		type AlertRuleModalState
 	} from '$lib/components/alerts/AlertRuleModal.svelte';
+	import IncidentsTab from '$lib/components/alerts/IncidentsTab.svelte';
 	import MaintenanceTab from '$lib/components/alerts/MaintenanceTab.svelte';
 	import ScheduledReportsTab from '$lib/components/triage/ScheduledReportsTab.svelte';
 	import { ActionMenu, type ActionMenuItem } from '$lib/components/ui/action-menu';
@@ -68,7 +69,7 @@
 	import { Select, type SelectOption } from '$lib/components/ui/select';
 	import { formatAbsoluteTime, formatPercent, formatRelativeTime, formatUtcTime } from '$lib/fleet/format';
 
-	type AlertTab = 'history' | 'rules' | 'channels' | 'schedules' | 'maintenance';
+	type AlertTab = 'history' | 'incidents' | 'rules' | 'channels' | 'schedules' | 'maintenance';
 	type DeleteTarget =
 		| { kind: 'rule'; rule: AlertRule }
 		| { kind: 'channel'; channel: AlertChannel };
@@ -166,6 +167,7 @@
 	let activeTab = $state<AlertTab>('history');
 	let schedulesRefreshKey = $state(0);
 	let maintenanceRefreshKey = $state(0);
+	let incidentsRefreshKey = $state(0);
 
 	let summary = $state<AlertOverviewSummary>({
 		firingCount: 0,
@@ -595,6 +597,8 @@
 							schedulesRefreshKey += 1;
 						} else if (activeTab === 'maintenance') {
 							maintenanceRefreshKey += 1;
+						} else if (activeTab === 'incidents') {
+							incidentsRefreshKey += 1;
 						}
 						void loadWorkspace();
 					}}
@@ -735,6 +739,20 @@
 					: 'border-transparent text-muted-foreground hover:text-foreground'}"
 			>
 				<span>Maintenance</span>
+			</button>
+
+			<button
+				type="button"
+				role="tab"
+				id="tab-incidents"
+				aria-selected={activeTab === 'incidents'}
+				aria-controls="panel-incidents"
+				onclick={() => (activeTab = 'incidents')}
+				class="inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring {activeTab === 'incidents'
+					? 'border-primary text-foreground'
+					: 'border-transparent text-muted-foreground hover:text-foreground'}"
+			>
+				<span>Incidents</span>
 			</button>
 		</div>
 
@@ -1381,12 +1399,23 @@
 					}}
 				/>
 			</div>
-		{:else}
+		{:else if activeTab === 'maintenance'}
 			<div id="panel-maintenance" role="tabpanel" aria-labelledby="tab-maintenance">
 				<MaintenanceTab
 					{canManageAlerts}
 					allowAllScope={currentUser?.accessScope !== 'restricted'}
 					refreshSignal={maintenanceRefreshKey}
+					onNotice={(msg) => (statusNotice = msg)}
+					onUnauthorized={async () => {
+						await goto('/login?reason=expired');
+					}}
+				/>
+			</div>
+		{:else}
+			<div id="panel-incidents" role="tabpanel" aria-labelledby="tab-incidents">
+				<IncidentsTab
+					{canManageAlerts}
+					refreshSignal={incidentsRefreshKey}
 					onNotice={(msg) => (statusNotice = msg)}
 					onUnauthorized={async () => {
 						await goto('/login?reason=expired');
