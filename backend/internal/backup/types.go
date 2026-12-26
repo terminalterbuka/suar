@@ -77,16 +77,17 @@ type ExportSelection struct {
 
 // EntityCounts summarizes record counts per configuration entity.
 type EntityCounts struct {
-	ServerGroups     int `json:"serverGroups"`
-	ServerTags       int `json:"serverTags"`
-	SSHKeys          int `json:"sshKeys"`
-	Servers          int `json:"servers"`
-	WatchlistItems   int `json:"watchlistItems"`
-	AlertChannels    int `json:"alertChannels"`
-	AlertRules       int `json:"alertRules"`
-	Runbooks         int `json:"runbooks"`
-	RunbookSchedules int `json:"runbookSchedules"`
-	Probes           int `json:"probes"`
+	ServerGroups      int `json:"serverGroups"`
+	ServerTags        int `json:"serverTags"`
+	SSHKeys           int `json:"sshKeys"`
+	Servers           int `json:"servers"`
+	WatchlistItems    int `json:"watchlistItems"`
+	AlertChannels     int `json:"alertChannels"`
+	AlertRules        int `json:"alertRules"`
+	AlertRoutingRules int `json:"alertRoutingRules"`
+	Runbooks          int `json:"runbooks"`
+	RunbookSchedules  int `json:"runbookSchedules"`
+	Probes            int `json:"probes"`
 }
 
 // PreviewConflict describes one entity in the bundle that collides with existing state.
@@ -123,21 +124,22 @@ type RestoreResult struct {
 // a .suarbak envelope. Cross-entity links use unique logical Ref strings rather
 // than database auto-increment IDs.
 type BundlePayload struct {
-	Format           string                 `json:"format"`
-	Version          int                    `json:"version"`
-	ExportedAt       time.Time              `json:"exportedAt"`
-	SuarVersion      string                 `json:"suarVersion"`
-	Selection        ExportSelection        `json:"selection"`
-	ServerGroups     []GroupEntry           `json:"serverGroups,omitempty"`
-	ServerTags       []TagEntry             `json:"serverTags,omitempty"`
-	SSHKeys          []SSHKeyEntry          `json:"sshKeys,omitempty"`
-	Servers          []ServerEntry          `json:"servers,omitempty"`
-	WatchlistItems   []WatchlistEntry       `json:"watchlistItems,omitempty"`
-	AlertChannels    []AlertChannelEntry    `json:"alertChannels,omitempty"`
-	AlertRules       []AlertRuleEntry       `json:"alertRules,omitempty"`
-	Runbooks         []RunbookEntry         `json:"runbooks,omitempty"`
-	RunbookSchedules []RunbookScheduleEntry `json:"runbookSchedules,omitempty"`
-	Probes           []ProbeEntry           `json:"probes,omitempty"`
+	Format            string                  `json:"format"`
+	Version           int                     `json:"version"`
+	ExportedAt        time.Time               `json:"exportedAt"`
+	SuarVersion       string                  `json:"suarVersion"`
+	Selection         ExportSelection         `json:"selection"`
+	ServerGroups      []GroupEntry            `json:"serverGroups,omitempty"`
+	ServerTags        []TagEntry              `json:"serverTags,omitempty"`
+	SSHKeys           []SSHKeyEntry           `json:"sshKeys,omitempty"`
+	Servers           []ServerEntry           `json:"servers,omitempty"`
+	WatchlistItems    []WatchlistEntry        `json:"watchlistItems,omitempty"`
+	AlertChannels     []AlertChannelEntry     `json:"alertChannels,omitempty"`
+	AlertRules        []AlertRuleEntry        `json:"alertRules,omitempty"`
+	AlertRoutingRules []AlertRoutingRuleEntry `json:"alertRoutingRules,omitempty"`
+	Runbooks          []RunbookEntry          `json:"runbooks,omitempty"`
+	RunbookSchedules  []RunbookScheduleEntry  `json:"runbookSchedules,omitempty"`
+	Probes            []ProbeEntry            `json:"probes,omitempty"`
 }
 
 // ProbeEntry represents a portable endpoint_probes configuration row (no results/last_* state).
@@ -226,12 +228,38 @@ type WatchlistEntry struct {
 
 // AlertChannelSecret holds decrypted alert channel credentials inside the bundle.
 type AlertChannelSecret struct {
-	BotToken          string `json:"botToken,omitempty"`
-	ChatID            string `json:"chatId,omitempty"`
-	URL               string `json:"url,omitempty"`
-	Secret            string `json:"secret,omitempty"`
-	CustomHeaderName  string `json:"customHeaderName,omitempty"`
-	CustomHeaderValue string `json:"customHeaderValue,omitempty"`
+	BotToken          string   `json:"botToken,omitempty"`
+	ChatID            string   `json:"chatId,omitempty"`
+	URL               string   `json:"url,omitempty"`
+	Secret            string   `json:"secret,omitempty"`
+	CustomHeaderName  string   `json:"customHeaderName,omitempty"`
+	CustomHeaderValue string   `json:"customHeaderValue,omitempty"`
+	NtfyServerURL     string   `json:"ntfyServerUrl,omitempty"`
+	NtfyTopic         string   `json:"ntfyTopic,omitempty"`
+	NtfyAuthMode      string   `json:"ntfyAuthMode,omitempty"`
+	NtfyUsername      string   `json:"ntfyUsername,omitempty"`
+	NtfySecret        string   `json:"ntfySecret,omitempty"`
+	SMTPHost          string   `json:"smtpHost,omitempty"`
+	SMTPPort          int      `json:"smtpPort,omitempty"`
+	SMTPTLSMode       string   `json:"smtpTlsMode,omitempty"`
+	SMTPUsername      string   `json:"smtpUsername,omitempty"`
+	SMTPPassword      string   `json:"smtpPassword,omitempty"`
+	SMTPFromAddress   string   `json:"smtpFromAddress,omitempty"`
+	SMTPToAddresses   []string `json:"smtpToAddresses,omitempty"`
+	SMTPSubjectPrefix string   `json:"smtpSubjectPrefix,omitempty"`
+}
+
+// AlertRoutingRuleEntry represents a portable alert_routing_rules row.
+type AlertRoutingRuleEntry struct {
+	Ref             string   `json:"ref"`
+	Name            string   `json:"name"`
+	Enabled         bool     `json:"enabled"`
+	Priority        int      `json:"priority"`
+	ChannelRef      string   `json:"channelRef"`
+	Severities      []string `json:"severities,omitempty"`
+	GroupRef        *string  `json:"groupRef,omitempty"`
+	GroupTargetName *string  `json:"groupTargetName,omitempty"`
+	StopOnMatch     bool     `json:"stopOnMatch"`
 }
 
 // AlertChannelEntry represents a portable alert_channels row.

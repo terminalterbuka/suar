@@ -103,6 +103,12 @@ func channelTargetHint(kind string, cfg alerts.ChannelSecretConfig) string {
 			return u.Host
 		}
 	}
+	if kind == alerts.KindNtfy {
+		return alerts.NtfyTargetHint(cfg.NtfyServerURL, cfg.NtfyTopic)
+	}
+	if kind == alerts.KindSMTP {
+		return alerts.SMTPTargetHint(cfg.SMTPHost, cfg.SMTPPort, cfg.SMTPToAddresses)
+	}
 	return ""
 }
 
@@ -623,7 +629,44 @@ func (s *Store) exportAlerts(ctx context.Context, payload *BundlePayload, groupR
 			}
 		}
 	}
-	return rcRows.Err()
+	if err := rcRows.Err(); err != nil {
+		return err
+	}
+
+	rrRows, err := s.db.QueryContext(ctx, `
+		SELECT id, name, enabled, priority, channel_id, severities, group_id, stop_on_match
+		FROM alert_routing_rules
+		ORDER BY priority ASC, id ASC`)
+	if err != nil {
+		return err
+	}
+	defer rrRows.Close()
+	for rrRows.Next() {
+		var id, cid int64
+		var entry AlertRoutingRuleEntry
+		var groupID sql.NullInt64
+		if err := rrRows.Scan(
+			&id, &entry.Name, &entry.Enabled, &entry.Priority, &cid,
+			&entry.Severities, &groupID, &entry.StopOnMatch,
+		); err != nil {
+			return err
+		}
+		chRef, ok := chIDToRef[cid]
+		if !ok {
+			continue
+		}
+		entry.ChannelRef = chRef
+		if groupID.Valid {
+			if gref, ok := groupRefs[groupID.Int64]; ok {
+				entry.GroupRef = &gref
+			} else if gname, ok := groupNames[groupID.Int64]; ok {
+				entry.GroupTargetName = &gname
+			}
+		}
+		entry.Ref = fmt.Sprintf("route-%d", len(payload.AlertRoutingRules)+1)
+		payload.AlertRoutingRules = append(payload.AlertRoutingRules, entry)
+	}
+	return rrRows.Err()
 }
 
 func (s *Store) exportRunbooks(ctx context.Context, payload *BundlePayload, groupRefs, tagRefs, serverRefs, groupNames, tagNames, serverNames map[int64]string) error {

@@ -7,6 +7,16 @@ import "time"
 const (
 	KindTelegram = "telegram"
 	KindWebhook  = "webhook"
+	KindNtfy     = "ntfy"
+	KindSMTP     = "smtp"
+
+	NtfyAuthNone   = "none"
+	NtfyAuthBearer = "bearer"
+	NtfyAuthBasic  = "basic"
+
+	SMTPTLSStartTLS = "starttls"
+	SMTPTLSSMTPS    = "smtps"
+	SMTPTLSNone     = "none"
 
 	SeverityInfo     = "info"
 	SeverityWarning  = "warning"
@@ -68,12 +78,25 @@ const (
 // alert_channels.encrypted_config. It must never be returned in API responses,
 // logs, errors, or audit metadata.
 type ChannelSecretConfig struct {
-	BotToken          string `json:"botToken,omitempty"`
-	ChatID            string `json:"chatId,omitempty"`
-	URL               string `json:"url,omitempty"`
-	Secret            string `json:"secret,omitempty"`
-	CustomHeaderName  string `json:"customHeaderName,omitempty"`
-	CustomHeaderValue string `json:"customHeaderValue,omitempty"`
+	BotToken          string   `json:"botToken,omitempty"`
+	ChatID            string   `json:"chatId,omitempty"`
+	URL               string   `json:"url,omitempty"`
+	Secret            string   `json:"secret,omitempty"`
+	CustomHeaderName  string   `json:"customHeaderName,omitempty"`
+	CustomHeaderValue string   `json:"customHeaderValue,omitempty"`
+	NtfyServerURL     string   `json:"ntfyServerUrl,omitempty"`
+	NtfyTopic         string   `json:"ntfyTopic,omitempty"`
+	NtfyAuthMode      string   `json:"ntfyAuthMode,omitempty"`
+	NtfyUsername      string   `json:"ntfyUsername,omitempty"`
+	NtfySecret        string   `json:"ntfySecret,omitempty"`
+	SMTPHost          string   `json:"smtpHost,omitempty"`
+	SMTPPort          int      `json:"smtpPort,omitempty"`
+	SMTPTLSMode       string   `json:"smtpTlsMode,omitempty"`
+	SMTPUsername      string   `json:"smtpUsername,omitempty"`
+	SMTPPassword      string   `json:"smtpPassword,omitempty"`
+	SMTPFromAddress   string   `json:"smtpFromAddress,omitempty"`
+	SMTPToAddresses   []string `json:"smtpToAddresses,omitempty"`
+	SMTPSubjectPrefix string   `json:"smtpSubjectPrefix,omitempty"`
 }
 
 // Channel is the safe public projection of an alert channel.
@@ -85,8 +108,20 @@ type Channel struct {
 	TargetHint       string
 	HasSecret        bool
 	CustomHeaderName string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	// Safe non-secret metadata projections for ntfy and smtp channels.
+	NtfyServerURL     string
+	NtfyTopic         string
+	NtfyAuthMode      string
+	NtfyUsername      string
+	SMTPHost          string
+	SMTPPort          int
+	SMTPTLSMode       string
+	SMTPUsername      string
+	SMTPFromAddress   string
+	SMTPToAddresses   []string
+	SMTPSubjectPrefix string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 type channelRow struct {
@@ -117,6 +152,29 @@ type WebhookChannelPatch struct {
 	CustomHeaderValue string
 }
 
+// NtfyChannelInput carries ntfy configuration when creating or updating a channel.
+type NtfyChannelInput struct {
+	ServerURL   string
+	Topic       string
+	AuthMode    string
+	Username    string
+	Secret      string
+	ClearSecret bool
+}
+
+// SMTPChannelInput carries SMTP configuration when creating or updating a channel.
+type SMTPChannelInput struct {
+	Host          string
+	Port          int
+	TLSMode       string
+	Username      string
+	Password      string
+	ClearPassword bool
+	FromAddress   string
+	ToAddresses   []string
+	SubjectPrefix string
+}
+
 // CreateChannelInput creates a new alert channel.
 type CreateChannelInput struct {
 	Name     string
@@ -124,6 +182,8 @@ type CreateChannelInput struct {
 	Enabled  *bool
 	Telegram *TelegramChannelInput
 	Webhook  *WebhookChannelInput
+	Ntfy     *NtfyChannelInput
+	SMTP     *SMTPChannelInput
 }
 
 // UpdateChannelInput updates an existing alert channel.
@@ -134,6 +194,8 @@ type UpdateChannelInput struct {
 	ClearSecret bool
 	Telegram    *TelegramChannelInput
 	Webhook     *WebhookChannelPatch
+	Ntfy        *NtfyChannelInput
+	SMTP        *SMTPChannelInput
 }
 
 // TestChannelResult reports the outcome of an immediate test delivery.

@@ -107,16 +107,58 @@ type deliveriesResponse struct {
 	Pagination deliveriesPaginationDTO `json:"pagination"`
 }
 
+type channelNtfyDTO struct {
+	ServerURL string `json:"server_url"`
+	Topic     string `json:"topic"`
+	AuthMode  string `json:"auth_mode"`
+	Username  string `json:"username,omitempty"`
+	HasSecret bool   `json:"has_secret"`
+}
+
+type channelSMTPDTO struct {
+	Host          string   `json:"host"`
+	Port          int      `json:"port"`
+	TLSMode       string   `json:"tls_mode"`
+	Username      string   `json:"username,omitempty"`
+	HasPassword   bool     `json:"has_password"`
+	FromAddress   string   `json:"from_address"`
+	ToAddresses   []string `json:"to_addresses"`
+	SubjectPrefix string   `json:"subject_prefix"`
+}
+
 type channelDTO struct {
-	ID               int64  `json:"id"`
-	Name             string `json:"name"`
-	Kind             string `json:"kind"`
-	Enabled          bool   `json:"enabled"`
-	TargetHint       string `json:"targetHint"`
-	HasSecret        bool   `json:"hasSecret"`
-	CustomHeaderName string `json:"customHeaderName"`
-	CreatedAt        string `json:"createdAt"`
-	UpdatedAt        string `json:"updatedAt"`
+	ID               int64           `json:"id"`
+	Name             string          `json:"name"`
+	Kind             string          `json:"kind"`
+	Enabled          bool            `json:"enabled"`
+	TargetHint       string          `json:"targetHint"`
+	HasSecret        bool            `json:"hasSecret"`
+	CustomHeaderName string          `json:"customHeaderName"`
+	Ntfy             *channelNtfyDTO `json:"ntfy,omitempty"`
+	SMTP             *channelSMTPDTO `json:"smtp,omitempty"`
+	CreatedAt        string          `json:"createdAt"`
+	UpdatedAt        string          `json:"updatedAt"`
+}
+
+type ntfyChannelRequest struct {
+	ServerURL   string `json:"server_url"`
+	Topic       string `json:"topic"`
+	AuthMode    string `json:"auth_mode"`
+	Username    string `json:"username"`
+	Secret      string `json:"secret"`
+	ClearSecret bool   `json:"clear_secret"`
+}
+
+type smtpChannelRequest struct {
+	Host          string   `json:"host"`
+	Port          int      `json:"port"`
+	TLSMode       string   `json:"tls_mode"`
+	Username      string   `json:"username"`
+	Password      string   `json:"password"`
+	ClearPassword bool     `json:"clear_password"`
+	FromAddress   string   `json:"from_address"`
+	ToAddresses   []string `json:"to_addresses"`
+	SubjectPrefix string   `json:"subject_prefix"`
 }
 
 type telegramChannelRequest struct {
@@ -137,6 +179,8 @@ type createChannelRequest struct {
 	Enabled  *bool                   `json:"enabled"`
 	Telegram *telegramChannelRequest `json:"telegram"`
 	Webhook  *webhookChannelRequest  `json:"webhook"`
+	Ntfy     *ntfyChannelRequest     `json:"ntfy"`
+	SMTP     *smtpChannelRequest     `json:"smtp"`
 }
 
 type updateWebhookChannelRequest struct {
@@ -154,6 +198,8 @@ type updateChannelRequest struct {
 	ClearSecret bool                         `json:"clearSecret"`
 	Telegram    *telegramChannelRequest      `json:"telegram"`
 	Webhook     *updateWebhookChannelRequest `json:"webhook"`
+	Ntfy        *ntfyChannelRequest          `json:"ntfy"`
+	SMTP        *smtpChannelRequest          `json:"smtp"`
 }
 
 type testChannelResponse struct {
@@ -288,8 +334,41 @@ func toChannelDTO(c alerts.Channel) channelDTO {
 		TargetHint:       c.TargetHint,
 		HasSecret:        c.HasSecret,
 		CustomHeaderName: c.CustomHeaderName,
+		Ntfy:             toChannelNtfyDTO(c),
+		SMTP:             toChannelSMTPDTO(c),
 		CreatedAt:        timeString(c.CreatedAt),
 		UpdatedAt:        timeString(c.UpdatedAt),
+	}
+}
+
+func toChannelNtfyDTO(c alerts.Channel) *channelNtfyDTO {
+	if c.Kind != alerts.KindNtfy {
+		return nil
+	}
+	return &channelNtfyDTO{
+		ServerURL: c.NtfyServerURL,
+		Topic:     c.NtfyTopic,
+		AuthMode:  c.NtfyAuthMode,
+		Username:  c.NtfyUsername,
+		HasSecret: c.HasSecret,
+	}
+}
+
+func toChannelSMTPDTO(c alerts.Channel) *channelSMTPDTO {
+	if c.Kind != alerts.KindSMTP {
+		return nil
+	}
+	to := make([]string, len(c.SMTPToAddresses))
+	copy(to, c.SMTPToAddresses)
+	return &channelSMTPDTO{
+		Host:          c.SMTPHost,
+		Port:          c.SMTPPort,
+		TLSMode:       c.SMTPTLSMode,
+		Username:      c.SMTPUsername,
+		HasPassword:   c.HasSecret,
+		FromAddress:   c.SMTPFromAddress,
+		ToAddresses:   to,
+		SubjectPrefix: c.SMTPSubjectPrefix,
 	}
 }
 
@@ -385,6 +464,12 @@ func registerAlertRoutes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("POST /api/v1/alerts/rules", manage(handleCreateAlertRule(d)))
 	mux.HandleFunc("PATCH /api/v1/alerts/rules/{id}", manage(handleUpdateAlertRule(d)))
 	mux.HandleFunc("DELETE /api/v1/alerts/rules/{id}", manage(handleDeleteAlertRule(d)))
+
+	mux.HandleFunc("GET /api/v1/alerts/routing-rules", read(handleListAlertRoutingRules(d)))
+	mux.HandleFunc("POST /api/v1/alerts/routing-rules", manage(handleCreateAlertRoutingRule(d)))
+	mux.HandleFunc("PUT /api/v1/alerts/routing-rules/{id}", manage(handleUpdateAlertRoutingRule(d)))
+	mux.HandleFunc("PATCH /api/v1/alerts/routing-rules/{id}", manage(handleUpdateAlertRoutingRule(d)))
+	mux.HandleFunc("DELETE /api/v1/alerts/routing-rules/{id}", manage(handleDeleteAlertRoutingRule(d)))
 }
 
 func handleAlertsOverview(d Deps) http.HandlerFunc {
@@ -562,6 +647,29 @@ func handleCreateAlertChannel(d Deps) http.HandlerFunc {
 				CustomHeaderValue: req.Webhook.CustomHeaderValue,
 			}
 		}
+		if req.Ntfy != nil {
+			in.Ntfy = &alerts.NtfyChannelInput{
+				ServerURL:   req.Ntfy.ServerURL,
+				Topic:       req.Ntfy.Topic,
+				AuthMode:    req.Ntfy.AuthMode,
+				Username:    req.Ntfy.Username,
+				Secret:      req.Ntfy.Secret,
+				ClearSecret: req.Ntfy.ClearSecret,
+			}
+		}
+		if req.SMTP != nil {
+			in.SMTP = &alerts.SMTPChannelInput{
+				Host:          req.SMTP.Host,
+				Port:          req.SMTP.Port,
+				TLSMode:       req.SMTP.TLSMode,
+				Username:      req.SMTP.Username,
+				Password:      req.SMTP.Password,
+				ClearPassword: req.SMTP.ClearPassword,
+				FromAddress:   req.SMTP.FromAddress,
+				ToAddresses:   req.SMTP.ToAddresses,
+				SubjectPrefix: req.SMTP.SubjectPrefix,
+			}
+		}
 		ch, err := d.Alerts.CreateChannel(r.Context(), actorID, in)
 		if writeAlertsError(w, d.Log, err) {
 			return
@@ -603,6 +711,29 @@ func handleUpdateAlertChannel(d Deps) http.HandlerFunc {
 				ClearSecret:       req.Webhook.ClearSecret,
 				CustomHeaderName:  req.Webhook.CustomHeaderName,
 				CustomHeaderValue: req.Webhook.CustomHeaderValue,
+			}
+		}
+		if req.Ntfy != nil {
+			in.Ntfy = &alerts.NtfyChannelInput{
+				ServerURL:   req.Ntfy.ServerURL,
+				Topic:       req.Ntfy.Topic,
+				AuthMode:    req.Ntfy.AuthMode,
+				Username:    req.Ntfy.Username,
+				Secret:      req.Ntfy.Secret,
+				ClearSecret: req.Ntfy.ClearSecret,
+			}
+		}
+		if req.SMTP != nil {
+			in.SMTP = &alerts.SMTPChannelInput{
+				Host:          req.SMTP.Host,
+				Port:          req.SMTP.Port,
+				TLSMode:       req.SMTP.TLSMode,
+				Username:      req.SMTP.Username,
+				Password:      req.SMTP.Password,
+				ClearPassword: req.SMTP.ClearPassword,
+				FromAddress:   req.SMTP.FromAddress,
+				ToAddresses:   req.SMTP.ToAddresses,
+				SubjectPrefix: req.SMTP.SubjectPrefix,
 			}
 		}
 		ch, err := d.Alerts.UpdateChannel(r.Context(), actorID, id, in)

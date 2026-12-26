@@ -29,17 +29,18 @@ type scheduleKey struct {
 }
 
 type existingSnapshot struct {
-	groupsByKey     map[string]int64
-	tagsByKey       map[string]int64
-	sshKeysByName   map[string]int64
-	serversByName   map[string]int64
-	serversByHost   map[hostPortKey]int64
-	channelsByName  map[string]int64
-	rulesByName     map[string]int64
-	runbooksByName  map[string]int64
-	schedulesByKey  map[scheduleKey]int64
-	probesByName    map[string]int64
-	watchlistExists map[watchlistDBKey]struct{}
+	groupsByKey        map[string]int64
+	tagsByKey          map[string]int64
+	sshKeysByName      map[string]int64
+	serversByName      map[string]int64
+	serversByHost      map[hostPortKey]int64
+	channelsByName     map[string]int64
+	rulesByName        map[string]int64
+	routingRulesByName map[string]int64
+	runbooksByName     map[string]int64
+	schedulesByKey     map[scheduleKey]int64
+	probesByName       map[string]int64
+	watchlistExists    map[watchlistDBKey]struct{}
 }
 
 type watchlistDBKey struct {
@@ -51,17 +52,18 @@ type watchlistDBKey struct {
 
 func loadExistingSnapshot(ctx context.Context, q queryable) (*existingSnapshot, error) {
 	sn := &existingSnapshot{
-		groupsByKey:     map[string]int64{},
-		tagsByKey:       map[string]int64{},
-		sshKeysByName:   map[string]int64{},
-		serversByName:   map[string]int64{},
-		serversByHost:   map[hostPortKey]int64{},
-		channelsByName:  map[string]int64{},
-		rulesByName:     map[string]int64{},
-		runbooksByName:  map[string]int64{},
-		schedulesByKey:  map[scheduleKey]int64{},
-		probesByName:    map[string]int64{},
-		watchlistExists: map[watchlistDBKey]struct{}{},
+		groupsByKey:        map[string]int64{},
+		tagsByKey:          map[string]int64{},
+		sshKeysByName:      map[string]int64{},
+		serversByName:      map[string]int64{},
+		serversByHost:      map[hostPortKey]int64{},
+		channelsByName:     map[string]int64{},
+		rulesByName:        map[string]int64{},
+		routingRulesByName: map[string]int64{},
+		runbooksByName:     map[string]int64{},
+		schedulesByKey:     map[scheduleKey]int64{},
+		probesByName:       map[string]int64{},
+		watchlistExists:    map[watchlistDBKey]struct{}{},
 	}
 
 	if err := scanIDKey(ctx, q, `SELECT id, name_key FROM server_groups`, sn.groupsByKey); err != nil {
@@ -77,6 +79,9 @@ func loadExistingSnapshot(ctx context.Context, q queryable) (*existingSnapshot, 
 		return nil, err
 	}
 	if err := scanIDKey(ctx, q, `SELECT id, name FROM alert_rules`, sn.rulesByName); err != nil {
+		return nil, err
+	}
+	if err := scanIDKey(ctx, q, `SELECT id, name FROM alert_routing_rules`, sn.routingRulesByName); err != nil {
 		return nil, err
 	}
 	if err := scanIDKey(ctx, q, `SELECT id, name FROM runbooks`, sn.runbooksByName); err != nil {
@@ -200,16 +205,17 @@ func (s *Store) Preview(ctx context.Context, rawBundle []byte, passphrase string
 		ExportedAt:  payload.ExportedAt,
 		Selection:   payload.Selection,
 		Counts: EntityCounts{
-			ServerGroups:     len(payload.ServerGroups),
-			ServerTags:       len(payload.ServerTags),
-			SSHKeys:          len(payload.SSHKeys),
-			Servers:          len(payload.Servers),
-			WatchlistItems:   len(payload.WatchlistItems),
-			AlertChannels:    len(payload.AlertChannels),
-			AlertRules:       len(payload.AlertRules),
-			Runbooks:         len(payload.Runbooks),
-			RunbookSchedules: len(payload.RunbookSchedules),
-			Probes:           len(payload.Probes),
+			ServerGroups:      len(payload.ServerGroups),
+			ServerTags:        len(payload.ServerTags),
+			SSHKeys:           len(payload.SSHKeys),
+			Servers:           len(payload.Servers),
+			WatchlistItems:    len(payload.WatchlistItems),
+			AlertChannels:     len(payload.AlertChannels),
+			AlertRules:        len(payload.AlertRules),
+			AlertRoutingRules: len(payload.AlertRoutingRules),
+			Runbooks:          len(payload.Runbooks),
+			RunbookSchedules:  len(payload.RunbookSchedules),
+			Probes:            len(payload.Probes),
 		},
 		Conflicts: []PreviewConflict{},
 		Warnings:  []string{},
@@ -278,6 +284,13 @@ func (s *Store) Preview(ctx context.Context, rawBundle []byte, passphrase string
 			res.Warnings = append(res.Warnings, fmt.Sprintf("alert rule %q targets missing %s %q", r.Name, r.ScopeType, *r.ScopeTargetName))
 		}
 		applyPlanCount(mode, ok, &res.Create.AlertRules, &res.Update.AlertRules, &res.Skip.AlertRules)
+	}
+	for _, rr := range payload.AlertRoutingRules {
+		_, ok := sn.routingRulesByName[rr.Name]
+		if ok {
+			res.Conflicts = append(res.Conflicts, PreviewConflict{Kind: "alert_routing_rule", Ref: rr.Ref, Name: rr.Name, Reason: "name_exists"})
+		}
+		applyPlanCount(mode, ok, &res.Create.AlertRoutingRules, &res.Update.AlertRoutingRules, &res.Skip.AlertRoutingRules)
 	}
 	rbIDByRef := map[string]int64{}
 	for _, rb := range payload.Runbooks {
@@ -445,9 +458,14 @@ func (s *Store) Restore(ctx context.Context, rawBundle []byte, passphrase string
 		channelRefToID[ch.Ref] = id
 	}
 
-	// 7. Alert Rules
+	// 7. Alert Rules & Routing Rules
 	for _, r := range payload.AlertRules {
 		if err := s.restoreAlertRule(ctx, tx, sn, r, mode, actor.UserID, now, groupRefToID, tagRefToID, serverRefToID, channelRefToID, res); err != nil {
+			return nil, err
+		}
+	}
+	for _, rr := range payload.AlertRoutingRules {
+		if err := s.restoreAlertRoutingRule(ctx, tx, sn, rr, mode, actor.UserID, now, groupRefToID, channelRefToID, res); err != nil {
 			return nil, err
 		}
 	}
@@ -725,6 +743,19 @@ func (s *Store) restoreAlertChannel(ctx context.Context, tx *sql.Tx, sn *existin
 		Secret:            ch.Config.Secret,
 		CustomHeaderName:  ch.Config.CustomHeaderName,
 		CustomHeaderValue: ch.Config.CustomHeaderValue,
+		NtfyServerURL:     ch.Config.NtfyServerURL,
+		NtfyTopic:         ch.Config.NtfyTopic,
+		NtfyAuthMode:      ch.Config.NtfyAuthMode,
+		NtfyUsername:      ch.Config.NtfyUsername,
+		NtfySecret:        ch.Config.NtfySecret,
+		SMTPHost:          ch.Config.SMTPHost,
+		SMTPPort:          ch.Config.SMTPPort,
+		SMTPTLSMode:       ch.Config.SMTPTLSMode,
+		SMTPUsername:      ch.Config.SMTPUsername,
+		SMTPPassword:      ch.Config.SMTPPassword,
+		SMTPFromAddress:   ch.Config.SMTPFromAddress,
+		SMTPToAddresses:   ch.Config.SMTPToAddresses,
+		SMTPSubjectPrefix: ch.Config.SMTPSubjectPrefix,
 	}
 	raw, err := json.Marshal(cfg)
 	if err != nil {
@@ -753,6 +784,57 @@ func (s *Store) restoreAlertChannel(ctx context.Context, tx *sql.Tx, sn *existin
 	}
 	res.Created.AlertChannels++
 	return id, nil
+}
+
+func (s *Store) restoreAlertRoutingRule(ctx context.Context, tx *sql.Tx, sn *existingSnapshot, rr AlertRoutingRuleEntry, mode ConflictMode, actorID *int64, now interface{}, groupRefToID, channelRefToID map[string]int64, res *RestoreResult) error {
+	if _, ok := sn.routingRulesByName[rr.Name]; ok && mode == ConflictModeSkip {
+		res.Skipped.AlertRoutingRules++
+		return nil
+	}
+	chID, ok := channelRefToID[rr.ChannelRef]
+	if !ok || chID <= 0 {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("alert routing rule %q skipped: missing channel ref %q", rr.Name, rr.ChannelRef))
+		res.Skipped.AlertRoutingRules++
+		return nil
+	}
+	var groupID *int64
+	if rr.GroupRef != nil && *rr.GroupRef != "" {
+		if gid, ok := groupRefToID[*rr.GroupRef]; ok && gid > 0 {
+			v := gid
+			groupID = &v
+		}
+	} else if rr.GroupTargetName != nil && *rr.GroupTargetName != "" {
+		if gid, ok := sn.groupsByKey[nameKey(*rr.GroupTargetName)]; ok && gid > 0 {
+			v := gid
+			groupID = &v
+		}
+	}
+	sevs := rr.Severities
+	if sevs == nil {
+		sevs = []string{}
+	}
+	if existingID, ok := sn.routingRulesByName[rr.Name]; ok {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE alert_routing_rules
+			SET enabled = $1, priority = $2, channel_id = $3, severities = $4,
+			    group_id = $5, stop_on_match = $6, updated_at = $7
+			WHERE id = $8`,
+			rr.Enabled, rr.Priority, chID, sevs, groupID, rr.StopOnMatch, now, existingID,
+		); err != nil {
+			return err
+		}
+		res.Updated.AlertRoutingRules++
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO alert_routing_rules (name, enabled, priority, channel_id, severities, group_id, stop_on_match, created_by, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
+		rr.Name, rr.Enabled, rr.Priority, chID, sevs, groupID, rr.StopOnMatch, actorID, now,
+	); err != nil {
+		return err
+	}
+	res.Created.AlertRoutingRules++
+	return nil
 }
 
 func resolveRestoreScopeID(sn *existingSnapshot, owner, scopeType string, scopeRef, scopeTargetName *string, groupRefToID, tagRefToID, serverRefToID map[string]int64, res *RestoreResult) *int64 {

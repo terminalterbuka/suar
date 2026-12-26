@@ -72,6 +72,9 @@ func ValidatePayload(p *BundlePayload) error {
 	if err := validateAlertRules(p.AlertRules, groupRefs, tagRefs, serverRefs, channelRefs); err != nil {
 		return err
 	}
+	if err := validateAlertRoutingRules(p.AlertRoutingRules, groupRefs, channelRefs); err != nil {
+		return err
+	}
 	runbookRefs, err := validateRunbooks(p.Runbooks, groupRefs, tagRefs, serverRefs)
 	if err != nil {
 		return err
@@ -357,7 +360,7 @@ func validateAlertChannels(channels []AlertChannelEntry) (map[string]struct{}, e
 			return nil, fmt.Errorf("%w: alert channel %q name must not be empty", ErrInvalidPayload, ch.Ref)
 		}
 		switch ch.Kind {
-		case "telegram", "webhook":
+		case "telegram", "webhook", "ntfy", "smtp":
 		default:
 			return nil, fmt.Errorf("%w: alert channel %q invalid kind %q", ErrInvalidPayload, ch.Ref, ch.Kind)
 		}
@@ -519,4 +522,35 @@ func checkRefOrTarget(owner, kind string, ref, targetName *string, allowed map[s
 		return nil
 	}
 	return fmt.Errorf("%w: %s requires %s scopeRef", ErrInvalidPayload, owner, kind)
+}
+
+func validateAlertRoutingRules(rules []AlertRoutingRuleEntry, groupRefs, channelRefs map[string]struct{}) error {
+	seen := make(map[string]struct{}, len(rules))
+	for _, r := range rules {
+		if err := registerRef(seen, "alert routing rule", r.Ref); err != nil {
+			return err
+		}
+		if strings.TrimSpace(r.Name) == "" {
+			return fmt.Errorf("%w: alert routing rule %q name must not be empty", ErrInvalidPayload, r.Ref)
+		}
+		if r.Priority < 0 || r.Priority > 10000 {
+			return fmt.Errorf("%w: alert routing rule %q priority out of bounds", ErrInvalidPayload, r.Ref)
+		}
+		if _, ok := channelRefs[r.ChannelRef]; !ok {
+			return fmt.Errorf("%w: alert routing rule %q references unknown channelRef %q", ErrInvalidPayload, r.Ref, r.ChannelRef)
+		}
+		if r.GroupRef != nil && *r.GroupRef != "" {
+			if _, ok := groupRefs[*r.GroupRef]; !ok {
+				return fmt.Errorf("%w: alert routing rule %q references unknown groupRef %q", ErrInvalidPayload, r.Ref, *r.GroupRef)
+			}
+		}
+		for _, sev := range r.Severities {
+			switch sev {
+			case "info", "warning", "critical":
+			default:
+				return fmt.Errorf("%w: alert routing rule %q invalid severity %q", ErrInvalidPayload, r.Ref, sev)
+			}
+		}
+	}
+	return nil
 }

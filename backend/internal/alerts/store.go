@@ -160,11 +160,27 @@ func (s *Store) projectChannelRow(row channelRow) (Channel, error) {
 		if err != nil {
 			return Channel{}, err
 		}
-		if row.Kind == KindWebhook {
+		switch row.Kind {
+		case KindWebhook:
 			ch.HasSecret = cfg.Secret != ""
 			ch.CustomHeaderName = cfg.CustomHeaderName
-		} else if row.Kind == KindTelegram {
+		case KindTelegram:
 			ch.HasSecret = cfg.BotToken != ""
+		case KindNtfy:
+			ch.HasSecret = cfg.NtfySecret != ""
+			ch.NtfyServerURL = cfg.NtfyServerURL
+			ch.NtfyTopic = cfg.NtfyTopic
+			ch.NtfyAuthMode = cfg.NtfyAuthMode
+			ch.NtfyUsername = cfg.NtfyUsername
+		case KindSMTP:
+			ch.HasSecret = cfg.SMTPPassword != ""
+			ch.SMTPHost = cfg.SMTPHost
+			ch.SMTPPort = cfg.SMTPPort
+			ch.SMTPTLSMode = cfg.SMTPTLSMode
+			ch.SMTPUsername = cfg.SMTPUsername
+			ch.SMTPFromAddress = cfg.SMTPFromAddress
+			ch.SMTPToAddresses = cfg.SMTPToAddresses
+			ch.SMTPSubjectPrefix = cfg.SMTPSubjectPrefix
 		}
 	}
 	return ch, nil
@@ -184,7 +200,7 @@ func validateName(raw string) (string, error) {
 func validateChannelKind(raw string) (string, error) {
 	kind := strings.TrimSpace(raw)
 	switch kind {
-	case KindTelegram, KindWebhook:
+	case KindTelegram, KindWebhook, KindNtfy, KindSMTP:
 		return kind, nil
 	default:
 		return "", fmt.Errorf("%w: invalid channel kind", ErrInvalidInput)
@@ -288,16 +304,31 @@ func (s *Store) CreateChannel(ctx context.Context, actorID int64, in CreateChann
 	var targetHint string
 	switch kind {
 	case KindTelegram:
-		if in.Webhook != nil || in.Telegram == nil {
+		if in.Webhook != nil || in.Ntfy != nil || in.SMTP != nil || in.Telegram == nil {
 			return Channel{}, fmt.Errorf("%w: telegram configuration is required", ErrInvalidInput)
 		}
 		cfg, targetHint, err = validateTelegramConfig(in.Telegram.BotToken, in.Telegram.ChatID)
 	case KindWebhook:
-		if in.Telegram != nil || in.Webhook == nil {
+		if in.Telegram != nil || in.Ntfy != nil || in.SMTP != nil || in.Webhook == nil {
 			return Channel{}, fmt.Errorf("%w: webhook configuration is required", ErrInvalidInput)
 		}
 		cfg, targetHint, err = validateWebhookConfig(
 			in.Webhook.URL, in.Webhook.Secret, in.Webhook.CustomHeaderName, in.Webhook.CustomHeaderValue, allowInsecureHTTP,
+		)
+	case KindNtfy:
+		if in.Telegram != nil || in.Webhook != nil || in.SMTP != nil || in.Ntfy == nil {
+			return Channel{}, fmt.Errorf("%w: ntfy configuration is required", ErrInvalidInput)
+		}
+		cfg, targetHint, err = validateNtfyConfig(
+			in.Ntfy.ServerURL, in.Ntfy.Topic, in.Ntfy.AuthMode, in.Ntfy.Username, in.Ntfy.Secret, allowInsecureHTTP,
+		)
+	case KindSMTP:
+		if in.Telegram != nil || in.Webhook != nil || in.Ntfy != nil || in.SMTP == nil {
+			return Channel{}, fmt.Errorf("%w: smtp configuration is required", ErrInvalidInput)
+		}
+		cfg, targetHint, err = validateSMTPConfig(
+			in.SMTP.Host, in.SMTP.Port, in.SMTP.TLSMode, in.SMTP.Username, in.SMTP.Password,
+			in.SMTP.FromAddress, in.SMTP.ToAddresses, in.SMTP.SubjectPrefix,
 		)
 	}
 	if err != nil {
@@ -355,7 +386,7 @@ func (s *Store) UpdateChannel(ctx context.Context, actorID, id int64, in UpdateC
 	if id <= 0 {
 		return Channel{}, ErrNotFound
 	}
-	if in.Name == nil && in.Kind == nil && in.Enabled == nil && !in.ClearSecret && in.Telegram == nil && in.Webhook == nil {
+	if in.Name == nil && in.Kind == nil && in.Enabled == nil && !in.ClearSecret && in.Telegram == nil && in.Webhook == nil && in.Ntfy == nil && in.SMTP == nil {
 		return Channel{}, fmt.Errorf("%w: no fields to update", ErrInvalidInput)
 	}
 
@@ -448,6 +479,82 @@ func (s *Store) UpdateChannel(ctx context.Context, actorID, id int64, in UpdateC
 				}
 			}
 			nextCfg, targetHint, err = validateWebhookConfig(rawURL, secret, headerName, headerValue, allowInsecureHTTP)
+		case KindNtfy:
+			if in.Telegram != nil || in.Webhook != nil || in.SMTP != nil {
+				return fmt.Errorf("%w: mismatched config supplied for ntfy channel", ErrInvalidInput)
+			}
+			serverURL := prevCfg.NtfyServerURL
+			topic := prevCfg.NtfyTopic
+			authMode := prevCfg.NtfyAuthMode
+			username := prevCfg.NtfyUsername
+			secret := prevCfg.NtfySecret
+			if in.ClearSecret {
+				secret = ""
+			}
+			if in.Ntfy != nil {
+				if strings.TrimSpace(in.Ntfy.ServerURL) != "" {
+					serverURL = in.Ntfy.ServerURL
+				}
+				if strings.TrimSpace(in.Ntfy.Topic) != "" {
+					topic = in.Ntfy.Topic
+				}
+				if strings.TrimSpace(in.Ntfy.AuthMode) != "" {
+					authMode = in.Ntfy.AuthMode
+				}
+				if strings.TrimSpace(in.Ntfy.Username) != "" {
+					username = in.Ntfy.Username
+				}
+				if in.Ntfy.ClearSecret {
+					secret = ""
+				} else if in.Ntfy.Secret != "" {
+					secret = in.Ntfy.Secret
+				}
+			}
+			nextCfg, targetHint, err = validateNtfyConfig(serverURL, topic, authMode, username, secret, allowInsecureHTTP)
+		case KindSMTP:
+			if in.Telegram != nil || in.Webhook != nil || in.Ntfy != nil {
+				return fmt.Errorf("%w: mismatched config supplied for smtp channel", ErrInvalidInput)
+			}
+			host := prevCfg.SMTPHost
+			port := prevCfg.SMTPPort
+			tlsMode := prevCfg.SMTPTLSMode
+			username := prevCfg.SMTPUsername
+			password := prevCfg.SMTPPassword
+			fromAddr := prevCfg.SMTPFromAddress
+			toAddrs := prevCfg.SMTPToAddresses
+			subjectPrefix := prevCfg.SMTPSubjectPrefix
+			if in.ClearSecret {
+				password = ""
+			}
+			if in.SMTP != nil {
+				if strings.TrimSpace(in.SMTP.Host) != "" {
+					host = in.SMTP.Host
+				}
+				if in.SMTP.Port > 0 {
+					port = in.SMTP.Port
+				}
+				if strings.TrimSpace(in.SMTP.TLSMode) != "" {
+					tlsMode = in.SMTP.TLSMode
+				}
+				if in.SMTP.Username != "" {
+					username = in.SMTP.Username
+				}
+				if in.SMTP.ClearPassword {
+					password = ""
+				} else if in.SMTP.Password != "" {
+					password = in.SMTP.Password
+				}
+				if strings.TrimSpace(in.SMTP.FromAddress) != "" {
+					fromAddr = in.SMTP.FromAddress
+				}
+				if len(in.SMTP.ToAddresses) > 0 {
+					toAddrs = in.SMTP.ToAddresses
+				}
+				if strings.TrimSpace(in.SMTP.SubjectPrefix) != "" {
+					subjectPrefix = in.SMTP.SubjectPrefix
+				}
+			}
+			nextCfg, targetHint, err = validateSMTPConfig(host, port, tlsMode, username, password, fromAddr, toAddrs, subjectPrefix)
 		default:
 			return fmt.Errorf("%w: unsupported channel kind", ErrInvalidInput)
 		}

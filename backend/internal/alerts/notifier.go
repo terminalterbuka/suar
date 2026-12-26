@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -63,15 +64,17 @@ type NotifierOptions struct {
 	AllowInsecureHTTP  bool
 	HTTPTimeout        time.Duration
 	Resolver           ipResolver
+	SMTPRootCAs        *x509.CertPool
 }
 
-// Notifier sends Telegram and Webhook alert notifications with strict SSRF
-// validation and secret redaction.
+// Notifier sends Telegram, Webhook, ntfy, and SMTP alert notifications with
+// strict SSRF validation and secret redaction.
 type Notifier struct {
 	telegramBaseURL   string
 	allowInsecureHTTP bool
 	timeout           time.Duration
 	resolver          ipResolver
+	smtpRootCAs       *x509.CertPool
 	client            *http.Client
 }
 
@@ -97,6 +100,7 @@ func NewNotifier(opts NotifierOptions) *Notifier {
 		allowInsecureHTTP: opts.AllowInsecureHTTP,
 		timeout:           timeout,
 		resolver:          resolver,
+		smtpRootCAs:       opts.SMTPRootCAs,
 	}
 	transport := &http.Transport{
 		Proxy:                 nil,
@@ -349,6 +353,10 @@ func (n *Notifier) Send(ctx context.Context, kind string, cfg ChannelSecretConfi
 		return n.sendTelegram(ctx, cfg, payload)
 	case KindWebhook:
 		return n.sendWebhook(ctx, cfg, payload)
+	case KindNtfy:
+		return n.sendNtfy(ctx, cfg, payload)
+	case KindSMTP:
+		return n.sendSMTP(ctx, cfg, payload)
 	default:
 		return SendResult{
 			OK:           false,
@@ -385,6 +393,22 @@ func (n *Notifier) SendDigest(ctx context.Context, kind string, cfg ChannelSecre
 			Metadata:  msg.Metadata,
 			Timestamp: ts.UTC().Format(time.RFC3339),
 		})
+	case KindNtfy:
+		text := msg.Text
+		if strings.TrimSpace(text) == "" {
+			text = msg.Title
+		}
+		return n.postNtfyMessage(ctx, cfg, msg.Title, text, "3", "clipboard")
+	case KindSMTP:
+		ts := msg.Timestamp
+		if ts.IsZero() {
+			ts = time.Now().UTC()
+		}
+		prefix := strings.TrimSpace(cfg.SMTPSubjectPrefix)
+		if prefix == "" {
+			prefix = defaultSMTPSubjectPrefix
+		}
+		return n.sendSMTPMessage(ctx, cfg, sanitizeHeaderValue(prefix+" "+msg.Title), msg.Text, ts)
 	default:
 		return SendResult{
 			OK:           false,

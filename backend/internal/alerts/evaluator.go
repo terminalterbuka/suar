@@ -467,6 +467,17 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 	if err != nil {
 		return err
 	}
+	enabledRoutingRules, err := s.store.ListEnabledRoutingRules(ctx)
+	if err != nil {
+		return err
+	}
+	var routedChannelsByID map[int64]evalChannel
+	if len(enabledRoutingRules) > 0 {
+		routedChannelsByID, err = s.loadEnabledEvalChannelsByID(ctx)
+		if err != nil {
+			return err
+		}
+	}
 
 	var tasks []dispatchTask
 	var suppressed []deliveryInsert
@@ -525,7 +536,22 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 				if snoozed || (eventType == EventFiring && maintSuppressed) {
 					continue
 				}
-				if len(rule.EnabledChannels) == 0 {
+				targetChannels := rule.EnabledChannels
+				if len(enabledRoutingRules) > 0 {
+					srvGroups := make([]int64, 0, len(srv.Groups))
+					for gid := range srv.Groups {
+						srvGroups = append(srvGroups, gid)
+					}
+					if routed, chIDs := ResolveRoutedChannelIDs(enabledRoutingRules, rule.Severity, srvGroups); routed {
+						targetChannels = make([]evalChannel, 0, len(chIDs))
+						for _, cid := range chIDs {
+							if ch, ok := routedChannelsByID[cid]; ok {
+								targetChannels = append(targetChannels, ch)
+							}
+						}
+					}
+				}
+				if len(targetChannels) == 0 {
 					continue
 				}
 				payload := NotificationPayload{
@@ -541,7 +567,7 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 					Value:     lastValue,
 					Timestamp: now,
 				}
-				for _, ch := range rule.EnabledChannels {
+				for _, ch := range targetChannels {
 					tasks = append(tasks, dispatchTask{
 						Rule:    rule,
 						Server:  srv,
@@ -588,6 +614,37 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 type alertStateKey struct {
 	ruleID   int64
 	serverID int64
+}
+
+func (s *Service) loadEnabledEvalChannelsByID(ctx context.Context) (map[int64]evalChannel, error) {
+	rows, err := s.store.db.QueryContext(ctx, `
+		SELECT id, name, kind, encrypted_config
+		FROM alert_channels
+		WHERE enabled = TRUE
+		ORDER BY id ASC`)
+	if err != nil {
+		return nil, classifyDBError(err)
+	}
+	defer rows.Close()
+
+	out := make(map[int64]evalChannel)
+	for rows.Next() {
+		var ch evalChannel
+		var enc []byte
+		if err := rows.Scan(&ch.ID, &ch.Name, &ch.Kind, &enc); err != nil {
+			return nil, classifyDBError(err)
+		}
+		cfg, err := s.store.decryptChannelConfig(ch.Kind, enc)
+		if err != nil {
+			if s.log != nil {
+				s.log.Warn("decrypt routed alert channel failed", "channel_id", ch.ID, "error", err)
+			}
+			continue
+		}
+		ch.Config = cfg
+		out[ch.ID] = ch
+	}
+	return out, classifyDBError(rows.Err())
 }
 
 func (s *Service) preloadAlertStates(ctx context.Context, ruleIDs, serverIDs []int64) (map[alertStateKey]bool, error) {
