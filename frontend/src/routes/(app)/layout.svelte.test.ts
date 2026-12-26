@@ -17,6 +17,9 @@ import { resetNavigationAdapters, setNavigationAdapters } from '$lib/auth/naviga
 import { markAuthenticatedSession } from '$lib/auth/session-marker';
 import { goto, invalidateAll } from '$app/navigation';
 import { resetThemeForTesting } from '$lib/theme.svelte';
+import { getReleaseNotes, getUpdateStatus, ackReleaseNotes } from '$lib/api/updates';
+import { notificationsStore } from '$lib/stores/notifications.svelte';
+import { updatesStore } from '$lib/stores/updates.svelte';
 
 let testUrl = new URL('http://suar.test/');
 vi.mock('$app/state', () => ({
@@ -34,6 +37,15 @@ vi.mock('$lib/api/client', async (importOriginal) => {
 		logout: vi.fn(),
 		getVersion: vi.fn(),
 		getCurrentUser: vi.fn()
+	};
+});
+vi.mock('$lib/api/updates', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/api/updates')>();
+	return {
+		...actual,
+		getReleaseNotes: vi.fn(),
+		ackReleaseNotes: vi.fn(),
+		getUpdateStatus: vi.fn()
 	};
 });
 
@@ -89,6 +101,25 @@ beforeEach(() => {
 	vi.mocked(getVersion).mockReset();
 	vi.mocked(getCurrentUser).mockReset();
 	vi.mocked(getVersion).mockResolvedValue({ version: '9.9.9' } as VersionInfo);
+	vi.mocked(getReleaseNotes).mockReset().mockResolvedValue({
+		currentVersion: '2.8.1',
+		lastSeenVersion: '2.8.1',
+		hasUnseen: false,
+		releases: []
+	});
+	vi.mocked(ackReleaseNotes).mockReset().mockResolvedValue({
+		lastSeenVersion: '2.8.1',
+		hasUnseen: false
+	});
+	vi.mocked(getUpdateStatus).mockReset().mockResolvedValue({
+		enabled: true,
+		status: 'up_to_date',
+		currentVersion: '2.8.1',
+		latestVersion: '2.8.1',
+		updateAvailable: false
+	});
+	updatesStore.stop();
+	notificationsStore.setRadarFullscreen(false);
 	sessionStorage.clear();
 	localStorage.clear();
 	resetThemeForTesting();
@@ -462,5 +493,61 @@ describe('global 401 session expiry handling', () => {
 		} finally {
 			window.removeEventListener('suar:session-expired', onExpired);
 		}
+	});
+
+	it('shows What\'s new indicator when unseen, admin-only update pill, and suppresses both in fullscreen Radar', async () => {
+		vi.mocked(getReleaseNotes).mockResolvedValue({
+			currentVersion: '2.8.1',
+			lastSeenVersion: '2.8.0',
+			hasUnseen: true,
+			current: {
+				version: '2.8.1',
+				date: '2026-12-25',
+				title: 'Hardening',
+				highlights: [{ category: 'Security', text: 'Hardened RBAC' }]
+			},
+			releases: []
+		});
+		vi.mocked(getUpdateStatus).mockResolvedValue({
+			enabled: true,
+			status: 'update_available',
+			currentVersion: '2.8.1',
+			latestVersion: '2.9.0',
+			releaseUrl: 'https://github.com/terminalterbuka/suar/releases/tag/v2.9.0',
+			updateAvailable: true
+		});
+
+		// 1. Admin sees both What's new indicator and update-available pill.
+		const rAdmin = renderShell('/');
+		await waitFor(() => {
+			expect(screen.getByTestId('sidebar-whats-new-indicator')).toBeTruthy();
+			expect(screen.getByTestId('sidebar-update-available')).toHaveTextContent('v2.9.0 available');
+		});
+
+		// 2. Fullscreen Radar suppresses both indicators.
+		notificationsStore.setRadarFullscreen(true);
+		await waitFor(() => {
+			expect(screen.queryByTestId('sidebar-whats-new-indicator')).toBeNull();
+			expect(screen.queryByTestId('sidebar-update-available')).toBeNull();
+		});
+		notificationsStore.setRadarFullscreen(false);
+		rAdmin.unmount();
+
+		// 3. Viewer sees What's new indicator, NEVER sees admin update pill, and triggers 0 update-status calls.
+		updatesStore.stop();
+		vi.mocked(getUpdateStatus).mockClear();
+		const rViewer = render(AppShell, {
+			data: {
+				user: { ...user, id: 2, username: 'viewer', role: 'viewer' },
+				bootstrapIssue: null
+			},
+			children
+		});
+		await waitFor(() => {
+			expect(screen.getByTestId('sidebar-whats-new-indicator')).toBeTruthy();
+		});
+		expect(screen.queryByTestId('sidebar-update-available')).toBeNull();
+		expect(getUpdateStatus).not.toHaveBeenCalled();
+		rViewer.unmount();
 	});
 });

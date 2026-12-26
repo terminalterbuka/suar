@@ -21,6 +21,7 @@
 	import TwoFactorCard from '$lib/components/settings/TwoFactorCard.svelte';
 	import McpAccessCard from '$lib/components/settings/McpAccessCard.svelte';
 	import BackupRestorePanel from '$lib/components/settings/BackupRestorePanel.svelte';
+	import SystemUpdatesCard from '$lib/components/settings/SystemUpdatesCard.svelte';
 	import { hasPermission } from '$lib/auth/permissions';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -595,6 +596,10 @@
 
 				{#if currentUser}
 					<ActiveSessionsCard reloadSignal={sessionsReloadSignal} />
+					<SystemUpdatesCard
+						isAdmin={currentUser.role === 'admin'}
+						fallbackVersion={version?.version ?? null}
+					/>
 				{/if}
 			{:else if activeSectionId === 'two-factor'}
 				<TwoFactorCard

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto, invalidateAll } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import {
 		AlertCircle,
 		Bell,
@@ -41,11 +41,14 @@
 	import HelpMenu from '$lib/components/layout/HelpMenu.svelte';
 	import NotificationBell from '$lib/components/notifications/NotificationBell.svelte';
 	import NotificationToastStack from '$lib/components/notifications/NotificationToastStack.svelte';
+	import WhatsNewModal from '$lib/components/updates/WhatsNewModal.svelte';
 	import ThemeSwitcher from '$lib/components/ThemeSwitcher.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
+	import { DEFAULT_RELEASES_URL } from '$lib/api/updates';
 	import { notificationsStore } from '$lib/stores/notifications.svelte';
+	import { updatesStore } from '$lib/stores/updates.svelte';
 	import type { PageData } from './$types';
 
 	const SIDEBAR_STORAGE_KEY = 'suar-sidebar-collapsed';
@@ -117,6 +120,7 @@
 	);
 
 	let version = $state<string | null>(null);
+	const effectiveVersion = $derived(version || updatesStore.currentVersion || null);
 	let signingOut = $state(false);
 	let retrying = $state(false);
 	let sidebarCollapsed = $state(false);
@@ -168,15 +172,21 @@
 	});
 
 	$effect(() => {
-		const authenticated = Boolean(data.user && !data.bootstrapIssue);
-		if (!authenticated) {
-			notificationsStore.stop();
-			return;
-		}
-		notificationsStore.start();
-		return () => {
-			notificationsStore.stop();
-		};
+		const user = data.user;
+		const hasIssue = Boolean(data.bootstrapIssue);
+		return untrack(() => {
+			if (!user || hasIssue) {
+				notificationsStore.stop();
+				updatesStore.stop();
+				return;
+			}
+			notificationsStore.start();
+			updatesStore.start({ userId: user.id, role: user.role });
+			return () => {
+				notificationsStore.stop();
+				updatesStore.stop();
+			};
+		});
 	});
 
 	function toggleSidebar() {
@@ -203,6 +213,7 @@
 		signingOut = true;
 		beginManualSignOut();
 		notificationsStore.stop();
+		updatesStore.stop();
 		try {
 			await logout();
 		} catch {
@@ -385,15 +396,49 @@
 				</nav>
 
 				<div
-					class="shrink-0 border-t border-sidebar-border px-3 py-2.5 text-[11px] tabular-nums text-muted-foreground {sidebarCollapsed
-						? 'text-center px-1'
+					class="shrink-0 space-y-1.5 border-t border-sidebar-border px-3 py-2.5 text-[11px] font-mono tabular-nums text-muted-foreground {sidebarCollapsed
+						? 'px-1 text-center'
 						: ''}"
 					data-testid="app-version"
 				>
-					{#if version}
-						{sidebarCollapsed ? `v${version}` : `Suar v${version}`}
-					{:else}
-						{sidebarCollapsed ? '—' : 'version unknown'}
+					<button
+						type="button"
+						data-testid="sidebar-version-button"
+						onclick={() => updatesStore.openModal()}
+						class="inline-flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left transition-colors hover:bg-sidebar-accent/70 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring {sidebarCollapsed
+							? 'justify-center'
+							: 'justify-between'}"
+					>
+						<span class="truncate">
+							{#if effectiveVersion}
+								{sidebarCollapsed ? `v${effectiveVersion}` : `Suar v${effectiveVersion}`}
+							{:else}
+								{sidebarCollapsed ? '—' : 'version unknown'}
+							{/if}
+						</span>
+						{#if updatesStore.hasUnseen && !notificationsStore.radarFullscreen}
+							<span
+								data-testid="sidebar-whats-new-indicator"
+								class="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary/15 px-1.5 py-0.5 font-sans text-[10px] font-medium text-primary"
+							>
+								<span class="size-1.5 rounded-full bg-primary" aria-hidden="true"></span>
+								{#if !sidebarCollapsed}
+									<span>What's new</span>
+								{/if}
+							</span>
+						{/if}
+					</button>
+
+					{#if data.user.role === 'admin' && updatesStore.hasAvailableUpdate && !notificationsStore.radarFullscreen && !sidebarCollapsed}
+						<a
+							href={updatesStore.safeReleaseUrl ?? DEFAULT_RELEASES_URL}
+							target="_blank"
+							rel="noopener noreferrer"
+							data-testid="sidebar-update-available"
+							class="inline-flex w-full items-center justify-between rounded border border-amber-500/35 bg-amber-500/10 px-2 py-1 font-mono text-[10px] font-medium tabular-nums text-amber-800 transition-colors hover:bg-amber-500/20 dark:text-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+						>
+							<span>v{updatesStore.updateStatus?.latestVersion} available</span>
+						</a>
 					{/if}
 				</div>
 			</aside>
@@ -415,4 +460,10 @@
 		/>
 	{/if}
 	<NotificationToastStack compact={notificationsStore.radarFullscreen} />
+	<WhatsNewModal
+		open={updatesStore.modalOpen && !notificationsStore.radarFullscreen}
+		releaseNotes={updatesStore.releaseNotes}
+		loading={updatesStore.loadingNotes}
+		onClose={() => updatesStore.closeModal()}
+	/>
 {/if}
