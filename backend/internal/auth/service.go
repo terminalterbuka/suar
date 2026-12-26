@@ -112,9 +112,16 @@ type Service struct {
 	// now is injectable for tests.
 	now func() time.Time
 	// limiter throttles repeated failed logins per client.
-	limiter *Limiter
-	vault   *vault.Vault
-	audit   auditWriter
+	limiter          *Limiter
+	vault            *vault.Vault
+	audit            auditWriter
+	onBootstrapAdmin func(ctx context.Context, userID int64)
+}
+
+// SetOnBootstrapAdmin registers an optional callback invoked after Bootstrap
+// creates the initial administrator on a fresh installation.
+func (s *Service) SetOnBootstrapAdmin(fn func(ctx context.Context, userID int64)) {
+	s.onBootstrapAdmin = fn
 }
 
 // ConfigureTwoFactor attaches the encryption vault and audit writer required

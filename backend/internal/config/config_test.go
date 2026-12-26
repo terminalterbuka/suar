@@ -592,3 +592,37 @@ func TestNetworkConfigDefaultsOverridesAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateCheckConfig(t *testing.T) {
+	cfg, err := FromLookup(withValidDSN(nil))
+	if err != nil {
+		t.Fatalf("unexpected defaults error: %v", err)
+	}
+	if !cfg.UpdateCheck {
+		t.Fatal("UpdateCheck default = false, want true")
+	}
+
+	for _, raw := range []string{"false", "FALSE", "0", "no", "off"} {
+		cfg, err := FromLookup(withValidDSN(map[string]string{"SUAR_UPDATE_CHECK": raw}))
+		if err != nil {
+			t.Fatalf("SUAR_UPDATE_CHECK=%q unexpected error: %v", raw, err)
+		}
+		if cfg.UpdateCheck {
+			t.Fatalf("SUAR_UPDATE_CHECK=%q got true, want false", raw)
+		}
+	}
+
+	for _, raw := range []string{"true", "1", "yes", "on"} {
+		cfg, err := FromLookup(withValidDSN(map[string]string{"SUAR_UPDATE_CHECK": raw}))
+		if err != nil {
+			t.Fatalf("SUAR_UPDATE_CHECK=%q unexpected error: %v", raw, err)
+		}
+		if !cfg.UpdateCheck {
+			t.Fatalf("SUAR_UPDATE_CHECK=%q got false, want true", raw)
+		}
+	}
+
+	if _, err := FromLookup(withValidDSN(map[string]string{"SUAR_UPDATE_CHECK": "maybe"})); err == nil || !strings.Contains(err.Error(), "SUAR_UPDATE_CHECK") {
+		t.Fatalf("expected SUAR_UPDATE_CHECK validation error, got %v", err)
+	}
+}

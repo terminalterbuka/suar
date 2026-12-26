@@ -1,0 +1,48 @@
+[
+  {
+    "version": "2.8.1",
+    "date": "2026-12-25",
+    "title": "Security Hardening, Server Detail Tabs & UI Precision",
+    "highlights": [
+      {
+        "category": "Security",
+        "text": "Hardened runbook scheduler scope re-checks, uniform 404 anti-enumeration responses, and atomic fail-closed audit transactions across network baseline and triage mutations."
+      },
+      {
+        "category": "Reliability",
+        "text": "Persisted storage and network alert state transitions in PostgreSQL alert_states so firing incidents survive restarts and can be acknowledged cleanly."
+      },
+      {
+        "category": "Performance",
+        "text": "Added single-flight refresh coalescing, lightweight storage summary projections, shared rate limiters, and lazy-loaded runtime and triage sub-panels."
+      },
+      {
+        "category": "UI & UX",
+        "text": "Introduced the 4-tab Server Detail layout with ServerPostureStrip, Quiet Fleet watchlist badges, and standardized ModalShell and form autocomplete hygiene."
+      }
+    ]
+  },
+  {
+    "version": "2.8.0",
+    "date": "2026-12-25",
+    "title": "Agentless Network Exposure & Firewall Posture",
+    "highlights": [
+      {
+        "category": "Network Visibility",
+        "text": "Added agentless listening-socket exposure tracking with wildcard, public, private, and loopback bind classification and sensitive port highlights."
+      },
+      {
+        "category": "Drift Detection",
+        "text": "Added auto-captured port baselines with drift detection, interactive baseline editing, and automatic alert resolution when drift is acknowledged."
+      },
+      {
+        "category": "Firewall Posture",
+        "text": "Added multi-distro host firewall status inspection across ufw, firewalld, nftables, and iptables with contextual least-privilege sudoers guidance."
+      },
+      {
+        "category": "Alerting",
+        "text": "Expanded binary alert rules to 17 conditions with public_port_drift and firewall_inactive while honoring active snoozes and RBAC scope."
+      }
+    ]
+  }
+]

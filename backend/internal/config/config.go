@@ -132,6 +132,8 @@ type Config struct {
 	NetworkPollInterval time.Duration
 	// NetworkConcurrency bounds concurrent SSH network exposure polls (SUAR_NETWORK_CONCURRENCY, default 4, range 1..32).
 	NetworkConcurrency int
+	// UpdateCheck enables admin-only cached checks against GitHub Releases (SUAR_UPDATE_CHECK, default true).
+	UpdateCheck bool
 }
 
 // Load reads configuration from the process environment.
@@ -617,10 +619,28 @@ func FromLookupWithReadFile(lookup func(string) (string, bool), readFile func(st
 		cfg.NetworkConcurrency = networkConc
 	}
 
+	updateCheck, err := parseUpdateCheckBool(get("SUAR_UPDATE_CHECK", "true"))
+	if err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_UPDATE_CHECK: %w", err))
+	} else {
+		cfg.UpdateCheck = updateCheck
+	}
+
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
 	}
 	return cfg, nil
+}
+
+func parseUpdateCheckBool(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true", "1", "yes", "on":
+		return true, nil
+	case "false", "0", "no", "off":
+		return false, nil
+	default:
+		return false, fmt.Errorf("must be a boolean (true/false/1/0/yes/no/on/off), got %q", raw)
+	}
 }
 
 // validateOrigin accepts only absolute http(s) origins without path,

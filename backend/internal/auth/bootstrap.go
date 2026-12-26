@@ -75,14 +75,18 @@ func (s *Service) Bootstrap(ctx context.Context, username, password string) erro
 		return fmt.Errorf("bootstrap hash password: %w", err)
 	}
 	now := s.now().UTC()
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO users (username, password_hash, role, created_at, updated_at) VALUES ($1, $2, $3, $4, $5)`,
+	var adminID int64
+	if err := tx.QueryRowContext(ctx,
+		`INSERT INTO users (username, password_hash, role, created_at, updated_at) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
 		username, hash, string(RoleAdmin), now, now,
-	); err != nil {
+	).Scan(&adminID); err != nil {
 		return fmt.Errorf("bootstrap create admin: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("bootstrap commit: %w", err)
+	}
+	if s.onBootstrapAdmin != nil {
+		s.onBootstrapAdmin(ctx, adminID)
 	}
 	s.log.InfoContext(ctx, "initial administrator created")
 	return nil

@@ -239,6 +239,7 @@ func handleCreateUser(d Deps) http.HandlerFunc {
 		if writeUsersError(w, d.Log, err) {
 			return
 		}
+		d.seedNewUserReleaseVersion(r.Context(), rec.ID)
 		writeJSON(w, http.StatusCreated, toUserDTO(rec))
 	}
 }
