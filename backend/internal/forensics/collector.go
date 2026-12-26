@@ -310,9 +310,9 @@ func (c *Collector) persistSnapshot(ctx context.Context, snap Snapshot) Snapshot
 	}
 	saveCtx := ctx
 	if saveCtx.Err() != nil {
-		// Allow persisting final failed/canceled status briefly if parent context just timed out.
+		// Detach cancellation from ctx to briefly persist the final failed/timeout status.
 		var cancel context.CancelFunc
-		saveCtx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+		saveCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 	}
 	saved, err := c.store.SaveSnapshot(saveCtx, snap)
