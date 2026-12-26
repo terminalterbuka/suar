@@ -28,6 +28,7 @@ import (
 	"suar/internal/config"
 	"suar/internal/database"
 	"suar/internal/files"
+	"suar/internal/forensics"
 	"suar/internal/health"
 	"suar/internal/httpapi"
 	"suar/internal/logs"
@@ -236,6 +237,14 @@ func serve() error {
 		Enabled:        cfg.UpdateCheck,
 		CurrentVersion: info.Version,
 	})
+	forensicsCollector := forensics.NewCollector(forensics.CollectorOptions{
+		DB:     db,
+		Audit:  auditStore,
+		Runner: sshForensicsRunner{servers: serverSvc, mgr: sshMgr},
+		Log:    log,
+	})
+	forensicsCollector.Start()
+
 	alertsSvc := alerts.NewService(alerts.ServiceOptions{
 		DB:                 db,
 		Vault:              v,
@@ -246,6 +255,7 @@ func serve() error {
 		HTTPTimeout:        cfg.AlertHTTPTimeout,
 		InApp:              &inAppAlertBridge{store: notifStore, hub: notifHub},
 		Maintenance:        maintenanceSvc,
+		Forensics:          forensicsCollector,
 	})
 	alertsSvc.Start()
 	probePolicy, err := probes.NewIPPolicy(cfg.ProbeAllowedCIDRs)
@@ -408,6 +418,7 @@ func serve() error {
 		AuditQuery:   auditStore,
 		Alerts:       alertsSvc,
 		Maintenance:  maintenanceSvc,
+		Forensics:    &httpapi.ForensicsDeps{Service: forensicsCollector, DB: db},
 		Watchlist:    watchlistStore,
 		Runtime:      runtimeSvc,
 		Runbooks:     runbooksSvc,
@@ -489,6 +500,7 @@ func serve() error {
 		StopNetwork:        networkScheduler.Stop,
 		StopTriage:         triageSvc.Stop,
 		StopAlerts:         alertsSvc.Stop,
+		StopForensics:      forensicsCollector.Stop,
 		StopRunbooks:       runbooksSvc.Shutdown,
 		KillTerminal:       registry.KillAll,
 		KillLogs:           logsRegistry.KillAll,
@@ -506,6 +518,31 @@ func serve() error {
 	}
 	log.Info("shutdown complete")
 	return nil
+}
+
+type sshForensicsRunner struct {
+	servers *server.Service
+	mgr     *ssh.Manager
+}
+
+func (r sshForensicsRunner) Run(ctx context.Context, serverID int64, command string, maxBytes int) (string, error) {
+	dialReq, _, err := r.servers.TerminalDialRequest(ctx, serverID)
+	if err != nil {
+		return "", err
+	}
+	sess, err := r.mgr.OpenRuntimeSession(ctx, dialReq)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = sess.Close() }()
+	res, err := sess.Run(ctx, command, ssh.RuntimeCommandOptions{
+		Timeout:  forensics.DefaultCaptureTimeout,
+		MaxBytes: maxBytes,
+	})
+	if err != nil {
+		return string(res.Stdout), err
+	}
+	return string(res.Stdout), nil
 }
 
 func newLogger(cfg config.Config) *slog.Logger {

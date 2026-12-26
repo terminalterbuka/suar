@@ -24,6 +24,12 @@ type MaintenanceSuppressor interface {
 	SuppressedServerIDs(ctx context.Context, targets []maintenance.ServerTarget, at time.Time) (map[int64]bool, error)
 }
 
+// ForensicsTrigger records alert firing events and triggers async forensic capture.
+type ForensicsTrigger interface {
+	RecordEventAndTrigger(ctx context.Context, ruleID *int64, ruleName, condition, severity string, serverID int64, serverName, summary string, firedAt time.Time) (int64, error)
+	ResolveOpenEvents(ctx context.Context, ruleID, serverID int64, resolvedAt time.Time) error
+}
+
 const (
 	defaultWorkers   = 4
 	defaultQueueSize = 128
@@ -43,6 +49,7 @@ type ServiceOptions struct {
 	Clock              func() time.Time
 	InApp              InAppNotifier
 	Maintenance        MaintenanceSuppressor
+	Forensics          ForensicsTrigger
 }
 
 // Service coordinates alerting CRUD, state evaluation, notification dispatch,
@@ -52,6 +59,7 @@ type Service struct {
 	notifier          *Notifier
 	inApp             InAppNotifier
 	maintenance       MaintenanceSuppressor
+	forensics         ForensicsTrigger
 	log               *slog.Logger
 	allowInsecureHTTP bool
 	workers           int
@@ -101,6 +109,7 @@ func NewService(opts ServiceOptions) *Service {
 		notifier:          notifier,
 		inApp:             opts.InApp,
 		maintenance:       opts.Maintenance,
+		forensics:         opts.Forensics,
 		log:               log,
 		allowInsecureHTTP: opts.AllowInsecureHTTP,
 		workers:           workers,
@@ -498,6 +507,18 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 			if transitionEvent != "" && !snoozed && !(transitionEvent == EventFiring && maintSuppressed) {
 				sid := srv.ID
 				s.emitInAppAlert(ctx, transitionEvent, rule.Name, rule.Severity, rule.Condition, rule.ID, &sid, nil, srv.Name, summary)
+			}
+			if s.forensics != nil {
+				if transitionEvent == EventFiring && !snoozed && !maintSuppressed {
+					rid := rule.ID
+					if _, fErr := s.forensics.RecordEventAndTrigger(ctx, &rid, rule.Name, rule.Condition, rule.Severity, srv.ID, srv.Name, summary, now); fErr != nil && s.log != nil {
+						s.log.Warn("record alert event for forensics failed", "rule_id", rule.ID, "server_id", srv.ID, "error", fErr)
+					}
+				} else if transitionEvent == EventResolved {
+					if fErr := s.forensics.ResolveOpenEvents(ctx, rule.ID, srv.ID, now); fErr != nil && s.log != nil {
+						s.log.Warn("resolve open alert events failed", "rule_id", rule.ID, "server_id", srv.ID, "error", fErr)
+					}
+				}
 			}
 			switch action {
 			case evalActionNotify:

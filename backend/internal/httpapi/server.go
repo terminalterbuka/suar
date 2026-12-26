@@ -68,6 +68,9 @@ type Deps struct {
 	// Maintenance, if non-nil (and Auth is set), enables scheduled maintenance
 	// window endpoints and Fleet/Server Detail in_maintenance enrichment.
 	Maintenance MaintenanceService
+	// Forensics, if non-nil (and Auth is set), enables alert event forensics,
+	// incident postmortem CRUD, and Markdown export endpoints.
+	Forensics *ForensicsDeps
 	// Watchlist, if non-nil (and Auth is set), enables service/container watchlist endpoints
 	// and batch watchlistSummary enrichment on Fleet overview.
 	Watchlist WatchlistService
@@ -162,6 +165,9 @@ func NewHandler(d Deps) http.Handler {
 	}
 	if d.Maintenance != nil && d.Auth != nil {
 		registerMaintenanceRoutes(mux, d)
+	}
+	if d.Forensics != nil && d.Auth != nil {
+		registerForensicsRoutes(mux, d)
 	}
 	if d.Watchlist != nil && d.Auth != nil {
 		registerWatchlistRoutes(mux, d)

@@ -134,6 +134,7 @@ type shutdownDeps struct {
 	StopNetwork        func(context.Context) error
 	StopTriage         func(context.Context) error
 	StopAlerts         func(context.Context) error
+	StopForensics      func(context.Context) error
 	StopRunbooks       func(context.Context) error
 	KillTerminal       func()
 	KillLogs           func(context.Context) error
@@ -256,6 +257,15 @@ func runShutdown(d shutdownDeps) error {
 			unsafe = true
 		}
 		cancelAlert()
+	}
+
+	if d.StopForensics != nil {
+		forensicsCtx, cancelForensics := context.WithTimeout(context.Background(), d.Timeout)
+		if e := d.StopForensics(forensicsCtx); e != nil {
+			err = errors.Join(err, fmt.Errorf("stop forensics collector: %w", e))
+			unsafe = true
+		}
+		cancelForensics()
 	}
 
 	if d.StopRunbooks != nil {
