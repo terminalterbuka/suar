@@ -24,6 +24,7 @@ import type {
 	AlertRule
 } from '$lib/alerts/types';
 import { listGroups, listServers, listTags } from '$lib/api/client';
+import { listAlertRoutingRules } from '$lib/api/alertRouting';
 
 const mocks = vi.hoisted(() => ({
 	user: {
@@ -71,6 +72,13 @@ vi.mock('$lib/api/client', async (importOriginal) => {
 		listGroups: vi.fn(),
 		listTags: vi.fn(),
 		listServers: vi.fn()
+	};
+});
+vi.mock('$lib/api/alertRouting', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/api/alertRouting')>();
+	return {
+		...actual,
+		listAlertRoutingRules: vi.fn()
 	};
 });
 
@@ -251,6 +259,7 @@ beforeEach(() => {
 		{ id: 3, name: 'web', createdAt: '' }
 	]);
 	vi.mocked(listServers).mockReset().mockResolvedValue([]);
+	vi.mocked(listAlertRoutingRules).mockReset().mockResolvedValue([]);
 });
 
 describe('alerts page', () => {
@@ -761,5 +770,88 @@ describe('alerts page', () => {
 		// Verify Scheduled Reports tab is present alongside Alert Rules and Notification Channels
 		const schedulesTab = screen.getByRole('tab', { name: 'Scheduled Reports' });
 		expect(schedulesTab).toBeTruthy();
+	});
+
+	it('renders ntfy and SMTP channels with Send Test results and Alert Routing section', async () => {
+		const ntfyAndSmtpChannels: AlertChannel[] = [
+			{
+				id: 21,
+				name: 'Ops ntfy',
+				kind: 'ntfy',
+				enabled: true,
+				targetHint: 'https://ntfy.sh/ops',
+				hasSecret: true,
+				customHeaderName: '',
+				ntfy: {
+					server_url: 'https://ntfy.sh',
+					topic: 'ops',
+					auth_mode: 'bearer',
+					has_secret: true
+				},
+				createdAt: '2026-12-01T00:00:00Z',
+				updatedAt: '2026-12-01T00:00:00Z'
+			},
+			{
+				id: 22,
+				name: 'Ops SMTP',
+				kind: 'smtp',
+				enabled: true,
+				targetHint: 'smtp.example.com:587 (2 recipients)',
+				hasSecret: true,
+				customHeaderName: '',
+				smtp: {
+					host: 'smtp.example.com',
+					port: 587,
+					tls_mode: 'starttls',
+					from_address: 'alerts@example.com',
+					to_addresses: ['a@example.com', 'b@example.com'],
+					subject_prefix: '[Suar]',
+					has_password: true
+				},
+				createdAt: '2026-12-01T00:00:00Z',
+				updatedAt: '2026-12-01T00:00:00Z'
+			}
+		];
+		vi.mocked(listAlertChannels).mockResolvedValue(ntfyAndSmtpChannels);
+		vi.mocked(testAlertChannel)
+			.mockResolvedValueOnce({
+				ok: true,
+				status: 'sent',
+				httpStatus: 200,
+				latencyMs: 142,
+				error: ''
+			})
+			.mockResolvedValueOnce({
+				ok: false,
+				status: 'failed',
+				httpStatus: 0,
+				latencyMs: 95,
+				error: 'STARTTLS required by configuration'
+			});
+
+		render(AlertsPage);
+		await waitFor(() => expect(screen.getByTestId('incident-row-10-42')).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('tab', { name: 'Notification Channels' }));
+		await waitFor(() => expect(screen.getByTestId('channel-row-21')).toBeTruthy());
+
+		expect(screen.getByTestId('channel-row-21')).toHaveTextContent('ntfy');
+		expect(screen.getByTestId('channel-row-22')).toHaveTextContent('SMTP');
+		expect(screen.getByTestId('channel-row-22')).toHaveTextContent('starttls');
+		expect(screen.getByTestId('alert-routing-section')).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Send test to Ops ntfy' }));
+		await waitFor(() => {
+			expect(screen.getByTestId('channel-test-result-21')).toHaveTextContent(
+				'Test sent (HTTP 200) · 142 ms'
+			);
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Send test to Ops SMTP' }));
+		await waitFor(() => {
+			expect(screen.getByTestId('channel-test-result-22')).toHaveTextContent(
+				'Failed: STARTTLS required by configuration'
+			);
+		});
 	});
 });

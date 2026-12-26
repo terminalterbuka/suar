@@ -21,7 +21,11 @@ export type AlertCondition =
 
 export type AlertScopeType = 'all' | 'group' | 'tag' | 'server';
 
-export type AlertChannelKind = 'telegram' | 'webhook';
+export type AlertChannelKind = 'telegram' | 'webhook' | 'ntfy' | 'smtp';
+
+export type NtfyAuthMode = 'none' | 'bearer' | 'basic';
+
+export type SMTPTLSMode = 'starttls' | 'smtps' | 'none';
 
 export type AlertIncidentStatus = 'ok' | 'firing';
 
@@ -104,6 +108,25 @@ export interface AlertDeliveriesResponse {
 	pagination: AlertDeliveriesPagination;
 }
 
+export interface AlertChannelNtfy {
+	server_url: string;
+	topic: string;
+	auth_mode: NtfyAuthMode;
+	username?: string;
+	has_secret: boolean;
+}
+
+export interface AlertChannelSMTP {
+	host: string;
+	port: number;
+	tls_mode: SMTPTLSMode;
+	username?: string;
+	has_password: boolean;
+	from_address: string;
+	to_addresses: string[];
+	subject_prefix: string;
+}
+
 export interface AlertChannel {
 	id: number;
 	name: string;
@@ -112,8 +135,31 @@ export interface AlertChannel {
 	targetHint: string;
 	hasSecret: boolean;
 	customHeaderName: string;
+	ntfy?: AlertChannelNtfy;
+	smtp?: AlertChannelSMTP;
 	createdAt: string;
 	updatedAt: string;
+}
+
+export interface AlertChannelNtfyInput {
+	server_url: string;
+	topic: string;
+	auth_mode: NtfyAuthMode;
+	username?: string;
+	secret?: string;
+	clear_secret?: boolean;
+}
+
+export interface AlertChannelSMTPInput {
+	host: string;
+	port: number;
+	tls_mode: SMTPTLSMode;
+	username?: string;
+	password?: string;
+	clear_password?: boolean;
+	from_address: string;
+	to_addresses: string[];
+	subject_prefix?: string;
 }
 
 export interface AlertChannelInput {
@@ -130,6 +176,8 @@ export interface AlertChannelInput {
 		customHeaderName: string;
 		customHeaderValue: string;
 	};
+	ntfy?: AlertChannelNtfyInput;
+	smtp?: AlertChannelSMTPInput;
 }
 
 export interface AlertChannelTestResult {

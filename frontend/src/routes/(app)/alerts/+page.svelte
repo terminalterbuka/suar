@@ -58,6 +58,7 @@
 	import AlertRuleModal, {
 		type AlertRuleModalState
 	} from '$lib/components/alerts/AlertRuleModal.svelte';
+	import AlertRoutingSection from '$lib/components/alerts/AlertRoutingSection.svelte';
 	import IncidentsTab from '$lib/components/alerts/IncidentsTab.svelte';
 	import MaintenanceTab from '$lib/components/alerts/MaintenanceTab.svelte';
 	import ScheduledReportsTab from '$lib/components/triage/ScheduledReportsTab.svelte';
@@ -1260,7 +1261,7 @@
 					<div>
 						<h2 class="text-sm font-semibold text-foreground">Notification Channels</h2>
 						<p class="text-xs text-muted-foreground">
-							Configure encrypted Telegram and Webhook destinations and send test notifications.
+							Configure encrypted Telegram, Webhook, ntfy, and SMTP destinations and send test notifications.
 						</p>
 					</div>
 					{#if canManageAlerts}
@@ -1320,7 +1321,14 @@
 														{channel.targetHint || '—'}
 													</span>
 													{#if channel.hasSecret}
-														<Badge variant="secondary" class="text-[10px]">Signed</Badge>
+														<Badge variant="secondary" class="text-[10px]">
+															{channel.kind === 'webhook' ? 'Signed' : 'Auth'}
+														</Badge>
+													{/if}
+													{#if channel.smtp?.tls_mode}
+														<Badge variant="outline" class="font-mono text-[10px] uppercase">
+															{channel.smtp.tls_mode}
+														</Badge>
 													{/if}
 													{#if channel.customHeaderName}
 														<Badge variant="outline" class="font-mono text-[10px]">
@@ -1385,6 +1393,16 @@
 						</div>
 					</div>
 				{/if}
+
+				<AlertRoutingSection
+					{channels}
+					{canManageAlerts}
+					allowAllScope={currentUser?.accessScope !== 'restricted'}
+					onNotice={(msg) => (statusNotice = msg)}
+					onUnauthorized={async () => {
+						await goto('/login?reason=expired');
+					}}
+				/>
 			</div>
 		{:else if activeTab === 'schedules'}
 			<div id="panel-schedules" role="tabpanel" aria-labelledby="tab-schedules">

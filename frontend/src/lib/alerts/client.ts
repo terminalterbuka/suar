@@ -270,6 +270,8 @@ export function formatAlertScope(
 export function formatChannelKind(kind: AlertChannelKind | string): string {
 	if (kind === 'telegram') return 'Telegram';
 	if (kind === 'webhook') return 'Webhook';
+	if (kind === 'ntfy') return 'ntfy';
+	if (kind === 'smtp') return 'SMTP';
 	return kind;
 }
 
@@ -322,6 +324,8 @@ export function formatAlertApiError(err: unknown, fallback: string): string {
 				return 'The requested alert resource no longer exists.';
 			case 'forbidden':
 				return 'You do not have permission to perform this alerting action.';
+			case 'audit_unavailable':
+				return 'Audit logging is temporarily unavailable. Please try again shortly.';
 			default:
 				return err.message && !/^HTTP \d+$/.test(err.message) ? err.message : fallback;
 		}
