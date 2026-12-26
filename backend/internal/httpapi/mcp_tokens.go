@@ -24,6 +24,7 @@ const maxMCPTokenBody = 8 << 10
 type createMCPTokenRequest struct {
 	Name          string   `json:"name"`
 	ExpiresInDays int      `json:"expires_in_days"`
+	Scopes        []string `json:"scopes"`
 	AllowedTools  []string `json:"allowed_tools"`
 }
 
@@ -74,6 +75,7 @@ func handleCreateMCPToken(d Deps) http.HandlerFunc {
 		res, err := d.MCP.CreateToken(r.Context(), id, mcp.CreateTokenInput{
 			Name:          req.Name,
 			ExpiresInDays: req.ExpiresInDays,
+			Scopes:        req.Scopes,
 			AllowedTools:  req.AllowedTools,
 		})
 		if writeMCPTokenError(w, d, err) {

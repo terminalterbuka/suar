@@ -122,6 +122,7 @@ func validateRunbookCreate(in CreateRequest) (CreateRequest, error) {
 		DefaultScopeType: scopeType,
 		DefaultScopeID:   scopeID,
 		Parameters:       params,
+		MCPAllowed:       in.MCPAllowed,
 	}, nil
 }
 

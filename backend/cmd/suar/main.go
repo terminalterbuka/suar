@@ -377,6 +377,13 @@ func serve() error {
 		Enabled:       cfg.MCPEnabled,
 		RateLimitRPM:  cfg.MCPRateLimitRPM,
 		DisabledTools: cfg.MCPDisabledTools,
+		Logs:          logsSvc,
+		Triage:        triageSvc,
+		Snoozes:       alertsSvc,
+		Maintenance:   maintenanceSvc,
+		Forensics:     forensicsCollector,
+		Runbooks:      runbooksSvc,
+		Uptime:        serverStore,
 	})
 	// Build the monitoring runtime and activate it before the HTTP server
 	// accepts requests. StartMonitoring starts workers first, then the

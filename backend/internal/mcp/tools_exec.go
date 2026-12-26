@@ -22,7 +22,7 @@ type ToolCallOutcome struct {
 
 // AvailableToolsForToken returns the tools exposed to an authenticated MCP token.
 func (s *Service) AvailableToolsForToken(authTok AuthenticatedToken) []ToolDefinition {
-	return FilterAvailableTools(authTok.Identity.Role, s.disabledTools, authTok.Token.AllowedTools)
+	return FilterAvailableTools(authTok.Identity.Role, s.disabledTools, authTok.Token.Scopes, authTok.Token.AllowedTools)
 }
 
 // CallTool validates permissions and strict arguments, executes one read-only
@@ -66,7 +66,7 @@ func (s *Service) CallTool(ctx context.Context, authTok AuthenticatedToken, tool
 		})
 	}
 
-	// Verify global disable, RBAC permission, and token allowlist.
+	// Verify global disable, RBAC permission, granular token scope, and optional tool allowlist.
 	if _, disabled := s.disabledTools[def.Name]; disabled {
 		if auditErr := recordAudit(audit.OutcomeDenied, map[string]any{"reason": "tool_disabled"}); auditErr != nil {
 			return nil, auditErr
@@ -78,6 +78,15 @@ func (s *Service) CallTool(ctx context.Context, authTok AuthenticatedToken, tool
 			return nil, auditErr
 		}
 		return nil, fmt.Errorf("%w: insufficient permissions for %q", ErrForbidden, def.Name)
+	}
+	if !TokenHasScope(authTok.Token.Scopes, def.RequiredScope) {
+		if auditErr := recordAudit(audit.OutcomeDenied, map[string]any{
+			"reason":         "missing_scope",
+			"required_scope": def.RequiredScope,
+		}); auditErr != nil {
+			return nil, auditErr
+		}
+		return nil, fmt.Errorf("%w: missing required scope %q for tool %q", ErrForbidden, def.RequiredScope, def.Name)
 	}
 	if len(authTok.Token.AllowedTools) > 0 && !containsTool(authTok.Token.AllowedTools, def.Name) {
 		if auditErr := recordAudit(audit.OutcomeDenied, map[string]any{"reason": "token_scope_denied"}); auditErr != nil {
@@ -173,6 +182,53 @@ func (s *Service) executeTool(ctx context.Context, authTok AuthenticatedToken, n
 		return res, nil, err
 	case "get_server_triage_summary":
 		res, err := s.execGetServerTriageSummary(ctx, authTok, rawArgs)
+		return res, nil, err
+	case "get_storage_health":
+		return s.execGetStorageHealth(ctx, rawArgs)
+	case "get_network_exposure":
+		return s.execGetNetworkExposure(ctx, rawArgs)
+	case "list_probes":
+		res, err := s.execListProbes(ctx, rawArgs)
+		return res, nil, err
+	case "get_watchlist":
+		return s.execGetWatchlist(ctx, rawArgs)
+	case "get_uptime_sla":
+		return s.execGetUptimeSLA(ctx, rawArgs)
+	case "list_alerts_and_incidents":
+		res, err := s.execListAlertsAndIncidents(ctx, rawArgs)
+		return res, nil, err
+	case "list_maintenance_windows":
+		res, err := s.execListMaintenanceWindows(ctx, rawArgs)
+		return res, nil, err
+	case "get_incident_forensics":
+		return s.execGetIncidentForensics(ctx, rawArgs)
+	case "list_runbooks":
+		res, err := s.execListRunbooks(ctx, rawArgs)
+		return res, nil, err
+	case "list_runbook_executions":
+		res, err := s.execListRunbookExecutions(ctx, rawArgs)
+		return res, nil, err
+	case "get_runtime_logs":
+		return s.execGetRuntimeLogs(ctx, authTok, rawArgs)
+	case "run_server_triage":
+		return s.execRunServerTriage(ctx, authTok, rawArgs)
+	case "snooze_alert":
+		return s.execSnoozeAlert(ctx, authTok, rawArgs)
+	case "unsnooze_alert":
+		return s.execUnsnoozeAlert(ctx, authTok, rawArgs)
+	case "update_incident_postmortem":
+		return s.execUpdateIncidentPostmortem(ctx, authTok, rawArgs)
+	case "create_maintenance_window":
+		res, err := s.execCreateMaintenanceWindow(ctx, authTok, rawArgs)
+		return res, nil, err
+	case "update_maintenance_window":
+		res, err := s.execUpdateMaintenanceWindow(ctx, authTok, rawArgs)
+		return res, nil, err
+	case "delete_maintenance_window":
+		res, err := s.execDeleteMaintenanceWindow(ctx, authTok, rawArgs)
+		return res, nil, err
+	case "execute_runbook":
+		res, err := s.execExecuteRunbook(ctx, authTok, rawArgs)
 		return res, nil, err
 	default:
 		return nil, nil, fmt.Errorf("%w: unknown tool %q", ErrInvalidInput, name)

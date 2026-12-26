@@ -1,6 +1,7 @@
-// Package mcp implements Suar's read-only Model Context Protocol (MCP)
-// token lifecycle, authorization filtering, rate limiting, and PostgreSQL-only
-// read tool execution. It never imports ssh or vault packages.
+// Package mcp implements Suar's Model Context Protocol (MCP) v2 server:
+// token lifecycle with granular least-privilege scopes, dual RBAC + AccessScope
+// enforcement, rate limiting, and fail-closed audit logging (source="mcp").
+// It never imports ssh or vault packages directly.
 package mcp
 
 import (
@@ -9,8 +10,15 @@ import (
 	"errors"
 	"time"
 
+	"suar/internal/alerts"
 	"suar/internal/audit"
 	"suar/internal/auth"
+	"suar/internal/forensics"
+	"suar/internal/logs"
+	"suar/internal/maintenance"
+	"suar/internal/runbooks"
+	"suar/internal/server"
+	"suar/internal/triage"
 )
 
 const (
@@ -41,7 +49,52 @@ type auditWriter interface {
 	InsertTx(ctx context.Context, tx *sql.Tx, e audit.Event) error
 }
 
-// Options configures the MCP service.
+// LogsProvider fetches bounded read-only log snapshots from target servers.
+type LogsProvider interface {
+	GetSnapshot(ctx context.Context, userID, serverID int64, req logs.SnapshotRequest) (logs.SnapshotResult, error)
+}
+
+// TriageProvider executes read-only diagnostic triage runs on target servers.
+type TriageProvider interface {
+	RunServerTriage(ctx context.Context, actorID *int64, serverID int64, triggerSource string, scheduleID *int64, req triage.RunServerRequest) (triage.TriageRun, error)
+}
+
+// SnoozeProvider manages quick alert snoozes.
+type SnoozeProvider interface {
+	CreateSnooze(ctx context.Context, in alerts.CreateSnoozeInput) (alerts.AlertSnooze, error)
+	GetSnooze(ctx context.Context, id int64) (alerts.AlertSnooze, error)
+	ClearSnooze(ctx context.Context, id int64, clearedBy *int64) (alerts.AlertSnooze, error)
+}
+
+// MaintenanceProvider manages scheduled maintenance windows.
+type MaintenanceProvider interface {
+	List(ctx context.Context) ([]maintenance.WindowView, error)
+	Get(ctx context.Context, id int64) (maintenance.WindowView, error)
+	Create(ctx context.Context, actorID *int64, in maintenance.UpsertInput) (maintenance.WindowView, error)
+	Update(ctx context.Context, actorID *int64, id int64, in maintenance.UpsertInput) (maintenance.WindowView, error)
+	Delete(ctx context.Context, actorID *int64, id int64) error
+}
+
+// ForensicsProvider reads forensic snapshots and manages incident postmortems.
+type ForensicsProvider interface {
+	GetEvent(ctx context.Context, eventID int64) (forensics.AlertEvent, error)
+	GetSnapshotByEventID(ctx context.Context, eventID int64) (forensics.Snapshot, error)
+	GetPostmortemByEventID(ctx context.Context, eventID int64) (forensics.Postmortem, error)
+	UpsertPostmortem(ctx context.Context, eventID, serverID int64, actorID *int64, in forensics.UpsertPostmortemInput) (forensics.Postmortem, error)
+}
+
+// RunbooksProvider reads and executes existing runbooks.
+type RunbooksProvider interface {
+	Get(ctx context.Context, id int64) (runbooks.Runbook, error)
+	Execute(ctx context.Context, actor runbooks.Actor, runbookID int64, req runbooks.ExecuteRequest) (runbooks.RunDetail, error)
+}
+
+// UptimeProvider computes server Uptime SLA (24h/7d/30d) with maintenance exclusions.
+type UptimeProvider interface {
+	GetServerUptime(ctx context.Context, serverID int64, days, limit int) (server.UptimeSummary, error)
+}
+
+// Options configures the MCP v2 service.
 type Options struct {
 	DB            *sql.DB
 	AuthStore     *auth.Store
@@ -50,6 +103,14 @@ type Options struct {
 	RateLimitRPM  int
 	DisabledTools []string
 	Clock         func() time.Time
+
+	Logs        LogsProvider
+	Triage      TriageProvider
+	Snoozes     SnoozeProvider
+	Maintenance MaintenanceProvider
+	Forensics   ForensicsProvider
+	Runbooks    RunbooksProvider
+	Uptime      UptimeProvider
 }
 
 // Token is the safe persisted representation of an MCP access token.
@@ -59,6 +120,7 @@ type Token struct {
 	UserID       int64      `json:"user_id"`
 	Name         string     `json:"name"`
 	TokenPrefix  string     `json:"token_prefix"`
+	Scopes       []string   `json:"scopes"`
 	AllowedTools []string   `json:"allowed_tools,omitempty"`
 	ExpiresAt    time.Time  `json:"expires_at"`
 	LastUsedAt   *time.Time `json:"last_used_at,omitempty"`
@@ -71,6 +133,7 @@ type Token struct {
 type CreateTokenInput struct {
 	Name          string
 	ExpiresInDays int
+	Scopes        []string
 	AllowedTools  []string
 }
 
@@ -80,18 +143,21 @@ type CreateTokenResult struct {
 	TokenInfo Token  `json:"token_info"`
 }
 
-// ToolSummary describes an available read-only tool for status responses.
+// ToolSummary describes an available tool for status responses.
 type ToolSummary struct {
 	Name        string `json:"name"`
+	Scope       string `json:"scope"`
 	Description string `json:"description"`
+	Mutating    bool   `json:"mutating"`
 }
 
-// StatusInfo reports effective MCP availability and permitted tools for a user.
+// StatusInfo reports effective MCP availability, permitted scopes, and permitted tools for a user.
 type StatusInfo struct {
-	Enabled        bool          `json:"enabled"`
-	RateLimitRPM   int           `json:"rate_limit_rpm"`
-	AvailableTools []string      `json:"available_tools"`
-	ToolDetails    []ToolSummary `json:"tool_details"`
+	Enabled         bool              `json:"enabled"`
+	RateLimitRPM    int               `json:"rate_limit_rpm"`
+	AvailableScopes []ScopeDescriptor `json:"available_scopes"`
+	AvailableTools  []string          `json:"available_tools"`
+	ToolDetails     []ToolSummary     `json:"tool_details"`
 }
 
 // AuthenticatedToken pairs a validated active token with the live reloaded user identity.

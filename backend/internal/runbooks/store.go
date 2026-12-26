@@ -125,7 +125,7 @@ func scanRunbook(row rowScanner) (Runbook, error) {
 	if err := row.Scan(
 		&rb.ID, &rb.Name, &rb.Description, &rb.Script, &rb.Interpreter,
 		&rb.TimeoutSeconds, &rb.MaxConcurrency, &rb.DefaultScopeType, &defaultScopeID,
-		&paramsRaw, &createdBy, &updatedBy, &createdAt, &updatedAt,
+		&paramsRaw, &rb.MCPAllowed, &createdBy, &updatedBy, &createdAt, &updatedAt,
 	); err != nil {
 		return Runbook{}, err
 	}
@@ -306,7 +306,7 @@ func (s *Store) loadLastRunTx(ctx context.Context, exec dbExecer, runbookID int6
 const runbookSelectCols = `
 	id, name, description, script, interpreter,
 	timeout_seconds, max_concurrency, default_scope_type, default_scope_id,
-	parameters, created_by, updated_by, created_at, updated_at`
+	parameters, mcp_allowed, created_by, updated_by, created_at, updated_at`
 
 const runSelectCols = `
 	id, runbook_id, runbook_name, script_snapshot, interpreter,
@@ -457,13 +457,13 @@ func (s *Store) Create(ctx context.Context, actor Actor, req CreateRequest) (Run
 			INSERT INTO runbooks (
 				name, description, script, interpreter,
 				timeout_seconds, max_concurrency, default_scope_type, default_scope_id,
-				parameters, created_by, updated_by, created_at, updated_at
+				parameters, mcp_allowed, created_by, updated_by, created_at, updated_at
 			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 			RETURNING `+runbookSelectCols,
 			clean.Name, clean.Description, clean.Script, clean.Interpreter,
 			clean.TimeoutSeconds, clean.MaxConcurrency, clean.DefaultScopeType, clean.DefaultScopeID,
-			paramsJSON, actorID, actorID, now, now,
+			paramsJSON, clean.MCPAllowed, actorID, actorID, now, now,
 		))
 		if err != nil {
 			return err
@@ -478,6 +478,7 @@ func (s *Store) Create(ctx context.Context, actor Actor, req CreateRequest) (Run
 			"default_scope_type": rb.DefaultScopeType,
 			"default_scope_id":   rb.DefaultScopeID,
 			"parameter_count":    len(rb.Parameters),
+			"mcp_allowed":        rb.MCPAllowed,
 		}); err != nil {
 			return err
 		}
@@ -531,6 +532,7 @@ func (s *Store) Update(ctx context.Context, actor Actor, id int64, req UpdateReq
 			DefaultScopeType: cur.DefaultScopeType,
 			DefaultScopeID:   cur.DefaultScopeID,
 			Parameters:       cur.Parameters,
+			MCPAllowed:       cur.MCPAllowed,
 		}
 		if req.Name != nil {
 			merged.Name = *req.Name
@@ -562,6 +564,9 @@ func (s *Store) Update(ctx context.Context, actor Actor, id int64, req UpdateReq
 		if req.Parameters != nil {
 			merged.Parameters = *req.Parameters
 		}
+		if req.MCPAllowed != nil {
+			merged.MCPAllowed = *req.MCPAllowed
+		}
 
 		clean, err := validateRunbookCreate(merged)
 		if err != nil {
@@ -588,13 +593,14 @@ func (s *Store) Update(ctx context.Context, actor Actor, id int64, req UpdateReq
 			    default_scope_type = $7,
 			    default_scope_id = $8,
 			    parameters = $9,
-			    updated_by = $10,
-			    updated_at = $11
-			WHERE id = $12
+			    mcp_allowed = $10,
+			    updated_by = $11,
+			    updated_at = $12
+			WHERE id = $13
 			RETURNING `+runbookSelectCols,
 			clean.Name, clean.Description, clean.Script, clean.Interpreter,
 			clean.TimeoutSeconds, clean.MaxConcurrency, clean.DefaultScopeType, clean.DefaultScopeID,
-			paramsJSON, actorID, now, id,
+			paramsJSON, clean.MCPAllowed, actorID, now, id,
 		))
 		if err != nil {
 			return err
@@ -608,6 +614,7 @@ func (s *Store) Update(ctx context.Context, actor Actor, id int64, req UpdateReq
 			"max_concurrency":    rb.MaxConcurrency,
 			"default_scope_type": rb.DefaultScopeType,
 			"default_scope_id":   rb.DefaultScopeID,
+			"mcp_allowed":        rb.MCPAllowed,
 			"parameter_count":    len(rb.Parameters),
 		}); err != nil {
 			return err

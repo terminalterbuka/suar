@@ -60,8 +60,11 @@ func TestStatusFiltersDisabledToolsAndRBAC(t *testing.T) {
 	if slices.Contains(viewerStatus.AvailableTools, "list_audit_events") {
 		t.Fatalf("viewer unexpectedly granted list_audit_events: %v", viewerStatus.AvailableTools)
 	}
-	if len(viewerStatus.AvailableTools) != 6 {
-		t.Fatalf("viewer AvailableTools = %v, want 6 tools", viewerStatus.AvailableTools)
+	if len(viewerStatus.AvailableTools) != 16 {
+		t.Fatalf("viewer AvailableTools = %v (%d), want 16 observability:read tools", viewerStatus.AvailableTools, len(viewerStatus.AvailableTools))
+	}
+	if len(viewerStatus.AvailableScopes) != 1 || viewerStatus.AvailableScopes[0].Scope != ScopeObservabilityRead {
+		t.Fatalf("viewer AvailableScopes = %+v, want only observability:read", viewerStatus.AvailableScopes)
 	}
 }
 

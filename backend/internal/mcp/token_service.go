@@ -20,7 +20,7 @@ import (
 	"suar/internal/authz"
 )
 
-// Service manages MCP token lifecycle, token authentication, and read-only tool execution.
+// Service manages MCP token lifecycle, token authentication, and scoped tool execution.
 type Service struct {
 	db            *sql.DB
 	authStore     *auth.Store
@@ -30,6 +30,14 @@ type Service struct {
 	disabledTools map[string]struct{}
 	limiter       *Limiter
 	now           func() time.Time
+
+	logs        LogsProvider
+	triage      TriageProvider
+	snoozes     SnoozeProvider
+	maintenance MaintenanceProvider
+	forensics   ForensicsProvider
+	runbooks    RunbooksProvider
+	uptime      UptimeProvider
 }
 
 // NewService constructs the MCP application service.
@@ -60,6 +68,13 @@ func NewService(opts Options) *Service {
 		disabledTools: disabled,
 		limiter:       NewLimiter(rpm, nowFn),
 		now:           nowFn,
+		logs:          opts.Logs,
+		triage:        opts.Triage,
+		snoozes:       opts.Snoozes,
+		maintenance:   opts.Maintenance,
+		forensics:     opts.Forensics,
+		runbooks:      opts.Runbooks,
+		uptime:        opts.Uptime,
 	}
 }
 
@@ -91,20 +106,31 @@ func (s *Service) clock() time.Time {
 	return s.now().UTC()
 }
 
-// Status returns effective MCP status and tools available to actor.
+// Status returns effective MCP status, permitted scopes, and tools available to actor.
 func (s *Service) Status(actor auth.Identity) StatusInfo {
-	tools := FilterAvailableTools(actor.Role, s.disabledTools, nil)
+	availScopes := AvailableScopesForRole(actor.Role)
+	scopeNames := make([]string, 0, len(availScopes))
+	for _, sc := range availScopes {
+		scopeNames = append(scopeNames, sc.Scope)
+	}
+	tools := FilterAvailableTools(actor.Role, s.disabledTools, scopeNames, nil)
 	names := make([]string, 0, len(tools))
 	details := make([]ToolSummary, 0, len(tools))
 	for _, t := range tools {
 		names = append(names, t.Name)
-		details = append(details, ToolSummary{Name: t.Name, Description: t.Description})
+		details = append(details, ToolSummary{
+			Name:        t.Name,
+			Scope:       t.RequiredScope,
+			Description: t.Description,
+			Mutating:    !t.Annotations.ReadOnlyHint,
+		})
 	}
 	return StatusInfo{
-		Enabled:        s.enabled,
-		RateLimitRPM:   s.rateLimitRPM,
-		AvailableTools: names,
-		ToolDetails:    details,
+		Enabled:         s.enabled,
+		RateLimitRPM:    s.rateLimitRPM,
+		AvailableScopes: availScopes,
+		AvailableTools:  names,
+		ToolDetails:     details,
 	}
 }
 
@@ -125,7 +151,11 @@ func (s *Service) CreateToken(ctx context.Context, actor auth.Identity, in Creat
 	if in.ExpiresInDays < MinExpiresInDays || in.ExpiresInDays > MaxExpiresInDays {
 		return CreateTokenResult{}, fmt.Errorf("%w: expires_in_days must be between %d and %d", ErrInvalidInput, MinExpiresInDays, MaxExpiresInDays)
 	}
-	allowedTools, err := s.validateRequestedTools(actor.Role, in.AllowedTools)
+	scopes, err := ValidateRequestedScopes(actor.Role, in.Scopes)
+	if err != nil {
+		return CreateTokenResult{}, err
+	}
+	allowedTools, err := s.validateRequestedTools(actor.Role, scopes, in.AllowedTools)
 	if err != nil {
 		return CreateTokenResult{}, err
 	}
@@ -150,17 +180,19 @@ func (s *Service) CreateToken(ctx context.Context, actor auth.Identity, in Creat
 	var tok Token
 	err = s.runTx(ctx, func(tx *sql.Tx) error {
 		var rawAllowed sql.NullString
+		var scannedScopes []string
 		if err := tx.QueryRowContext(ctx, `
-			INSERT INTO mcp_tokens (user_id, name, token_prefix, token_hash, allowed_tools, expires_at, created_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
-			RETURNING id, user_id, name, token_prefix, allowed_tools, expires_at, last_used_at, last_used_ip, revoked_at, created_at`,
-			actor.ID, name, prefix, tokenHash, allowedJSON, expiresAt, now,
+			INSERT INTO mcp_tokens (user_id, name, token_prefix, token_hash, scopes, allowed_tools, expires_at, created_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			RETURNING id, user_id, name, token_prefix, scopes, allowed_tools, expires_at, last_used_at, last_used_ip, revoked_at, created_at`,
+			actor.ID, name, prefix, tokenHash, scopes, allowedJSON, expiresAt, now,
 		).Scan(
-			&tok.ID, &tok.UserID, &tok.Name, &tok.TokenPrefix, &rawAllowed,
+			&tok.ID, &tok.UserID, &tok.Name, &tok.TokenPrefix, &scannedScopes, &rawAllowed,
 			&tok.ExpiresAt, new(sql.NullTime), new(sql.NullString), new(sql.NullTime), &tok.CreatedAt,
 		); err != nil {
 			return fmt.Errorf("insert mcp token: %w", err)
 		}
+		tok.Scopes = NormalizeTokenScopes(scannedScopes)
 		tok.ExpiresAt = tok.ExpiresAt.UTC()
 		tok.CreatedAt = tok.CreatedAt.UTC()
 		if rawAllowed.Valid && rawAllowed.String != "" {
@@ -171,6 +203,7 @@ func (s *Service) CreateToken(ctx context.Context, actor auth.Identity, in Creat
 			"mcp_token_id":     tok.ID,
 			"mcp_token_prefix": tok.TokenPrefix,
 			"token_name":       tok.Name,
+			"scopes":           tok.Scopes,
 			"expires_at":       tok.ExpiresAt.Format(time.RFC3339),
 		}
 		if len(tok.AllowedTools) > 0 {
@@ -196,7 +229,7 @@ func (s *Service) ListTokens(ctx context.Context, actor auth.Identity) ([]Token,
 		return nil, ErrUnauthorized
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, user_id, name, token_prefix, allowed_tools, expires_at, last_used_at, last_used_ip, revoked_at, created_at
+		SELECT id, user_id, name, token_prefix, scopes, allowed_tools, expires_at, last_used_at, last_used_ip, revoked_at, created_at
 		FROM mcp_tokens
 		WHERE user_id = $1 AND revoked_at IS NULL
 		ORDER BY created_at DESC, id DESC`,
@@ -292,16 +325,17 @@ func (s *Service) AuthenticateToken(ctx context.Context, rawToken string) (Authe
 
 	hash := HashToken(rawToken)
 	var tok Token
+	var scannedScopes []string
 	var rawAllowed sql.NullString
 	var lastUsedAt, revokedAt sql.NullTime
 	var lastUsedIP sql.NullString
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, user_id, name, token_prefix, allowed_tools, expires_at, last_used_at, last_used_ip, revoked_at, created_at
+		SELECT id, user_id, name, token_prefix, scopes, allowed_tools, expires_at, last_used_at, last_used_ip, revoked_at, created_at
 		FROM mcp_tokens
 		WHERE token_hash = $1`,
 		hash,
 	).Scan(
-		&tok.ID, &tok.UserID, &tok.Name, &tok.TokenPrefix, &rawAllowed,
+		&tok.ID, &tok.UserID, &tok.Name, &tok.TokenPrefix, &scannedScopes, &rawAllowed,
 		&tok.ExpiresAt, &lastUsedAt, &lastUsedIP, &revokedAt, &tok.CreatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -310,6 +344,7 @@ func (s *Service) AuthenticateToken(ctx context.Context, rawToken string) (Authe
 	if err != nil {
 		return AuthenticatedToken{}, fmt.Errorf("query mcp token: %w", err)
 	}
+	tok.Scopes = NormalizeTokenScopes(scannedScopes)
 	tok.ExpiresAt = tok.ExpiresAt.UTC()
 	tok.CreatedAt = tok.CreatedAt.UTC()
 	if rawAllowed.Valid && rawAllowed.String != "" {
@@ -371,7 +406,7 @@ func (s *Service) TouchTokenUsage(ctx context.Context, tokenID int64, ip string)
 	return err
 }
 
-func (s *Service) validateRequestedTools(role auth.Role, requested []string) ([]string, error) {
+func (s *Service) validateRequestedTools(role auth.Role, scopes []string, requested []string) ([]string, error) {
 	if len(requested) == 0 {
 		return nil, nil
 	}
@@ -391,6 +426,9 @@ func (s *Service) validateRequestedTools(role auth.Role, requested []string) ([]
 		}
 		if !authz.HasPermission(role, def.RequiredPermission) {
 			return nil, fmt.Errorf("%w: role %q cannot access tool %q", ErrForbidden, role, def.Name)
+		}
+		if !TokenHasScope(scopes, def.RequiredScope) {
+			return nil, fmt.Errorf("%w: tool %q requires scope %q", ErrInvalidInput, def.Name, def.RequiredScope)
 		}
 		if _, dup := seen[def.Name]; dup {
 			continue
@@ -438,15 +476,17 @@ func HashToken(rawToken string) string {
 
 func scanToken(row interface{ Scan(...any) error }) (Token, error) {
 	var tok Token
+	var scannedScopes []string
 	var rawAllowed sql.NullString
 	var lastUsedAt, revokedAt sql.NullTime
 	var lastUsedIP sql.NullString
 	if err := row.Scan(
-		&tok.ID, &tok.UserID, &tok.Name, &tok.TokenPrefix, &rawAllowed,
+		&tok.ID, &tok.UserID, &tok.Name, &tok.TokenPrefix, &scannedScopes, &rawAllowed,
 		&tok.ExpiresAt, &lastUsedAt, &lastUsedIP, &revokedAt, &tok.CreatedAt,
 	); err != nil {
 		return Token{}, err
 	}
+	tok.Scopes = NormalizeTokenScopes(scannedScopes)
 	tok.ExpiresAt = tok.ExpiresAt.UTC()
 	tok.CreatedAt = tok.CreatedAt.UTC()
 	if rawAllowed.Valid && rawAllowed.String != "" {

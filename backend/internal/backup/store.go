@@ -673,7 +673,7 @@ func (s *Store) exportRunbooks(ctx context.Context, payload *BundlePayload, grou
 	rbIDToRef := map[int64]string{}
 	rbRows, err := s.db.QueryContext(ctx, `
 		SELECT id, name, description, script, interpreter, timeout_seconds,
-		       max_concurrency, default_scope_type, default_scope_id, parameters
+		       max_concurrency, default_scope_type, default_scope_id, parameters, mcp_allowed
 		FROM runbooks ORDER BY id`)
 	if err != nil {
 		return err
@@ -687,7 +687,7 @@ func (s *Store) exportRunbooks(ctx context.Context, payload *BundlePayload, grou
 		if err := rbRows.Scan(
 			&id, &entry.Name, &entry.Description, &entry.Script, &entry.Interpreter,
 			&entry.TimeoutSeconds, &entry.MaxConcurrency, &entry.DefaultScopeType,
-			&scopeID, &paramsJSON,
+			&scopeID, &paramsJSON, &entry.MCPAllowed,
 		); err != nil {
 			return err
 		}

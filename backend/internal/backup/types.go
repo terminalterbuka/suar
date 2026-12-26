@@ -310,6 +310,7 @@ type RunbookEntry struct {
 	DefaultScopeRef  *string             `json:"defaultScopeRef,omitempty"`
 	ScopeTargetName  *string             `json:"scopeTargetName,omitempty"`
 	Parameters       []RunbookParamEntry `json:"parameters,omitempty"`
+	MCPAllowed       bool                `json:"mcpAllowed,omitempty"`
 }
 
 // RunbookScheduleEntry represents a portable runbook_schedules row.

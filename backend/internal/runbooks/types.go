@@ -142,6 +142,7 @@ type Runbook struct {
 	DefaultScopeType string          `json:"defaultScopeType"`
 	DefaultScopeID   *int64          `json:"defaultScopeId"`
 	Parameters       []ParameterDef  `json:"parameters"`
+	MCPAllowed       bool            `json:"mcp_allowed"`
 	CreatedBy        *int64          `json:"createdBy"`
 	UpdatedBy        *int64          `json:"updatedBy"`
 	CreatedAt        time.Time       `json:"createdAt"`
@@ -245,6 +246,7 @@ type CreateRequest struct {
 	DefaultScopeType string         `json:"defaultScopeType"`
 	DefaultScopeID   *int64         `json:"defaultScopeId"`
 	Parameters       []ParameterDef `json:"parameters"`
+	MCPAllowed       bool           `json:"mcp_allowed"`
 }
 
 // UpdateRequest defines partial fields for updating a runbook.
@@ -259,6 +261,7 @@ type UpdateRequest struct {
 	DefaultScopeIDSet bool
 	DefaultScopeID    *int64
 	Parameters        *[]ParameterDef
+	MCPAllowed        *bool
 }
 
 // ExecuteRequest configures a fleet execution of an existing runbook.

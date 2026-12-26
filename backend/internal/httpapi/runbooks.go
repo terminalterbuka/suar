@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"suar/internal/auth"
 	"suar/internal/authz"
 	"suar/internal/runbooks"
 )
@@ -46,6 +47,7 @@ type updateRunbookRequest struct {
 	DefaultScopeType *string                  `json:"defaultScopeType"`
 	DefaultScopeID   optionalInt64            `json:"defaultScopeId"`
 	Parameters       *[]runbooks.ParameterDef `json:"parameters"`
+	MCPAllowed       *bool                    `json:"mcp_allowed"`
 }
 
 func registerRunbookRoutes(mux *http.ServeMux, d Deps) {
@@ -180,6 +182,13 @@ func handleCreateRunbook(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if req.MCPAllowed {
+			id, hasID := IdentityFrom(r.Context())
+			if !hasID || id.Role != auth.RoleAdmin {
+				writeError(w, http.StatusForbidden, "forbidden", "only administrators may enable mcp_allowed on runbooks")
+				return
+			}
+		}
 		rb, err := d.Runbooks.Create(r.Context(), actor, req)
 		if writeRunbooksError(w, d.Log, err) {
 			return
@@ -202,6 +211,13 @@ func handleUpdateRunbook(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if req.MCPAllowed != nil {
+			identity, hasID := IdentityFrom(r.Context())
+			if !hasID || identity.Role != auth.RoleAdmin {
+				writeError(w, http.StatusForbidden, "forbidden", "only administrators may modify mcp_allowed on runbooks")
+				return
+			}
+		}
 		rb, err := d.Runbooks.Update(r.Context(), actor, id, runbooks.UpdateRequest{
 			Name:              req.Name,
 			Description:       req.Description,
@@ -213,6 +229,7 @@ func handleUpdateRunbook(d Deps) http.HandlerFunc {
 			DefaultScopeIDSet: req.DefaultScopeID.Set,
 			DefaultScopeID:    req.DefaultScopeID.Value,
 			Parameters:        req.Parameters,
+			MCPAllowed:        req.MCPAllowed,
 		})
 		if writeRunbooksError(w, d.Log, err) {
 			return

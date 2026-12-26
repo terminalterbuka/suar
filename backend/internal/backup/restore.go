@@ -927,8 +927,8 @@ func (s *Store) restoreRunbook(ctx context.Context, tx *sql.Tx, sn *existingSnap
 	scopeID := resolveRestoreScopeID(sn, "runbook "+rb.Name, rb.DefaultScopeType, rb.DefaultScopeRef, rb.ScopeTargetName, groupRefToID, tagRefToID, serverRefToID, res)
 	if existingID, ok := sn.runbooksByName[rb.Name]; ok {
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE runbooks SET description = $1, script = $2, interpreter = $3, timeout_seconds = $4, max_concurrency = $5, default_scope_type = $6, default_scope_id = $7, parameters = $8, updated_by = $9, updated_at = $10 WHERE id = $11`,
-			rb.Description, rb.Script, rb.Interpreter, rb.TimeoutSeconds, rb.MaxConcurrency, rb.DefaultScopeType, scopeID, paramsJSON, actorID, now, existingID); err != nil {
+			`UPDATE runbooks SET description = $1, script = $2, interpreter = $3, timeout_seconds = $4, max_concurrency = $5, default_scope_type = $6, default_scope_id = $7, parameters = $8, mcp_allowed = $9, updated_by = $10, updated_at = $11 WHERE id = $12`,
+			rb.Description, rb.Script, rb.Interpreter, rb.TimeoutSeconds, rb.MaxConcurrency, rb.DefaultScopeType, scopeID, paramsJSON, rb.MCPAllowed, actorID, now, existingID); err != nil {
 			return 0, err
 		}
 		res.Updated.Runbooks++
@@ -936,8 +936,8 @@ func (s *Store) restoreRunbook(ctx context.Context, tx *sql.Tx, sn *existingSnap
 	}
 	var id int64
 	if err := tx.QueryRowContext(ctx,
-		`INSERT INTO runbooks (name, description, script, interpreter, timeout_seconds, max_concurrency, default_scope_type, default_scope_id, parameters, created_by, updated_by, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11, $11) RETURNING id`,
-		rb.Name, rb.Description, rb.Script, rb.Interpreter, rb.TimeoutSeconds, rb.MaxConcurrency, rb.DefaultScopeType, scopeID, paramsJSON, actorID, now).Scan(&id); err != nil {
+		`INSERT INTO runbooks (name, description, script, interpreter, timeout_seconds, max_concurrency, default_scope_type, default_scope_id, parameters, mcp_allowed, created_by, updated_by, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12, $12) RETURNING id`,
+		rb.Name, rb.Description, rb.Script, rb.Interpreter, rb.TimeoutSeconds, rb.MaxConcurrency, rb.DefaultScopeType, scopeID, paramsJSON, rb.MCPAllowed, actorID, now).Scan(&id); err != nil {
 		return 0, err
 	}
 	res.Created.Runbooks++
