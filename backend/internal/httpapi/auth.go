@@ -252,6 +252,9 @@ func handleLogin(d Deps) http.HandlerFunc {
 			case errors.Is(err, auth.ErrRateLimited):
 				writeError(w, http.StatusTooManyRequests, "rate_limited", "too many login attempts, try again later")
 				return
+			case errors.Is(err, auth.ErrLocalLoginDisabled):
+				writeError(w, http.StatusForbidden, "local_login_disabled", "local password login is disabled; sign in with SSO")
+				return
 			case errors.Is(err, auth.ErrInvalidCredentials):
 				writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 				return
@@ -281,6 +284,9 @@ func handleLogin(d Deps) http.HandlerFunc {
 		switch {
 		case errors.Is(err, auth.ErrRateLimited):
 			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many login attempts, try again later")
+			return
+		case errors.Is(err, auth.ErrLocalLoginDisabled):
+			writeError(w, http.StatusForbidden, "local_login_disabled", "local password login is disabled; sign in with SSO")
 			return
 		case errors.Is(err, auth.ErrInvalidCredentials):
 			// Generic on purpose: no difference between an unknown username

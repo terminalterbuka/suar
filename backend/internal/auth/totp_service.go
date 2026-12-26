@@ -60,6 +60,42 @@ func (s *Service) LoginStep1(ctx context.Context, clientKey, username, password 
 	return s.loginStep1(ctx, clientKey, username, password, true)
 }
 
+// IssueSessionForUser mints a standard Suar session for an already-authenticated
+// user (used by OIDC / SSO callback after subject verification and mapping sync).
+func (s *Service) IssueSessionForUser(ctx context.Context, userID int64) (Identity, string, error) {
+	if userID <= 0 {
+		return Identity{}, "", ErrNoUser
+	}
+	user, err := s.store.UserByID(ctx, userID)
+	if err != nil {
+		return Identity{}, "", err
+	}
+	if user.Disabled() {
+		return Identity{}, "", ErrInvalidCredentials
+	}
+	now := s.now().UTC()
+	meta := sessionMetaFromContext(ctx)
+	token, hash, err := generateToken()
+	if err != nil {
+		return Identity{}, "", err
+	}
+	if err := s.store.CreateSession(ctx, Session{
+		TokenHash:      hash,
+		UserID:         user.ID,
+		CreatedAt:      now,
+		ExpiresAt:      now.Add(s.ttl),
+		LastActivityAt: now,
+		IPAddress:      meta.IPAddress,
+		UserAgent:      meta.UserAgent,
+	}); err != nil {
+		return Identity{}, "", err
+	}
+	if err := s.store.TouchLastLogin(ctx, user.ID, now); err != nil {
+		return Identity{}, "", err
+	}
+	return user.identity(), token, nil
+}
+
 func (s *Service) loginStep1(ctx context.Context, clientKey, username, password string, issueChallenge bool) (LoginResult, error) {
 	if s.limiter.Throttled(clientKey) {
 		return LoginResult{}, ErrRateLimited
@@ -83,6 +119,22 @@ func (s *Service) loginStep1(ctx context.Context, clientKey, username, password 
 	if user.Disabled() {
 		s.limiter.Add(clientKey)
 		return LoginResult{}, ErrInvalidCredentials
+	}
+
+	if s.localLoginDisabled != nil {
+		disabled, err := s.localLoginDisabled(ctx)
+		if err != nil {
+			return LoginResult{}, err
+		}
+		if disabled {
+			primaryID, err := s.store.PrimaryAdminID(ctx)
+			if err != nil {
+				return LoginResult{}, err
+			}
+			if primaryID <= 0 || user.ID != primaryID {
+				return LoginResult{}, ErrLocalLoginDisabled
+			}
+		}
 	}
 
 	now := s.now().UTC()

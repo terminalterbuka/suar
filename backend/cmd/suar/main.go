@@ -37,6 +37,7 @@ import (
 	"suar/internal/monitorsvc"
 	"suar/internal/network"
 	"suar/internal/notifications"
+	"suar/internal/oidc"
 	"suar/internal/probes"
 	"suar/internal/runbooks"
 	"suar/internal/runtime"
@@ -263,6 +264,14 @@ func serve() error {
 		return fmt.Errorf("build probe IP policy: %w", err)
 	}
 	probeDialer := probes.NewSafeDialer(probePolicy)
+	oidcSvc := oidc.NewService(oidc.ServiceOptions{
+		DB:     db,
+		Vault:  v,
+		Audit:  auditStore,
+		Dialer: probeDialer,
+		Log:    log,
+	})
+	authSvc.SetLocalLoginPolicy(oidcSvc.LocalLoginDisabled)
 	probeExecutor := probes.NewExecutor(probeDialer)
 	probeObserver := func(ctx context.Context, probe database.EndpointProbe, result database.EndpointProbeResult) {
 		err := alertsSvc.NotifyProbeResult(ctx, alerts.ProbeAlertEvent{
@@ -406,6 +415,7 @@ func serve() error {
 		Log:          log,
 		Health:       health.NewService(log, map[string]health.Pinger{"database": db}),
 		Auth:         authSvc,
+		OIDC:         oidcSvc,
 		Servers:      serverSvc,
 		Organization: organizationSvc,
 		Monitoring:   monRuntime.HTTPService(),

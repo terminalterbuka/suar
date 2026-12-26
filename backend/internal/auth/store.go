@@ -154,6 +154,16 @@ func (s *Store) TouchLastLogin(ctx context.Context, userID int64, at time.Time) 
 	return err
 }
 
+// PrimaryAdminID returns the lowest user ID among accounts with role = 'admin'
+// (the bootstrap primary administrator), or 0 when none exists.
+func (s *Store) PrimaryAdminID(ctx context.Context) (int64, error) {
+	var primaryID int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MIN(id), 0) FROM users WHERE role = 'admin'`).Scan(&primaryID); err != nil {
+		return 0, err
+	}
+	return primaryID, nil
+}
+
 // UserByUsername looks a user up case-insensitively, matching the unique
 // index on LOWER(username).
 func (s *Store) UserByUsername(ctx context.Context, username string) (User, error) {

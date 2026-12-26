@@ -20,6 +20,7 @@ import (
 // are defined in the HTTP layer; these carry intent for tests and callers.
 var (
 	ErrInvalidCredentials      = errors.New("invalid username or password")
+	ErrLocalLoginDisabled      = errors.New("local password login is disabled")
 	ErrRateLimited             = errors.New("too many login attempts")
 	ErrUnauthenticated         = errors.New("authentication required")
 	ErrVaultUnavailable        = errors.New("credential encryption key not configured")
@@ -112,10 +113,18 @@ type Service struct {
 	// now is injectable for tests.
 	now func() time.Time
 	// limiter throttles repeated failed logins per client.
-	limiter          *Limiter
-	vault            *vault.Vault
-	audit            auditWriter
-	onBootstrapAdmin func(ctx context.Context, userID int64)
+	limiter            *Limiter
+	vault              *vault.Vault
+	audit              auditWriter
+	onBootstrapAdmin   func(ctx context.Context, userID int64)
+	localLoginDisabled func(ctx context.Context) (bool, error)
+}
+
+// SetLocalLoginPolicy registers an optional callback that reports whether local
+// password login is disabled for non-break-glass users (primary bootstrap admin
+// is always allowed to sign in locally).
+func (s *Service) SetLocalLoginPolicy(fn func(ctx context.Context) (bool, error)) {
+	s.localLoginDisabled = fn
 }
 
 // SetOnBootstrapAdmin registers an optional callback invoked after Bootstrap

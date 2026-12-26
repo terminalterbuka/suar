@@ -128,6 +128,11 @@ const (
 
 	ActionIncidentPostmortemUpdated = "incident.postmortem.updated"
 
+	ActionOIDCConfigUpdated  = "oidc.config.updated"
+	ActionOIDCConfigTested   = "oidc.config.tested"
+	ActionOIDCLoginSucceeded = "oidc.login.succeeded"
+	ActionOIDCLoginDenied    = "oidc.login.denied"
+
 	ActionMCPTokenCreate = "mcp.token.create"
 	ActionMCPTokenRevoke = "mcp.token.revoke"
 	ActionMCPToolCall    = "mcp.tool.call"
@@ -162,6 +167,7 @@ const (
 	ResourceTypeMCPTool            = "mcp_tool"
 	ResourceTypeMaintenanceWindow  = "maintenance_window"
 	ResourceTypeIncidentPostmortem = "incident_postmortem"
+	ResourceTypeOIDC               = "oidc"
 
 	// CloseReasonServerRestart is the close reason written by startup
 	// recovery.

@@ -24,6 +24,8 @@ type Deps struct {
 	Health HealthChecker
 	// Auth, if non-nil, enables the authentication endpoints and middleware.
 	Auth AuthService
+	// OIDC, if non-nil, enables OIDC/SSO login and admin settings endpoints.
+	OIDC OIDCService
 	// TwoFactor, if non-nil, handles 2FA login and self-service enrollment;
 	// defaults to type-asserting Auth when nil.
 	TwoFactor TwoFactorService
@@ -135,6 +137,9 @@ func NewHandler(d Deps) http.Handler {
 		mux.HandleFunc("POST /api/v1/auth/2fa/confirm", requireAuth(d.Auth, handleTwoFactorConfirm(d)))
 		mux.HandleFunc("POST /api/v1/auth/2fa/disable", requireAuth(d.Auth, handleTwoFactorDisable(d)))
 		mux.HandleFunc("POST /api/v1/auth/2fa/recovery-codes/regenerate", requireAuth(d.Auth, handleTwoFactorRegenerate(d)))
+	}
+	if d.OIDC != nil {
+		registerOIDCRoutes(mux, d)
 	}
 	if d.Servers != nil && d.Auth != nil {
 		registerServerRoutes(mux, d)
