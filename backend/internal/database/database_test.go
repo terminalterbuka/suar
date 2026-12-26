@@ -46,8 +46,8 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 30 || applied[0] != 1 || applied[29] != 30 {
-		t.Fatalf("applied = %v, want [1..30]", applied)
+	if len(applied) != 31 || applied[0] != 1 || applied[30] != 31 {
+		t.Fatalf("applied = %v, want [1..31]", applied)
 	}
 
 	var roleIdx int
@@ -430,8 +430,8 @@ func TestMigrateConcurrentAdvisoryLock(t *testing.T) {
 	for n := range appliedCounts {
 		totalApplied += n
 	}
-	if totalApplied != 30 {
-		t.Fatalf("total applied across concurrent runners = %d, want 30", totalApplied)
+	if totalApplied != 31 {
+		t.Fatalf("total applied across concurrent runners = %d, want 31", totalApplied)
 	}
 }
 
@@ -451,8 +451,8 @@ func TestUpgradeFromV012Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 29 || applied[0] != 2 || applied[28] != 30 {
-		t.Fatalf("applied = %v, want [2..30]", applied)
+	if len(applied) != 30 || applied[0] != 2 || applied[29] != 31 {
+		t.Fatalf("applied = %v, want [2..31]", applied)
 	}
 
 	if _, err := db.Exec(`INSERT INTO users (username, password_hash, role, created_at, updated_at)
@@ -505,11 +505,11 @@ func TestUpgradeFromV021Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 28 || applied[0] != 3 || applied[27] != 30 {
-		t.Fatalf("applied = %v, want [3..30]", applied)
+	if len(applied) != 29 || applied[0] != 3 || applied[28] != 31 {
+		t.Fatalf("applied = %v, want [3..31]", applied)
 	}
-	if v, _ := CurrentVersion(ctx, db); v != 30 {
-		t.Fatalf("current version = %d, want 30", v)
+	if v, _ := CurrentVersion(ctx, db); v != 31 {
+		t.Fatalf("current version = %d, want 31", v)
 	}
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil || n != 1 {

@@ -119,25 +119,26 @@ func shutdownHTTP(ctx context.Context, srv *http.Server, tracker *handlerTracker
 }
 
 type shutdownDeps struct {
-	HTTP             *httpLifecycle
-	Timeout          time.Duration
-	BeginShutdown    func()
-	CancelCleanup    func()
-	StopScheduler    func(context.Context) (bool, error)
-	WaitReservations func(context.Context) error
-	CloseQueue       func()
-	StopMonitoring   func(context.Context) (bool, error)
-	StopCertificates func(context.Context) error
-	StopProbes       func(context.Context) error
-	StopStorage      func(context.Context) error
-	StopNetwork      func(context.Context) error
-	StopTriage       func(context.Context) error
-	StopAlerts       func(context.Context) error
-	StopRunbooks     func(context.Context) error
-	KillTerminal     func()
-	KillLogs         func(context.Context) error
-	CloseDB          func() error
-	SkipDBClose      func()
+	HTTP               *httpLifecycle
+	Timeout            time.Duration
+	BeginShutdown      func()
+	CancelCleanup      func()
+	StopScheduler      func(context.Context) (bool, error)
+	CloseNotifications func()
+	WaitReservations   func(context.Context) error
+	CloseQueue         func()
+	StopMonitoring     func(context.Context) (bool, error)
+	StopCertificates   func(context.Context) error
+	StopProbes         func(context.Context) error
+	StopStorage        func(context.Context) error
+	StopNetwork        func(context.Context) error
+	StopTriage         func(context.Context) error
+	StopAlerts         func(context.Context) error
+	StopRunbooks       func(context.Context) error
+	KillTerminal       func()
+	KillLogs           func(context.Context) error
+	CloseDB            func() error
+	SkipDBClose        func()
 }
 
 // runShutdown applies the Gate 2 order. Every wait is bounded; if any DB user
@@ -160,6 +161,12 @@ func runShutdown(d shutdownDeps) error {
 		}
 	}
 	cancelWait()
+
+	// Close SSE notification streams BEFORE httpServer.Shutdown so open
+	// EventSource handlers unblock and exit cleanly without waiting for timeout.
+	if d.CloseNotifications != nil {
+		d.CloseNotifications()
+	}
 
 	httpCtx, cancelHTTP := context.WithTimeout(context.Background(), d.Timeout)
 	handlersDone, e := shutdownHTTP(httpCtx, d.HTTP.Server, d.HTTP.Tracker, d.Timeout)

@@ -258,6 +258,9 @@ func (s *Service) NotifyProbeResult(ctx context.Context, ev ProbeAlertEvent) err
 			continue
 		}
 
+		pid := ev.ProbeID
+		s.emitInAppAlert(ctx, eventType, rule.Name, rule.Severity, rule.Condition, rule.ID, ev.ServerID, &pid, ev.ProbeName, summary)
+
 		channels := channelsByRule[rule.ID]
 		if len(channels) == 0 {
 			continue

@@ -34,6 +34,7 @@ import (
 	"suar/internal/mcp"
 	"suar/internal/monitorsvc"
 	"suar/internal/network"
+	"suar/internal/notifications"
 	"suar/internal/probes"
 	"suar/internal/runbooks"
 	"suar/internal/runtime"
@@ -42,6 +43,7 @@ import (
 	"suar/internal/storage"
 	"suar/internal/terminal"
 	"suar/internal/triage"
+	"suar/internal/updates"
 	"suar/internal/vault"
 	"suar/internal/version"
 	"suar/internal/watchlist"
@@ -124,6 +126,13 @@ func serve() error {
 	authStore := auth.NewStore(db)
 	authSvc := auth.NewService(authStore, cfg.SessionTTL, log)
 	authSvc.SetIdleTimeout(cfg.SessionIdleTimeout)
+	notifStore := notifications.NewStore(db)
+	notifHub := notifications.NewHub(notifications.HubOptions{})
+	authSvc.SetOnBootstrapAdmin(func(ctx context.Context, userID int64) {
+		if err := notifStore.SetLastSeenVersion(ctx, userID, info.Version); err != nil {
+			log.WarnContext(ctx, "seed bootstrap admin last_seen_version failed", "user_id", userID, "error", err)
+		}
+	})
 	// Bootstrap credentials come straight from the environment; they are
 	// never logged, and repeated startups against an initialized database
 	// are a no-op.
@@ -216,6 +225,14 @@ func serve() error {
 	sshKeySvc := server.NewSSHKeyService(serverStore, v, auditStore)
 	fleetSvc := server.NewFleetService(serverStore, serverSvc, cfg.MonitoringStaleAfter)
 	userSvc := auth.NewUserService(authStore, auditStore)
+	updatesCatalog, err := updates.NewCatalog()
+	if err != nil {
+		return fmt.Errorf("load release notes catalog: %w", err)
+	}
+	updatesChecker := updates.NewChecker(updates.CheckerConfig{
+		Enabled:        cfg.UpdateCheck,
+		CurrentVersion: info.Version,
+	})
 	alertsSvc := alerts.NewService(alerts.ServiceOptions{
 		DB:                 db,
 		Vault:              v,
@@ -224,6 +241,7 @@ func serve() error {
 		TelegramAPIBaseURL: cfg.TelegramAPIBaseURL,
 		AllowInsecureHTTP:  cfg.AlertAllowInsecureHTTP,
 		HTTPTimeout:        cfg.AlertHTTPTimeout,
+		InApp:              &inAppAlertBridge{store: notifStore, hub: notifHub},
 	})
 	alertsSvc.Start()
 	probePolicy, err := probes.NewIPPolicy(cfg.ProbeAllowedCIDRs)
@@ -415,6 +433,16 @@ func serve() error {
 		MCP:          mcpSvc,
 		Backup:       backupStore,
 		BackupStepUp: authSvc,
+		Notifications: &httpapi.NotificationsDeps{
+			DB:    db,
+			Store: notifStore,
+			Hub:   notifHub,
+		},
+		Updates: &httpapi.UpdatesDeps{
+			Catalog:        updatesCatalog,
+			Checker:        updatesChecker,
+			CurrentVersion: info.Version,
+		},
 		SessionTTL:   cfg.SessionTTL,
 		CookieSecure: cfg.CookieSecure,
 		WebDir:       cfg.WebDir,
@@ -441,25 +469,26 @@ func serve() error {
 
 	log.Info("shutting down")
 	shutdownErr := runShutdown(shutdownDeps{
-		HTTP:             httpLife,
-		Timeout:          cfg.ShutdownTimeout,
-		BeginShutdown:    monRuntime.BeginShutdown,
-		CancelCleanup:    cancelCleanup,
-		StopScheduler:    monRuntime.StopScheduler,
-		WaitReservations: monRuntime.WaitReservations,
-		CloseQueue:       monRuntime.CloseQueue,
-		StopMonitoring:   monRuntime.Stop,
-		StopCertificates: certSvc.Stop,
-		StopProbes:       probeScheduler.Stop,
-		StopStorage:      storageScheduler.Stop,
-		StopNetwork:      networkScheduler.Stop,
-		StopTriage:       triageSvc.Stop,
-		StopAlerts:       alertsSvc.Stop,
-		StopRunbooks:     runbooksSvc.Shutdown,
-		KillTerminal:     registry.KillAll,
-		KillLogs:         logsRegistry.KillAll,
-		CloseDB:          closeDB,
-		SkipDBClose:      skipDBClose,
+		HTTP:               httpLife,
+		Timeout:            cfg.ShutdownTimeout,
+		BeginShutdown:      monRuntime.BeginShutdown,
+		CancelCleanup:      cancelCleanup,
+		StopScheduler:      monRuntime.StopScheduler,
+		CloseNotifications: notifHub.Close,
+		WaitReservations:   monRuntime.WaitReservations,
+		CloseQueue:         monRuntime.CloseQueue,
+		StopMonitoring:     monRuntime.Stop,
+		StopCertificates:   certSvc.Stop,
+		StopProbes:         probeScheduler.Stop,
+		StopStorage:        storageScheduler.Stop,
+		StopNetwork:        networkScheduler.Stop,
+		StopTriage:         triageSvc.Stop,
+		StopAlerts:         alertsSvc.Stop,
+		StopRunbooks:       runbooksSvc.Shutdown,
+		KillTerminal:       registry.KillAll,
+		KillLogs:           logsRegistry.KillAll,
+		CloseDB:            closeDB,
+		SkipDBClose:        skipDBClose,
 	})
 	if serveErr != nil {
 		if shutdownErr != nil {
@@ -575,4 +604,32 @@ func (r *runtimeNetworkSession) Run(ctx context.Context, cmd string, timeout tim
 
 func (r *runtimeNetworkSession) Close() error {
 	return r.sess.Close()
+}
+
+type inAppAlertBridge struct {
+	store *notifications.Store
+	hub   *notifications.Hub
+}
+
+func (b *inAppAlertBridge) NotifyInApp(ctx context.Context, ev alerts.InAppEvent) error {
+	if b == nil || b.store == nil {
+		return nil
+	}
+	saved, err := b.store.Insert(ctx, notifications.Notification{
+		Kind:     ev.Kind,
+		Severity: ev.Severity,
+		Title:    ev.Title,
+		Body:     ev.Body,
+		ServerID: ev.ServerID,
+		ProbeID:  ev.ProbeID,
+		RuleID:   ev.RuleID,
+		LinkPath: ev.LinkPath,
+	})
+	if err != nil {
+		return err
+	}
+	if b.hub != nil {
+		b.hub.Publish(saved)
+	}
+	return nil
 }

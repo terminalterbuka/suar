@@ -180,13 +180,15 @@ func (s *Service) EvaluateStorageSnapshot(ctx context.Context, snap database.Ser
 			continue
 		}
 
+		srvID := snap.ServerID
+		s.emitInAppAlert(ctx, eventType, rule.Name, rule.Severity, rule.Condition, rule.ID, &srvID, nil, serverName, summary)
+
 		channels := channelsByRule[rule.ID]
 		if len(channels) == 0 {
 			continue
 		}
 
 		rid := rule.ID
-		srvID := snap.ServerID
 		notif := NotificationPayload{
 			Event:     eventType,
 			Severity:  rule.Severity,

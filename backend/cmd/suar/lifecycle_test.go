@@ -159,6 +159,49 @@ func TestRunShutdownClosesDBOnSuccess(t *testing.T) {
 	}
 }
 
+func TestRunShutdownClosesNotificationsBeforeHTTPShutdown(t *testing.T) {
+	started := make(chan struct{})
+	hubClosed := make(chan struct{})
+	life := newHTTPLifecycle("127.0.0.1:0", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-hubClosed:
+		case <-r.Context().Done():
+		}
+		w.WriteHeader(http.StatusOK)
+	}), time.Second, time.Second)
+	addr := startLifecycleServer(t, life)
+
+	reqDone := make(chan struct{})
+	go func() {
+		defer close(reqDone)
+		resp, err := http.Get("http://" + addr)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	<-started
+
+	var dbClosed, dbSkipped bool
+	err := runShutdown(shutdownDeps{
+		HTTP:               life,
+		Timeout:            time.Second,
+		BeginShutdown:      func() {},
+		CancelCleanup:      func() {},
+		CloseNotifications: func() { close(hubClosed) },
+		KillTerminal:       func() {},
+		CloseDB:            func() error { dbClosed = true; return nil },
+		SkipDBClose:        func() { dbSkipped = true },
+	})
+	if err != nil {
+		t.Fatalf("shutdown with SSE handler failed: %v", err)
+	}
+	<-reqDone
+	if !dbClosed || dbSkipped {
+		t.Fatalf("expected clean DB close after SSE unblock: dbClosed=%v dbSkipped=%v", dbClosed, dbSkipped)
+	}
+}
+
 func TestRunShutdownDoesNotCloseDBWithActiveHandler(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})

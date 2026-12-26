@@ -34,6 +34,7 @@ type ServiceOptions struct {
 	Workers            int
 	QueueSize          int
 	Clock              func() time.Time
+	InApp              InAppNotifier
 }
 
 // Service coordinates alerting CRUD, state evaluation, notification dispatch,
@@ -41,6 +42,7 @@ type ServiceOptions struct {
 type Service struct {
 	store             *Store
 	notifier          *Notifier
+	inApp             InAppNotifier
 	log               *slog.Logger
 	allowInsecureHTTP bool
 	workers           int
@@ -88,6 +90,7 @@ func NewService(opts ServiceOptions) *Service {
 	return &Service{
 		store:             store,
 		notifier:          notifier,
+		inApp:             opts.InApp,
 		log:               log,
 		allowInsecureHTTP: opts.AllowInsecureHTTP,
 		workers:           workers,
@@ -452,14 +455,19 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 			if !breaching && !existingStates[alertStateKey{ruleID: rule.ID, serverID: srv.ID}] {
 				continue
 			}
-			action, eventType, err := s.applyStateTransition(ctx, rule, srv, breaching, lastValue, summary)
+			action, eventType, transitionEvent, err := s.applyStateTransition(ctx, rule, srv, breaching, lastValue, summary)
 			if err != nil {
 				return err
 			}
 			now := s.store.clock()
+			_, snoozed := activeSnoozes[srv.ID]
+			if transitionEvent != "" && !snoozed {
+				sid := srv.ID
+				s.emitInAppAlert(ctx, transitionEvent, rule.Name, rule.Severity, rule.Condition, rule.ID, &sid, nil, srv.Name, summary)
+			}
 			switch action {
 			case evalActionNotify:
-				if _, snoozed := activeSnoozes[srv.ID]; snoozed {
+				if snoozed {
 					continue
 				}
 				if len(rule.EnabledChannels) == 0 {
@@ -570,9 +578,10 @@ func (s *Service) applyStateTransition(
 	breaching bool,
 	lastValue *float64,
 	summary string,
-) (evalAction, string, error) {
+) (evalAction, string, string, error) {
 	var action evalAction
 	var eventType string
+	var transitionEvent string
 
 	err := s.store.runTx(ctx, func(tx *sql.Tx) error {
 		var prevStatus string
@@ -619,6 +628,7 @@ func (s *Service) applyStateTransition(
 				if transitionedToFiring {
 					action = evalActionNotify
 					eventType = EventFiring
+					transitionEvent = EventFiring
 					if len(rule.EnabledChannels) > 0 {
 						t := now
 						nextLastNotified = &t
@@ -688,9 +698,12 @@ func (s *Service) applyStateTransition(
 			); err != nil {
 				return err
 			}
-			if rule.NotifyOnResolve && len(rule.EnabledChannels) > 0 {
-				action = evalActionNotify
-				eventType = EventResolved
+			if rule.NotifyOnResolve {
+				transitionEvent = EventResolved
+				if len(rule.EnabledChannels) > 0 {
+					action = evalActionNotify
+					eventType = EventResolved
+				}
 			}
 			return nil
 		}
@@ -707,7 +720,7 @@ func (s *Service) applyStateTransition(
 		return nil
 	})
 
-	return action, eventType, err
+	return action, eventType, transitionEvent, err
 }
 
 func (s *Service) cleanupOutOfScopeStates(ctx context.Context, ruleID int64, matched []evalServer) error {

@@ -100,6 +100,12 @@ type Deps struct {
 	BackupStepUp BackupStepUpVerifier
 	// BackupNow overrides the clock used by the backup rate limiter (tests only).
 	BackupNow func() time.Time
+	// Notifications, if non-nil (and Auth is set), enables the Notification Center
+	// REST and SSE endpoints.
+	Notifications *NotificationsDeps
+	// Updates, if non-nil (and Auth is set), enables offline release notes
+	// and admin-only update checker endpoints.
+	Updates *UpdatesDeps
 }
 
 // NewHandler builds the root HTTP handler.
@@ -189,6 +195,12 @@ func NewHandler(d Deps) http.Handler {
 	}
 	if d.Auth != nil {
 		registerBackupRoutes(mux, d)
+	}
+	if d.Notifications != nil && d.Auth != nil {
+		registerNotificationRoutes(mux, d)
+	}
+	if d.Updates != nil && d.Auth != nil {
+		registerUpdatesRoutes(mux, d)
 	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")
