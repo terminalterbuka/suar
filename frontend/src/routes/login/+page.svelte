@@ -1,11 +1,17 @@
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { Loader2, RadioTower, RefreshCw, ShieldCheck } from '@lucide/svelte';
+	import { KeyRound, Loader2, LogIn, RadioTower, RefreshCw, ShieldCheck } from '@lucide/svelte';
 	import * as Card from '$lib/components/ui/card';
 	import { Button } from '$lib/components/ui/button';
 	import { ApiError, login } from '$lib/api/client';
+	import {
+		buildOIDCLoginUrl,
+		formatOIDCErrorCode,
+		getOIDCStatus,
+		type OIDCStatusResponse
+	} from '$lib/api/oidc';
 	import { loginTwoFactor } from '$lib/auth/twofa';
 	import { reloadPage } from '$lib/auth/navigation';
 	import { markAuthenticatedSession } from '$lib/auth/session-marker';
@@ -46,6 +52,40 @@
 	// Set when the (app) layout bounce arrives with ?reason=expired.
 	const sessionExpired = $derived(page.url.searchParams.get('reason') === 'expired');
 
+	// OIDC / SSO state loaded non-blockingly so local login always stays available on network error.
+	let oidcStatus = $state<OIDCStatusResponse>({
+		enabled: false,
+		provider_name: 'SSO',
+		disable_local_login: false
+	});
+	let breakGlassExpanded = $state(false);
+
+	const oidcErrorMessage = $derived(
+		formatOIDCErrorCode(page.url.searchParams.get('oidc_error'))
+	);
+	const oidcLoginHref = $derived(
+		buildOIDCLoginUrl(
+			page.url.searchParams.get('return_to') ?? page.url.searchParams.get('next')
+		)
+	);
+	const showLocalForm = $derived(
+		!oidcStatus.enabled || !oidcStatus.disable_local_login || breakGlassExpanded
+	);
+
+	onMount(() => {
+		const controller = new AbortController();
+		void Promise.resolve(getOIDCStatus({ signal: controller.signal }))
+			.then((res) => {
+				if (!controller.signal.aborted && res) {
+					oidcStatus = res;
+				}
+			})
+			.catch(() => {
+				// Fail open to local login form if OIDC status endpoint is unreachable.
+			});
+		return () => controller.abort();
+	});
+
 	function validate(): boolean {
 		usernameError = username.trim() ? null : 'Enter your username.';
 		passwordError = password ? null : 'Enter your password.';
@@ -83,7 +123,12 @@
 			if (e instanceof ApiError) {
 				// Backend messages are already generic; keep them that way.
 				formErrorIsNetwork = e.code === 'network_error';
-				formError = e.status === 429 ? 'Too many attempts. Try again in a moment.' : e.message;
+				if (e.code === 'local_login_disabled') {
+					formError =
+						'Local password login is disabled for standard accounts. Please sign in with SSO.';
+				} else {
+					formError = e.status === 429 ? 'Too many attempts. Try again in a moment.' : e.message;
+				}
 			} else {
 				formErrorIsNetwork = false;
 				formError = 'Sign-in failed. Try again.';
@@ -201,6 +246,15 @@
 						Your session has expired. Please sign in again.
 					</p>
 				{/if}
+				{#if oidcErrorMessage}
+					<div
+						role="alert"
+						data-testid="oidc-login-error"
+						class="mb-5 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm text-destructive"
+					>
+						{oidcErrorMessage}
+					</div>
+				{/if}
 
 				{#if challengeToken}
 					<form autocomplete="off" onsubmit={submitTwoFactor} novalidate aria-busy={submitting}>
@@ -285,7 +339,56 @@
 						</div>
 					</form>
 				{:else}
-					<form autocomplete="on" onsubmit={submit} novalidate aria-busy={submitting}>
+					{#if oidcStatus.enabled}
+						<div class="space-y-4">
+							<a
+								href={oidcLoginHref}
+								data-testid="oidc-login-button"
+								class="inline-flex h-10 w-full items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground shadow-xs transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+							>
+								<LogIn class="size-4" aria-hidden="true" />
+								<span>Sign in with {oidcStatus.provider_name || 'SSO'}</span>
+							</a>
+
+							{#if oidcStatus.disable_local_login}
+								<div class="space-y-2 border-t border-border/60 pt-4 text-center">
+									<p class="text-xs text-muted-foreground">
+										Local password login is disabled for standard accounts. Only the primary bootstrap admin can sign in locally.
+									</p>
+									<button
+										type="button"
+										data-testid="break-glass-toggle"
+										onclick={() => (breakGlassExpanded = !breakGlassExpanded)}
+										class="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+									>
+										<KeyRound class="size-3.5" aria-hidden="true" />
+										<span>
+											{breakGlassExpanded
+												? 'Hide break-glass local admin sign-in'
+												: 'Break-glass local admin sign-in'}
+										</span>
+									</button>
+								</div>
+							{:else}
+								<div class="relative flex items-center py-2">
+									<div class="grow border-t border-border"></div>
+									<span class="mx-3 shrink text-xs text-muted-foreground">
+										or sign in with local account
+									</span>
+									<div class="grow border-t border-border"></div>
+								</div>
+							{/if}
+						</div>
+					{/if}
+
+					{#if showLocalForm}
+						<form
+							autocomplete="on"
+							onsubmit={submit}
+							novalidate
+							aria-busy={submitting}
+							class={oidcStatus.enabled && oidcStatus.disable_local_login ? 'mt-4 border-t border-border/60 pt-4' : ''}
+						>
 						<div class="space-y-5">
 							<div class="space-y-2">
 								<label for="username" class="block text-sm font-medium leading-none">Username</label>
@@ -359,6 +462,7 @@
 							</Button>
 						</div>
 					</form>
+					{/if}
 				{/if}
 			</Card.Content>
 		</Card.Root>

@@ -8,6 +8,7 @@
 		Bot,
 		Check,
 		Folder,
+		Globe,
 		HardDriveDownload,
 		Key,
 		KeyRound,
@@ -20,6 +21,7 @@
 	import ActiveSessionsCard from '$lib/components/settings/ActiveSessionsCard.svelte';
 	import TwoFactorCard from '$lib/components/settings/TwoFactorCard.svelte';
 	import McpAccessCard from '$lib/components/settings/McpAccessCard.svelte';
+	import OIDCSettingsPanel from '$lib/components/settings/OIDCSettingsPanel.svelte';
 	import BackupRestorePanel from '$lib/components/settings/BackupRestorePanel.svelte';
 	import SystemUpdatesCard from '$lib/components/settings/SystemUpdatesCard.svelte';
 	import { hasPermission } from '$lib/auth/permissions';
@@ -35,7 +37,7 @@
 	} from '$lib/api/client';
 	import { changeOwnPassword } from '$lib/users/client';
 
-	type SettingsSectionId = 'account' | 'two-factor' | 'mcp' | 'backup' | 'system';
+	type SettingsSectionId = 'account' | 'two-factor' | 'mcp' | 'oidc' | 'backup' | 'system';
 
 	interface SettingsSection {
 		id: SettingsSectionId;
@@ -73,6 +75,14 @@
 			title: 'MCP Access',
 			description: 'Read-only Model Context Protocol tokens for AI coding assistants.',
 			icon: Bot
+		},
+		{
+			id: 'oidc',
+			label: 'SSO / OIDC',
+			title: 'Single Sign-On (OIDC)',
+			description: 'Configure OpenID Connect identity providers, PKCE login, and fail-closed group mappings.',
+			icon: Globe,
+			unrestrictedAdminOnly: true
 		},
 		{
 			id: 'backup',
@@ -611,6 +621,8 @@
 					reloadSignal={twoFactorReloadSignal}
 					onUnauthorized={() => goto('/login?reason=expired')}
 				/>
+			{:else if activeSectionId === 'oidc' && isUnrestrictedAdmin}
+				<OIDCSettingsPanel />
 			{:else if activeSectionId === 'backup' && isUnrestrictedAdmin}
 				<BackupRestorePanel />
 			{:else if activeSectionId === 'system'}

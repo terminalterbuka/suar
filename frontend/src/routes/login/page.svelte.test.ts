@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { setNavigationAdapters, resetNavigationAdapters } from '$lib/auth/navigation';
 import { ApiError, getCurrentUser, login, type CurrentUser } from '$lib/api/client';
+import { getOIDCStatus } from '$lib/api/oidc';
 import { loginTwoFactor } from '$lib/auth/twofa';
 import LoginPage from './+page.svelte';
 import { load } from './+page';
@@ -21,6 +22,10 @@ vi.mock('$lib/auth/twofa', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/auth/twofa')>();
 	return { ...actual, loginTwoFactor: vi.fn() };
 });
+vi.mock('$lib/api/oidc', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/api/oidc')>();
+	return { ...actual, getOIDCStatus: vi.fn() };
+});
 
 const user: CurrentUser = { id: 1, username: 'admin', role: 'admin', createdAt: '2026-01-01T00:00:00Z' };
 
@@ -30,11 +35,17 @@ function fill(name: RegExp, value: string) {
 
 beforeEach(() => {
 	testUrl.searchParams.delete('reason');
+	testUrl.searchParams.delete('oidc_error');
+	testUrl.searchParams.delete('return_to');
+	testUrl.searchParams.delete('next');
 	sessionStorage.clear();
 	vi.mocked(login).mockReset();
 	vi.mocked(loginTwoFactor).mockReset();
 	vi.mocked(getCurrentUser).mockReset();
 	vi.mocked(goto).mockReset();
+	vi.mocked(getOIDCStatus)
+		.mockReset()
+		.mockResolvedValue({ enabled: false, provider_name: 'SSO', disable_local_login: false });
 });
 
 describe('login page', () => {
