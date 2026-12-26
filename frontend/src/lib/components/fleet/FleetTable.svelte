@@ -134,6 +134,16 @@
 										Hidden
 									</Badge>
 								{/if}
+								{#if row.in_maintenance}
+									<Badge
+										variant="outline"
+										data-testid="fleet-maintenance-badge"
+										title="Active maintenance window"
+										class="shrink-0 border-amber-500/30 bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-800 dark:text-amber-300"
+									>
+										Maintenance
+									</Badge>
+								{/if}
 								{#if snoozeInfo}
 									<Badge
 										variant="outline"

@@ -16,6 +16,7 @@ export interface ServerUptimeSummary {
 	sla_24h: number;
 	sla_7d: number;
 	sla_30d: number;
+	maintenance_excluded_seconds?: number;
 	mttr_seconds: number | null;
 	incident_count: number;
 	active_incident: UptimeIncident | null;

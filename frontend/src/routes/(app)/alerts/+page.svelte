@@ -58,6 +58,7 @@
 	import AlertRuleModal, {
 		type AlertRuleModalState
 	} from '$lib/components/alerts/AlertRuleModal.svelte';
+	import MaintenanceTab from '$lib/components/alerts/MaintenanceTab.svelte';
 	import ScheduledReportsTab from '$lib/components/triage/ScheduledReportsTab.svelte';
 	import { ActionMenu, type ActionMenuItem } from '$lib/components/ui/action-menu';
 	import { Badge } from '$lib/components/ui/badge';
@@ -67,7 +68,7 @@
 	import { Select, type SelectOption } from '$lib/components/ui/select';
 	import { formatAbsoluteTime, formatPercent, formatRelativeTime, formatUtcTime } from '$lib/fleet/format';
 
-	type AlertTab = 'history' | 'rules' | 'channels' | 'schedules';
+	type AlertTab = 'history' | 'rules' | 'channels' | 'schedules' | 'maintenance';
 	type DeleteTarget =
 		| { kind: 'rule'; rule: AlertRule }
 		| { kind: 'channel'; channel: AlertChannel };
@@ -164,6 +165,7 @@
 
 	let activeTab = $state<AlertTab>('history');
 	let schedulesRefreshKey = $state(0);
+	let maintenanceRefreshKey = $state(0);
 
 	let summary = $state<AlertOverviewSummary>({
 		firingCount: 0,
@@ -591,6 +593,8 @@
 					onclick={() => {
 						if (activeTab === 'schedules') {
 							schedulesRefreshKey += 1;
+						} else if (activeTab === 'maintenance') {
+							maintenanceRefreshKey += 1;
 						}
 						void loadWorkspace();
 					}}
@@ -717,6 +721,20 @@
 					: 'border-transparent text-muted-foreground hover:text-foreground'}"
 			>
 				<span>Scheduled Reports</span>
+			</button>
+
+			<button
+				type="button"
+				role="tab"
+				id="tab-maintenance"
+				aria-selected={activeTab === 'maintenance'}
+				aria-controls="panel-maintenance"
+				onclick={() => (activeTab = 'maintenance')}
+				class="inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring {activeTab === 'maintenance'
+					? 'border-primary text-foreground'
+					: 'border-transparent text-muted-foreground hover:text-foreground'}"
+			>
+				<span>Maintenance</span>
 			</button>
 		</div>
 
@@ -1350,13 +1368,25 @@
 					</div>
 				{/if}
 			</div>
-		{:else}
+		{:else if activeTab === 'schedules'}
 			<div id="panel-schedules" role="tabpanel" aria-labelledby="tab-schedules">
 				<ScheduledReportsTab
 					{channels}
 					{canManageAlerts}
 					{isEmptyRestrictedScope}
 					refreshSignal={schedulesRefreshKey}
+					onNotice={(msg) => (statusNotice = msg)}
+					onUnauthorized={async () => {
+						await goto('/login?reason=expired');
+					}}
+				/>
+			</div>
+		{:else}
+			<div id="panel-maintenance" role="tabpanel" aria-labelledby="tab-maintenance">
+				<MaintenanceTab
+					{canManageAlerts}
+					allowAllScope={currentUser?.accessScope !== 'restricted'}
+					refreshSignal={maintenanceRefreshKey}
 					onNotice={(msg) => (statusNotice = msg)}
 					onUnauthorized={async () => {
 						await goto('/login?reason=expired');

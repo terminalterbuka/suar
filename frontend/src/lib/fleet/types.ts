@@ -57,6 +57,7 @@ export interface FleetRow {
 	jumpHostId?: number | null;
 	jumpHostName?: string | null;
 	hiddenFromFleet?: boolean;
+	in_maintenance?: boolean;
 	watchlistSummary?: { total: number; active: number; down: number };
 	os: string | null;
 	architecture: string | null;
@@ -161,6 +162,7 @@ export interface ServerOverviewResponse {
 	errorCode: string | null;
 	staleAfterSeconds: number;
 	staleAfterMs: number;
+	in_maintenance?: boolean;
 }
 
 export interface DiskRoot {

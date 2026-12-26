@@ -152,4 +152,20 @@ describe('FleetTable hidden and snoozed states', () => {
 		expect(badges[0]).toHaveTextContent('Storage degraded');
 		expect(badges[1]).toHaveTextContent('Storage failing');
 	});
+
+	it('renders Maintenance badge only for servers with in_maintenance=true', () => {
+		const inMaint = { ...makeRow(1, 'maint-srv'), in_maintenance: true };
+		const normal = { ...makeRow(2, 'normal-srv'), in_maintenance: false };
+
+		render(FleetTable, {
+			props: {
+				rows: [inMaint, normal],
+				now: new Date('2026-12-23T00:01:00Z')
+			}
+		});
+
+		const badges = screen.getAllByTestId('fleet-maintenance-badge');
+		expect(badges).toHaveLength(1);
+		expect(badges[0]).toHaveTextContent('Maintenance');
+	});
 });

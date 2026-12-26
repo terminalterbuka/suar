@@ -796,6 +796,15 @@ import type {
 						{/if}
 						{server.status}
 					</Badge>
+					{#if monitoringData?.overview.in_maintenance}
+						<Badge
+							variant="outline"
+							data-testid="server-detail-maintenance-badge"
+							class="border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+						>
+							In Maintenance
+						</Badge>
+					{/if}
 					{#if serverActiveSnooze}
 						<Badge
 							variant="outline"

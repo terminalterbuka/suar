@@ -83,4 +83,43 @@ describe('ServerUptimePanel', () => {
 			expect(screen.getByRole('button', { name: /retry/i })).toBeTruthy();
 		});
 	});
+
+	it('renders planned maintenance exclusion note only when maintenance_excluded_seconds > 0', async () => {
+		vi.spyOn(uptimeApi, 'fetchServerUptime').mockResolvedValue({
+			server_id: 10,
+			sla_24h: 100,
+			sla_7d: 100,
+			sla_30d: 100,
+			maintenance_excluded_seconds: 2700,
+			mttr_seconds: null,
+			incident_count: 0,
+			active_incident: null,
+			incidents: []
+		});
+
+		const { unmount } = render(ServerUptimePanel, { props: { serverId: 10 } });
+		await waitFor(() => {
+			expect(screen.getByTestId('uptime-maintenance-excluded')).toHaveTextContent(
+				'Excludes 45m planned maintenance (30d)'
+			);
+		});
+		unmount();
+
+		vi.spyOn(uptimeApi, 'fetchServerUptime').mockResolvedValue({
+			server_id: 11,
+			sla_24h: 100,
+			sla_7d: 100,
+			sla_30d: 100,
+			maintenance_excluded_seconds: 0,
+			mttr_seconds: null,
+			incident_count: 0,
+			active_incident: null,
+			incidents: []
+		});
+		render(ServerUptimePanel, { props: { serverId: 11 } });
+		await waitFor(() => {
+			expect(screen.getByText('No downtime incidents recorded in the last 30 days.')).toBeTruthy();
+		});
+		expect(screen.queryByTestId('uptime-maintenance-excluded')).toBeNull();
+	});
 });

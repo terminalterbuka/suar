@@ -566,6 +566,24 @@
 			onReset={onReset}
 		/>
 
+		{@const maintenanceCount = visibleRows.filter((r) => r.in_maintenance === true).length}
+		{#if maintenanceCount > 0}
+			<div
+				data-testid="fleet-maintenance-banner"
+				class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-900 dark:text-amber-200"
+			>
+				<span class="font-medium">
+					<span class="font-mono font-semibold tabular-nums">{maintenanceCount}</span> in maintenance
+				</span>
+				<a
+					href="/alerts"
+					class="font-medium underline underline-offset-2 hover:opacity-80"
+				>
+					Manage windows
+				</a>
+			</div>
+		{/if}
+
 		{#if visibleRows.length === 0}
 			<div class="rounded-lg border border-border bg-card px-6 py-12 text-center">
 				{#if hasFilters}

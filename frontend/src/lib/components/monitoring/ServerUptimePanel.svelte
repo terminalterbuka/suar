@@ -8,6 +8,7 @@
 		formatDurationSeconds,
 		type ServerUptimeSummary
 	} from '$lib/api/uptime';
+	import { formatMaintenanceDurationSeconds } from '$lib/api/maintenance';
 
 	let { serverId }: { serverId: number } = $props();
 
@@ -134,6 +135,15 @@
 					</div>
 				</div>
 			</div>
+
+			{#if (data.maintenance_excluded_seconds ?? 0) > 0}
+				<p
+					data-testid="uptime-maintenance-excluded"
+					class="text-xs text-muted-foreground"
+				>
+					Excludes <span class="font-mono font-medium tabular-nums text-foreground">{formatMaintenanceDurationSeconds(data.maintenance_excluded_seconds)}</span> planned maintenance (30d)
+				</p>
+			{/if}
 
 			{#if data.incidents.length === 0}
 				<div class="flex items-center gap-2 rounded-md border border-dashed px-3 py-4 text-sm text-muted-foreground">
