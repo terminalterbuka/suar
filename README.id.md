@@ -10,7 +10,9 @@
 
 **Suar** (`v3.0.0`) adalah konsol operasi server Linux *agentless* berbasis SSH — *Observe, Access, dan Operate* seluruh armada server Anda dari satu binary Go ringan + antarmuka SvelteKit yang didukung PostgreSQL. Tidak ada agen atau paket tambahan yang perlu dipasang di server target, sehingga permukaan serangan tetap minimal sambil menyatukan pemantauan, operasi insiden, OIDC/SSO, terminal, editor berkas, log, runbook, MCP Server v2, dan cadangan terenkripsi.
 
-https://github.com/user-attachments/assets/6a3e4e35-bcaf-46d4-b899-36b298d52b62
+<a href="https://suar.terminalterbuka.com"><img src="https://suar.terminalterbuka.com/media/hero-fleet.webp" alt="Ringkasan Armada Suar v3.0.0" /></a>
+
+> **Jelajahi Suar lebih lanjut:** Kunjungi [suar.terminalterbuka.com](https://suar.terminalterbuka.com) untuk video demo, tur tangkapan layar lengkap `v3.0.0`, dan MCP v2 Scope Explorer interaktif.
 
 ---
 
@@ -41,22 +43,6 @@ https://github.com/user-attachments/assets/6a3e4e35-bcaf-46d4-b899-36b298d52b62
 - **Snooze Alert Cepat & Sembunyikan dari Armada:** Redam sementara alert server/grup (`30m`, `1h`, `4h`, `24h`, atau *Until cleared*) tanpa menghentikan pemantauan, dan sembunyikan node bastion/standby dari tampilan baku Fleet/Radar tanpa memutus rantai jump host.
 - **Cadangan & Pemulihan Konfigurasi Terenkripsi Portabel (`.suarbak`):** Ekspor selektif khusus admin lintas 5 domain (`servers`, `watchlists`, `alerts`, `runbooks`, dan `probes`) serta pemulihan atomik 2 langkah (**Dry-Run Preview → Apply**) dengan enkripsi `Argon2id` + `AES-256-GCM` + `gzip`, AAD terikat header, batas anti-*gzip-bomb* (`10 MiB` mentah / `32 MiB` terdekompresi), re-enkripsi brankas lintas host otomatis (termasuk kanal `ntfy`/`SMTP` dan aturan routing), autentikasi *step-up*, dan generator frasa sandi CSPRNG.
 - **Keamanan & Kontrol Akses:** Autentikasi Argon2id, 2FA TOTP dengan kode pemulihan, OIDC/SSO, batas waktu sesi diam (`SUAR_SESSION_IDLE_TIMEOUT`) dengan manajemen sesi aktif mandiri, Scoped RBAC, perlindungan admin bootstrap utama, brankas kredensial SSH AES-256-GCM, kepercayaan *host key* eksplisit, dan log audit yang dapat dicari.
-
----
-
-## Tangkapan Layar
-
-| Fleet Radar (`/radar`) | Ringkasan Armada & Jump Host |
-|---|---|
-| ![Fleet Radar](docs/screenshots/fleet-radar.png) | ![Fleet Overview](docs/screenshots/fleet-overview.png) |
-
-| Detail Server & Telemetri | Terminal WebSSH Interaktif |
-|---|---|
-| ![Server Detail](docs/screenshots/server-detail.png) | ![WebSSH Terminal](docs/screenshots/webssh-terminal.png) |
-
-| Editor Konfigurasi SFTP Inline | |
-|---|---|
-| ![SFTP Inline Editor](docs/screenshots/sftp-editor.png) | |
 
 ---
 

@@ -10,7 +10,9 @@ English | [Bahasa Indonesia](README.id.md)
 
 **Suar** (`v3.0.0`) is an agentless Linux server operations console over SSH — *Observe, Access, and Operate* your fleet from a single lightweight Go binary + SvelteKit UI backed by PostgreSQL. Zero agents or packages are installed on target servers, keeping your attack surface small while unifying monitoring, incident operations, OIDC/SSO, terminals, file editing, logs, runbooks, MCP Server v2, and encrypted backups.
 
-https://github.com/user-attachments/assets/6a3e4e35-bcaf-46d4-b899-36b298d52b62
+<a href="https://suar.terminalterbuka.com"><img src="https://suar.terminalterbuka.com/media/hero-fleet.webp" alt="Suar v3.0.0 Fleet Overview" /></a>
+
+> **Explore Suar live:** Visit [suar.terminalterbuka.com](https://suar.terminalterbuka.com) for the demo video, full `v3.0.0` screenshot tour, and interactive MCP v2 Scope Explorer.
 
 ---
 
@@ -41,22 +43,6 @@ https://github.com/user-attachments/assets/6a3e4e35-bcaf-46d4-b899-36b298d52b62
 - **Quick Alert Snooze & Hide from Fleet:** Silence noisy server or group alerts temporarily (`30m`, `1h`, `4h`, `24h`, or *Until cleared*) while keeping monitoring active, and hide bastion/standby nodes from default Fleet/Radar views without breaking monitoring, alerts, or jump-host chains.
 - **Portable Encrypted Configuration Backup & Restore (`.suarbak`):** Admin-only selective export across 5 domains (`servers`, `watchlists`, `alerts`, `runbooks`, and independent `probes`) and 2-step atomic restore (**Dry-Run Preview → Apply**) encrypted with `Argon2id` + `AES-256-GCM` + `gzip`, header-bound AAD, anti-gzip-bomb caps (`10 MiB` raw / `32 MiB` decompressed), and automatic cross-host vault re-encryption for servers, SSH vault keys, and alert channels — plus a built-in CSPRNG passphrase generator.
 - **Security & Access Control:** Argon2id authentication, TOTP 2FA with recovery codes, configurable session idle timeout (`SUAR_SESSION_IDLE_TIMEOUT`) with self-service Active Session Management, Scoped RBAC (`AccessScopeFilter` by groups/tags), primary bootstrap admin delete/demote protection, AES-256-GCM SSH credential vault, explicit host-key trust, and searchable audit log.
-
----
-
-## Screenshots
-
-| Fleet Radar (`/radar`) | Fleet Overview & Jump Host |
-|---|---|
-| ![Fleet Radar](docs/screenshots/fleet-radar.png) | ![Fleet Overview](docs/screenshots/fleet-overview.png) |
-
-| Server Detail & Telemetry | Interactive WebSSH Terminal |
-|---|---|
-| ![Server Detail](docs/screenshots/server-detail.png) | ![WebSSH Terminal](docs/screenshots/webssh-terminal.png) |
-
-| SFTP Inline Config Editor | |
-|---|---|
-| ![SFTP Inline Editor](docs/screenshots/sftp-editor.png) | |
 
 ---
 
