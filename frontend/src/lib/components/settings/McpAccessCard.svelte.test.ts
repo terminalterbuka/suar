@@ -175,5 +175,10 @@ describe('McpAccessCard — v2 Granular Scope Matrix', () => {
 		expect(within(modal).getByTestId('mcp-created-token-scopes')).toHaveTextContent(
 			'runbooks:execute'
 		);
+
+		const docsLink = screen.getByTestId('mcp-docs-link');
+		expect(docsLink).toHaveAttribute('href', 'https://suar.terminalterbuka.com/docs/mcp/');
+		expect(docsLink).toHaveAttribute('target', '_blank');
+		expect(docsLink).toHaveAttribute('rel', 'noopener noreferrer');
 	});
 });

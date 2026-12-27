@@ -1,12 +1,14 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { page } from '$app/state';
+	import { DOCS_URLS } from '$lib/docs/links';
 	import {
 		AlertCircle,
 		AlertTriangle,
 		Check,
 		Copy,
 		Download,
+		ExternalLink,
 		Eye,
 		EyeOff,
 		FileArchive,
@@ -339,9 +341,21 @@
 	<!-- Export Encrypted Backup -->
 	<Card.Root>
 		<Card.Header class="px-5 py-4">
-			<div class="flex items-center gap-2">
-				<HardDriveDownload class="size-4 text-muted-foreground" aria-hidden="true" />
-				<Card.Title class="text-sm font-semibold">Export Encrypted Backup</Card.Title>
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div class="flex items-center gap-2">
+					<HardDriveDownload class="size-4 text-muted-foreground" aria-hidden="true" />
+					<Card.Title class="text-sm font-semibold">Export Encrypted Backup</Card.Title>
+				</div>
+				<a
+					href={DOCS_URLS.backupRestore}
+					target="_blank"
+					rel="noopener noreferrer"
+					data-testid="backup-docs-link"
+					class="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+				>
+					<span>View docs</span>
+					<ExternalLink class="size-3 shrink-0" aria-hidden="true" />
+				</a>
 			</div>
 			<Card.Description class="text-xs">
 				Download a portable AES-256-GCM encrypted <code class="font-mono">.suarbak</code> bundle containing selected configuration and re-encryptable secrets.

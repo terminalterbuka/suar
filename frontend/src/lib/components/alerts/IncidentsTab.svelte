@@ -3,6 +3,7 @@
 	import {
 		AlertCircle,
 		Download,
+		ExternalLink,
 		FileText,
 		Loader2,
 		RefreshCw,
@@ -10,6 +11,7 @@
 		ShieldAlert
 	} from '@lucide/svelte';
 	import { ApiError } from '$lib/api/client';
+	import { DOCS_URLS } from '$lib/docs/links';
 	import {
 		downloadMarkdownFile,
 		exportEventPostmortemMarkdown,
@@ -165,7 +167,19 @@
 <div class="space-y-4" data-testid="incidents-tab">
 	<div class="flex flex-wrap items-center justify-between gap-3">
 		<div>
-			<h2 class="text-sm font-semibold text-foreground">Recorded Incidents &amp; Forensics</h2>
+			<div class="flex items-center gap-2">
+				<h2 class="text-sm font-semibold text-foreground">Recorded Incidents &amp; Forensics</h2>
+				<a
+					href={DOCS_URLS.incidentOperations}
+					target="_blank"
+					rel="noopener noreferrer"
+					data-testid="incidents-docs-link"
+					class="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+				>
+					<span>View docs</span>
+					<ExternalLink class="size-3 shrink-0" aria-hidden="true" />
+				</a>
+			</div>
 			<p class="text-xs text-muted-foreground">
 				Inspect auto-captured diagnostic snapshots, write postmortems, and export Markdown reports.
 			</p>

@@ -5,6 +5,7 @@
 		Check,
 		CheckCircle2,
 		Copy,
+		ExternalLink,
 		Globe,
 		Loader2,
 		Plus,
@@ -13,6 +14,7 @@
 		Trash2
 	} from '@lucide/svelte';
 	import { listGroups, listTags, type Group, type Tag } from '$lib/api/client';
+	import { DOCS_URLS } from '$lib/docs/links';
 	import {
 		formatOIDCApiError,
 		getOIDCSettings,
@@ -351,6 +353,16 @@
 				<div class="flex items-center gap-2">
 					<Globe class="size-4 text-muted-foreground" aria-hidden="true" />
 					<h3 class="text-sm font-semibold text-foreground">Callback / Redirect URI</h3>
+					<a
+						href={DOCS_URLS.oidc}
+						target="_blank"
+						rel="noopener noreferrer"
+						data-testid="oidc-docs-link"
+						class="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+					>
+						<span>View docs</span>
+						<ExternalLink class="size-3 shrink-0" aria-hidden="true" />
+					</a>
 				</div>
 				<Button
 					type="button"

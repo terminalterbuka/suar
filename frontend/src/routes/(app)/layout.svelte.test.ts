@@ -550,4 +550,16 @@ describe('global 401 session expiry handling', () => {
 		expect(getUpdateStatus).not.toHaveBeenCalled();
 		rViewer.unmount();
 	});
+
+	it('renders the external Documentation link in both expanded and collapsed sidebar states', async () => {
+		renderShell('/');
+		const docsLink = screen.getByTestId('sidebar-docs-link');
+		expect(docsLink).toHaveAttribute('href', 'https://suar.terminalterbuka.com/docs/');
+		expect(docsLink).toHaveAttribute('target', '_blank');
+		expect(docsLink).toHaveAttribute('rel', 'noopener noreferrer');
+		expect(docsLink).toHaveAttribute('title', 'Documentation');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
+		expect(screen.getByTestId('sidebar-docs-link')).toHaveAttribute('aria-label', 'Documentation');
+	});
 });

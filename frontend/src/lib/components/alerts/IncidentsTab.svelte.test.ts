@@ -110,5 +110,13 @@ describe('IncidentsTab', () => {
 		await waitFor(() => {
 			expect(screen.getByTestId('incidents-tab-error')).toHaveTextContent('api offline');
 		});
+
+		const docsLink = screen.getByTestId('incidents-docs-link');
+		expect(docsLink).toHaveAttribute(
+			'href',
+			'https://suar.terminalterbuka.com/docs/incident-operations/'
+		);
+		expect(docsLink).toHaveAttribute('target', '_blank');
+		expect(docsLink).toHaveAttribute('rel', 'noopener noreferrer');
 	});
 });

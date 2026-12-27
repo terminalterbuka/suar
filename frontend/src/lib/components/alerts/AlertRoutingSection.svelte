@@ -2,6 +2,7 @@
 	import { onDestroy } from 'svelte';
 	import {
 		AlertCircle,
+		ExternalLink,
 		GitBranch,
 		Info,
 		Loader2,
@@ -13,6 +14,7 @@
 	import { formatAlertApiError, formatChannelKind, formatSeverity } from '$lib/alerts/client';
 	import type { AlertChannel } from '$lib/alerts/types';
 	import { ApiError } from '$lib/api/client';
+	import { DOCS_URLS } from '$lib/docs/links';
 	import {
 		deleteAlertRoutingRule,
 		listAlertRoutingRules,
@@ -149,7 +151,19 @@
 <section class="space-y-3 border-t border-border pt-6" data-testid="alert-routing-section" aria-label="Alert Routing Rules">
 	<div class="flex flex-wrap items-center justify-between gap-3">
 		<div>
-			<h2 class="text-sm font-semibold text-foreground">Alert Routing Rules</h2>
+			<div class="flex items-center gap-2">
+				<h2 class="text-sm font-semibold text-foreground">Alert Routing Rules</h2>
+				<a
+					href={DOCS_URLS.alertsRouting}
+					target="_blank"
+					rel="noopener noreferrer"
+					data-testid="routing-docs-link"
+					class="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+				>
+					<span>View docs</span>
+					<ExternalLink class="size-3 shrink-0" aria-hidden="true" />
+				</a>
+			</div>
 			<p class="text-xs text-muted-foreground">
 				Route firing alerts by severity and server group to specific channels in priority order.
 			</p>

@@ -122,15 +122,16 @@ Inspecting logs older than 7 days (`journald` ranges beyond 7 days and rotated p
 
 ---
 
-## Read-Only MCP Server (Optional)
+## MCP Server v2 (Optional)
 
-Suar provides an optional stateless Streamable HTTP MCP endpoint (`POST /api/mcp`, **disabled by default** via `SUAR_MCP_ENABLED=false`) for read-only AI client integrations:
+Suar provides an optional stateless Streamable HTTP MCP endpoint (`POST /api/mcp`, **disabled by default** via `SUAR_MCP_ENABLED=false`) for scoped AI client integrations:
 
-- **Zero SSH & Zero Vault Exposure:** MCP tools query PostgreSQL read-only transactions exclusively (`list_servers`, `get_server_overview`, `get_server_metrics_history`, `get_power_telemetry` in Watt/kWh only, `get_os_updates`, `get_server_triage_summary`, `list_tls_certificates`, `list_audit_events`).
-- **Two-Way Token Isolation:** Dedicated `suar_mcp_` bearer tokens (stored as SHA-256 hashes with optional per-tool allowlists and per-token RPM rate limits) are rejected by all dashboard/REST/WebSSH/SFTP routes, and dashboard session cookies are rejected by `/api/mcp`.
+- **Granular Scopes & Read-Only Default:** Exposes 27 canonical tools across 6 scopes. Tokens default strictly to `observability:read` (18 read-only PostgreSQL tools covering v2.x/v3.0.0 telemetry, storage, network exposure, probes, watchlist, Uptime SLA, alerts/incidents, maintenance windows, forensics, and runbook metadata; zero SSH calls). Five opt-in scopes (`logs:read`, `triage:run`, `alerts:manage`, `maintenance:manage`, `runbooks:execute`) must be explicitly granted and remain bound by the owning user's live RBAC role and `AccessScopeFilter`.
+- **Runbook `mcp_allowed` Double-Lock & Permanent Red Lines:** `execute_runbook` refuses any runbook not explicitly marked `mcp_allowed = true` by an admin (default `false`, zero inline script overrides). WebSSH, arbitrary remote shell, SSH Credential Vault, `.suarbak` backup/restore, user/OIDC/settings administration, and server deletion are permanently excluded.
+- **Two-Way Token Isolation:** Dedicated `suar_mcp_` bearer tokens (stored as SHA-256 hashes with per-token scopes, optional per-tool allowlists, and per-token RPM rate limits) are rejected by all dashboard/REST/WebSSH/SFTP routes, and dashboard session cookies are rejected by `/api/mcp`.
 - **Real-Time RBAC & Fail-Closed Audit:** Every call reloads the owner's active status, role, and `AccessScopeFilter`, and records a fail-closed `audit_events` entry with `source = 'mcp'`.
 
-For setup, client configuration, and the full list of excluded capabilities, see [docs/MCP.md](MCP.md).
+For setup, client configuration, the 6-scope matrix, and the full 27-tool reference, see [docs/MCP.md](MCP.md).
 
 ---
 

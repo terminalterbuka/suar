@@ -180,5 +180,13 @@ describe('MaintenanceTab', () => {
 		await waitFor(() => {
 			expect(screen.getByTestId('maintenance-tab-error')).toHaveTextContent('backend offline');
 		});
+
+		const docsLink = screen.getByTestId('maintenance-docs-link');
+		expect(docsLink).toHaveAttribute(
+			'href',
+			'https://suar.terminalterbuka.com/docs/incident-operations/'
+		);
+		expect(docsLink).toHaveAttribute('target', '_blank');
+		expect(docsLink).toHaveAttribute('rel', 'noopener noreferrer');
 	});
 });

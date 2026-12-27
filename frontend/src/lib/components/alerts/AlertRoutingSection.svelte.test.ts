@@ -181,5 +181,13 @@ describe('AlertRoutingSection', () => {
 		await waitFor(() => {
 			expect(onUnauthorized).toHaveBeenCalledTimes(1);
 		});
+
+		const docsLink = screen.getByTestId('routing-docs-link');
+		expect(docsLink).toHaveAttribute(
+			'href',
+			'https://suar.terminalterbuka.com/docs/alerts-routing/'
+		);
+		expect(docsLink).toHaveAttribute('target', '_blank');
+		expect(docsLink).toHaveAttribute('rel', 'noopener noreferrer');
 	});
 });

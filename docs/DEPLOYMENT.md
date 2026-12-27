@@ -1,5 +1,7 @@
 # Suar Deployment
 
+> **Online Documentation:** See [suar.terminalterbuka.com/docs](https://suar.terminalterbuka.com/docs/) for the full [Installation](https://suar.terminalterbuka.com/docs/installation/), [Configuration](https://suar.terminalterbuka.com/docs/configuration/), and [Upgrading](https://suar.terminalterbuka.com/docs/upgrading/) guides.
+
 Suar is container-first. The host should not need Go, Node.js, npm or application-specific libraries.
 
 ## Production shape
@@ -19,9 +21,9 @@ podman compose up -d --build
 
 To run a published GHCR image instead of building locally:
 ```bash
-SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=1.3.0 docker compose up -d
+SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=3.0.0 docker compose up -d
 # or with Podman:
-SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=1.3.0 podman compose up -d
+SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=3.0.0 podman compose up -d
 ```
 
 For air-gapped or offline VPS installations, generate a self-contained `.tar.gz` bundle with `./scripts/pack-offline-release.sh`.
@@ -59,6 +61,7 @@ All settings are environment variables:
 | `SUAR_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `SUAR_SHUTDOWN_TIMEOUT` | `15s` | Graceful shutdown limit |
 | `SUAR_SESSION_TTL` | `24h` | Absolute session lifetime (max 720h) |
+| `SUAR_SESSION_IDLE_TIMEOUT` | `60m` | Inactivity idle timeout (`0` disables; min `5m`, must not exceed `SUAR_SESSION_TTL`) |
 | `SUAR_COOKIE_SECURE` | `auto` | `auto` (true in production, false in development), `true`, `false` |
 | `SUAR_BOOTSTRAP_ADMIN_USERNAME` | unset | First-run administrator username |
 | `SUAR_BOOTSTRAP_ADMIN_PASSWORD` | unset | First-run administrator password |
@@ -94,6 +97,11 @@ SSH activity even when nobody is using the UI. With `SUAR_MONITORING_ENABLED=fal
 none of that activity occurs and the UI reports monitoring data as unknown.
 The scheduler and its worker pool are stopped and joined during graceful
 shutdown before the database is closed.
+
+### Terminal, Alerting, Probes, Telemetry, MCP & Updates
+
+| Variable | Default (image) | Description |
+|---|---|---|
 | `SUAR_TRUSTED_ORIGIN` | unset | Exact browser origin allowed to open terminal WebSockets; unset in production disables the terminal (fail closed) |
 | `SUAR_TERMINAL_MAX_SESSIONS_PER_USER` | `4` | Concurrent terminal sessions per user (max 64) |
 | `SUAR_TERMINAL_MAX_SESSIONS_PER_SERVER` | `8` | Concurrent terminal sessions per server (max 128) |
@@ -101,14 +109,40 @@ shutdown before the database is closed.
 | `SUAR_TERMINAL_IDLE_TIMEOUT` | `10m` | Idle timeout; only meaningful input resets it (min 30s, max 1h) |
 | `SUAR_TERMINAL_LIFETIME` | `4h` | Maximum session lifetime (min 5m, max 24h) |
 | `SUAR_TERMINAL_OUTPUT_QUEUE` | `262144` | Bounded output queue bytes per session (64 KiB – 1 MiB) |
-| `SUAR_TERMINAL_REVALIDATION_INTERVAL` | `60s` | Periodic re-authorization cadence for live sessions (min 5s) |
-| `SUAR_TERMINAL_SSH_KEEPALIVE_INTERVAL` | `30s` | SSH keepalive cadence (min 5s) |
+| `SUAR_TERMINAL_REVALIDATION_INTERVAL` | `60s` | Periodic re-authorization cadence for live sessions (min 5s, max 5m) |
+| `SUAR_TERMINAL_SSH_KEEPALIVE_INTERVAL` | `30s` | SSH keepalive cadence (min 5s, max 2m) |
 | `SUAR_TERMINAL_WS_PING_INTERVAL` | `30s` | WebSocket ping cadence for live terminal sessions (Go duration, e.g. `30s`; min 5s, max 2m) |
 | `SUAR_TELEGRAM_API_BASE_URL` | `https://api.telegram.org` | Telegram Bot API base URL (`https://` required unless `SUAR_ALERT_ALLOW_INSECURE_HTTP=true`) |
 | `SUAR_ALERT_ALLOW_INSECURE_HTTP` | `false` | Set `true` only to permit `http://` or local/private IPs for sandbox/internal alert destinations |
 | `SUAR_ALERT_HTTP_TIMEOUT` | `10s` | Outbound alert notification request timeout (`1s`–`60s`) |
 | `SUAR_TELEMETRY_RETENTION` | `720h` | Retention window for historical `server_metric_samples` (`1h`–`8760h`, default 30 days) |
 | `SUAR_TELEMETRY_PRUNE_INTERVAL` | `1h` | Background cadence for batched retention pruning (`1m`–`24h`) |
+| `SUAR_CERT_CHECK_INTERVAL` | `6h` | Polling cadence for SSL/TLS certificate checks (`1m`–`168h`) |
+| `SUAR_PROBE_ALLOWED_CIDRS` | unset | Comma-separated opt-in private/CGNAT CIDRs permitted for Endpoint Probes & TLS checks (loopback, link-local, and metadata ranges remain permanently blocked) |
+| `SUAR_PROBE_CONCURRENCY` | `8` | Maximum concurrent active endpoint probe executions (`1`–`64`) |
+| `SUAR_PROBE_RETENTION_DAYS` | `30` | Retention window in days for `endpoint_probe_results` (`1`–`365`) |
+| `SUAR_STORAGE_POLL_INTERVAL` | `30m` | Interval between automatic Storage Health polls per server (`5m`–`24h`) |
+| `SUAR_STORAGE_CONCURRENCY` | `4` | Maximum concurrent SSH Storage Health polls (`1`–`32`) |
+| `SUAR_NETWORK_POLL_INTERVAL` | `15m` | Interval between automatic Network Exposure & Firewall polls per server (`5m`–`24h`) |
+| `SUAR_NETWORK_CONCURRENCY` | `4` | Maximum concurrent SSH Network Exposure polls (`1`–`32`) |
+| `SUAR_MCP_ENABLED` | `false` | Enables the optional MCP Server v2 endpoint (`POST /api/mcp`) and MCP token creation |
+| `SUAR_MCP_RATE_LIMIT_RPM` | `60` | Per-token MCP requests-per-minute limit (clamped to `1`–`600`) |
+| `SUAR_MCP_DISABLED_TOOLS` | unset | Comma-separated canonical MCP tool names disabled globally across all tokens |
+| `SUAR_UPDATE_CHECK` | `true` | Enables admin-only cached backend checks against GitHub Releases (12h cache); set `false`/`0`/`no`/`off` for air-gapped deployments |
+
+### Compose & Image Build Variables (`compose.yaml`)
+
+| Variable | Default (`compose.yaml`) | Description |
+|---|---|---|
+| `SUAR_POSTGRES_DB` | `suar` | Bundled PostgreSQL database name |
+| `SUAR_POSTGRES_USER` | `suar` | Bundled PostgreSQL user |
+| `SUAR_POSTGRES_PASSWORD` | **required (no default)** | Bundled PostgreSQL password; `compose.yaml` fails fast via `${SUAR_POSTGRES_PASSWORD:?...}` if unset |
+| `SUAR_BIND` | `127.0.0.1` | Host bind IP for the published HTTP port |
+| `SUAR_PORT` | `8080` | Host port mapped to container port `8080` |
+| `SUAR_IMAGE` | `localhost/suar` | Container image repository (e.g. `ghcr.io/terminalterbuka/suar`) |
+| `SUAR_IMAGE_TAG` | `latest` | Container image tag (pin an explicit release tag such as `3.0.0` in production) |
+| `SUAR_COMMIT` | `unknown` | Optional Docker build arg recording the Git commit SHA |
+| `SUAR_BUILD_DATE` | `unknown` | Optional Docker build arg recording the image build timestamp |
 
 Invalid values stop startup with an error naming every offending variable.
 
@@ -118,9 +152,10 @@ Setting both — or setting neither — is a startup error.
 
 - **Bundled Compose defaults:** `compose.yaml` configures `postgres` via
   `SUAR_POSTGRES_DB` (default `suar`), `SUAR_POSTGRES_USER` (default `suar`),
-  and `SUAR_POSTGRES_PASSWORD` (default `suar-change-me` — **change this in
-  `.env` before production use**), and wires `SUAR_DATABASE_URL` to
-  `postgres:5432` on the isolated `suar-internal` bridge network.
+  and `SUAR_POSTGRES_PASSWORD` (**required, no default** — `compose.yaml` fails
+  fast via `${SUAR_POSTGRES_PASSWORD:?SUAR_POSTGRES_PASSWORD must be set in .env}`
+  if unset), and wires `SUAR_DATABASE_URL` to `postgres:5432` on the isolated
+  `suar-internal` bridge network.
 - **Secret file injection (`SUAR_DATABASE_URL_FILE`):** Preferred when using
   Docker/Podman secrets. The target must be a regular file (`os.Lstat`, modes
   such as `0400`/`0444` accepted). When using `SUAR_DATABASE_URL_FILE` with
@@ -181,7 +216,8 @@ key in your deployment secret store with a backup.
 
 ## Health
 `GET /api/v1/health` returns `200` when all checks pass and `503` otherwise; suitable for
-reverse-proxy and orchestrator probes.
+reverse-proxy and orchestrator probes. Inside the distroless container (which has no shell
+or `curl`), `compose.yaml` probes the local server using `/usr/local/bin/suar healthcheck`.
 
 ## Terminal WebSocket behind a reverse proxy
 The interactive terminal upgrades `GET /api/v1/servers/{id}/terminal` to a

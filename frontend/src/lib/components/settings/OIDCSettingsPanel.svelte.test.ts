@@ -224,5 +224,10 @@ describe('OIDCSettingsPanel', () => {
 				'Audit logging is temporarily unavailable; the change was not saved.'
 			);
 		});
+
+		const docsLink = screen.getByTestId('oidc-docs-link');
+		expect(docsLink).toHaveAttribute('href', 'https://suar.terminalterbuka.com/docs/oidc/');
+		expect(docsLink).toHaveAttribute('target', '_blank');
+		expect(docsLink).toHaveAttribute('rel', 'noopener noreferrer');
 	});
 });

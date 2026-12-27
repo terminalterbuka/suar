@@ -4,6 +4,7 @@
 		Bot,
 		Check,
 		Copy,
+		ExternalLink,
 		KeyRound,
 		Loader2,
 		Plus,
@@ -35,6 +36,7 @@
 	import * as Card from '$lib/components/ui/card';
 	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 	import { formatAbsoluteTime, formatUtcTime } from '$lib/fleet/format';
+	import { DOCS_URLS } from '$lib/docs/links';
 
 	type ClientTab = 'claude' | 'cursor' | 'gemini';
 
@@ -333,6 +335,16 @@
 			<h2 id="mcp-access-heading" class="text-sm font-semibold text-foreground">
 				MCP Access
 			</h2>
+			<a
+				href={DOCS_URLS.mcp}
+				target="_blank"
+				rel="noopener noreferrer"
+				data-testid="mcp-docs-link"
+				class="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+			>
+				<span>View docs</span>
+				<ExternalLink class="size-3 shrink-0" aria-hidden="true" />
+			</a>
 		</div>
 		{#if status}
 			<div class="flex items-center gap-2">

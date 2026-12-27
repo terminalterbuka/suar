@@ -454,5 +454,13 @@ describe('BackupRestorePanel', () => {
 		});
 		expect(screen.getByTestId('backup-preview-results')).toBeTruthy();
 		expect(restoreTotp.value).toBe('');
+
+		const docsLink = screen.getByTestId('backup-docs-link');
+		expect(docsLink).toHaveAttribute(
+			'href',
+			'https://suar.terminalterbuka.com/docs/backup-restore/'
+		);
+		expect(docsLink).toHaveAttribute('target', '_blank');
+		expect(docsLink).toHaveAttribute('rel', 'noopener noreferrer');
 	});
 });

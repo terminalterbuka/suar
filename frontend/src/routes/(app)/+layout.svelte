@@ -5,6 +5,8 @@
 	import {
 		AlertCircle,
 		Bell,
+		BookOpen,
+		ExternalLink,
 		KeyRound,
 		LayoutDashboard,
 		Loader2,
@@ -47,6 +49,7 @@
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
 	import { DEFAULT_RELEASES_URL } from '$lib/api/updates';
+	import { DOCS_URLS } from '$lib/docs/links';
 	import { notificationsStore } from '$lib/stores/notifications.svelte';
 	import { updatesStore } from '$lib/stores/updates.svelte';
 	import type { PageData } from './$types';
@@ -270,6 +273,24 @@
 	{#each bottomNavItems as item (item.href)}
 		{@render navLink(item, collapsed, onNavigate)}
 	{/each}
+	<a
+		href={DOCS_URLS.overview}
+		target="_blank"
+		rel="noopener noreferrer"
+		title="Documentation"
+		aria-label={collapsed ? 'Documentation' : undefined}
+		data-testid="sidebar-docs-link"
+		onclick={onNavigate}
+		class="flex items-center rounded-md text-sm text-muted-foreground transition-colors outline-none hover:bg-sidebar-accent/70 hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring {collapsed
+			? 'justify-center px-2 py-2'
+			: 'gap-2.5 px-2.5 py-1.5'}"
+	>
+		<BookOpen class="size-4 shrink-0" aria-hidden="true" />
+		<span class={collapsed ? 'sr-only' : 'flex-1 truncate'}>Documentation</span>
+		{#if !collapsed}
+			<ExternalLink class="size-3 shrink-0 opacity-70" aria-hidden="true" />
+		{/if}
+	</a>
 {/snippet}
 
 {#if !data.user || data.bootstrapIssue}

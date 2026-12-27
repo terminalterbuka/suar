@@ -3,6 +3,7 @@
 	import {
 		AlertCircle,
 		CalendarClock,
+		ExternalLink,
 		Loader2,
 		Pencil,
 		Plus,
@@ -11,6 +12,7 @@
 		Wrench
 	} from '@lucide/svelte';
 	import { ApiError } from '$lib/api/client';
+	import { DOCS_URLS } from '$lib/docs/links';
 	import {
 		deleteMaintenanceWindow,
 		formatMaintenanceApiError,
@@ -195,7 +197,19 @@
 <div class="space-y-4" data-testid="maintenance-tab">
 	<div class="flex flex-wrap items-center justify-between gap-3">
 		<div>
-			<h2 class="text-sm font-semibold text-foreground">Scheduled Maintenance Windows</h2>
+			<div class="flex items-center gap-2">
+				<h2 class="text-sm font-semibold text-foreground">Scheduled Maintenance Windows</h2>
+				<a
+					href={DOCS_URLS.incidentOperations}
+					target="_blank"
+					rel="noopener noreferrer"
+					data-testid="maintenance-docs-link"
+					class="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+				>
+					<span>View docs</span>
+					<ExternalLink class="size-3 shrink-0" aria-hidden="true" />
+				</a>
+			</div>
 			<p class="text-xs text-muted-foreground">
 				Suppress firing alerts and exclude planned downtime from Uptime SLA calculations.
 			</p>
