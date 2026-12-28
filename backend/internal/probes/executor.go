@@ -163,6 +163,7 @@ func (e *Executor) execHTTP(ctx context.Context, p database.EndpointProbe, now t
 	tlsCfg := &tls.Config{
 		ServerName:         serverName,
 		RootCAs:            e.RootCAs,
+		Time:               e.Now,
 		InsecureSkipVerify: !p.TLSVerify, //nolint:gosec // Operator-configured tls_verify=false probe option.
 		MinVersion:         tls.VersionTLS12,
 	}
@@ -242,6 +243,7 @@ func (e *Executor) dialTLSLeaf(ctx context.Context, addr, serverName string, ins
 	tlsConn := tls.Client(rawConn, &tls.Config{
 		ServerName:         serverName,
 		RootCAs:            e.RootCAs,
+		Time:               e.Now,
 		InsecureSkipVerify: insecureSkipVerify, //nolint:gosec // Fallback metadata inspection or explicit tls_verify=false.
 		MinVersion:         minVersion,
 	})

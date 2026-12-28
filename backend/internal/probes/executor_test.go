@@ -153,7 +153,7 @@ func TestExecutorTCPAndSSRF(t *testing.T) {
 
 func TestExecutorTLSThresholdsAndFallback(t *testing.T) {
 	ctx := context.Background()
-	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 
 	caTLSCert, caCert := makeTestCert(t, "Test CA", nil, now.Add(-30*24*time.Hour), now.Add(365*24*time.Hour), nil, nil)
 	caPool := x509.NewCertPool()
@@ -217,7 +217,7 @@ func TestExecutorTLSThresholdsAndFallback(t *testing.T) {
 
 func TestExecutorHTTPAndHTTPS(t *testing.T) {
 	ctx := context.Background()
-	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
