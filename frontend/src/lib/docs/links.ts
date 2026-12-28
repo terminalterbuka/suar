@@ -9,7 +9,10 @@ export const DOCS_URLS = {
 	oidc: `${DOCS_BASE_URL}/oidc/`,
 	backupRestore: `${DOCS_BASE_URL}/backup-restore/`,
 	incidentOperations: `${DOCS_BASE_URL}/incident-operations/`,
-	alertsRouting: `${DOCS_BASE_URL}/alerts-routing/`
+	alertsRouting: `${DOCS_BASE_URL}/alerts-routing/`,
+	security: `${DOCS_BASE_URL}/security/`,
+	serversSsh: `${DOCS_BASE_URL}/servers-ssh/`,
+	troubleshooting: `${DOCS_BASE_URL}/troubleshooting/`
 } as const;
 
 export type DocsUrlKey = keyof typeof DOCS_URLS;

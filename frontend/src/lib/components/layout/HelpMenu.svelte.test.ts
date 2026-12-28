@@ -2,18 +2,24 @@ import { describe, expect, it } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import HelpMenu from './HelpMenu.svelte';
 
-const EXPECTED_LINKS = [
+const OPERATOR_GUIDE_URL = 'https://suar.terminalterbuka.com/docs/servers-ssh/';
+
+const ALL_EXPECTED_LINKS = [
 	{
 		name: /Documentation/i,
-		href: 'https://github.com/terminalterbuka/suar/tree/main/docs'
+		href: 'https://suar.terminalterbuka.com/docs/'
+	},
+	{
+		name: /Operator Guide/i,
+		href: OPERATOR_GUIDE_URL
 	},
 	{
 		name: /Security Model/i,
-		href: 'https://github.com/terminalterbuka/suar/blob/main/docs/SECURITY_MODEL.md'
+		href: 'https://suar.terminalterbuka.com/docs/security/'
 	},
 	{
 		name: /MCP Guide/i,
-		href: 'https://github.com/terminalterbuka/suar/blob/main/docs/MCP.md'
+		href: 'https://suar.terminalterbuka.com/docs/mcp/'
 	},
 	{
 		name: /Report Issue \/ Feedback/i,
@@ -23,20 +29,6 @@ const EXPECTED_LINKS = [
 		name: /Support Suar/i,
 		href: 'https://saweria.co/terminalterbuka'
 	}
-];
-
-const OPERATOR_GUIDE_URL = EXPECTED_LINKS[0].href.replace(
-	'/tree/main/docs',
-	'/blob/main/docs/OPERATOR_GUIDE.md'
-);
-
-const ALL_EXPECTED_LINKS = [
-	EXPECTED_LINKS[0],
-	{
-		name: /Operator Guide/i,
-		href: OPERATOR_GUIDE_URL
-	},
-	...EXPECTED_LINKS.slice(1)
 ];
 
 describe('HelpMenu', () => {

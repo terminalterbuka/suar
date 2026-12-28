@@ -1,5 +1,24 @@
 [
   {
+    "version": "3.0.1",
+    "date": "2026-12-28",
+    "title": "Docs Portal Integration, MCP v2 Copy Polish & Forensics Context Fix",
+    "highlights": [
+      {
+        "category": "Reliability",
+        "text": "Derived forensic snapshot persistence timeouts cleanly via context.WithoutCancel(ctx) instead of spawning an unlinked background context on capture cancellation or timeout."
+      },
+      {
+        "category": "Documentation & UI",
+        "text": "Linked the console sidebar, HelpMenu, and key Settings and Alerts panels directly to https://suar.terminalterbuka.com/docs/ and aligned DEPLOYMENT.md, SECURITY_MODEL.md, .env.example, and README files with v3.0.x."
+      },
+      {
+        "category": "Polish",
+        "text": "Updated the disabled-state MCP Access card copy to MCP Server v2 and aligned frontend package-lock.json root version metadata."
+      }
+    ]
+  },
+  {
     "version": "3.0.0",
     "date": "2026-12-26",
     "title": "Incident Operations, OIDC/SSO, Native ntfy/SMTP & MCP Server v2",

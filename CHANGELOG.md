@@ -1,5 +1,19 @@
 # Changelog
 
+## [v3.0.1] — 2026-12-28 — Docs Links, HelpMenu & MCP v2 Copy Alignment, and Forensics Context Fix
+
+Patch release refreshing the published container image with the post-`v3.0.0` forensics context fix, direct documentation portal links across the Suar console (`suar.terminalterbuka.com/docs`), MCP v2 UI copy alignment, and synchronized `frontend/package-lock.json` version metadata — zero database migrations (latest migration remains `0036_mcp_v2_scopes.sql`).
+
+### Fixed
+- **Forensics Snapshot Persistence Context (`22a5a94`):** Replaced `context.Background()` in `backend/internal/forensics/collector.go` (`persistSnapshot`) with `context.WithoutCancel(ctx)` wrapped in the bounded 2s timeout so final failed/timed-out snapshot statuses persist cleanly while preserving parent context lineage.
+
+### Changed
+- **Console Documentation Links (`fcbea1f` + `HelpMenu`):** Added centralized `frontend/src/lib/docs/links.ts` (`https://suar.terminalterbuka.com/docs/...`) and wired static outbound links (`target="_blank" rel="noopener noreferrer"`) into the main sidebar (`+layout.svelte`), `HelpMenu` (`Documentation`, `Operator Guide`, `Security Model`, `MCP Guide`), Settings (`McpAccessCard`, `OIDCSettingsPanel`, `BackupRestorePanel`), and Alerts (`MaintenanceTab`, `IncidentsTab`, `AlertRoutingSection`).
+- **MCP v2 UI Copy & Lockfile Sync:** Updated `McpAccessCard` disabled-state text from `Read-only MCP server is disabled` to `MCP Server v2 is disabled`, and aligned root `"version"` and `packages[""].version` in `frontend/package-lock.json` to `3.0.1`.
+
+### Docs
+- **Deployment, Security & README Alignment (`f0bfc70`, `fcbea1f`):** Replaced legacy repository screenshot PNGs and video links in `README.md` and `README.id.md` with the linked `suar.terminalterbuka.com` hero preview; aligned `docs/DEPLOYMENT.md` (all 68 verified `SUAR_*` environment variables, fail-fast `SUAR_POSTGRES_PASSWORD`, `SUAR_IMAGE_TAG=3.0.1`, `/usr/local/bin/suar healthcheck`), `docs/SECURITY_MODEL.md` (MCP Server v2), and `.env.example`.
+
 ## [v3.0.0] — 2026-12-26 — Incident Operations, OIDC/SSO, Native ntfy/SMTP & MCP Server v2
 
 Major release introducing end-to-end **Incident Operations** (Scheduled Maintenance Windows with SLA exclusion and Auto-Forensics Snapshots with Incident Postmortems), **Ecosystem & Identity** (native pure-Go `ntfy` and `SMTP` channels over anti-SSRF `SafeDialer`, priority-based alert routing integrated with `.suarbak`, and OIDC / SSO with PKCE `S256` and fail-closed group mappings), and **MCP Server v2** (27-tool catalog, 6 granular scopes, and `runbooks.mcp_allowed` double-lock) — with additive PostgreSQL migrations `0032`–`0036`.

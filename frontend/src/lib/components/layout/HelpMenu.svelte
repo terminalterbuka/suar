@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { BookOpen, CircleHelp, ExternalLink, Link2 } from '@lucide/svelte';
+	import { DOCS_URLS } from '$lib/docs/links';
 
 	interface HelpLink {
 		label: string;
@@ -8,18 +9,24 @@
 
 	type HelpTab = 'links' | 'reference';
 
-	const HELP_LINKS: HelpLink[] = [
+	const OPERATOR_GUIDE_URL = DOCS_URLS.serversSsh;
+
+	const MENU_LINKS: HelpLink[] = [
 		{
 			label: 'Documentation',
-			href: 'https://github.com/terminalterbuka/suar/tree/main/docs'
+			href: DOCS_URLS.overview
+		},
+		{
+			label: 'Operator Guide',
+			href: OPERATOR_GUIDE_URL
 		},
 		{
 			label: 'Security Model',
-			href: 'https://github.com/terminalterbuka/suar/blob/main/docs/SECURITY_MODEL.md'
+			href: DOCS_URLS.security
 		},
 		{
 			label: 'MCP Guide',
-			href: 'https://github.com/terminalterbuka/suar/blob/main/docs/MCP.md'
+			href: DOCS_URLS.mcp
 		},
 		{
 			label: 'Report Issue / Feedback',
@@ -29,20 +36,6 @@
 			label: 'Support Suar',
 			href: 'https://saweria.co/terminalterbuka'
 		}
-	];
-
-	const OPERATOR_GUIDE_URL = HELP_LINKS[0].href.replace(
-		'/tree/main/docs',
-		'/blob/main/docs/OPERATOR_GUIDE.md'
-	);
-
-	const MENU_LINKS: HelpLink[] = [
-		HELP_LINKS[0],
-		{
-			label: 'Operator Guide',
-			href: OPERATOR_GUIDE_URL
-		},
-		...HELP_LINKS.slice(1)
 	];
 
 	const uid = $props.id();

@@ -414,7 +414,7 @@
 				data-testid="mcp-disabled-guide"
 				class="space-y-2 rounded-md border border-border bg-muted/20 p-3 text-xs"
 			>
-				<p class="font-medium text-foreground">Read-only MCP server is disabled</p>
+				<p class="font-medium text-foreground">MCP Server v2 is disabled</p>
 				<p class="text-muted-foreground">
 					Enable external AI client access (Claude Code, Cursor, Gemini CLI) by setting
 					<code class="rounded bg-muted px-1 py-0.5 font-mono text-foreground"
