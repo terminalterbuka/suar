@@ -1088,7 +1088,7 @@ import type {
 									<ShieldCheck class="size-4 text-muted-foreground" aria-hidden="true" />
 									<Card.Title class="text-sm">SSL Certificates</Card.Title>
 								</div>
-								<a href="/certificates" class="text-xs font-medium text-primary hover:underline">
+								<a href="/probes?tab=tls" class="text-xs font-medium text-primary hover:underline">
 									Manage
 								</a>
 							</div>

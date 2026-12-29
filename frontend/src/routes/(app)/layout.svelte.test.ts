@@ -142,7 +142,7 @@ describe('authenticated application shell', () => {
 		expect(within(nav).getByRole('link', { name: /Alerts/i })).toHaveAttribute('href', '/alerts');
 		expect(within(nav).getByRole('link', { name: /Terminal/i })).toHaveAttribute('href', '/terminal');
 		expect(within(nav).getByRole('link', { name: /Radar/i })).toHaveAttribute('href', '/radar');
-		expect(within(nav).getByRole('link', { name: /Certificates/i })).toHaveAttribute('href', '/certificates');
+		expect(within(nav).getByRole('link', { name: /Probes/i })).toHaveAttribute('href', '/probes');
 		expect(within(nav).getByRole('link', { name: /Runbooks/i })).toHaveAttribute('href', '/runbooks');
 		expect(within(nav).getByRole('link', { name: /Users/i })).toHaveAttribute('href', '/users');
 		expect(within(nav).getByRole('link', { name: /SSH Keys/i })).toHaveAttribute('href', '/ssh-keys');
@@ -198,7 +198,7 @@ describe('authenticated application shell', () => {
 		expect(within(nav).queryByRole('link', { name: /Terminal/i })).toBeNull();
 		expect(within(nav).queryByRole('link', { name: /Servers/i })).toBeNull();
 		expect(within(nav).queryByRole('link', { name: /Alerts/i })).toBeNull();
-		expect(within(nav).queryByRole('link', { name: /Certificates/i })).toBeNull();
+		expect(within(nav).queryByRole('link', { name: /Probes/i })).toBeNull();
 		expect(within(nav).queryByRole('link', { name: /Runbooks/i })).toBeNull();
 		expect(within(nav).getByRole('link', { name: /Fleet/i })).toBeTruthy();
 		expect(within(nav).getByRole('link', { name: /Settings/i })).toBeTruthy();

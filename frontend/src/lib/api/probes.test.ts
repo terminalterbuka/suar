@@ -6,8 +6,12 @@ import {
 	formatProbeApiError,
 	formatProbeStatus,
 	getProbe,
+	getProbeSLA,
+	getProbeWindowSLA,
 	listProbes,
+	pauseProbe,
 	ProbeApiError,
+	resumeProbe,
 	runProbeNow,
 	updateProbe,
 	type EndpointProbe
@@ -153,5 +157,44 @@ describe('probes API client', () => {
 		expect(formatProbeStatus('degraded')).toBe('Degraded');
 		expect(formatProbeStatus('down')).toBe('Down');
 		expect(formatProbeStatus('unknown')).toBe('Pending');
+	});
+
+	it('fetches probe SLA breakdown, calls pause/resume, and resolves window SLA helper', async () => {
+		const fetchMock = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(
+				jsonRes({
+					probe_id: 1,
+					enabled: true,
+					sla_24h: 100,
+					sla_7d: 99.5,
+					sla_30d: 98.25,
+					window_24h: { uptime_pct: 100, total_checks: 10, up_checks: 10, degraded_checks: 0, down_checks: 0, maintenance_checks: 1, avg_latency_ms: 40, max_latency_ms: 70 },
+					window_7d: { uptime_pct: 99.5, total_checks: 100, up_checks: 99, degraded_checks: 0, down_checks: 1, maintenance_checks: 2, avg_latency_ms: 45, max_latency_ms: 120 },
+					window_30d: { uptime_pct: 98.25, total_checks: 400, up_checks: 390, degraded_checks: 3, down_checks: 7, maintenance_checks: 4, avg_latency_ms: 50, max_latency_ms: 210 },
+					hourly_buckets: []
+				})
+			)
+			.mockResolvedValueOnce(jsonRes({ probe: { ...sampleProbe, enabled: false } }))
+			.mockResolvedValueOnce(jsonRes({ probe: { ...sampleProbe, enabled: true } }));
+
+		const sla = await getProbeSLA(1, 72, fetchMock);
+		expect(sla.sla_30d).toBe(98.25);
+		expect(fetchMock.mock.calls[0]?.[0]).toContain('/probes/1/sla?hours=72');
+
+		const paused = await pauseProbe(1, fetchMock);
+		expect(paused.enabled).toBe(false);
+		expect(fetchMock.mock.calls[1]?.[0]).toContain('/probes/1/pause');
+		expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('POST');
+
+		const resumed = await resumeProbe(1, fetchMock);
+		expect(resumed.enabled).toBe(true);
+		expect(fetchMock.mock.calls[2]?.[0]).toContain('/probes/1/resume');
+		expect(fetchMock.mock.calls[2]?.[1]?.method).toBe('POST');
+
+		const withSla = { ...sampleProbe, sla_24h: 99.95, sla_7d: 99.2, sla_30d: null };
+		expect(getProbeWindowSLA(withSla, '24h')).toBe(99.95);
+		expect(getProbeWindowSLA(withSla, '7d')).toBe(99.2);
+		expect(getProbeWindowSLA(withSla, '30d')).toBeNull();
 	});
 });

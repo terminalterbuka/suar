@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import {
 	createProbe,
 	deleteProbe,
 	getProbe,
+	getProbeSLA,
 	listProbes,
+	pauseProbe,
 	ProbeApiError,
+	resumeProbe,
 	runProbeNow,
-	type EndpointProbe
+	type EndpointProbe,
+	type ProbeSLAResponse
 } from '$lib/api/probes';
 import ProbesPanel from './ProbesPanel.svelte';
 
@@ -17,9 +21,12 @@ vi.mock('$lib/api/probes', async (importOriginal) => {
 		...actual,
 		listProbes: vi.fn(),
 		getProbe: vi.fn(),
+		getProbeSLA: vi.fn(),
 		createProbe: vi.fn(),
 		updateProbe: vi.fn(),
 		deleteProbe: vi.fn(),
+		pauseProbe: vi.fn(),
+		resumeProbe: vi.fn(),
 		runProbeNow: vi.fn()
 	};
 });
@@ -52,6 +59,9 @@ function makeProbe(overrides: Partial<EndpointProbe> = {}): EndpointProbe {
 		lastErrorMessage: '',
 		createdAt: '2026-12-24T09:00:00Z',
 		updatedAt: '2026-12-24T10:00:00Z',
+		sla_24h: 100,
+		sla_7d: 99.95,
+		sla_30d: 99.5,
 		history: [
 			{
 				id: 50,
@@ -67,6 +77,7 @@ function makeProbe(overrides: Partial<EndpointProbe> = {}): EndpointProbe {
 				tlsDaysRemaining: 12,
 				errorCode: '',
 				errorMessage: '',
+				inMaintenance: false,
 				checkedAt: '2026-12-24T10:00:00Z'
 			}
 		],
@@ -74,11 +85,67 @@ function makeProbe(overrides: Partial<EndpointProbe> = {}): EndpointProbe {
 	};
 }
 
+function makeSLAResponse(overrides: Partial<ProbeSLAResponse> = {}): ProbeSLAResponse {
+	return {
+		probe_id: 1,
+		enabled: true,
+		sla_24h: 100,
+		sla_7d: 99.5,
+		sla_30d: 98.25,
+		window_24h: {
+			uptime_pct: 100,
+			total_checks: 12,
+			up_checks: 11,
+			degraded_checks: 0,
+			down_checks: 0,
+			maintenance_checks: 1,
+			avg_latency_ms: 42,
+			max_latency_ms: 88
+		},
+		window_7d: {
+			uptime_pct: 99.5,
+			total_checks: 202,
+			up_checks: 198,
+			degraded_checks: 1,
+			down_checks: 1,
+			maintenance_checks: 2,
+			avg_latency_ms: 47,
+			max_latency_ms: 140
+		},
+		window_30d: {
+			uptime_pct: 98.25,
+			total_checks: 405,
+			up_checks: 390,
+			degraded_checks: 3,
+			down_checks: 7,
+			maintenance_checks: 5,
+			avg_latency_ms: 53,
+			max_latency_ms: 220
+		},
+		hourly_buckets: [],
+		...overrides
+	};
+}
+
+async function selectDropdownOption(label: string, optionLabel: string): Promise<void> {
+	await fireEvent.click(screen.getByLabelText(label));
+	await fireEvent.click(screen.getByRole('option', { name: optionLabel }));
+}
+
+function getRenderedRowNames(): string[] {
+	const table = screen.getByTestId('probes-table');
+	const rows = within(table).getAllByTestId(/^probe-row-/);
+	return rows.map((row) => within(row).getAllByRole('button')[0]?.textContent?.trim() ?? '');
+}
+
 beforeEach(() => {
 	vi.mocked(listProbes).mockReset();
 	vi.mocked(getProbe).mockReset();
+	vi.mocked(getProbeSLA).mockReset().mockResolvedValue(makeSLAResponse());
 	vi.mocked(createProbe).mockReset();
 	vi.mocked(deleteProbe).mockReset();
+	vi.mocked(pauseProbe).mockReset();
+	vi.mocked(resumeProbe).mockReset();
 	vi.mocked(runProbeNow).mockReset();
 });
 
@@ -87,7 +154,7 @@ afterEach(() => {
 });
 
 describe('ProbesPanel', () => {
-	it('renders list, HeartbeatStrip, detail modal with x509 + ssrf_blocked notice, and enforces viewer RBAC', async () => {
+	it('renders list, HeartbeatStrip, detail modal with SLA breakdown + x509 + ssrf_blocked notice, and enforces viewer RBAC', async () => {
 		const ssrfProbe = makeProbe({
 			id: 2,
 			name: 'Internal Probe',
@@ -96,10 +163,14 @@ describe('ProbesPanel', () => {
 			serverId: null,
 			lastStatus: 'down',
 			lastErrorCode: 'ssrf_blocked',
-			lastErrorMessage: 'blocked by anti-SSRF policy'
+			lastErrorMessage: 'blocked by anti-SSRF policy',
+			sla_24h: null,
+			sla_7d: null,
+			sla_30d: null
 		});
 		vi.mocked(listProbes).mockResolvedValue([makeProbe(), ssrfProbe]);
 		vi.mocked(getProbe).mockResolvedValue(ssrfProbe);
+		vi.mocked(getProbeSLA).mockResolvedValue(makeSLAResponse({ probe_id: 2 }));
 
 		const { rerender } = render(ProbesPanel, {
 			props: {
@@ -111,48 +182,84 @@ describe('ProbesPanel', () => {
 
 		await waitFor(() => expect(screen.getByText('Edge API')).toBeTruthy());
 		expect(screen.queryByTestId('add-probe-button')).toBeNull();
-		expect(screen.queryByTestId('probe-run-1')).toBeNull();
+		expect(screen.queryByTestId('probe-toggle-1')).toBeNull();
+		expect(screen.queryByTestId('probe-check-1')).toBeNull();
 		expect(screen.getAllByTestId('heartbeat-strip').length).toBeGreaterThanOrEqual(2);
 
-		// Open detail modal for SSRF-blocked probe -> shows SUAR_PROBE_ALLOWED_CIDRS notice
+		// Default 30d SLA displays formatted percentage and em-dash for null
+		expect(screen.getByTestId('probe-sla-1')).toHaveTextContent('99.50%');
+		expect(screen.getByTestId('probe-sla-2')).toHaveTextContent('—');
+
+		// Switch SLA window to 24h and 7d
+		await fireEvent.click(screen.getByTestId('sla-window-24h'));
+		expect(screen.getByTestId('probe-sla-1')).toHaveTextContent('100.00%');
+		await fireEvent.click(screen.getByTestId('sla-window-7d'));
+		expect(screen.getByTestId('probe-sla-1')).toHaveTextContent('99.95%');
+
+		// Open detail modal -> shows Service SLA 24h/7d/30d breakdown + maintenance exclusion + SSRF notice
 		await fireEvent.click(screen.getByRole('button', { name: 'Internal Probe' }));
 		await waitFor(() => expect(screen.getByTestId('probe-ssrf-notice')).toBeTruthy());
 		expect(screen.getByTestId('probe-ssrf-notice')).toHaveTextContent('SUAR_PROBE_ALLOWED_CIDRS');
 		expect(screen.getByTestId('probe-tls-metadata')).toHaveTextContent('CN=edge.example.com');
+		const slaBreakdown = screen.getByTestId('probe-sla-breakdown');
+		expect(slaBreakdown).toHaveTextContent('Planned maintenance checks are excluded');
+		expect(within(slaBreakdown).getByTestId('probe-sla-window-24h')).toHaveTextContent('100.00%');
+		expect(within(slaBreakdown).getByTestId('probe-sla-window-24h')).toHaveTextContent('1 maintenance excluded');
+		expect(within(slaBreakdown).getByTestId('probe-sla-window-7d')).toHaveTextContent('99.50%');
+		expect(within(slaBreakdown).getByTestId('probe-sla-window-30d')).toHaveTextContent('98.25%');
+		expect(within(slaBreakdown).getByTestId('probe-sla-window-30d')).toHaveTextContent('5 maintenance excluded');
 
-		// Filter search
+		// Filter search & conditional Clear filters
 		await fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0]);
+		expect(screen.queryByTestId('clear-probe-filters')).toBeNull();
 		await fireEvent.input(screen.getByLabelText('Search probes'), { target: { value: 'Internal' } });
 		expect(screen.queryByText('Edge API')).toBeNull();
 		expect(screen.getByText('Internal Probe')).toBeTruthy();
+		expect(screen.getByTestId('clear-probe-filters')).toBeTruthy();
 
-		// Switching to manager shows Add & Run buttons
+		// Switching to manager shows Add, Pause, and Check now buttons
 		await rerender({ canRead: true, canManage: true, servers: [] });
 		expect(screen.getByTestId('add-probe-button')).toBeTruthy();
+		expect(screen.getByTestId('probe-toggle-2')).toBeTruthy();
+		expect(screen.getByTestId('probe-check-2')).toBeTruthy();
 	});
 
-	it('handles Run Now success, ssrf_blocked, and deterministic 429 Retry-After countdown', async () => {
+	it('supports Pause <-> Resume toggling and independent Check now with 429 countdown', async () => {
 		vi.useFakeTimers();
 		const probe = makeProbe();
 		vi.mocked(listProbes).mockResolvedValue([probe]);
+		vi.mocked(pauseProbe).mockResolvedValueOnce({ ...probe, enabled: false });
+		vi.mocked(resumeProbe).mockResolvedValueOnce({ ...probe, enabled: true });
 		vi.mocked(runProbeNow).mockRejectedValueOnce(new ProbeApiError(429, 'rate_limited', 'limit', 3));
 
 		render(ProbesPanel, { props: { canRead: true, canManage: true } });
-		await vi.waitFor(() => expect(screen.getByTestId('probe-run-1')).toBeTruthy());
+		await vi.waitFor(() => expect(screen.getByTestId('probe-toggle-1')).toBeTruthy());
 
-		// Trigger 429 -> button disabled showing 3s
-		await fireEvent.click(screen.getByTestId('probe-run-1'));
-		await vi.waitFor(() => expect(screen.getByTestId('probe-run-1')).toBeDisabled());
-		expect(screen.getByTestId('probe-run-1')).toHaveTextContent('3s');
+		// Pause probe -> status badge becomes Paused, button switches to Resume
+		expect(screen.getByTestId('probe-toggle-1')).toHaveTextContent('Pause');
+		await fireEvent.click(screen.getByTestId('probe-toggle-1'));
+		await vi.waitFor(() => expect(pauseProbe).toHaveBeenCalledWith(1));
+		expect(screen.getByTestId('probe-status-1')).toHaveTextContent('Paused');
+		expect(screen.getByTestId('probe-toggle-1')).toHaveTextContent('Resume');
+
+		// Check now works independently and shows deterministic 429 countdown
+		await fireEvent.click(screen.getByTestId('probe-check-1'));
+		await vi.waitFor(() => expect(screen.getByTestId('probe-check-1')).toBeDisabled());
+		expect(screen.getByTestId('probe-check-1')).toHaveTextContent('3s');
 
 		await vi.advanceTimersByTimeAsync(1000);
-		expect(screen.getByTestId('probe-run-1')).toHaveTextContent('2s');
+		expect(screen.getByTestId('probe-check-1')).toHaveTextContent('2s');
 
 		await vi.advanceTimersByTimeAsync(2000);
-		expect(screen.getByTestId('probe-run-1')).not.toBeDisabled();
-		expect(screen.getByTestId('probe-run-1')).toHaveTextContent('Run');
+		expect(screen.getByTestId('probe-check-1')).not.toBeDisabled();
 
-		// Now succeed with ssrf_blocked result
+		// Resume probe -> status badge returns to Up
+		await fireEvent.click(screen.getByTestId('probe-toggle-1'));
+		await vi.waitFor(() => expect(resumeProbe).toHaveBeenCalledWith(1));
+		expect(screen.getByTestId('probe-status-1')).toHaveTextContent('Up');
+		expect(screen.getByTestId('probe-toggle-1')).toHaveTextContent('Pause');
+
+		// Succeed Check now with ssrf_blocked result
 		vi.mocked(runProbeNow).mockResolvedValueOnce({
 			probe: { ...probe, lastStatus: 'down', lastErrorCode: 'ssrf_blocked' },
 			result: {
@@ -163,8 +270,155 @@ describe('ProbesPanel', () => {
 				errorMessage: 'blocked'
 			}
 		});
-		await fireEvent.click(screen.getByTestId('probe-run-1'));
-		await vi.waitFor(() => expect(screen.getByTestId('probes-error')).toHaveTextContent('SUAR_PROBE_ALLOWED_CIDRS'));
+		await fireEvent.click(screen.getByTestId('probe-check-1'));
+		await vi.waitFor(() =>
+			expect(screen.getByTestId('probes-error')).toHaveTextContent('SUAR_PROBE_ALLOWED_CIDRS')
+		);
+	});
+
+	it('supports Scope filter, Paused status filter, clickable KPI quick filters, Sort modes (null-last), and Clear filters', async () => {
+		const now = Date.now();
+		const inDays = (d: number) => new Date(now + d * 86_400_000).toISOString();
+
+		const pAlpha = makeProbe({
+			id: 1,
+			name: 'Alpha Global',
+			serverId: null,
+			enabled: true,
+			lastStatus: 'up',
+			lastLatencyMs: 25,
+			lastTlsNotAfter: inDays(60),
+			sla_30d: 99.95
+		});
+		const pBeta = makeProbe({
+			id: 2,
+			name: 'Beta Prod Down',
+			serverId: 10,
+			enabled: true,
+			lastStatus: 'down',
+			lastLatencyMs: 120,
+			lastTlsNotAfter: inDays(14),
+			tlsWarnDays: 30,
+			sla_30d: 92.5
+		});
+		const pGamma = makeProbe({
+			id: 3,
+			name: 'Gamma Paused TCP',
+			probeType: 'tcp',
+			target: 'db.internal:5432',
+			serverId: 20,
+			enabled: false,
+			lastStatus: 'up',
+			lastLatencyMs: null,
+			lastTlsNotAfter: null,
+			sla_30d: null
+		});
+		const pDelta = makeProbe({
+			id: 4,
+			name: 'Delta Degraded',
+			serverId: 10,
+			enabled: true,
+			lastStatus: 'degraded',
+			lastLatencyMs: 420,
+			lastTlsNotAfter: inDays(5),
+			tlsWarnDays: 30,
+			sla_30d: 99.1
+		});
+
+		vi.mocked(listProbes).mockResolvedValue([pGamma, pBeta, pDelta, pAlpha]);
+
+		render(ProbesPanel, {
+			props: {
+				canRead: true,
+				canManage: true,
+				servers: [
+					{ id: 10, name: 'prod-web-01', hostname: '10.0.1.10' } as never,
+					{ id: 20, name: 'db-01', hostname: '10.0.1.20' } as never
+				]
+			}
+		});
+
+		await waitFor(() => expect(screen.getByTestId('probes-table')).toBeTruthy());
+
+		// Default sort: Name A-Z; Clear filters hidden at rest
+		expect(getRenderedRowNames()).toEqual([
+			'Alpha Global',
+			'Beta Prod Down',
+			'Delta Degraded',
+			'Gamma Paused TCP'
+		]);
+		expect(screen.queryByTestId('clear-probe-filters')).toBeNull();
+
+		// Sort: Worst SLA (ascending, null sorted last)
+		await selectDropdownOption('Sort probes', 'Sort: Worst SLA');
+		expect(getRenderedRowNames()).toEqual([
+			'Beta Prod Down',
+			'Delta Degraded',
+			'Alpha Global',
+			'Gamma Paused TCP'
+		]);
+
+		// Sort: Soonest TLS expiry (ascending: Delta 5d < Beta 14d < Alpha 60d, null Gamma last)
+		await selectDropdownOption('Sort probes', 'Sort: Soonest TLS expiry');
+		expect(getRenderedRowNames()).toEqual([
+			'Delta Degraded',
+			'Beta Prod Down',
+			'Alpha Global',
+			'Gamma Paused TCP'
+		]);
+
+		// Sort: Highest latency (descending: Delta 420ms > Beta 120ms > Alpha 25ms, null Gamma last)
+		await selectDropdownOption('Sort probes', 'Sort: Highest latency');
+		expect(getRenderedRowNames()).toEqual([
+			'Delta Degraded',
+			'Beta Prod Down',
+			'Alpha Global',
+			'Gamma Paused TCP'
+		]);
+
+		// Reset sort to Name
+		await selectDropdownOption('Sort probes', 'Sort: Name');
+
+		// KPI quick filter: DOWN -> toggle on & toggle off
+		const kpiDown = screen.getByTestId('kpi-down');
+		await fireEvent.click(kpiDown);
+		expect(kpiDown).toHaveAttribute('aria-pressed', 'true');
+		expect(getRenderedRowNames()).toEqual(['Beta Prod Down']);
+		expect(screen.getByTestId('clear-probe-filters')).toBeTruthy();
+
+		await fireEvent.click(kpiDown);
+		expect(kpiDown).toHaveAttribute('aria-pressed', 'false');
+		expect(getRenderedRowNames()).toHaveLength(4);
+		expect(screen.queryByTestId('clear-probe-filters')).toBeNull();
+
+		// KPI quick filter: TLS EXPIRING -> matches Beta (5d) & Delta (14d)
+		const kpiTls = screen.getByTestId('kpi-tls-expiring');
+		await fireEvent.click(kpiTls);
+		expect(kpiTls).toHaveAttribute('aria-pressed', 'true');
+		expect(getRenderedRowNames()).toEqual(['Beta Prod Down', 'Delta Degraded']);
+
+		// Clear filters button resets everything
+		await fireEvent.click(screen.getByTestId('clear-probe-filters'));
+		expect(kpiTls).toHaveAttribute('aria-pressed', 'false');
+		expect(getRenderedRowNames()).toHaveLength(4);
+		expect(screen.queryByTestId('clear-probe-filters')).toBeNull();
+
+		// Status filter: Paused
+		await selectDropdownOption('Filter by probe status', 'Paused');
+		expect(getRenderedRowNames()).toEqual(['Gamma Paused TCP']);
+		await fireEvent.click(screen.getByTestId('clear-probe-filters'));
+
+		// Scope filter: Global vs specific server
+		await selectDropdownOption('Filter by scope', 'Global');
+		expect(getRenderedRowNames()).toEqual(['Alpha Global']);
+
+		await selectDropdownOption('Filter by scope', 'prod-web-01');
+		expect(getRenderedRowNames()).toEqual(['Beta Prod Down', 'Delta Degraded']);
+
+		// TOTAL PROBES KPI clears status/quick filters, Clear filters clears scope too
+		await fireEvent.click(screen.getByTestId('clear-probe-filters'));
+		expect(getRenderedRowNames()).toHaveLength(4);
+		expect(screen.queryByTestId('clear-probe-filters')).toBeNull();
 	});
 
 	it('creates a probe via modal and surfaces 409 duplicate name conflict inline', async () => {
@@ -196,7 +450,6 @@ describe('ProbesPanel', () => {
 		render(ProbesPanel, { props: { canRead: true, canManage: true } });
 		await waitFor(() => expect(screen.getByText('Edge API')).toBeTruthy());
 
-		// Client validation: empty name, bad scheme, bad interval, bad status range, bad TLS days
 		await fireEvent.click(screen.getByTestId('add-probe-button'));
 		await fireEvent.click(screen.getByTestId('probe-modal-submit'));
 		expect(screen.getByTestId('probe-modal-error')).toHaveTextContent('Probe name must be');
@@ -230,7 +483,6 @@ describe('ProbesPanel', () => {
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 
-		// Delete via action menu
 		await fireEvent.click(screen.getByRole('button', { name: 'Actions for Edge API' }));
 		await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));

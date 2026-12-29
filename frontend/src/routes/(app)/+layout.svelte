@@ -3,6 +3,7 @@
 	import { page } from '$app/state';
 	import { onMount, untrack } from 'svelte';
 	import {
+		Activity,
 		AlertCircle,
 		Bell,
 		BookOpen,
@@ -18,7 +19,6 @@
 		ScrollText,
 		Server,
 		Settings,
-		ShieldCheck,
 		Terminal,
 		TerminalSquare,
 		Users,
@@ -81,7 +81,7 @@
 								? [{ href: '/alerts', label: 'Alerts', icon: Bell }]
 								: []),
 							...(hasPermission(data.user, 'alerts.read')
-								? [{ href: '/certificates', label: 'Certificates', icon: ShieldCheck }]
+								? [{ href: '/probes', label: 'Probes', icon: Activity }]
 								: []),
 							...(hasPermission(data.user, 'runbooks.read')
 								? [{ href: '/runbooks', label: 'Runbooks', icon: TerminalSquare }]

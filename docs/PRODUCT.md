@@ -22,7 +22,7 @@ Suar consolidates common Linux server operations into one browser-based control 
 - Immutable-friendly: Suar itself is containerized and does not require host package installation.
 
 ## Core Areas
-Dashboard, Servers, Terminal, Metrics, Files, Logs, Services, Containers, Jobs, Alerts, Certificates, Activity.
+Dashboard, Servers, Terminal, Metrics, Files, Logs, Services, Containers, Jobs, Alerts, Probes, Activity.
 
 ## MVP
 - Authentication

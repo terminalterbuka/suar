@@ -176,7 +176,7 @@
 			</div>
 		</div>
 		<a
-			href="/certificates?server_id={serverId}"
+			href="/probes?server_id={serverId}"
 			class="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
 		>
 			<span>Manage probes</span>

@@ -121,6 +121,7 @@ shutdown before the database is closed.
 | `SUAR_PROBE_ALLOWED_CIDRS` | unset | Comma-separated opt-in private/CGNAT CIDRs permitted for Endpoint Probes & TLS checks (loopback, link-local, and metadata ranges remain permanently blocked) |
 | `SUAR_PROBE_CONCURRENCY` | `8` | Maximum concurrent active endpoint probe executions (`1`–`64`) |
 | `SUAR_PROBE_RETENTION_DAYS` | `30` | Retention window in days for `endpoint_probe_results` (`1`–`365`) |
+| `SUAR_PROBE_ROLLUP_RETENTION_DAYS` | `90` | Retention window in days for `endpoint_probe_rollups_hourly` SLA rollups (`30`–`3650`) |
 | `SUAR_STORAGE_POLL_INTERVAL` | `30m` | Interval between automatic Storage Health polls per server (`5m`–`24h`) |
 | `SUAR_STORAGE_CONCURRENCY` | `4` | Maximum concurrent SSH Storage Health polls (`1`–`32`) |
 | `SUAR_NETWORK_POLL_INTERVAL` | `15m` | Interval between automatic Network Exposure & Firewall polls per server (`5m`–`24h`) |

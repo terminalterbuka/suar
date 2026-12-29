@@ -5,6 +5,7 @@ import { API_BASE, notifyUnauthorizedIfSessionExpired } from '$lib/api/client';
 export type ProbeType = 'http' | 'https' | 'tls' | 'tcp';
 export type ProbeStatus = 'unknown' | 'up' | 'degraded' | 'down';
 export type ProbeHTTPMethod = 'GET' | 'HEAD';
+export type ProbeSLAWindowKey = '24h' | '7d' | '30d';
 
 export interface ProbeResult {
 	id: number;
@@ -20,7 +21,43 @@ export interface ProbeResult {
 	tlsDaysRemaining: number | null;
 	errorCode: string;
 	errorMessage: string;
+	inMaintenance?: boolean;
 	checkedAt: string;
+}
+
+export interface ProbeSLAWindow {
+	uptime_pct: number | null;
+	total_checks: number;
+	up_checks: number;
+	degraded_checks: number;
+	down_checks: number;
+	maintenance_checks: number;
+	avg_latency_ms: number | null;
+	max_latency_ms: number | null;
+}
+
+export interface ProbeHourlyBucket {
+	bucket_start: string;
+	total_checks: number;
+	up_checks: number;
+	degraded_checks: number;
+	down_checks: number;
+	maintenance_checks: number;
+	uptime_pct: number | null;
+	avg_latency_ms: number | null;
+	max_latency_ms: number | null;
+}
+
+export interface ProbeSLAResponse {
+	probe_id: number;
+	enabled: boolean;
+	sla_24h: number | null;
+	sla_7d: number | null;
+	sla_30d: number | null;
+	window_24h: ProbeSLAWindow;
+	window_7d: ProbeSLAWindow;
+	window_30d: ProbeSLAWindow;
+	hourly_buckets: ProbeHourlyBucket[];
 }
 
 export interface EndpointProbe {
@@ -50,6 +87,9 @@ export interface EndpointProbe {
 	lastErrorMessage: string;
 	createdAt: string;
 	updatedAt: string;
+	sla_24h?: number | null;
+	sla_7d?: number | null;
+	sla_30d?: number | null;
 	history: ProbeResult[];
 }
 
@@ -195,6 +235,20 @@ export function computeTlsDaysRemaining(
 	return Math.floor((ts - nowMs) / 86_400_000);
 }
 
+export function getProbeWindowSLA(
+	probe: Pick<EndpointProbe, 'sla_24h' | 'sla_7d' | 'sla_30d'>,
+	windowKey: ProbeSLAWindowKey
+): number | null {
+	switch (windowKey) {
+		case '24h':
+			return probe.sla_24h ?? null;
+		case '7d':
+			return probe.sla_7d ?? null;
+		case '30d':
+			return probe.sla_30d ?? null;
+	}
+}
+
 export function formatProbeStatus(status: ProbeStatus): string {
 	switch (status) {
 		case 'up':
@@ -274,4 +328,35 @@ export async function deleteProbe(id: number, fetchFn: FetchFn = fetch): Promise
 
 export async function runProbeNow(id: number, fetchFn: FetchFn = fetch): Promise<ProbeRunResponse> {
 	return probeRequest<ProbeRunResponse>(`/probes/${id}/run`, { method: 'POST' }, fetchFn);
+}
+
+export async function getProbeSLA(
+	id: number,
+	hours = 168,
+	fetchFn: FetchFn = fetch,
+	init?: RequestInit
+): Promise<ProbeSLAResponse> {
+	return probeRequest<ProbeSLAResponse>(
+		`/probes/${id}/sla?hours=${encodeURIComponent(String(hours))}`,
+		init,
+		fetchFn
+	);
+}
+
+export async function pauseProbe(id: number, fetchFn: FetchFn = fetch): Promise<EndpointProbe> {
+	const data = await probeRequest<{ probe: EndpointProbe }>(
+		`/probes/${id}/pause`,
+		{ method: 'POST' },
+		fetchFn
+	);
+	return data.probe;
+}
+
+export async function resumeProbe(id: number, fetchFn: FetchFn = fetch): Promise<EndpointProbe> {
+	const data = await probeRequest<{ probe: EndpointProbe }>(
+		`/probes/${id}/resume`,
+		{ method: 'POST' },
+		fetchFn
+	);
+	return data.probe;
 }
