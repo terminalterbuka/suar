@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -76,7 +77,40 @@ type EndpointProbeResult struct {
 	TLSDaysRemaining *int
 	ErrorCode        string
 	ErrorMessage     string
+	InMaintenance    bool
 	CheckedAt        time.Time
+}
+
+// EndpointProbeSLAWindow holds availability and latency aggregates for one SLA window.
+type EndpointProbeSLAWindow struct {
+	UptimePct         *float64
+	TotalChecks       int
+	UpChecks          int
+	DegradedChecks    int
+	DownChecks        int
+	MaintenanceChecks int
+	AvgLatencyMS      *int
+	MaxLatencyMS      *int
+}
+
+// EndpointProbeSLASummary bundles 24h, 7d, and 30d SLA metrics for one probe.
+type EndpointProbeSLASummary struct {
+	Window24h EndpointProbeSLAWindow
+	Window7d  EndpointProbeSLAWindow
+	Window30d EndpointProbeSLAWindow
+}
+
+// EndpointProbeHourlyBucket mirrors one UTC hourly rollup bucket for trend charts.
+type EndpointProbeHourlyBucket struct {
+	BucketStart       time.Time
+	TotalChecks       int
+	UpChecks          int
+	DegradedChecks    int
+	DownChecks        int
+	MaintenanceChecks int
+	UptimePct         *float64
+	AvgLatencyMS      *int
+	MaxLatencyMS      *int
 }
 
 const sqlCreateEndpointProbe = `
@@ -148,6 +182,17 @@ const sqlUpdateEndpointProbe = `
 
 const sqlDeleteEndpointProbe = `DELETE FROM endpoint_probes WHERE id = $1`
 
+const sqlSetEndpointProbeEnabled = `
+	UPDATE endpoint_probes
+	SET enabled = $1, updated_at = NOW()
+	WHERE id = $2
+	RETURNING
+		id, name, probe_type, target, server_id, group_id,
+		interval_sec, timeout_ms, http_method, expected_status_min, expected_status_max,
+		follow_redirects, tls_verify, tls_warn_days, tls_crit_days, sni_server_name,
+		enabled, last_status, last_checked_at, last_latency_ms, last_http_status,
+		last_tls_not_after, last_error_code, last_error_message, created_at, updated_at`
+
 const sqlListEndpointProbesAll = `
 	SELECT
 		id, name, probe_type, target, server_id, group_id,
@@ -173,13 +218,39 @@ const sqlInsertEndpointProbeResult = `
 	INSERT INTO endpoint_probe_results (
 		probe_id, status, latency_ms, http_status,
 		tls_not_before, tls_not_after, tls_issuer, tls_subject,
-		tls_sans, tls_days_remaining, error_code, error_message, checked_at
+		tls_sans, tls_days_remaining, error_code, error_message,
+		in_maintenance, checked_at
 	) VALUES (
 		$1, $2, $3, $4,
 		$5, $6, $7, $8,
-		$9, $10, $11, $12, $13
+		$9, $10, $11, $12,
+		$13, $14
 	)
 	RETURNING id`
+
+const sqlUpsertEndpointProbeRollupHourly = `
+	INSERT INTO endpoint_probe_rollups_hourly (
+		probe_id, bucket_start,
+		total_checks, up_checks, degraded_checks, down_checks, maintenance_checks,
+		latency_sum_ms, latency_count, max_latency_ms
+	) VALUES (
+		$1, $2,
+		1, $3, $4, $5, $6,
+		$7, $8, $9
+	)
+	ON CONFLICT (probe_id, bucket_start) DO UPDATE SET
+		total_checks       = endpoint_probe_rollups_hourly.total_checks + 1,
+		up_checks          = endpoint_probe_rollups_hourly.up_checks + EXCLUDED.up_checks,
+		degraded_checks    = endpoint_probe_rollups_hourly.degraded_checks + EXCLUDED.degraded_checks,
+		down_checks        = endpoint_probe_rollups_hourly.down_checks + EXCLUDED.down_checks,
+		maintenance_checks = endpoint_probe_rollups_hourly.maintenance_checks + EXCLUDED.maintenance_checks,
+		latency_sum_ms     = endpoint_probe_rollups_hourly.latency_sum_ms + EXCLUDED.latency_sum_ms,
+		latency_count      = endpoint_probe_rollups_hourly.latency_count + EXCLUDED.latency_count,
+		max_latency_ms     = CASE
+			WHEN endpoint_probe_rollups_hourly.max_latency_ms IS NULL THEN EXCLUDED.max_latency_ms
+			WHEN EXCLUDED.max_latency_ms IS NULL THEN endpoint_probe_rollups_hourly.max_latency_ms
+			ELSE GREATEST(endpoint_probe_rollups_hourly.max_latency_ms, EXCLUDED.max_latency_ms)
+		END`
 
 const sqlUpdateEndpointProbeSnapshot = `
 	UPDATE endpoint_probes
@@ -198,12 +269,14 @@ const sqlListRecentEndpointProbeResults = `
 	SELECT
 		id, probe_id, status, latency_ms, http_status,
 		tls_not_before, tls_not_after, tls_issuer, tls_subject,
-		tls_sans, tls_days_remaining, error_code, error_message, checked_at
+		tls_sans, tls_days_remaining, error_code, error_message,
+		in_maintenance, checked_at
 	FROM (
 		SELECT
 			id, probe_id, status, latency_ms, http_status,
 			tls_not_before, tls_not_after, tls_issuer, tls_subject,
-			tls_sans, tls_days_remaining, error_code, error_message, checked_at,
+			tls_sans, tls_days_remaining, error_code, error_message,
+			in_maintenance, checked_at,
 			ROW_NUMBER() OVER (PARTITION BY probe_id ORDER BY checked_at DESC, id DESC) AS rn
 		FROM endpoint_probe_results
 		WHERE probe_id = ANY($1)
@@ -214,6 +287,69 @@ const sqlListRecentEndpointProbeResults = `
 const sqlPruneEndpointProbeResults = `
 	DELETE FROM endpoint_probe_results
 	WHERE checked_at < NOW() - make_interval(days => $1)`
+
+const sqlPruneEndpointProbeRollups = `
+	DELETE FROM endpoint_probe_rollups_hourly
+	WHERE bucket_start < NOW() - make_interval(days => $1)`
+
+const sqlBatchProbeSLA24hRaw = `
+	SELECT
+		probe_id,
+		COUNT(*)::INTEGER AS total_checks,
+		COUNT(*) FILTER (WHERE NOT in_maintenance AND status = 'up')::INTEGER AS up_checks,
+		COUNT(*) FILTER (WHERE NOT in_maintenance AND status = 'degraded')::INTEGER AS degraded_checks,
+		COUNT(*) FILTER (WHERE NOT in_maintenance AND status = 'down')::INTEGER AS down_checks,
+		COUNT(*) FILTER (WHERE in_maintenance)::INTEGER AS maintenance_checks,
+		COALESCE(SUM(latency_ms) FILTER (WHERE NOT in_maintenance), 0)::BIGINT AS latency_sum_ms,
+		COUNT(*) FILTER (WHERE NOT in_maintenance)::INTEGER AS latency_count,
+		MAX(latency_ms) FILTER (WHERE NOT in_maintenance)::INTEGER AS max_latency_ms
+	FROM endpoint_probe_results
+	WHERE probe_id = ANY($1)
+	  AND checked_at >= $2
+	  AND checked_at <= $3
+	GROUP BY probe_id`
+
+const sqlBatchProbeSLARollups7d30d = `
+	SELECT
+		probe_id,
+		COALESCE(SUM(total_checks) FILTER (WHERE bucket_start >= $3), 0)::INTEGER AS total_7d,
+		COALESCE(SUM(up_checks) FILTER (WHERE bucket_start >= $3), 0)::INTEGER AS up_7d,
+		COALESCE(SUM(degraded_checks) FILTER (WHERE bucket_start >= $3), 0)::INTEGER AS degraded_7d,
+		COALESCE(SUM(down_checks) FILTER (WHERE bucket_start >= $3), 0)::INTEGER AS down_7d,
+		COALESCE(SUM(maintenance_checks) FILTER (WHERE bucket_start >= $3), 0)::INTEGER AS maint_7d,
+		COALESCE(SUM(latency_sum_ms) FILTER (WHERE bucket_start >= $3), 0)::BIGINT AS lat_sum_7d,
+		COALESCE(SUM(latency_count) FILTER (WHERE bucket_start >= $3), 0)::INTEGER AS lat_cnt_7d,
+		MAX(max_latency_ms) FILTER (WHERE bucket_start >= $3)::INTEGER AS max_lat_7d,
+		COALESCE(SUM(total_checks), 0)::INTEGER AS total_30d,
+		COALESCE(SUM(up_checks), 0)::INTEGER AS up_30d,
+		COALESCE(SUM(degraded_checks), 0)::INTEGER AS degraded_30d,
+		COALESCE(SUM(down_checks), 0)::INTEGER AS down_30d,
+		COALESCE(SUM(maintenance_checks), 0)::INTEGER AS maint_30d,
+		COALESCE(SUM(latency_sum_ms), 0)::BIGINT AS lat_sum_30d,
+		COALESCE(SUM(latency_count), 0)::INTEGER AS lat_cnt_30d,
+		MAX(max_latency_ms)::INTEGER AS max_lat_30d
+	FROM endpoint_probe_rollups_hourly
+	WHERE probe_id = ANY($1)
+	  AND bucket_start >= $2
+	  AND bucket_start <= $4
+	GROUP BY probe_id`
+
+const sqlListEndpointProbeHourlyRollups = `
+	SELECT
+		bucket_start,
+		total_checks,
+		up_checks,
+		degraded_checks,
+		down_checks,
+		maintenance_checks,
+		latency_sum_ms,
+		latency_count,
+		max_latency_ms
+	FROM endpoint_probe_rollups_hourly
+	WHERE probe_id = $1
+	  AND bucket_start >= $2
+	  AND bucket_start <= $3
+	ORDER BY bucket_start ASC`
 
 const sqlListDueEndpointProbes = `
 	SELECT
@@ -351,6 +487,15 @@ func UpdateEndpointProbeTx(ctx context.Context, tx *sql.Tx, id int64, in Endpoin
 	return p, err
 }
 
+// SetEndpointProbeEnabledTx updates a probe's enabled flag inside tx.
+func SetEndpointProbeEnabledTx(ctx context.Context, tx *sql.Tx, id int64, enabled bool) (EndpointProbe, error) {
+	p, err := scanEndpointProbe(tx.QueryRowContext(ctx, sqlSetEndpointProbeEnabled, enabled, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return EndpointProbe{}, ErrEndpointProbeNotFound
+	}
+	return p, err
+}
+
 // DeleteEndpointProbe deletes a probe and cascades its historical results.
 func DeleteEndpointProbe(ctx context.Context, db *sql.DB, id int64) error {
 	res, err := db.ExecContext(ctx, sqlDeleteEndpointProbe, id)
@@ -428,8 +573,9 @@ func collectEndpointProbes(rows *sql.Rows) ([]EndpointProbe, error) {
 	return out, nil
 }
 
-// RecordEndpointProbeResult atomically appends a probe result row and updates
-// the owning probe's denormalized last_* snapshot columns.
+// RecordEndpointProbeResult atomically appends a probe result row, upserts the
+// corresponding UTC hourly SLA rollup bucket, and updates the owning probe's
+// denormalized last_* snapshot columns.
 func RecordEndpointProbeResult(ctx context.Context, db *sql.DB, r EndpointProbeResult) (int64, error) {
 	sans := r.TLSSANs
 	if sans == nil {
@@ -453,8 +599,42 @@ func RecordEndpointProbeResult(ctx context.Context, db *sql.DB, r EndpointProbeR
 		ctx, sqlInsertEndpointProbeResult,
 		r.ProbeID, r.Status, r.LatencyMS, r.HTTPStatus,
 		r.TLSNotBefore, r.TLSNotAfter, r.TLSIssuer, r.TLSSubject,
-		sans, r.TLSDaysRemaining, r.ErrorCode, r.ErrorMessage, checkedAt,
+		sans, r.TLSDaysRemaining, r.ErrorCode, r.ErrorMessage,
+		r.InMaintenance, checkedAt,
 	).Scan(&resultID); err != nil {
+		return 0, err
+	}
+
+	bucketStart := checkedAt.Truncate(time.Hour)
+	var upInc, degradedInc, downInc, maintInc int
+	var latencySum int64
+	var latencyCount int
+	var maxLatency *int
+	if r.InMaintenance {
+		maintInc = 1
+	} else {
+		switch r.Status {
+		case "up":
+			upInc = 1
+		case "degraded":
+			degradedInc = 1
+		case "down":
+			downInc = 1
+		}
+		lat := r.LatencyMS
+		if lat < 0 {
+			lat = 0
+		}
+		latencySum = int64(lat)
+		latencyCount = 1
+		maxLatency = &lat
+	}
+	if _, err := tx.ExecContext(
+		ctx, sqlUpsertEndpointProbeRollupHourly,
+		r.ProbeID, bucketStart,
+		upInc, degradedInc, downInc, maintInc,
+		latencySum, latencyCount, maxLatency,
+	); err != nil {
 		return 0, err
 	}
 
@@ -501,7 +681,8 @@ func ListRecentEndpointProbeResults(ctx context.Context, db *sql.DB, probeIDs []
 		if err := rows.Scan(
 			&r.ID, &r.ProbeID, &r.Status, &r.LatencyMS, &httpStatus,
 			&tlsNotBefore, &tlsNotAfter, &r.TLSIssuer, &r.TLSSubject,
-			&r.TLSSANs, &tlsDays, &r.ErrorCode, &r.ErrorMessage, &r.CheckedAt,
+			&r.TLSSANs, &tlsDays, &r.ErrorCode, &r.ErrorMessage,
+			&r.InMaintenance, &r.CheckedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -543,6 +724,150 @@ func PruneEndpointProbeResults(ctx context.Context, db *sql.DB, retentionDays in
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// PruneEndpointProbeRollups deletes hourly rollup buckets older than retentionDays.
+func PruneEndpointProbeRollups(ctx context.Context, db *sql.DB, retentionDays int) (int64, error) {
+	if retentionDays <= 0 {
+		return 0, fmt.Errorf("retentionDays must be positive, got %d", retentionDays)
+	}
+	res, err := db.ExecContext(ctx, sqlPruneEndpointProbeRollups, retentionDays)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func computeProbeSLAWindow(total, up, degraded, down, maint int, latencySum int64, latencyCount int, maxLatency sql.NullInt32) EndpointProbeSLAWindow {
+	w := EndpointProbeSLAWindow{
+		TotalChecks:       total,
+		UpChecks:          up,
+		DegradedChecks:    degraded,
+		DownChecks:        down,
+		MaintenanceChecks: maint,
+	}
+	effective := up + degraded + down
+	if effective > 0 {
+		pct := (float64(up+degraded) / float64(effective)) * 100.0
+		pct = math.Round(pct*100) / 100
+		w.UptimePct = &pct
+	}
+	if latencyCount > 0 {
+		avg := int(math.Round(float64(latencySum) / float64(latencyCount)))
+		w.AvgLatencyMS = &avg
+	}
+	if maxLatency.Valid {
+		v := int(maxLatency.Int32)
+		w.MaxLatencyMS = &v
+	}
+	return w
+}
+
+// GetEndpointProbeSLASummaries batch-computes 24h (raw results) and 7d/30d
+// (hourly rollups) SLA summaries for probeIDs without N+1 queries.
+func GetEndpointProbeSLASummaries(ctx context.Context, db *sql.DB, probeIDs []int64, now time.Time) (map[int64]EndpointProbeSLASummary, error) {
+	out := make(map[int64]EndpointProbeSLASummary, len(probeIDs))
+	if len(probeIDs) == 0 {
+		return out, nil
+	}
+	nowUTC := now.UTC()
+	since24h := nowUTC.Add(-24 * time.Hour)
+	since7d := nowUTC.Add(-7 * 24 * time.Hour).Truncate(time.Hour)
+	since30d := nowUTC.Add(-30 * 24 * time.Hour).Truncate(time.Hour)
+	untilBucket := nowUTC.Truncate(time.Hour)
+
+	rawRows, err := db.QueryContext(ctx, sqlBatchProbeSLA24hRaw, probeIDs, since24h, nowUTC)
+	if err != nil {
+		return nil, err
+	}
+	defer rawRows.Close()
+
+	for rawRows.Next() {
+		var probeID int64
+		var total, up, degraded, down, maint, latCount int
+		var latSum int64
+		var maxLat sql.NullInt32
+		if err := rawRows.Scan(&probeID, &total, &up, &degraded, &down, &maint, &latSum, &latCount, &maxLat); err != nil {
+			return nil, err
+		}
+		summary := out[probeID]
+		summary.Window24h = computeProbeSLAWindow(total, up, degraded, down, maint, latSum, latCount, maxLat)
+		out[probeID] = summary
+	}
+	if err := rawRows.Err(); err != nil {
+		return nil, err
+	}
+
+	rollupRows, err := db.QueryContext(ctx, sqlBatchProbeSLARollups7d30d, probeIDs, since30d, since7d, untilBucket)
+	if err != nil {
+		return nil, err
+	}
+	defer rollupRows.Close()
+
+	for rollupRows.Next() {
+		var probeID int64
+		var total7, up7, deg7, down7, maint7, latCnt7 int
+		var latSum7 int64
+		var maxLat7 sql.NullInt32
+		var total30, up30, deg30, down30, maint30, latCnt30 int
+		var latSum30 int64
+		var maxLat30 sql.NullInt32
+		if err := rollupRows.Scan(
+			&probeID,
+			&total7, &up7, &deg7, &down7, &maint7, &latSum7, &latCnt7, &maxLat7,
+			&total30, &up30, &deg30, &down30, &maint30, &latSum30, &latCnt30, &maxLat30,
+		); err != nil {
+			return nil, err
+		}
+		summary := out[probeID]
+		summary.Window7d = computeProbeSLAWindow(total7, up7, deg7, down7, maint7, latSum7, latCnt7, maxLat7)
+		summary.Window30d = computeProbeSLAWindow(total30, up30, deg30, down30, maint30, latSum30, latCnt30, maxLat30)
+		out[probeID] = summary
+	}
+	if err := rollupRows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListEndpointProbeHourlyRollups returns ordered UTC hourly rollup buckets for
+// probeID within [since, until].
+func ListEndpointProbeHourlyRollups(ctx context.Context, db *sql.DB, probeID int64, since, until time.Time) ([]EndpointProbeHourlyBucket, error) {
+	rows, err := db.QueryContext(
+		ctx, sqlListEndpointProbeHourlyRollups,
+		probeID, since.UTC().Truncate(time.Hour), until.UTC().Truncate(time.Hour),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]EndpointProbeHourlyBucket, 0)
+	for rows.Next() {
+		var bucketStart time.Time
+		var total, up, degraded, down, maint, latCount int
+		var latSum int64
+		var maxLat sql.NullInt32
+		if err := rows.Scan(&bucketStart, &total, &up, &degraded, &down, &maint, &latSum, &latCount, &maxLat); err != nil {
+			return nil, err
+		}
+		w := computeProbeSLAWindow(total, up, degraded, down, maint, latSum, latCount, maxLat)
+		out = append(out, EndpointProbeHourlyBucket{
+			BucketStart:       bucketStart.UTC(),
+			TotalChecks:       w.TotalChecks,
+			UpChecks:          w.UpChecks,
+			DegradedChecks:    w.DegradedChecks,
+			DownChecks:        w.DownChecks,
+			MaintenanceChecks: w.MaintenanceChecks,
+			UptimePct:         w.UptimePct,
+			AvgLatencyMS:      w.AvgLatencyMS,
+			MaxLatencyMS:      w.MaxLatencyMS,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ListDueEndpointProbes returns up to limit enabled probes due at or before now.

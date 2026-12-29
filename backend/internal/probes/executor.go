@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
@@ -25,12 +26,20 @@ const (
 	maxSANEntries = 64
 )
 
+// MaintenanceChecker reports whether a probe is covered by an active
+// SLA-excluding maintenance window at timestamp at.
+type MaintenanceChecker interface {
+	IsProbeInMaintenance(ctx context.Context, serverID, groupID *int64, at time.Time) (bool, error)
+}
+
 // Executor runs individual HTTP, HTTPS, TLS, and TCP endpoint probes through
 // an SSRF-safe dialer and classifies status, latency, and TLS metadata.
 type Executor struct {
-	Dialer  *SafeDialer
-	RootCAs *x509.CertPool
-	Now     func() time.Time
+	Dialer      *SafeDialer
+	RootCAs     *x509.CertPool
+	Now         func() time.Time
+	Maintenance MaintenanceChecker
+	Log         *slog.Logger
 }
 
 // NewExecutor builds an Executor backed by dialer (or default SafeDialer when nil).
@@ -97,6 +106,20 @@ func (e *Executor) Execute(ctx context.Context, p database.EndpointProbe) databa
 	}
 	if res.TLSSANs == nil {
 		res.TLSSANs = []string{}
+	}
+	if e != nil && e.Maintenance != nil {
+		inMaint, err := e.Maintenance.IsProbeInMaintenance(ctx, p.ServerID, p.GroupID, checkedAt)
+		if err != nil {
+			if ctx.Err() == nil {
+				log := e.Log
+				if log == nil {
+					log = slog.Default()
+				}
+				log.WarnContext(ctx, "endpoint probe maintenance check failed", "probe_id", p.ID, "error", err)
+			}
+		} else {
+			res.InMaintenance = inMaint
+		}
 	}
 	return res
 }

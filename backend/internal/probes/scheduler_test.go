@@ -14,14 +14,16 @@ import (
 )
 
 type fakeProbeStore struct {
-	mu           sync.Mutex
-	due          []database.EndpointProbe
-	listErr      error
-	recordErr    error
-	pruneErr     error
-	recorded     []database.EndpointProbeResult
-	pruneCalls   []int
-	onRecordDone func()
+	mu               sync.Mutex
+	due              []database.EndpointProbe
+	listErr          error
+	recordErr        error
+	pruneErr         error
+	pruneRollupsErr  error
+	recorded         []database.EndpointProbeResult
+	pruneCalls       []int
+	pruneRollupCalls []int
+	onRecordDone     func()
 }
 
 func (f *fakeProbeStore) ListDueEndpointProbes(_ context.Context, _ time.Time, _ int) ([]database.EndpointProbe, error) {
@@ -60,6 +62,16 @@ func (f *fakeProbeStore) PruneEndpointProbeResults(_ context.Context, retentionD
 		return 0, f.pruneErr
 	}
 	return 3, nil
+}
+
+func (f *fakeProbeStore) PruneEndpointProbeRollups(_ context.Context, retentionDays int) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pruneRollupCalls = append(f.pruneRollupCalls, retentionDays)
+	if f.pruneRollupsErr != nil {
+		return 0, f.pruneRollupsErr
+	}
+	return 2, nil
 }
 
 func TestSchedulerConcurrencySingleFlightObserverAndPrune(t *testing.T) {
@@ -104,12 +116,13 @@ func TestSchedulerConcurrencySingleFlightObserverAndPrune(t *testing.T) {
 	}
 
 	sched := NewScheduler(SchedulerOptions{
-		Store:         store,
-		Executor:      NewExecutor(dialer),
-		Concurrency:   2,
-		RetentionDays: 14,
-		TickInterval:  time.Hour,
-		PruneInterval: time.Hour,
+		Store:               store,
+		Executor:            NewExecutor(dialer),
+		Concurrency:         2,
+		RetentionDays:       14,
+		RollupRetentionDays: 90,
+		TickInterval:        time.Hour,
+		PruneInterval:       time.Hour,
 		OnResult: func(_ context.Context, p database.EndpointProbe, res database.EndpointProbeResult) {
 			if res.ID > 0 {
 				observed <- p.ID
@@ -142,11 +155,14 @@ func TestSchedulerConcurrencySingleFlightObserverAndPrune(t *testing.T) {
 		t.Fatalf("concurrency exceeded limit 2: max=%d", maxInFlight.Load())
 	}
 
-	// Retention prune
+	// Retention prune (raw + hourly rollups)
 	sched.RunPruneOnce(ctx)
 	store.mu.Lock()
 	if len(store.pruneCalls) != 1 || store.pruneCalls[0] != 14 {
 		t.Fatalf("unexpected prune calls: %+v", store.pruneCalls)
+	}
+	if len(store.pruneRollupCalls) != 1 || store.pruneRollupCalls[0] != 90 {
+		t.Fatalf("unexpected rollup prune calls: %+v", store.pruneRollupCalls)
 	}
 	store.mu.Unlock()
 
@@ -162,9 +178,10 @@ func TestSchedulerConcurrencySingleFlightObserverAndPrune(t *testing.T) {
 func TestSchedulerHandlesStoreErrorsWithoutPanic(t *testing.T) {
 	ctx := context.Background()
 	store := &fakeProbeStore{
-		listErr:   errors.New("db down"),
-		recordErr: errors.New("write failed"),
-		pruneErr:  errors.New("prune failed"),
+		listErr:         errors.New("db down"),
+		recordErr:       errors.New("write failed"),
+		pruneErr:        errors.New("prune failed"),
+		pruneRollupsErr: errors.New("rollup prune failed"),
 	}
 	sched := NewScheduler(SchedulerOptions{
 		Store:    store,

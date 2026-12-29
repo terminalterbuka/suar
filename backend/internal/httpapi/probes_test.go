@@ -21,6 +21,7 @@ import (
 	"suar/internal/audit"
 	"suar/internal/auth"
 	"suar/internal/database"
+	"suar/internal/maintenance"
 	"suar/internal/probes"
 	"suar/internal/server"
 )
@@ -58,6 +59,7 @@ type probeAPIFixture struct {
 	handler  http.Handler
 	auth     *fakeAuth
 	audit    *probeTestAudit
+	maint    *maintenance.Service
 	prodSrv  int64
 	stgSrv   int64
 	prodGrp  int64
@@ -165,6 +167,9 @@ func newProbeAPIFixture(t *testing.T, useTestDialer bool) *probeAPIFixture {
 
 	exec := probes.NewExecutor(dialer)
 	exec.Now = f.clock
+	f.maint = maintenance.NewService(db, audit.NewStore(db), f.clock)
+	exec.Maintenance = f.maint
+	exec.Log = slog.New(slog.DiscardHandler)
 
 	f.handler = NewHandler(Deps{
 		Log:          slog.New(slog.DiscardHandler),
@@ -791,4 +796,268 @@ func TestProbesRunRateLimitAndSSRFResponse(t *testing.T) {
 			t.Fatalf("expected SUAR_PROBE_ALLOWED_CIDRS guidance, got %q", runResp.Result.ErrorMessage)
 		}
 	})
+}
+
+func TestProbesSLAAndPauseResumeAPI(t *testing.T) {
+	f := newProbeAPIFixture(t, true)
+	ctx := context.Background()
+
+	// Create two probes: prod server-scoped and staging server-scoped.
+	createProd := f.do(http.MethodPost, "/api/v1/probes", map[string]any{
+		"name":      "Prod SLA API",
+		"probeType": "http",
+		"target":    "http://prod.example.com/health",
+		"serverId":  f.prodSrv,
+	})
+	if createProd.Code != http.StatusCreated {
+		t.Fatalf("create prod probe: %d %s", createProd.Code, createProd.Body.String())
+	}
+	var prodResp probeItemResponse
+	if err := json.Unmarshal(createProd.Body.Bytes(), &prodResp); err != nil {
+		t.Fatal(err)
+	}
+	prodID := prodResp.Probe.ID
+
+	createStg := f.do(http.MethodPost, "/api/v1/probes", map[string]any{
+		"name":      "Stage SLA API",
+		"probeType": "http",
+		"target":    "http://stg.example.com/health",
+		"serverId":  f.stgSrv,
+	})
+	if createStg.Code != http.StatusCreated {
+		t.Fatalf("create stg probe: %d %s", createStg.Code, createStg.Body.String())
+	}
+	var stgResp probeItemResponse
+	if err := json.Unmarshal(createStg.Body.Bytes(), &stgResp); err != nil {
+		t.Fatal(err)
+	}
+	stgID := stgResp.Probe.ID
+
+	// 1. Fresh probe with 0 checks has null SLA values (never fake 100%).
+	emptySLA := f.do(http.MethodGet, fmt.Sprintf("/api/v1/probes/%d/sla", prodID), nil)
+	if emptySLA.Code != http.StatusOK {
+		t.Fatalf("GET empty sla: %d %s", emptySLA.Code, emptySLA.Body.String())
+	}
+	var emptySLAResp probeSLAResponse
+	if err := json.Unmarshal(emptySLA.Body.Bytes(), &emptySLAResp); err != nil {
+		t.Fatal(err)
+	}
+	if emptySLAResp.SLA24h != nil || emptySLAResp.SLA7d != nil || emptySLAResp.SLA30d != nil ||
+		emptySLAResp.Window24h.UptimePct != nil || len(emptySLAResp.HourlyBuckets) != 0 || !emptySLAResp.Enabled {
+		t.Fatalf("expected null SLA and empty buckets for fresh probe, got %+v", emptySLAResp)
+	}
+
+	// Invalid hours query param -> 400; invalid/missing ID -> 404.
+	if rec := f.do(http.MethodGet, fmt.Sprintf("/api/v1/probes/%d/sla?hours=bad", prodID), nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid hours param, got %d", rec.Code)
+	}
+	if rec := f.do(http.MethodGet, "/api/v1/probes/not-an-id/sla", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for invalid probe id on sla, got %d", rec.Code)
+	}
+	if rec := f.do(http.MethodGet, "/api/v1/probes/999999/sla", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for nonexistent probe id on sla, got %d", rec.Code)
+	}
+	if rec := f.do(http.MethodPost, "/api/v1/probes/not-an-id/pause", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for invalid probe id on pause, got %d", rec.Code)
+	}
+	if rec := f.do(http.MethodPost, "/api/v1/probes/999999/pause", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for nonexistent probe id on pause, got %d", rec.Code)
+	}
+	if rec := f.do(http.MethodPost, "/api/v1/probes/999999/resume", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for nonexistent probe id on resume, got %d", rec.Code)
+	}
+
+	// 2. Seed historical results across 24h, 7d, and 30d windows for prodID.
+	now := f.clock()
+	seed := []database.EndpointProbeResult{
+		{ProbeID: prodID, Status: "down", LatencyMS: 500, CheckedAt: now.Add(-12 * 24 * time.Hour)},
+		{ProbeID: prodID, Status: "up", LatencyMS: 80, CheckedAt: now.Add(-3 * 24 * time.Hour)},
+		{ProbeID: prodID, Status: "up", LatencyMS: 100, CheckedAt: now.Add(-2 * time.Hour)},
+		{ProbeID: prodID, Status: "degraded", LatencyMS: 200, CheckedAt: now.Add(-90 * time.Minute)},
+		{ProbeID: prodID, Status: "down", LatencyMS: 300, CheckedAt: now.Add(-30 * time.Minute)},
+		{ProbeID: prodID, Status: "down", LatencyMS: 4000, InMaintenance: true, CheckedAt: now.Add(-15 * time.Minute)},
+	}
+	for _, r := range seed {
+		if _, err := database.RecordEndpointProbeResult(ctx, f.db, r); err != nil {
+			t.Fatalf("seed probe result: %v", err)
+		}
+	}
+
+	// GET /api/v1/probes returns batch SLA summaries alongside enabled flag.
+	listRec := f.do(http.MethodGet, "/api/v1/probes?history_limit=5", nil)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list probes: %d %s", listRec.Code, listRec.Body.String())
+	}
+	var listResp probeListResponse
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[int64]probeDTO{}
+	for _, p := range listResp.Probes {
+		byID[p.ID] = p
+	}
+	pProd := byID[prodID]
+	if pProd.SLA24h == nil || *pProd.SLA24h != 66.67 ||
+		pProd.SLA7d == nil || *pProd.SLA7d != 75.0 ||
+		pProd.SLA30d == nil || *pProd.SLA30d != 60.0 || !pProd.Enabled {
+		t.Fatalf("unexpected list SLA for prodID: 24h=%v 7d=%v 30d=%v enabled=%v", pProd.SLA24h, pProd.SLA7d, pProd.SLA30d, pProd.Enabled)
+	}
+	pStg := byID[stgID]
+	if pStg.SLA24h != nil || pStg.SLA7d != nil || pStg.SLA30d != nil {
+		t.Fatalf("expected nil SLA for unchecked stgID, got %+v", pStg)
+	}
+
+	// GET /api/v1/probes/{id}/sla returns detailed breakdowns and hourly buckets.
+	slaRec := f.do(http.MethodGet, fmt.Sprintf("/api/v1/probes/%d/sla?hours=168", prodID), nil)
+	if slaRec.Code != http.StatusOK {
+		t.Fatalf("GET sla: %d %s", slaRec.Code, slaRec.Body.String())
+	}
+	var slaResp probeSLAResponse
+	if err := json.Unmarshal(slaRec.Body.Bytes(), &slaResp); err != nil {
+		t.Fatal(err)
+	}
+	if slaResp.Window24h.TotalChecks != 4 || slaResp.Window24h.UpChecks != 1 ||
+		slaResp.Window24h.DegradedChecks != 1 || slaResp.Window24h.DownChecks != 1 ||
+		slaResp.Window24h.MaintenanceChecks != 1 ||
+		slaResp.Window24h.AvgLatencyMS == nil || *slaResp.Window24h.AvgLatencyMS != 200 ||
+		slaResp.Window24h.MaxLatencyMS == nil || *slaResp.Window24h.MaxLatencyMS != 300 {
+		t.Fatalf("unexpected window_24h: %+v", slaResp.Window24h)
+	}
+	if slaResp.Window7d.UptimePct == nil || *slaResp.Window7d.UptimePct != 75.0 ||
+		slaResp.Window30d.UptimePct == nil || *slaResp.Window30d.UptimePct != 60.0 {
+		t.Fatalf("unexpected 7d/30d SLA: 7d=%+v 30d=%+v", slaResp.Window7d, slaResp.Window30d)
+	}
+	if len(slaResp.HourlyBuckets) < 2 {
+		t.Fatalf("expected hourly buckets in 168h range, got %+v", slaResp.HourlyBuckets)
+	}
+
+	// 3. Pause probe -> 200, enabled=false, audit probe.paused.
+	pauseRec := f.do(http.MethodPost, fmt.Sprintf("/api/v1/probes/%d/pause", prodID), nil)
+	if pauseRec.Code != http.StatusOK {
+		t.Fatalf("pause probe: %d %s", pauseRec.Code, pauseRec.Body.String())
+	}
+	var pauseResp probeItemResponse
+	if err := json.Unmarshal(pauseRec.Body.Bytes(), &pauseResp); err != nil {
+		t.Fatal(err)
+	}
+	if pauseResp.Probe.Enabled {
+		t.Fatalf("expected enabled=false after pause, got %+v", pauseResp.Probe)
+	}
+	if f.audit.count(audit.ActionProbePaused) != 1 {
+		t.Fatalf("expected 1 probe.paused audit event, got %d", f.audit.count(audit.ActionProbePaused))
+	}
+
+	// Manual run ("Check now") still works cleanly while paused and keeps enabled=false.
+	runPausedRec := f.do(http.MethodPost, fmt.Sprintf("/api/v1/probes/%d/run", prodID), nil)
+	if runPausedRec.Code != http.StatusOK {
+		t.Fatalf("manual run while paused failed: %d %s", runPausedRec.Code, runPausedRec.Body.String())
+	}
+	var runPausedResp probeRunResponse
+	if err := json.Unmarshal(runPausedRec.Body.Bytes(), &runPausedResp); err != nil {
+		t.Fatal(err)
+	}
+	if runPausedResp.Probe.Enabled || runPausedResp.Result.Status != probes.StatusUp {
+		t.Fatalf("expected manual run while paused to stay paused and succeed, got %+v", runPausedResp)
+	}
+
+	// Fail-closed audit on resume rolls back DB mutation and returns 503.
+	f.audit.fail = true
+	failResume := f.do(http.MethodPost, fmt.Sprintf("/api/v1/probes/%d/resume", prodID), nil)
+	if failResume.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on resume audit failure, got %d", failResume.Code)
+	}
+	f.audit.fail = false
+	stillPaused, err := database.GetEndpointProbeByID(ctx, f.db, prodID)
+	if err != nil || stillPaused.Enabled {
+		t.Fatalf("expected probe to stay paused after failed audit rollback: %+v err=%v", stillPaused, err)
+	}
+
+	// Resume probe -> 200, enabled=true, audit probe.resumed.
+	resumeRec := f.do(http.MethodPost, fmt.Sprintf("/api/v1/probes/%d/resume", prodID), nil)
+	if resumeRec.Code != http.StatusOK {
+		t.Fatalf("resume probe: %d %s", resumeRec.Code, resumeRec.Body.String())
+	}
+	var resumeResp probeItemResponse
+	if err := json.Unmarshal(resumeRec.Body.Bytes(), &resumeResp); err != nil {
+		t.Fatal(err)
+	}
+	if !resumeResp.Probe.Enabled {
+		t.Fatalf("expected enabled=true after resume, got %+v", resumeResp.Probe)
+	}
+	if f.audit.count(audit.ActionProbeResumed) != 1 {
+		t.Fatalf("expected 1 probe.resumed audit event, got %d", f.audit.count(audit.ActionProbeResumed))
+	}
+
+	// 4. Active maintenance window marks manual probe run with inMaintenance=true.
+	adminID := int64(1)
+	startsAt := f.clock().Add(-10 * time.Minute)
+	endsAt := f.clock().Add(30 * time.Minute)
+	if _, err := f.maint.Create(ctx, &adminID, maintenance.UpsertInput{
+		Name:           "Stage Maintenance",
+		Enabled:        true,
+		ScheduleType:   maintenance.ScheduleTypeOneTime,
+		StartsAt:       &startsAt,
+		EndsAt:         &endsAt,
+		TargetType:     maintenance.TargetTypeServer,
+		TargetID:       &f.stgSrv,
+		SuppressAlerts: true,
+		ExcludeFromSLA: true,
+	}); err != nil {
+		t.Fatalf("create maintenance window: %v", err)
+	}
+	stgRunRec := f.do(http.MethodPost, fmt.Sprintf("/api/v1/probes/%d/run", stgID), nil)
+	if stgRunRec.Code != http.StatusOK {
+		t.Fatalf("run stg probe under maintenance: %d %s", stgRunRec.Code, stgRunRec.Body.String())
+	}
+	var stgRunResp probeRunResponse
+	if err := json.Unmarshal(stgRunRec.Body.Bytes(), &stgRunResp); err != nil {
+		t.Fatal(err)
+	}
+	if !stgRunResp.Result.InMaintenance {
+		t.Fatalf("expected result.inMaintenance=true during maintenance window, got %+v", stgRunResp.Result)
+	}
+	if stgRunResp.Probe.SLA24h != nil {
+		t.Fatalf("expected null SLA when only maintenance check exists, got %v", *stgRunResp.Probe.SLA24h)
+	}
+
+	// 5. RBAC & AccessScope checks:
+	// Viewer (unrestricted) can read SLA (200) but cannot pause/resume (403).
+	f.auth.loginUser = auth.Identity{ID: 3, Username: "viewer", Role: auth.RoleViewer, AccessScope: auth.AccessScopeAll}
+	if rec := f.do(http.MethodGet, fmt.Sprintf("/api/v1/probes/%d/sla", prodID), nil); rec.Code != http.StatusOK {
+		t.Fatalf("viewer GET sla expected 200, got %d", rec.Code)
+	}
+	if rec := f.do(http.MethodPost, fmt.Sprintf("/api/v1/probes/%d/pause", prodID), nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("viewer POST pause expected 403, got %d", rec.Code)
+	}
+	if rec := f.do(http.MethodPost, fmt.Sprintf("/api/v1/probes/%d/resume", prodID), nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("viewer POST resume expected 403, got %d", rec.Code)
+	}
+
+	// Scoped operator limited to prodGrp gets 404 (anti-enumeration) on stgID SLA/pause/resume,
+	// and 200 on prodID SLA/pause/resume.
+	f.auth.loginUser = auth.Identity{
+		ID:            2,
+		Username:      "op-prod",
+		Role:          auth.RoleOperator,
+		AccessScope:   auth.AccessScopeRestricted,
+		AllowedGroups: []auth.ScopeRef{{ID: f.prodGrp, Name: "production"}},
+	}
+	if rec := f.do(http.MethodGet, fmt.Sprintf("/api/v1/probes/%d/sla", stgID), nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("out-of-scope operator GET sla expected 404, got %d", rec.Code)
+	}
+	if rec := f.do(http.MethodPost, fmt.Sprintf("/api/v1/probes/%d/pause", stgID), nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("out-of-scope operator POST pause expected 404, got %d", rec.Code)
+	}
+	if rec := f.do(http.MethodPost, fmt.Sprintf("/api/v1/probes/%d/resume", stgID), nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("out-of-scope operator POST resume expected 404, got %d", rec.Code)
+	}
+	if rec := f.do(http.MethodGet, fmt.Sprintf("/api/v1/probes/%d/sla", prodID), nil); rec.Code != http.StatusOK {
+		t.Fatalf("in-scope operator GET sla expected 200, got %d", rec.Code)
+	}
+	if rec := f.do(http.MethodPost, fmt.Sprintf("/api/v1/probes/%d/pause", prodID), nil); rec.Code != http.StatusOK {
+		t.Fatalf("in-scope operator POST pause expected 200, got %d", rec.Code)
+	}
+	if rec := f.do(http.MethodPost, fmt.Sprintf("/api/v1/probes/%d/resume", prodID), nil); rec.Code != http.StatusOK {
+		t.Fatalf("in-scope operator POST resume expected 200, got %d", rec.Code)
+	}
 }

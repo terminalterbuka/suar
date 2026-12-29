@@ -273,6 +273,8 @@ func serve() error {
 	})
 	authSvc.SetLocalLoginPolicy(oidcSvc.LocalLoginDisabled)
 	probeExecutor := probes.NewExecutor(probeDialer)
+	probeExecutor.Maintenance = maintenanceSvc
+	probeExecutor.Log = log
 	probeObserver := func(ctx context.Context, probe database.EndpointProbe, result database.EndpointProbeResult) {
 		err := alertsSvc.NotifyProbeResult(ctx, alerts.ProbeAlertEvent{
 			ProbeID:          probe.ID,
@@ -292,12 +294,13 @@ func serve() error {
 		}
 	}
 	probeScheduler := probes.NewScheduler(probes.SchedulerOptions{
-		Store:         probes.SQLProbeStore{DB: db},
-		Executor:      probeExecutor,
-		Log:           log,
-		Concurrency:   cfg.ProbeConcurrency,
-		RetentionDays: cfg.ProbeRetentionDays,
-		OnResult:      probeObserver,
+		Store:               probes.SQLProbeStore{DB: db},
+		Executor:            probeExecutor,
+		Log:                 log,
+		Concurrency:         cfg.ProbeConcurrency,
+		RetentionDays:       cfg.ProbeRetentionDays,
+		RollupRetentionDays: cfg.ProbeRollupRetentionDays,
+		OnResult:            probeObserver,
 	})
 	probeScheduler.Start(cleanupCtx)
 

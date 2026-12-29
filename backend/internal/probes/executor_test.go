@@ -8,6 +8,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -315,5 +317,54 @@ func TestExecutorHTTPAndHTTPS(t *testing.T) {
 	})
 	if httpsRes.Status != StatusDown || httpsRes.ErrorCode != "tls_untrusted" || httpsRes.TLSNotAfter == nil {
 		t.Fatalf("expected tls_untrusted with fallback cert metadata, got %+v", httpsRes)
+	}
+}
+
+type stubMaintChecker struct {
+	inMaint bool
+	err     error
+	calls   int
+}
+
+func (s *stubMaintChecker) IsProbeInMaintenance(_ context.Context, _, _ *int64, _ time.Time) (bool, error) {
+	s.calls++
+	return s.inMaint, s.err
+}
+
+func TestExecutorMaintenanceWindowFlag(t *testing.T) {
+	ctx := context.Background()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	maint := &stubMaintChecker{inMaint: true}
+	exec := &Executor{
+		Dialer:      testBridgeDialer(t, srv.Listener.Addr().String()),
+		Now:         func() time.Time { return now },
+		Maintenance: maint,
+		Log:         slog.New(slog.DiscardHandler),
+	}
+
+	srvID := int64(42)
+	res := exec.Execute(ctx, database.EndpointProbe{
+		ID: 10, ProbeType: "http", Target: "http://app.example.com/health",
+		ServerID: &srvID, HTTPMethod: "GET",
+		ExpectedStatusMin: 200, ExpectedStatusMax: 299, TimeoutMS: 3000,
+	})
+	if res.Status != StatusDown || !res.InMaintenance || maint.calls != 1 {
+		t.Fatalf("expected down + InMaintenance=true, got %+v (calls=%d)", res, maint.calls)
+	}
+
+	// Maintenance lookup errors fail open to InMaintenance=false without failing execution.
+	exec.Maintenance = &stubMaintChecker{err: errors.New("maint query failed")}
+	resErr := exec.Execute(ctx, database.EndpointProbe{
+		ID: 10, ProbeType: "http", Target: "http://app.example.com/health",
+		ServerID: &srvID, HTTPMethod: "GET",
+		ExpectedStatusMin: 200, ExpectedStatusMax: 299, TimeoutMS: 3000,
+	})
+	if resErr.InMaintenance {
+		t.Fatalf("expected InMaintenance=false on maintenance lookup error, got %+v", resErr)
 	}
 }

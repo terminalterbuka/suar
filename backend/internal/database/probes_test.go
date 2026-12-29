@@ -3,7 +3,10 @@ package database
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -327,5 +330,280 @@ func TestEndpointProbesCRUDConstraintsAndScope(t *testing.T) {
 	}
 	if len(dueList) != 1 || dueList[0].ID != grpProbe.ID {
 		t.Fatalf("expected only grpProbe due, got %+v", dueList)
+	}
+}
+
+func TestMigration0037ProbeRollupBackfill(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	db := OpenBareTestDB(t)
+	allMigs := Migrations()
+	entries, err := fs.ReadDir(allMigs, ".")
+	if err != nil {
+		t.Fatalf("read migrations dir: %v", err)
+	}
+	upTo36 := fstest.MapFS{}
+	var m37SQL string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		data, err := fs.ReadFile(allMigs, entry.Name())
+		if err != nil {
+			t.Fatalf("read migration %s: %v", entry.Name(), err)
+		}
+		if strings.HasPrefix(entry.Name(), "0037_") {
+			m37SQL = string(data)
+			continue
+		}
+		upTo36[entry.Name()] = &fstest.MapFile{Data: data}
+	}
+	if m37SQL == "" {
+		t.Fatal("migration 0037 not found in embedded migrations")
+	}
+	if _, err := Migrate(ctx, db, upTo36); err != nil {
+		t.Fatalf("migrate to 36: %v", err)
+	}
+
+	var probeID int64
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO endpoint_probes (name, probe_type, target)
+		VALUES ('Backfill Probe', 'https', 'https://backfill.example.com')
+		RETURNING id`).Scan(&probeID); err != nil {
+		t.Fatalf("seed probe: %v", err)
+	}
+
+	hour1 := time.Now().UTC().Truncate(time.Hour).Add(-4 * time.Hour)
+	hour2 := hour1.Add(time.Hour)
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO endpoint_probe_results (probe_id, status, latency_ms, checked_at) VALUES
+			($1, 'up', 100, $2),
+			($1, 'degraded', 200, $3),
+			($1, 'down', 300, $4),
+			($1, 'up', 50, $5)`,
+		probeID,
+		hour1.Add(5*time.Minute),
+		hour1.Add(20*time.Minute),
+		hour1.Add(45*time.Minute),
+		hour2.Add(10*time.Minute),
+	); err != nil {
+		t.Fatalf("seed raw probe results: %v", err)
+	}
+
+	applied, err := Migrate(ctx, db, allMigs)
+	if err != nil {
+		t.Fatalf("apply migration 37: %v", err)
+	}
+	if len(applied) != 1 || applied[0] != 37 {
+		t.Fatalf("applied = %v, want [37]", applied)
+	}
+
+	// Verify in_maintenance defaults to FALSE on existing rows.
+	var maintTrue int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM endpoint_probe_results WHERE in_maintenance = TRUE`).Scan(&maintTrue); err != nil || maintTrue != 0 {
+		t.Fatalf("in_maintenance true count = %d, err = %v, want 0", maintTrue, err)
+	}
+
+	buckets, err := ListEndpointProbeHourlyRollups(ctx, db, probeID, hour1.Add(-time.Hour), hour2.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("ListEndpointProbeHourlyRollups: %v", err)
+	}
+	if len(buckets) != 2 {
+		t.Fatalf("len(buckets) = %d, want 2: %+v", len(buckets), buckets)
+	}
+	b1 := buckets[0]
+	if !b1.BucketStart.Equal(hour1) || b1.TotalChecks != 3 || b1.UpChecks != 1 || b1.DegradedChecks != 1 || b1.DownChecks != 1 || b1.MaintenanceChecks != 0 {
+		t.Fatalf("unexpected backfilled hour1 bucket: %+v", b1)
+	}
+	if b1.UptimePct == nil || *b1.UptimePct != 66.67 {
+		t.Fatalf("hour1 UptimePct = %v, want 66.67", b1.UptimePct)
+	}
+	if b1.AvgLatencyMS == nil || *b1.AvgLatencyMS != 200 || b1.MaxLatencyMS == nil || *b1.MaxLatencyMS != 300 {
+		t.Fatalf("hour1 latency = avg:%v max:%v, want avg:200 max:300", b1.AvgLatencyMS, b1.MaxLatencyMS)
+	}
+	b2 := buckets[1]
+	if !b2.BucketStart.Equal(hour2) || b2.TotalChecks != 1 || b2.UpChecks != 1 || b2.UptimePct == nil || *b2.UptimePct != 100.0 {
+		t.Fatalf("unexpected backfilled hour2 bucket: %+v", b2)
+	}
+
+	// Idempotent re-run of migration 37 SQL must not double-count.
+	if _, err := db.ExecContext(ctx, m37SQL); err != nil {
+		t.Fatalf("re-execute migration 37 SQL: %v", err)
+	}
+	bucketsAgain, err := ListEndpointProbeHourlyRollups(ctx, db, probeID, hour1.Add(-time.Hour), hour2.Add(time.Hour))
+	if err != nil || len(bucketsAgain) != 2 || bucketsAgain[0].TotalChecks != 3 {
+		t.Fatalf("idempotency violated: %+v err=%v", bucketsAgain, err)
+	}
+}
+
+func TestEndpointProbeSLARollupsMaintenanceAndPruning(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	db := OpenTestDB(t)
+
+	pActive, err := CreateEndpointProbe(ctx, db, EndpointProbeInput{
+		Name:              "SLA Active",
+		ProbeType:         "https",
+		Target:            "https://sla.example.com",
+		IntervalSec:       60,
+		TimeoutMS:         5000,
+		HTTPMethod:        "GET",
+		ExpectedStatusMin: 200,
+		ExpectedStatusMax: 399,
+		FollowRedirects:   true,
+		TLSVerify:         true,
+		TLSWarnDays:       30,
+		TLSCritDays:       7,
+		Enabled:           true,
+	})
+	if err != nil {
+		t.Fatalf("create pActive: %v", err)
+	}
+	pMaintOnly, err := CreateEndpointProbe(ctx, db, EndpointProbeInput{
+		Name:              "SLA Maint Only",
+		ProbeType:         "tcp",
+		Target:            "maint.example.com:443",
+		IntervalSec:       60,
+		TimeoutMS:         5000,
+		HTTPMethod:        "GET",
+		ExpectedStatusMin: 200,
+		ExpectedStatusMax: 399,
+		FollowRedirects:   true,
+		TLSVerify:         true,
+		TLSWarnDays:       30,
+		TLSCritDays:       7,
+		Enabled:           true,
+	})
+	if err != nil {
+		t.Fatalf("create pMaintOnly: %v", err)
+	}
+	pEmpty, err := CreateEndpointProbe(ctx, db, EndpointProbeInput{
+		Name:              "SLA Empty",
+		ProbeType:         "tcp",
+		Target:            "empty.example.com:443",
+		IntervalSec:       60,
+		TimeoutMS:         5000,
+		HTTPMethod:        "GET",
+		ExpectedStatusMin: 200,
+		ExpectedStatusMax: 399,
+		FollowRedirects:   true,
+		TLSVerify:         true,
+		TLSWarnDays:       30,
+		TLSCritDays:       7,
+		Enabled:           true,
+	})
+	if err != nil {
+		t.Fatalf("create pEmpty: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Minute)
+	within24h := now.Add(-2 * time.Hour)
+	within7d := now.Add(-3 * 24 * time.Hour)
+	within30d := now.Add(-15 * 24 * time.Hour)
+	oldRollup := now.Add(-100 * 24 * time.Hour)
+
+	// Record checks for pActive:
+	// - 24h: 1 up (100ms), 1 degraded (200ms), 1 down (300ms), 1 down in_maintenance (5000ms)
+	//   -> effective=3, available=2 -> 66.67%, avg_latency=200, max_latency=300, maint=1, total=4
+	// - 3d ago: 2 up (50ms, 150ms) -> 7d total effective=5, available=4 -> 80.0%
+	// - 15d ago: 1 down (400ms) -> 30d total effective=6, available=4 -> 66.67%
+	// - 100d ago: 1 down (outside 30d, pruned by 90d retention)
+	samples := []EndpointProbeResult{
+		{ProbeID: pActive.ID, Status: "down", LatencyMS: 900, CheckedAt: oldRollup},
+		{ProbeID: pActive.ID, Status: "down", LatencyMS: 400, CheckedAt: within30d},
+		{ProbeID: pActive.ID, Status: "up", LatencyMS: 50, CheckedAt: within7d},
+		{ProbeID: pActive.ID, Status: "up", LatencyMS: 150, CheckedAt: within7d.Add(5 * time.Minute)},
+		{ProbeID: pActive.ID, Status: "down", LatencyMS: 5000, InMaintenance: true, CheckedAt: within24h},
+		{ProbeID: pActive.ID, Status: "up", LatencyMS: 100, CheckedAt: within24h.Add(1 * time.Minute)},
+		{ProbeID: pActive.ID, Status: "degraded", LatencyMS: 200, CheckedAt: within24h.Add(2 * time.Minute)},
+		{ProbeID: pActive.ID, Status: "down", LatencyMS: 300, CheckedAt: within24h.Add(3 * time.Minute)},
+		// pMaintOnly has only maintenance checks -> UptimePct must remain nil!
+		{ProbeID: pMaintOnly.ID, Status: "down", LatencyMS: 4500, InMaintenance: true, CheckedAt: within24h},
+	}
+	for _, s := range samples {
+		if _, err := RecordEndpointProbeResult(ctx, db, s); err != nil {
+			t.Fatalf("RecordEndpointProbeResult: %v", err)
+		}
+	}
+
+	// Empty probeIDs returns empty map without error.
+	emptyMap, err := GetEndpointProbeSLASummaries(ctx, db, nil, now)
+	if err != nil || len(emptyMap) != 0 {
+		t.Fatalf("empty SLA summary: got=%+v err=%v", emptyMap, err)
+	}
+
+	summaries, err := GetEndpointProbeSLASummaries(ctx, db, []int64{pActive.ID, pMaintOnly.ID, pEmpty.ID}, now)
+	if err != nil {
+		t.Fatalf("GetEndpointProbeSLASummaries: %v", err)
+	}
+
+	act := summaries[pActive.ID]
+	if act.Window24h.UptimePct == nil || *act.Window24h.UptimePct != 66.67 ||
+		act.Window24h.TotalChecks != 4 || act.Window24h.UpChecks != 1 || act.Window24h.DegradedChecks != 1 ||
+		act.Window24h.DownChecks != 1 || act.Window24h.MaintenanceChecks != 1 ||
+		act.Window24h.AvgLatencyMS == nil || *act.Window24h.AvgLatencyMS != 200 ||
+		act.Window24h.MaxLatencyMS == nil || *act.Window24h.MaxLatencyMS != 300 {
+		t.Fatalf("unexpected 24h SLA window: %+v", act.Window24h)
+	}
+	if act.Window7d.UptimePct == nil || *act.Window7d.UptimePct != 80.0 ||
+		act.Window7d.TotalChecks != 6 || act.Window7d.UpChecks != 3 || act.Window7d.DegradedChecks != 1 ||
+		act.Window7d.DownChecks != 1 || act.Window7d.MaintenanceChecks != 1 {
+		t.Fatalf("unexpected 7d SLA window: %+v", act.Window7d)
+	}
+	if act.Window30d.UptimePct == nil || *act.Window30d.UptimePct != 66.67 ||
+		act.Window30d.TotalChecks != 7 || act.Window30d.DownChecks != 2 || act.Window30d.MaintenanceChecks != 1 {
+		t.Fatalf("unexpected 30d SLA window: %+v", act.Window30d)
+	}
+
+	// Maintenance-only probe must have nil uptime_pct and nil avg_latency_ms (never fake 100%).
+	mo := summaries[pMaintOnly.ID]
+	if mo.Window24h.UptimePct != nil || mo.Window24h.MaintenanceChecks != 1 || mo.Window24h.TotalChecks != 1 || mo.Window24h.AvgLatencyMS != nil {
+		t.Fatalf("expected nil uptime_pct for maintenance-only probe 24h, got %+v", mo.Window24h)
+	}
+	if mo.Window7d.UptimePct != nil || mo.Window30d.UptimePct != nil {
+		t.Fatalf("expected nil uptime_pct for maintenance-only probe 7d/30d, got %+v", mo)
+	}
+
+	// Zero-check probe has nil uptime_pct across all windows.
+	em := summaries[pEmpty.ID]
+	if em.Window24h.UptimePct != nil || em.Window7d.UptimePct != nil || em.Window30d.UptimePct != nil {
+		t.Fatalf("expected nil uptime_pct for empty probe, got %+v", em)
+	}
+
+	// Rollup pruning: rejects <=0, deletes 100d bucket while retaining 15d/3d/2h buckets.
+	if _, err := PruneEndpointProbeRollups(ctx, db, 0); err == nil {
+		t.Fatal("expected error for non-positive rollup retentionDays")
+	}
+	pruned, err := PruneEndpointProbeRollups(ctx, db, 90)
+	if err != nil || pruned != 1 {
+		t.Fatalf("PruneEndpointProbeRollups: pruned=%d err=%v, want 1", pruned, err)
+	}
+
+	// Pause via SetEndpointProbeEnabledTx and verify paused probe is never returned by ListDueEndpointProbes.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused, err := SetEndpointProbeEnabledTx(ctx, tx, pEmpty.ID, false)
+	if err != nil || paused.Enabled {
+		t.Fatalf("SetEndpointProbeEnabledTx(false): got=%+v err=%v", paused, err)
+	}
+	if _, err := SetEndpointProbeEnabledTx(ctx, tx, 999999, false); !errors.Is(err, ErrEndpointProbeNotFound) {
+		t.Fatalf("expected ErrEndpointProbeNotFound, got %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	due, err := ListDueEndpointProbes(ctx, db, now.Add(time.Hour), 20)
+	if err != nil {
+		t.Fatalf("ListDueEndpointProbes: %v", err)
+	}
+	for _, d := range due {
+		if d.ID == pEmpty.ID {
+			t.Fatalf("paused probe %d must never be returned as due", pEmpty.ID)
+		}
 	}
 }

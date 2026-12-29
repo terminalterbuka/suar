@@ -472,11 +472,15 @@ func TestProbeConfigDefaultsOverridesAndValidation(t *testing.T) {
 	if cfg.ProbeRetentionDays != 30 {
 		t.Errorf("ProbeRetentionDays default = %d, want 30", cfg.ProbeRetentionDays)
 	}
+	if cfg.ProbeRollupRetentionDays != 90 {
+		t.Errorf("ProbeRollupRetentionDays default = %d, want 90", cfg.ProbeRollupRetentionDays)
+	}
 
 	cfg, err = FromLookup(withValidDSN(map[string]string{
-		"SUAR_PROBE_ALLOWED_CIDRS":  " 10.20.0.0/16 , 100.64.0.0/10 , fd00::/8 , ",
-		"SUAR_PROBE_CONCURRENCY":    "16",
-		"SUAR_PROBE_RETENTION_DAYS": "90",
+		"SUAR_PROBE_ALLOWED_CIDRS":         " 10.20.0.0/16 , 100.64.0.0/10 , fd00::/8 , ",
+		"SUAR_PROBE_CONCURRENCY":           "16",
+		"SUAR_PROBE_RETENTION_DAYS":        "90",
+		"SUAR_PROBE_ROLLUP_RETENTION_DAYS": "180",
 	}))
 	if err != nil {
 		t.Fatalf("unexpected override error: %v", err)
@@ -484,8 +488,8 @@ func TestProbeConfigDefaultsOverridesAndValidation(t *testing.T) {
 	if len(cfg.ProbeAllowedCIDRs) != 3 || cfg.ProbeAllowedCIDRs[0] != "10.20.0.0/16" || cfg.ProbeAllowedCIDRs[1] != "100.64.0.0/10" || cfg.ProbeAllowedCIDRs[2] != "fd00::/8" {
 		t.Errorf("unexpected ProbeAllowedCIDRs: %v", cfg.ProbeAllowedCIDRs)
 	}
-	if cfg.ProbeConcurrency != 16 || cfg.ProbeRetentionDays != 90 {
-		t.Errorf("unexpected probe numeric overrides: conc=%d ret=%d", cfg.ProbeConcurrency, cfg.ProbeRetentionDays)
+	if cfg.ProbeConcurrency != 16 || cfg.ProbeRetentionDays != 90 || cfg.ProbeRollupRetentionDays != 180 {
+		t.Errorf("unexpected probe numeric overrides: conc=%d ret=%d rollupRet=%d", cfg.ProbeConcurrency, cfg.ProbeRetentionDays, cfg.ProbeRollupRetentionDays)
 	}
 
 	for _, tc := range []struct {
@@ -498,6 +502,9 @@ func TestProbeConfigDefaultsOverridesAndValidation(t *testing.T) {
 		{"SUAR_PROBE_CONCURRENCY", "65"},
 		{"SUAR_PROBE_RETENTION_DAYS", "0"},
 		{"SUAR_PROBE_RETENTION_DAYS", "366"},
+		{"SUAR_PROBE_ROLLUP_RETENTION_DAYS", "29"},
+		{"SUAR_PROBE_ROLLUP_RETENTION_DAYS", "3651"},
+		{"SUAR_PROBE_ROLLUP_RETENTION_DAYS", "abc"},
 	} {
 		if _, err := FromLookup(withValidDSN(map[string]string{tc.key: tc.val})); err == nil || !strings.Contains(err.Error(), tc.key) {
 			t.Errorf("%s=%q expected validation error, got %v", tc.key, tc.val, err)

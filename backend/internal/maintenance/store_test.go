@@ -349,3 +349,137 @@ func TestStoreFailClosedAudit(t *testing.T) {
 		t.Fatalf("expected 0 rows after fail-closed rollback, got %d", count)
 	}
 }
+
+func TestIsProbeInMaintenance(t *testing.T) {
+	ctx := context.Background()
+	db := database.OpenTestDB(t)
+
+	var userID, srv1, srv2, grp1, grp2, tag1 int64
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO users (username, password_hash, role, created_at, updated_at)
+		VALUES ('probe-maint-admin', 'x', 'admin', NOW(), NOW()) RETURNING id`).Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO servers (name, hostname, port, username, auth_method, created_at, updated_at)
+		VALUES ('pm-srv-1', '10.1.0.1', 22, 'ops', 'password', NOW(), NOW()) RETURNING id`).Scan(&srv1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO servers (name, hostname, port, username, auth_method, created_at, updated_at)
+		VALUES ('pm-srv-2', '10.1.0.2', 22, 'ops', 'password', NOW(), NOW()) RETURNING id`).Scan(&srv2); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO server_groups (name, name_key, created_at, updated_at)
+		VALUES ('PM Group 1', 'pm-group-1', NOW(), NOW()) RETURNING id`).Scan(&grp1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO server_groups (name, name_key, created_at, updated_at)
+		VALUES ('PM Group 2', 'pm-group-2', NOW(), NOW()) RETURNING id`).Scan(&grp2); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO server_tags (name, name_key, created_at)
+		VALUES ('edge', 'edge', NOW()) RETURNING id`).Scan(&tag1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO server_group_members (server_id, group_id) VALUES ($1, $2)`, srv1, grp1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO server_tag_members (server_id, tag_id) VALUES ($1, $2)`, srv2, tag1); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	svc := NewService(db, audit.NewStore(db), func() time.Time { return now })
+
+	// No active windows -> false
+	inMaint, err := svc.IsProbeInMaintenance(ctx, &srv1, nil, now)
+	if err != nil || inMaint {
+		t.Fatalf("no windows: inMaint=%v err=%v", inMaint, err)
+	}
+
+	// Window with exclude_from_sla = false must NOT mark probe in maintenance for SLA.
+	if _, err := svc.Create(ctx, &userID, UpsertInput{
+		Name:           "Alerts Only Window",
+		Enabled:        true,
+		ScheduleType:   ScheduleTypeOneTime,
+		StartsAt:       timePtr(now.Add(-10 * time.Minute)),
+		EndsAt:         timePtr(now.Add(10 * time.Minute)),
+		TargetType:     TargetTypeAll,
+		SuppressAlerts: true,
+		ExcludeFromSLA: false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := svc.IsProbeInMaintenance(ctx, nil, nil, now); err != nil || ok {
+		t.Fatalf("exclude_from_sla=false should return false: ok=%v err=%v", ok, err)
+	}
+
+	// Group window covers group probe AND server probe belonging to grp1, not srv2 or global.
+	if _, err := svc.Create(ctx, &userID, UpsertInput{
+		Name:           "Group 1 SLA Window",
+		Enabled:        true,
+		ScheduleType:   ScheduleTypeOneTime,
+		StartsAt:       timePtr(now.Add(-10 * time.Minute)),
+		EndsAt:         timePtr(now.Add(10 * time.Minute)),
+		TargetType:     TargetTypeGroup,
+		TargetID:       &grp1,
+		SuppressAlerts: true,
+		ExcludeFromSLA: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := svc.IsProbeInMaintenance(ctx, &srv1, nil, now); err != nil || !ok {
+		t.Fatalf("srv1 in grp1 should be in maintenance: ok=%v err=%v", ok, err)
+	}
+	if ok, err := svc.IsProbeInMaintenance(ctx, nil, &grp1, now); err != nil || !ok {
+		t.Fatalf("grp1 probe should be in maintenance: ok=%v err=%v", ok, err)
+	}
+	if ok, err := svc.IsProbeInMaintenance(ctx, nil, &grp2, now); err != nil || ok {
+		t.Fatalf("grp2 probe should not be in maintenance: ok=%v err=%v", ok, err)
+	}
+	if ok, err := svc.IsProbeInMaintenance(ctx, &srv2, nil, now); err != nil || ok {
+		t.Fatalf("srv2 probe should not be in maintenance: ok=%v err=%v", ok, err)
+	}
+	if ok, err := svc.IsProbeInMaintenance(ctx, nil, nil, now); err != nil || ok {
+		t.Fatalf("global probe should not match group window: ok=%v err=%v", ok, err)
+	}
+
+	// Tag window covers srv2 probe.
+	if _, err := svc.Create(ctx, &userID, UpsertInput{
+		Name:           "Edge Tag Window",
+		Enabled:        true,
+		ScheduleType:   ScheduleTypeOneTime,
+		StartsAt:       timePtr(now.Add(-10 * time.Minute)),
+		EndsAt:         timePtr(now.Add(10 * time.Minute)),
+		TargetType:     TargetTypeTag,
+		TargetID:       &tag1,
+		SuppressAlerts: true,
+		ExcludeFromSLA: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := svc.IsProbeInMaintenance(ctx, &srv2, nil, now); err != nil || !ok {
+		t.Fatalf("srv2 with edge tag should be in maintenance: ok=%v err=%v", ok, err)
+	}
+
+	// Global window covers global probe too.
+	if _, err := svc.Create(ctx, &userID, UpsertInput{
+		Name:           "Global SLA Window",
+		Enabled:        true,
+		ScheduleType:   ScheduleTypeOneTime,
+		StartsAt:       timePtr(now.Add(-10 * time.Minute)),
+		EndsAt:         timePtr(now.Add(10 * time.Minute)),
+		TargetType:     TargetTypeAll,
+		SuppressAlerts: true,
+		ExcludeFromSLA: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := svc.IsProbeInMaintenance(ctx, nil, nil, now); err != nil || !ok {
+		t.Fatalf("global probe should match TargetTypeAll window: ok=%v err=%v", ok, err)
+	}
+}

@@ -11,11 +11,12 @@ import (
 )
 
 const (
-	defaultTickInterval       = 15 * time.Second
-	defaultPruneInterval      = 6 * time.Hour
-	defaultConcurrency        = 8
-	defaultRetentionDays      = 30
-	defaultDueBatchMultiplier = 2
+	defaultTickInterval        = 15 * time.Second
+	defaultPruneInterval       = 6 * time.Hour
+	defaultConcurrency         = 8
+	defaultRetentionDays       = 30
+	defaultRollupRetentionDays = 90
+	defaultDueBatchMultiplier  = 2
 )
 
 // ProbeStore is the persistence contract used by Scheduler.
@@ -23,6 +24,7 @@ type ProbeStore interface {
 	ListDueEndpointProbes(ctx context.Context, now time.Time, limit int) ([]database.EndpointProbe, error)
 	RecordEndpointProbeResult(ctx context.Context, r database.EndpointProbeResult) (int64, error)
 	PruneEndpointProbeResults(ctx context.Context, retentionDays int) (int64, error)
+	PruneEndpointProbeRollups(ctx context.Context, retentionDays int) (int64, error)
 }
 
 // SQLProbeStore adapts *sql.DB to ProbeStore using database package helpers.
@@ -45,34 +47,41 @@ func (s SQLProbeStore) PruneEndpointProbeResults(ctx context.Context, retentionD
 	return database.PruneEndpointProbeResults(ctx, s.DB, retentionDays)
 }
 
+// PruneEndpointProbeRollups delegates to database.PruneEndpointProbeRollups.
+func (s SQLProbeStore) PruneEndpointProbeRollups(ctx context.Context, retentionDays int) (int64, error) {
+	return database.PruneEndpointProbeRollups(ctx, s.DB, retentionDays)
+}
+
 // ResultObserver is invoked after a probe result is persisted successfully.
 type ResultObserver func(ctx context.Context, probe database.EndpointProbe, result database.EndpointProbeResult)
 
 // SchedulerOptions configures the endpoint probe worker pool scheduler.
 type SchedulerOptions struct {
-	Store         ProbeStore
-	Executor      *Executor
-	Log           *slog.Logger
-	Concurrency   int
-	RetentionDays int
-	TickInterval  time.Duration
-	PruneInterval time.Duration
-	Now           func() time.Time
-	OnResult      ResultObserver
+	Store               ProbeStore
+	Executor            *Executor
+	Log                 *slog.Logger
+	Concurrency         int
+	RetentionDays       int
+	RollupRetentionDays int
+	TickInterval        time.Duration
+	PruneInterval       time.Duration
+	Now                 func() time.Time
+	OnResult            ResultObserver
 }
 
 // Scheduler polls due endpoint probes with bounded concurrency, per-probe
 // single-flight protection, and periodic retention pruning.
 type Scheduler struct {
-	store         ProbeStore
-	executor      *Executor
-	log           *slog.Logger
-	concurrency   int
-	retentionDays int
-	tickInterval  time.Duration
-	pruneInterval time.Duration
-	now           func() time.Time
-	onResult      ResultObserver
+	store               ProbeStore
+	executor            *Executor
+	log                 *slog.Logger
+	concurrency         int
+	retentionDays       int
+	rollupRetentionDays int
+	tickInterval        time.Duration
+	pruneInterval       time.Duration
+	now                 func() time.Time
+	onResult            ResultObserver
 
 	sem chan struct{}
 
@@ -93,6 +102,10 @@ func NewScheduler(opts SchedulerOptions) *Scheduler {
 	retDays := opts.RetentionDays
 	if retDays <= 0 {
 		retDays = defaultRetentionDays
+	}
+	rollupRetDays := opts.RollupRetentionDays
+	if rollupRetDays <= 0 {
+		rollupRetDays = defaultRollupRetentionDays
 	}
 	tick := opts.TickInterval
 	if tick <= 0 {
@@ -115,17 +128,18 @@ func NewScheduler(opts SchedulerOptions) *Scheduler {
 		nowFn = time.Now
 	}
 	return &Scheduler{
-		store:         opts.Store,
-		executor:      exec,
-		log:           log,
-		concurrency:   conc,
-		retentionDays: retDays,
-		tickInterval:  tick,
-		pruneInterval: prune,
-		now:           nowFn,
-		onResult:      opts.OnResult,
-		sem:           make(chan struct{}, conc),
-		inFlight:      make(map[int64]struct{}),
+		store:               opts.Store,
+		executor:            exec,
+		log:                 log,
+		concurrency:         conc,
+		retentionDays:       retDays,
+		rollupRetentionDays: rollupRetDays,
+		tickInterval:        tick,
+		pruneInterval:       prune,
+		now:                 nowFn,
+		onResult:            opts.OnResult,
+		sem:                 make(chan struct{}, conc),
+		inFlight:            make(map[int64]struct{}),
 	}
 }
 
@@ -250,7 +264,8 @@ func (s *Scheduler) runProbe(ctx context.Context, p database.EndpointProbe) {
 	}
 }
 
-// RunPruneOnce deletes probe results older than RetentionDays.
+// RunPruneOnce deletes raw probe results older than RetentionDays and hourly
+// rollup buckets older than RollupRetentionDays.
 func (s *Scheduler) RunPruneOnce(ctx context.Context) {
 	if s.store == nil {
 		return
@@ -260,10 +275,17 @@ func (s *Scheduler) RunPruneOnce(ctx context.Context) {
 		if ctx.Err() == nil {
 			s.log.Warn("endpoint probe pruning failed", "error", err)
 		}
-		return
-	}
-	if deleted > 0 {
+	} else if deleted > 0 {
 		s.log.Info("pruned expired endpoint probe results", "deleted", deleted, "retention_days", s.retentionDays)
+	}
+
+	deletedRollups, err := s.store.PruneEndpointProbeRollups(ctx, s.rollupRetentionDays)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Warn("endpoint probe rollup pruning failed", "error", err)
+		}
+	} else if deletedRollups > 0 {
+		s.log.Info("pruned expired endpoint probe rollups", "deleted", deletedRollups, "retention_days", s.rollupRetentionDays)
 	}
 }
 

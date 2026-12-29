@@ -27,6 +27,9 @@ const (
 	maxProbeHistoryLimit     = 50
 	defaultProbeDetailLimit  = 50
 	maxProbeDetailLimit      = 200
+	defaultProbeSLAHours     = 168
+	minProbeSLAHours         = 1
+	maxProbeSLAHours         = 720
 	probeRunCooldown         = 10 * time.Second
 	probeRunUserWindow       = time.Minute
 	probeRunUserMaxPerWindow = 6
@@ -74,7 +77,43 @@ type probeResultDTO struct {
 	TLSDaysRemaining *int     `json:"tlsDaysRemaining"`
 	ErrorCode        string   `json:"errorCode"`
 	ErrorMessage     string   `json:"errorMessage"`
+	InMaintenance    bool     `json:"inMaintenance"`
 	CheckedAt        string   `json:"checkedAt"`
+}
+
+type probeSLAWindowDTO struct {
+	UptimePct         *float64 `json:"uptime_pct"`
+	TotalChecks       int      `json:"total_checks"`
+	UpChecks          int      `json:"up_checks"`
+	DegradedChecks    int      `json:"degraded_checks"`
+	DownChecks        int      `json:"down_checks"`
+	MaintenanceChecks int      `json:"maintenance_checks"`
+	AvgLatencyMS      *int     `json:"avg_latency_ms"`
+	MaxLatencyMS      *int     `json:"max_latency_ms"`
+}
+
+type probeHourlyBucketDTO struct {
+	BucketStart       string   `json:"bucket_start"`
+	TotalChecks       int      `json:"total_checks"`
+	UpChecks          int      `json:"up_checks"`
+	DegradedChecks    int      `json:"degraded_checks"`
+	DownChecks        int      `json:"down_checks"`
+	MaintenanceChecks int      `json:"maintenance_checks"`
+	UptimePct         *float64 `json:"uptime_pct"`
+	AvgLatencyMS      *int     `json:"avg_latency_ms"`
+	MaxLatencyMS      *int     `json:"max_latency_ms"`
+}
+
+type probeSLAResponse struct {
+	ProbeID       int64                  `json:"probe_id"`
+	Enabled       bool                   `json:"enabled"`
+	SLA24h        *float64               `json:"sla_24h"`
+	SLA7d         *float64               `json:"sla_7d"`
+	SLA30d        *float64               `json:"sla_30d"`
+	Window24h     probeSLAWindowDTO      `json:"window_24h"`
+	Window7d      probeSLAWindowDTO      `json:"window_7d"`
+	Window30d     probeSLAWindowDTO      `json:"window_30d"`
+	HourlyBuckets []probeHourlyBucketDTO `json:"hourly_buckets"`
 }
 
 type probeDTO struct {
@@ -104,6 +143,9 @@ type probeDTO struct {
 	LastErrorMessage  string           `json:"lastErrorMessage"`
 	CreatedAt         string           `json:"createdAt"`
 	UpdatedAt         string           `json:"updatedAt"`
+	SLA24h            *float64         `json:"sla_24h"`
+	SLA7d             *float64         `json:"sla_7d"`
+	SLA30d            *float64         `json:"sla_30d"`
 	History           []probeResultDTO `json:"history"`
 }
 
@@ -158,16 +200,30 @@ func toProbeResultDTO(r database.EndpointProbeResult) probeResultDTO {
 		TLSDaysRemaining: r.TLSDaysRemaining,
 		ErrorCode:        r.ErrorCode,
 		ErrorMessage:     r.ErrorMessage,
+		InMaintenance:    r.InMaintenance,
 		CheckedAt:        timeString(r.CheckedAt),
 	}
 }
 
-func toProbeDTO(p database.EndpointProbe, history []database.EndpointProbeResult) probeDTO {
+func toProbeSLAWindowDTO(w database.EndpointProbeSLAWindow) probeSLAWindowDTO {
+	return probeSLAWindowDTO{
+		UptimePct:         w.UptimePct,
+		TotalChecks:       w.TotalChecks,
+		UpChecks:          w.UpChecks,
+		DegradedChecks:    w.DegradedChecks,
+		DownChecks:        w.DownChecks,
+		MaintenanceChecks: w.MaintenanceChecks,
+		AvgLatencyMS:      w.AvgLatencyMS,
+		MaxLatencyMS:      w.MaxLatencyMS,
+	}
+}
+
+func toProbeDTO(p database.EndpointProbe, history []database.EndpointProbeResult, sla *database.EndpointProbeSLASummary) probeDTO {
 	histDTO := make([]probeResultDTO, 0, len(history))
 	for _, r := range history {
 		histDTO = append(histDTO, toProbeResultDTO(r))
 	}
-	return probeDTO{
+	dto := probeDTO{
 		ID:                p.ID,
 		Name:              p.Name,
 		ProbeType:         p.ProbeType,
@@ -196,6 +252,12 @@ func toProbeDTO(p database.EndpointProbe, history []database.EndpointProbeResult
 		UpdatedAt:         timeString(p.UpdatedAt),
 		History:           histDTO,
 	}
+	if sla != nil {
+		dto.SLA24h = sla.Window24h.UptimePct
+		dto.SLA7d = sla.Window7d.UptimePct
+		dto.SLA30d = sla.Window30d.UptimePct
+	}
+	return dto
 }
 
 func registerProbeRoutes(mux *http.ServeMux, d Deps) {
@@ -210,9 +272,12 @@ func registerProbeRoutes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("GET /api/v1/probes", read(handleListProbes(d)))
 	mux.HandleFunc("POST /api/v1/probes", manage(handleCreateProbe(d)))
 	mux.HandleFunc("GET /api/v1/probes/{id}", read(handleGetProbe(d)))
+	mux.HandleFunc("GET /api/v1/probes/{id}/sla", read(handleGetProbeSLA(d)))
 	mux.HandleFunc("PUT /api/v1/probes/{id}", manage(handleUpdateProbe(d)))
 	mux.HandleFunc("PATCH /api/v1/probes/{id}", manage(handleUpdateProbe(d)))
 	mux.HandleFunc("DELETE /api/v1/probes/{id}", manage(handleDeleteProbe(d)))
+	mux.HandleFunc("POST /api/v1/probes/{id}/pause", manage(handleSetProbeEnabled(d, false)))
+	mux.HandleFunc("POST /api/v1/probes/{id}/resume", manage(handleSetProbeEnabled(d, true)))
 	mux.HandleFunc("POST /api/v1/probes/{id}/run", manage(handleRunProbe(d, limiter)))
 }
 
@@ -572,9 +637,22 @@ func handleListProbes(d Deps) http.HandlerFunc {
 			}
 		}
 
+		var slaMap map[int64]database.EndpointProbeSLASummary
+		if len(probeIDs) > 0 {
+			slaMap, err = database.GetEndpointProbeSLASummaries(r.Context(), d.Probes.DB, probeIDs, d.Probes.clock())
+			if err != nil {
+				writeProbeDBError(w, d, err)
+				return
+			}
+		}
+
 		out := make([]probeDTO, 0, len(filtered))
 		for _, p := range filtered {
-			out = append(out, toProbeDTO(p, historyMap[p.ID]))
+			var slaPtr *database.EndpointProbeSLASummary
+			if s, exists := slaMap[p.ID]; exists {
+				slaPtr = &s
+			}
+			out = append(out, toProbeDTO(p, historyMap[p.ID], slaPtr))
 		}
 		writeJSON(w, http.StatusOK, probeListResponse{Probes: out})
 	}
@@ -604,7 +682,79 @@ func handleGetProbe(d Deps) http.HandlerFunc {
 			writeProbeDBError(w, d, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, probeItemResponse{Probe: toProbeDTO(probe, historyMap[probe.ID])})
+		slaMap, err := database.GetEndpointProbeSLASummaries(r.Context(), d.Probes.DB, []int64{probe.ID}, d.Probes.clock())
+		if err != nil {
+			writeProbeDBError(w, d, err)
+			return
+		}
+		var slaPtr *database.EndpointProbeSLASummary
+		if s, exists := slaMap[probe.ID]; exists {
+			slaPtr = &s
+		}
+		writeJSON(w, http.StatusOK, probeItemResponse{Probe: toProbeDTO(probe, historyMap[probe.ID], slaPtr)})
+	}
+}
+
+func handleGetProbeSLA(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		hours, ok := parseClampedQueryInt(r, "hours", defaultProbeSLAHours, minProbeSLAHours, maxProbeSLAHours)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "invalid_request", "invalid hours query parameter")
+			return
+		}
+		probe, err := database.GetEndpointProbeByID(r.Context(), d.Probes.DB, id)
+		if err != nil {
+			writeProbeDBError(w, d, err)
+			return
+		}
+		if !ensureProbeAccessOrNotFound(w, r, d, probe.ServerID, probe.GroupID) {
+			return
+		}
+
+		now := d.Probes.clock()
+		slaMap, err := database.GetEndpointProbeSLASummaries(r.Context(), d.Probes.DB, []int64{probe.ID}, now)
+		if err != nil {
+			writeProbeDBError(w, d, err)
+			return
+		}
+		summary := slaMap[probe.ID]
+
+		since := now.Add(-time.Duration(hours) * time.Hour)
+		rawBuckets, err := database.ListEndpointProbeHourlyRollups(r.Context(), d.Probes.DB, probe.ID, since, now)
+		if err != nil {
+			writeProbeDBError(w, d, err)
+			return
+		}
+		buckets := make([]probeHourlyBucketDTO, 0, len(rawBuckets))
+		for _, b := range rawBuckets {
+			buckets = append(buckets, probeHourlyBucketDTO{
+				BucketStart:       timeString(b.BucketStart),
+				TotalChecks:       b.TotalChecks,
+				UpChecks:          b.UpChecks,
+				DegradedChecks:    b.DegradedChecks,
+				DownChecks:        b.DownChecks,
+				MaintenanceChecks: b.MaintenanceChecks,
+				UptimePct:         b.UptimePct,
+				AvgLatencyMS:      b.AvgLatencyMS,
+				MaxLatencyMS:      b.MaxLatencyMS,
+			})
+		}
+
+		writeJSON(w, http.StatusOK, probeSLAResponse{
+			ProbeID:       probe.ID,
+			Enabled:       probe.Enabled,
+			SLA24h:        summary.Window24h.UptimePct,
+			SLA7d:         summary.Window7d.UptimePct,
+			SLA30d:        summary.Window30d.UptimePct,
+			Window24h:     toProbeSLAWindowDTO(summary.Window24h),
+			Window7d:      toProbeSLAWindowDTO(summary.Window7d),
+			Window30d:     toProbeSLAWindowDTO(summary.Window30d),
+			HourlyBuckets: buckets,
+		})
 	}
 }
 
@@ -663,7 +813,7 @@ func handleCreateProbe(d Deps) http.HandlerFunc {
 			writeProbeDBError(w, d, err)
 			return
 		}
-		writeJSON(w, http.StatusCreated, probeItemResponse{Probe: toProbeDTO(created, nil)})
+		writeJSON(w, http.StatusCreated, probeItemResponse{Probe: toProbeDTO(created, nil, nil)})
 	}
 }
 
@@ -753,7 +903,91 @@ func handleUpdateProbe(d Deps) http.HandlerFunc {
 			writeProbeDBError(w, d, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, probeItemResponse{Probe: toProbeDTO(updated, nil)})
+		slaMap, err := database.GetEndpointProbeSLASummaries(r.Context(), d.Probes.DB, []int64{updated.ID}, d.Probes.clock())
+		if err != nil {
+			writeProbeDBError(w, d, err)
+			return
+		}
+		var slaPtr *database.EndpointProbeSLASummary
+		if s, exists := slaMap[updated.ID]; exists {
+			slaPtr = &s
+		}
+		writeJSON(w, http.StatusOK, probeItemResponse{Probe: toProbeDTO(updated, nil, slaPtr)})
+	}
+}
+
+func handleSetProbeEnabled(d Deps, enabled bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actorID, ok := certActorID(w, r)
+		if !ok {
+			return
+		}
+		id, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxProbeBody)
+		existing, err := database.GetEndpointProbeByID(r.Context(), d.Probes.DB, id)
+		if err != nil {
+			writeProbeDBError(w, d, err)
+			return
+		}
+		if !ensureProbeAccessOrNotFound(w, r, d, existing.ServerID, existing.GroupID) {
+			return
+		}
+		if d.Probes.Audit == nil {
+			writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable")
+			return
+		}
+
+		tx, err := d.Probes.DB.BeginTx(r.Context(), nil)
+		if err != nil {
+			writeProbeDBError(w, d, err)
+			return
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		updated, err := database.SetEndpointProbeEnabledTx(r.Context(), tx, id, enabled)
+		if err != nil {
+			writeProbeDBError(w, d, err)
+			return
+		}
+		action := audit.ActionProbePaused
+		if enabled {
+			action = audit.ActionProbeResumed
+		}
+		meta := probeAuditMetadata(updated)
+		meta["previous_enabled"] = existing.Enabled
+		if err := d.Probes.Audit.InsertTx(r.Context(), tx, audit.Event{
+			UserID:       &actorID,
+			Action:       action,
+			ResourceType: audit.ResourceTypeProbe,
+			ResourceID:   &updated.ID,
+			Outcome:      audit.OutcomeSuccess,
+			Source:       audit.SourceWeb,
+			Metadata:     meta,
+			CreatedAt:    d.Probes.clock(),
+		}); err != nil {
+			if d.Log != nil {
+				d.Log.Error("probe pause/resume audit failed", "probe_id", updated.ID, "enabled", enabled, "error", err)
+			}
+			writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable")
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			writeProbeDBError(w, d, err)
+			return
+		}
+		slaMap, err := database.GetEndpointProbeSLASummaries(r.Context(), d.Probes.DB, []int64{updated.ID}, d.Probes.clock())
+		if err != nil {
+			writeProbeDBError(w, d, err)
+			return
+		}
+		var slaPtr *database.EndpointProbeSLASummary
+		if s, exists := slaMap[updated.ID]; exists {
+			slaPtr = &s
+		}
+		writeJSON(w, http.StatusOK, probeItemResponse{Probe: toProbeDTO(updated, nil, slaPtr)})
 	}
 }
 
@@ -857,8 +1091,17 @@ func handleRunProbe(d Deps, limiter *dualActionLimiter) http.HandlerFunc {
 			writeProbeDBError(w, d, err)
 			return
 		}
+		slaMap, err := database.GetEndpointProbeSLASummaries(r.Context(), d.Probes.DB, []int64{probe.ID}, d.Probes.clock())
+		if err != nil {
+			writeProbeDBError(w, d, err)
+			return
+		}
+		var slaPtr *database.EndpointProbeSLASummary
+		if s, exists := slaMap[probe.ID]; exists {
+			slaPtr = &s
+		}
 		writeJSON(w, http.StatusOK, probeRunResponse{
-			Probe:  toProbeDTO(refreshed, []database.EndpointProbeResult{res}),
+			Probe:  toProbeDTO(refreshed, []database.EndpointProbeResult{res}, slaPtr),
 			Result: toProbeResultDTO(res),
 		})
 	}

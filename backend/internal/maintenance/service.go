@@ -264,3 +264,58 @@ func (s *Service) SLAExclusionIntervalsForServer(ctx context.Context, serverID i
 	}
 	return s.SLAExclusionIntervals(ctx, target, rangeStart, rangeEnd)
 }
+
+// IsProbeInMaintenance reports whether any enabled maintenance window with
+// exclude_from_sla = true is active at timestamp at and covers a probe attached
+// to serverID or groupID (or a global probe when both are nil).
+func (s *Service) IsProbeInMaintenance(ctx context.Context, serverID, groupID *int64, at time.Time) (bool, error) {
+	if s == nil || s.store == nil {
+		return false, nil
+	}
+	windows, err := s.store.ListEnabled(ctx)
+	if err != nil {
+		return false, err
+	}
+	atUTC := at.UTC()
+	var active []Window
+	for _, w := range windows {
+		if !w.ExcludeFromSLA {
+			continue
+		}
+		ok, _, err := IsActiveAt(w, atUTC)
+		if err != nil || !ok {
+			continue
+		}
+		if w.TargetType == TargetTypeAll {
+			return true, nil
+		}
+		active = append(active, w)
+	}
+	if len(active) == 0 {
+		return false, nil
+	}
+	if serverID != nil {
+		targets, err := s.store.LoadServerTargets(ctx, []int64{*serverID})
+		if err != nil {
+			return false, err
+		}
+		target := ServerTarget{ServerID: *serverID}
+		if len(targets) > 0 {
+			target = targets[0]
+		}
+		for _, w := range active {
+			if MatchesServer(w, target) {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	if groupID != nil {
+		for _, w := range active {
+			if w.TargetType == TargetTypeGroup && w.TargetID != nil && *w.TargetID == *groupID {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}

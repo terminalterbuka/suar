@@ -112,6 +112,8 @@ const (
 	ActionProbeCreated = "probe.created"
 	ActionProbeUpdated = "probe.updated"
 	ActionProbeDeleted = "probe.deleted"
+	ActionProbePaused  = "probe.paused"
+	ActionProbeResumed = "probe.resumed"
 
 	ActionNetworkBaselineUpdated = "network.baseline.updated"
 

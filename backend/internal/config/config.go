@@ -122,6 +122,9 @@ type Config struct {
 	ProbeConcurrency int
 	// ProbeRetentionDays bounds how long endpoint_probe_results rows are retained.
 	ProbeRetentionDays int
+	// ProbeRollupRetentionDays bounds how long endpoint_probe_rollups_hourly rows
+	// are retained (SUAR_PROBE_ROLLUP_RETENTION_DAYS, default 90, range 30..3650).
+	ProbeRollupRetentionDays int
 	// StoragePollInterval controls how often storage health snapshots (ZFS, mdadm, SMART/NVMe)
 	// are refreshed per server (SUAR_STORAGE_POLL_INTERVAL, default 30m, range 5m..24h).
 	StoragePollInterval time.Duration
@@ -587,6 +590,13 @@ func FromLookupWithReadFile(lookup func(string) (string, bool), readFile func(st
 		cfg.ProbeRetentionDays = probeRet
 	}
 
+	probeRollupRet, err := parseBoundedInt(get("SUAR_PROBE_ROLLUP_RETENTION_DAYS", "90"), 30, 3650)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("SUAR_PROBE_ROLLUP_RETENTION_DAYS: %w", err))
+	} else {
+		cfg.ProbeRollupRetentionDays = probeRollupRet
+	}
+
 	storageInterval, err := parseBoundedDuration(get("SUAR_STORAGE_POLL_INTERVAL", "30m"), 24*time.Hour)
 	if err != nil {
 		errs = append(errs, fmt.Errorf("SUAR_STORAGE_POLL_INTERVAL: %w", err))
@@ -913,5 +923,7 @@ func (c Config) LogValue() slog.Value {
 		slog.Bool("mcp_enabled", c.MCPEnabled),
 		slog.Int("mcp_rate_limit_rpm", c.MCPRateLimitRPM),
 		slog.String("mcp_disabled_tools", strings.Join(c.MCPDisabledTools, ",")),
+		slog.Int("probe_retention_days", c.ProbeRetentionDays),
+		slog.Int("probe_rollup_retention_days", c.ProbeRollupRetentionDays),
 	)
 }
