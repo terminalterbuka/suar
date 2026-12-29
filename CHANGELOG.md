@@ -1,5 +1,27 @@
 # Changelog
 
+## [v3.1.0] — 2026-12-29 — Probes Console, Hourly Service SLA Rollups (24h/7d/30d), Pause/Resume & Lean Filters
+
+Minor feature release upgrading active endpoint monitoring into a first-class **Probes** console (`/probes`) backed by UTC hourly SLA rollups (`24h`/`7d`/`30d` Service SLA with maintenance & paused exclusion), dedicated `Pause`/`Resume` scheduling controls separated from on-demand `Check now`, and lean filtering/sorting across the probe inventory — with additive PostgreSQL migration `0037_probe_sla_rollups.sql` and new `SUAR_PROBE_ROLLUP_RETENTION_DAYS` configuration.
+
+### Added
+- **Hourly Probe SLA Rollup Engine & Maintenance Exclusion (Migration `0037`, `b00d720`):**
+  - Added additive, idempotent migration `0037_probe_sla_rollups.sql` introducing `endpoint_probe_rollups_hourly` (UTC hourly buckets with `ON CONFLICT DO UPDATE` atomic upserts and one-time backfill from existing `endpoint_probe_results`) and `endpoint_probe_results.in_maintenance`.
+  - Added `SUAR_PROBE_ROLLUP_RETENTION_DAYS` (default `90`, validated bounds `30..3650`) alongside `SUAR_PROBE_RETENTION_DAYS` (`30`, `1..365`) so 30-day Service SLA stays intact even when raw check rows are pruned aggressively.
+  - Added `maintenance.Service.IsProbeInMaintenance` matching active `exclude_from_sla = true` windows across global, server, group, and server-member group/tag scopes; wired into `probes.Executor` for both scheduled and manual checks.
+  - Enriched `GET /api/v1/probes` and `GET /api/v1/probes/{id}` via batch queries (zero N+1) with `sla_24h`, `sla_7d`, and `sla_30d` (nullable 2-decimal percentages; `null` when effective denominator is `0`, `degraded` counted as available while reported separately) and added `GET /api/v1/probes/{id}/sla` returning full `24h`/`7d`/`30d` breakdowns and hourly rollup buckets.
+- **Dedicated Probe Pause/Resume Endpoints & Fail-Closed Audit (`b00d720`):**
+  - Added `POST /api/v1/probes/{id}/pause` and `POST /api/v1/probes/{id}/resume` (`operator`/`admin` RBAC, anti-enumeration `404` for out-of-scope probes, fail-closed `probe.paused` / `probe.resumed` audit events) while keeping `POST /api/v1/probes/{id}/run` (*Check now*) working cleanly on paused probes without changing `enabled`.
+- **Service SLA UI, Pause/Resume Controls & Lean Filters (`9d9e929`):**
+  - Replaced row `▷ Run` with explicit **`Pause`** / **`Resume`** controls (hidden for `viewer`), a `Paused` status badge, and a distinct **`Check now`** (`Zap`) icon button with loading spinner and 429 cooldown countdown.
+  - Added a `24h` | `7d` | `30d` (default `30d`) toolbar SLA switcher, per-row SLA % column matching Server SLA color thresholds (`>= 99.9%` emerald, `>= 99%` amber, `< 99%` red, `—` for `null`), and a 3-window **Service SLA** breakdown card in `ProbeDetailModal` with maintenance exclusion counts and `Maint` history badges.
+  - Added dynamic `Scope` dropdown (`All scopes`, `Global`, plus bound servers/groups), `Paused` status filter, semantic `<button type="button">` clickable KPI summary quick-filters (`TOTAL PROBES`, `UP / DEGRADED`, `DOWN`, `TLS EXPIRING`) with `aria-pressed`, `Sort` modes (`Name`, `Worst SLA`, `Soonest TLS expiry`, `Highest latency` with `null`-last ordering), and a conditional `Clear filters` button.
+
+### Changed
+- **Sidebar & Route Rename (`9d9e929`):** Renamed the `Certificates` sidebar item to **`Probes`** (`/probes`, `Activity` icon) titled *Probes & TLS Certificates*, kept `/certificates` redirecting cleanly (`302` + client fallback) to `/probes` with query strings (e.g., `?tab=tls`, `?server_id=<id>`) preserved, and updated internal links in `ServerProbesCard` and Server Detail.
+- **Clock & Test Determinism (`23d62ce`):** Passed `Executor.Now` into `tls.Config.Time` for deterministic TLS verification in probe execution and tests.
+- **Docs & Release Metadata:** Updated `docs/DEPLOYMENT.md` (all 69 verified `SUAR_*` variables and `SUAR_IMAGE_TAG=3.1.0`), `.env.example`, `docs/PRODUCT.md`, `README.md`, `README.id.md`, `scripts/check-guardrails.sh` (migration cap `0037`), and embedded `backend/internal/updates/release_notes.json` for `v3.1.0`.
+
 ## [v3.0.1] — 2026-12-28 — Docs Links, HelpMenu & MCP v2 Copy Alignment, and Forensics Context Fix
 
 Patch release refreshing the published container image with the post-`v3.0.0` forensics context fix, direct documentation portal links across the Suar console (`suar.terminalterbuka.com/docs`), MCP v2 UI copy alignment, and synchronized `frontend/package-lock.json` version metadata — zero database migrations (latest migration remains `0036_mcp_v2_scopes.sql`).

@@ -14,6 +14,9 @@ func TestEmbeddedReleaseNotesCatalogIntegrity(t *testing.T) {
 	if len(releases) < 2 {
 		t.Fatalf("expected at least 2 embedded releases, got %d", len(releases))
 	}
+	if releases[0].Version != "3.1.0" {
+		t.Fatalf("latest embedded release = %q, want 3.1.0", releases[0].Version)
+	}
 	for _, r := range releases {
 		if strings.TrimSpace(r.Version) == "" || strings.TrimSpace(r.Date) == "" || strings.TrimSpace(r.Title) == "" {
 			t.Fatalf("release entry missing required metadata: %+v", r)
