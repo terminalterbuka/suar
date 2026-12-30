@@ -1,7 +1,6 @@
 package monitoring
 
 import (
-	"math"
 	"strconv"
 	"strings"
 )
@@ -128,11 +127,4 @@ func parseCounterInt64(s string) (int64, error) {
 		return 0, ErrParse
 	}
 	return v, nil
-}
-
-func safeAddInt64(a, b int64) int64 {
-	if a > math.MaxInt64-b {
-		return math.MaxInt64
-	}
-	return a + b
 }

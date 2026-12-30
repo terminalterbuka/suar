@@ -633,3 +633,35 @@ func TestUpdateCheckConfig(t *testing.T) {
 		t.Fatalf("expected SUAR_UPDATE_CHECK validation error, got %v", err)
 	}
 }
+
+func TestTrustedProxiesConfig(t *testing.T) {
+	cfg, err := FromLookup(withValidDSN(nil))
+	if err != nil {
+		t.Fatalf("defaults error: %v", err)
+	}
+	if len(cfg.TrustedProxies) != 0 {
+		t.Fatalf("default TrustedProxies = %v, want empty", cfg.TrustedProxies)
+	}
+
+	cfg, err = FromLookup(withValidDSN(map[string]string{
+		"SUAR_TRUSTED_PROXIES": "127.0.0.1, 10.0.0.0/8, ::1, 2001:db8::/32, 127.0.0.1",
+	}))
+	if err != nil {
+		t.Fatalf("valid TrustedProxies error: %v", err)
+	}
+	if len(cfg.TrustedProxies) != 4 {
+		t.Fatalf("deduped TrustedProxies len = %d (%v), want 4", len(cfg.TrustedProxies), cfg.TrustedProxies)
+	}
+	want := []string{"127.0.0.1/32", "10.0.0.0/8", "::1/128", "2001:db8::/32"}
+	for i, w := range want {
+		if got := cfg.TrustedProxies[i].String(); got != w {
+			t.Fatalf("TrustedProxies[%d] = %q, want %q", i, got, w)
+		}
+	}
+
+	for _, bad := range []string{"not-an-ip", "10.0.0.1/99", "proxy.internal"} {
+		if _, err := FromLookup(withValidDSN(map[string]string{"SUAR_TRUSTED_PROXIES": bad})); err == nil || !strings.Contains(err.Error(), "SUAR_TRUSTED_PROXIES") {
+			t.Fatalf("SUAR_TRUSTED_PROXIES=%q expected validation error, got %v", bad, err)
+		}
+	}
+}

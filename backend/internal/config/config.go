@@ -77,6 +77,10 @@ type Config struct {
 	// allowed origin from the request Host, and production fails
 	// closed (the terminal endpoint is unavailable until configured).
 	TrustedOrigin string
+	// TrustedProxies lists reverse proxy IPs or CIDRs whose X-Forwarded-For
+	// header is trusted when resolving the real client IP (SUAR_TRUSTED_PROXIES).
+	// Empty by default so direct deployments ignore X-Forwarded-For completely.
+	TrustedProxies []netip.Prefix
 	// TerminalLimits are the interactive terminal session limits.
 	TerminalLimits terminal.Limits
 	// Monitoring holds the Phase 4 collector execution budgets.
@@ -304,6 +308,13 @@ func FromLookupWithReadFile(lookup func(string) (string, bool), readFile func(st
 		} else {
 			cfg.TrustedOrigin = raw
 		}
+	}
+
+	rawTrustedProxies := parseCommaList(get("SUAR_TRUSTED_PROXIES", ""))
+	if len(rawTrustedProxies) > 0 {
+		prefixes, proxyErrs := parseTrustedProxies(rawTrustedProxies)
+		errs = append(errs, proxyErrs...)
+		cfg.TrustedProxies = prefixes
 	}
 
 	// Terminal session limits. Defaults come from
@@ -724,6 +735,43 @@ func parseClampedInt(raw string, min, max int) (int, error) {
 	return v, nil
 }
 
+func parseTrustedProxies(entries []string) ([]netip.Prefix, []error) {
+	seen := make(map[netip.Prefix]struct{}, len(entries))
+	out := make([]netip.Prefix, 0, len(entries))
+	var errs []error
+	for _, entry := range entries {
+		var pfx netip.Prefix
+		if parsed, err := netip.ParsePrefix(entry); err == nil {
+			addr := parsed.Addr()
+			bits := parsed.Bits()
+			if addr.Is4In6() {
+				addr = addr.Unmap()
+				if bits >= 96 {
+					bits -= 96
+				} else {
+					bits = 0
+				}
+			}
+			pfx = netip.PrefixFrom(addr, bits).Masked()
+		} else if addr, addrErr := netip.ParseAddr(entry); addrErr == nil {
+			addr = addr.Unmap()
+			pfx = netip.PrefixFrom(addr, addr.BitLen())
+		} else {
+			errs = append(errs, fmt.Errorf("SUAR_TRUSTED_PROXIES: invalid IP or CIDR %q", entry))
+			continue
+		}
+		if _, dup := seen[pfx]; dup {
+			continue
+		}
+		seen[pfx] = struct{}{}
+		out = append(out, pfx)
+	}
+	if len(out) == 0 {
+		return nil, errs
+	}
+	return out, errs
+}
+
 func parseCommaList(raw string) []string {
 	if strings.TrimSpace(raw) == "" {
 		return nil
@@ -898,6 +946,7 @@ func (c Config) LogValue() slog.Value {
 		slog.Duration("ssh_connect_timeout", c.SSHConnectTimeout),
 		slog.Duration("ssh_command_timeout", c.SSHCommandTimeout),
 		slog.String("trusted_origin", c.TrustedOrigin),
+		slog.Int("trusted_proxies_count", len(c.TrustedProxies)),
 		slog.Int("terminal_max_per_user", c.TerminalLimits.MaxSessionsPerUser),
 		slog.Int("terminal_max_per_server", c.TerminalLimits.MaxSessionsPerServer),
 		slog.Int("terminal_max_total", c.TerminalLimits.MaxSessionsTotal),

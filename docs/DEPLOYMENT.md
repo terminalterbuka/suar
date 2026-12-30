@@ -103,6 +103,7 @@ shutdown before the database is closed.
 | Variable | Default (image) | Description |
 |---|---|---|
 | `SUAR_TRUSTED_ORIGIN` | unset | Exact browser origin allowed to open terminal WebSockets; unset in production disables the terminal (fail closed) |
+| `SUAR_TRUSTED_PROXIES` | unset | Comma-separated reverse proxy IPs or CIDRs whose `X-Forwarded-For` header is trusted (walked right-to-left) for login rate limiting and session/audit client IPs; empty by default so `X-Forwarded-For` is ignored |
 | `SUAR_TERMINAL_MAX_SESSIONS_PER_USER` | `4` | Concurrent terminal sessions per user (max 64) |
 | `SUAR_TERMINAL_MAX_SESSIONS_PER_SERVER` | `8` | Concurrent terminal sessions per server (max 128) |
 | `SUAR_TERMINAL_MAX_SESSIONS_TOTAL` | `32` | Concurrent terminal sessions globally (max 256) |

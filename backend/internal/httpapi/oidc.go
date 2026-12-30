@@ -196,7 +196,7 @@ func handleOIDCCallback(d Deps) http.HandlerFunc {
 		}
 
 		loginCtx := auth.WithSessionMeta(r.Context(), auth.SessionMeta{
-			IPAddress: clientKey(r),
+			IPAddress: clientKeyFor(d, r),
 			UserAgent: r.UserAgent(),
 		})
 		_, token, err := issuer.IssueSessionForUser(loginCtx, res.UserID)

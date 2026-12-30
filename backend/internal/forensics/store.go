@@ -58,7 +58,8 @@ const (
 	sqlGetAlertEventByID = `
 		SELECT e.id, e.rule_id, e.rule_name, e.condition, e.severity,
 		       e.server_id, e.server_name, COALESCE(srv.hostname, ''),
-		       e.summary, e.fired_at, e.resolved_at, e.created_at, e.top_processes,
+		       e.summary, e.fired_at, e.resolved_at, e.created_at,
+		       e.top_processes, e.top_processes_restricted,
 		       (fs.id IS NOT NULL) AS has_forensics,
 		       COALESCE(fs.status, '') AS forensics_status,
 		       (pm.id IS NOT NULL) AS has_postmortem,
@@ -72,7 +73,8 @@ const (
 	sqlListAllAlertEvents = `
 		SELECT e.id, e.rule_id, e.rule_name, e.condition, e.severity,
 		       e.server_id, e.server_name, COALESCE(srv.hostname, ''),
-		       e.summary, e.fired_at, e.resolved_at, e.created_at, e.top_processes,
+		       e.summary, e.fired_at, e.resolved_at, e.created_at,
+		       e.top_processes, e.top_processes_restricted,
 		       (fs.id IS NOT NULL) AS has_forensics,
 		       COALESCE(fs.status, '') AS forensics_status,
 		       (pm.id IS NOT NULL) AS has_postmortem,
@@ -87,7 +89,8 @@ const (
 	sqlListScopedAlertEvents = `
 		SELECT e.id, e.rule_id, e.rule_name, e.condition, e.severity,
 		       e.server_id, e.server_name, COALESCE(srv.hostname, ''),
-		       e.summary, e.fired_at, e.resolved_at, e.created_at, e.top_processes,
+		       e.summary, e.fired_at, e.resolved_at, e.created_at,
+		       e.top_processes, e.top_processes_restricted,
 		       (fs.id IS NOT NULL) AS has_forensics,
 		       COALESCE(fs.status, '') AS forensics_status,
 		       (pm.id IS NOT NULL) AS has_postmortem,
@@ -163,7 +166,8 @@ func scanAlertEvent(row interface{ Scan(...any) error }) (AlertEvent, error) {
 	if err := row.Scan(
 		&e.ID, &ruleID, &e.RuleName, &e.Condition, &e.Severity,
 		&e.ServerID, &e.ServerName, &e.ServerHostname,
-		&e.Summary, &e.FiredAt, &resolvedAt, &e.CreatedAt, &topProcessesRaw,
+		&e.Summary, &e.FiredAt, &resolvedAt, &e.CreatedAt,
+		&topProcessesRaw, &e.TopProcessesRestricted,
 		&e.HasForensics, &e.ForensicsStatus, &e.HasPostmortem, &e.PostmortemStatus,
 	); err != nil {
 		return AlertEvent{}, err

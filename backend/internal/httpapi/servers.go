@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -189,12 +190,23 @@ type hostKeyRequest struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
-// decodeBody parses a JSON body of at most limit bytes.
+// decodeBody parses a single JSON value of at most limit bytes, rejecting
+// unknown fields and any trailing tokens after the root value.
 func decodeBody(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, "invalid_request", "request body too large")
+			return false
+		}
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body")
+		return false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			writeError(w, http.StatusRequestEntityTooLarge, "invalid_request", "request body too large")

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -219,11 +221,72 @@ func checkOrigin(next http.Handler) http.Handler {
 }
 
 func clientKey(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
+	return resolveClientIP(r, nil)
+}
+
+func clientKeyFor(d Deps, r *http.Request) string {
+	return resolveClientIP(r, d.TrustedProxies)
+}
+
+func isTrustedProxyAddr(addr netip.Addr, trusted []netip.Prefix) bool {
+	if !addr.IsValid() || len(trusted) == 0 {
+		return false
 	}
-	return host
+	addr = addr.Unmap()
+	for _, pfx := range trusted {
+		if pfx.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveClientIP returns the real client IP for rate limiting and session/audit
+// metadata. When trustedProxies is empty or the direct peer (RemoteAddr) is not
+// within trustedProxies, X-Forwarded-For is completely ignored. When RemoteAddr
+// is trusted, X-Forwarded-For is walked right-to-left and the first valid IP
+// outside trustedProxies is returned; malformed or all-trusted headers fall back
+// safely to the direct peer IP.
+func resolveClientIP(r *http.Request, trustedProxies []netip.Prefix) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	remoteAddr, parseErr := netip.ParseAddr(host)
+	if parseErr != nil {
+		return host
+	}
+	remoteAddr = remoteAddr.Unmap()
+	if !isTrustedProxyAddr(remoteAddr, trustedProxies) {
+		return remoteAddr.String()
+	}
+
+	xffHeaders := r.Header.Values("X-Forwarded-For")
+	if len(xffHeaders) == 0 {
+		return remoteAddr.String()
+	}
+	var hops []string
+	for _, hdr := range xffHeaders {
+		for _, part := range strings.Split(hdr, ",") {
+			s := strings.TrimSpace(part)
+			if s != "" {
+				hops = append(hops, s)
+			}
+		}
+	}
+	for i := len(hops) - 1; i >= 0; i-- {
+		ip, ipErr := netip.ParseAddr(hops[i])
+		if ipErr != nil {
+			// Stop walking on malformed hop so client-controlled data to the
+			// left can never be trusted.
+			return remoteAddr.String()
+		}
+		ip = ip.Unmap()
+		if !isTrustedProxyAddr(ip, trustedProxies) {
+			return ip.String()
+		}
+	}
+	return remoteAddr.String()
 }
 
 // handleLogin authenticates credentials and issues either a session cookie or
@@ -237,17 +300,23 @@ func handleLogin(d Deps) http.HandlerFunc {
 			writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body")
 			return
 		}
+		var extra any
+		if err := dec.Decode(&extra); err != io.EOF {
+			writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body")
+			return
+		}
 		if req.Username == "" || req.Password == "" {
 			writeError(w, http.StatusBadRequest, "invalid_request", "username and password are required")
 			return
 		}
 
+		ip := clientKeyFor(d, r)
 		loginCtx := auth.WithSessionMeta(r.Context(), auth.SessionMeta{
-			IPAddress: clientKey(r),
+			IPAddress: ip,
 			UserAgent: r.UserAgent(),
 		})
 		if tf := twoFactorSvc(d); tf != nil {
-			res, err := tf.LoginStep1(loginCtx, clientKey(r), req.Username, req.Password)
+			res, err := tf.LoginStep1(loginCtx, ip, req.Username, req.Password)
 			switch {
 			case errors.Is(err, auth.ErrRateLimited):
 				writeError(w, http.StatusTooManyRequests, "rate_limited", "too many login attempts, try again later")
@@ -280,7 +349,7 @@ func handleLogin(d Deps) http.HandlerFunc {
 			return
 		}
 
-		user, token, err := d.Auth.Login(loginCtx, clientKey(r), req.Username, req.Password)
+		user, token, err := d.Auth.Login(loginCtx, ip, req.Username, req.Password)
 		switch {
 		case errors.Is(err, auth.ErrRateLimited):
 			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many login attempts, try again later")
@@ -358,11 +427,12 @@ func handleLoginTwoFactor(d Deps) http.HandlerFunc {
 			return
 		}
 
+		ip := clientKeyFor(d, r)
 		loginCtx := auth.WithSessionMeta(r.Context(), auth.SessionMeta{
-			IPAddress: clientKey(r),
+			IPAddress: ip,
 			UserAgent: r.UserAgent(),
 		})
-		user, token, err := tf.VerifyLoginTwoFactor(loginCtx, clientKey(r), req.ChallengeToken, req.Code)
+		user, token, err := tf.VerifyLoginTwoFactor(loginCtx, ip, req.ChallengeToken, req.Code)
 		if writeTwoFactorError(w, d.Log, err) {
 			return
 		}

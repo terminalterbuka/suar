@@ -495,7 +495,7 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 		serverID  int64
 		condition string
 	}
-	capturedProcs := make(map[procCaptureKey][]TopProcess)
+	capturedProcs := make(map[procCaptureKey]TopProcessCaptureResult)
 
 	for _, rule := range rules {
 		if err := ctx.Err(); err != nil {
@@ -531,19 +531,19 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 			_, snoozed := activeSnoozes[srv.ID]
 			maintSuppressed := activeMaint[srv.ID]
 
-			var topProcs []TopProcess
+			var topProcsRes TopProcessCaptureResult
 			if !snoozed && !maintSuppressed &&
 				(rule.Condition == ConditionCPUHigh || rule.Condition == ConditionMemoryHigh) &&
 				(transitionEvent == EventFiring || (action == evalActionNotify && eventType == EventFiring)) {
 				key := procCaptureKey{serverID: srv.ID, condition: rule.Condition}
 				if cached, ok := capturedProcs[key]; ok {
-					topProcs = cached
+					topProcsRes = cached
 				} else {
-					topProcs = s.captureTopProcesses(ctx, srv.ID, rule.Condition)
-					capturedProcs[key] = topProcs
+					topProcsRes = s.captureTopProcesses(ctx, srv.ID, rule.Condition)
+					capturedProcs[key] = topProcsRes
 				}
-				if len(topProcs) > 0 {
-					if pErr := s.store.setAlertStateTopProcesses(ctx, rule.ID, srv.ID, topProcs); pErr != nil && s.log != nil {
+				if len(topProcsRes.Processes) > 0 || topProcsRes.Restricted {
+					if pErr := s.store.setAlertStateTopProcesses(ctx, rule.ID, srv.ID, topProcsRes); pErr != nil && s.log != nil {
 						s.log.Warn("persist alert state top processes failed", "rule_id", rule.ID, "server_id", srv.ID, "error", pErr)
 					}
 				}
@@ -559,8 +559,8 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 					eventID, fErr := s.forensics.RecordEventAndTrigger(ctx, &rid, rule.Name, rule.Condition, rule.Severity, srv.ID, srv.Name, summary, now)
 					if fErr != nil && s.log != nil {
 						s.log.Warn("record alert event for forensics failed", "rule_id", rule.ID, "server_id", srv.ID, "error", fErr)
-					} else if eventID > 0 && len(topProcs) > 0 {
-						if pErr := s.store.setAlertEventTopProcesses(ctx, eventID, topProcs); pErr != nil && s.log != nil {
+					} else if eventID > 0 && (len(topProcsRes.Processes) > 0 || topProcsRes.Restricted) {
+						if pErr := s.store.setAlertEventTopProcesses(ctx, eventID, topProcsRes); pErr != nil && s.log != nil {
 							s.log.Warn("persist alert event top processes failed", "event_id", eventID, "server_id", srv.ID, "error", pErr)
 						}
 					}
@@ -594,22 +594,25 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 					continue
 				}
 				var payloadTopProcs []TopProcess
+				var payloadRestricted bool
 				if eventType == EventFiring {
-					payloadTopProcs = topProcs
+					payloadTopProcs = topProcsRes.Processes
+					payloadRestricted = topProcsRes.Restricted
 				}
 				payload := NotificationPayload{
-					Event:        eventType,
-					Severity:     rule.Severity,
-					RuleID:       rule.ID,
-					RuleName:     rule.Name,
-					Condition:    rule.Condition,
-					Threshold:    rule.Threshold,
-					ServerID:     srv.ID,
-					Server:       srv.Name,
-					Summary:      summary,
-					Value:        lastValue,
-					TopProcesses: payloadTopProcs,
-					Timestamp:    now,
+					Event:                  eventType,
+					Severity:               rule.Severity,
+					RuleID:                 rule.ID,
+					RuleName:               rule.Name,
+					Condition:              rule.Condition,
+					Threshold:              rule.Threshold,
+					ServerID:               srv.ID,
+					Server:                 srv.Name,
+					Summary:                summary,
+					Value:                  lastValue,
+					TopProcesses:           payloadTopProcs,
+					TopProcessesRestricted: payloadRestricted,
+					Timestamp:              now,
 				}
 				for _, ch := range targetChannels {
 					tasks = append(tasks, dispatchTask{
@@ -848,7 +851,8 @@ func (s *Service) applyStateTransition(
 				UPDATE alert_states
 				SET status = $1, breach_count = 0, last_value = $2, summary = $3,
 				    fired_at = NULL, last_notified_at = NULL,
-				    acknowledged_at = NULL, acknowledged_by = NULL, top_processes = NULL, updated_at = $4
+				    acknowledged_at = NULL, acknowledged_by = NULL,
+				    top_processes = NULL, top_processes_restricted = FALSE, updated_at = $4
 				WHERE rule_id = $5 AND server_id = $6`,
 				StateOK, lastValue, summary, now, rule.ID, srv.ID,
 			); err != nil {
@@ -879,25 +883,26 @@ func (s *Service) applyStateTransition(
 	return action, eventType, transitionEvent, err
 }
 
-func (s *Service) captureTopProcesses(ctx context.Context, serverID int64, condition string) []TopProcess {
+func (s *Service) captureTopProcesses(ctx context.Context, serverID int64, condition string) TopProcessCaptureResult {
 	if s.processCapturer == nil || serverID <= 0 {
-		return nil
+		return TopProcessCaptureResult{}
 	}
 	if condition != ConditionCPUHigh && condition != ConditionMemoryHigh {
-		return nil
+		return TopProcessCaptureResult{}
 	}
 	capCtx, cancel := context.WithTimeout(ctx, s.processCaptureTimeout)
 	defer cancel()
 
-	procs, err := s.processCapturer.CaptureTopProcesses(capCtx, serverID, condition)
+	res, err := s.processCapturer.CaptureTopProcesses(capCtx, serverID, condition)
 	if err != nil {
 		if s.log != nil {
 			s.log.Warn("top process capture failed; dispatching alert without top processes",
 				"server_id", serverID, "condition", condition, "error", err)
 		}
-		return nil
+		return TopProcessCaptureResult{}
 	}
-	return SanitizeTopProcesses(procs, condition)
+	res.Processes = SanitizeTopProcesses(res.Processes, condition)
+	return res
 }
 
 func (s *Service) cleanupOutOfScopeStates(ctx context.Context, ruleID int64, matched []evalServer) error {
@@ -905,7 +910,8 @@ func (s *Service) cleanupOutOfScopeStates(ctx context.Context, ruleID int64, mat
 		_, err := s.store.db.ExecContext(ctx, `
 			UPDATE alert_states
 			SET status = $1, breach_count = 0, fired_at = NULL, last_notified_at = NULL,
-			    acknowledged_at = NULL, acknowledged_by = NULL, top_processes = NULL, updated_at = $2
+			    acknowledged_at = NULL, acknowledged_by = NULL,
+			    top_processes = NULL, top_processes_restricted = FALSE, updated_at = $2
 			WHERE rule_id = $3 AND (status = 'firing' OR breach_count > 0)`,
 			StateOK, s.store.clock(), ruleID,
 		)
@@ -918,7 +924,8 @@ func (s *Service) cleanupOutOfScopeStates(ctx context.Context, ruleID int64, mat
 	_, err := s.store.db.ExecContext(ctx, `
 		UPDATE alert_states
 		SET status = $1, breach_count = 0, fired_at = NULL, last_notified_at = NULL,
-		    acknowledged_at = NULL, acknowledged_by = NULL, top_processes = NULL, updated_at = $2
+		    acknowledged_at = NULL, acknowledged_by = NULL,
+		    top_processes = NULL, top_processes_restricted = FALSE, updated_at = $2
 		WHERE rule_id = $3 AND (status = 'firing' OR breach_count > 0) AND NOT (server_id = ANY($4))`,
 		StateOK, s.store.clock(), ruleID, ids,
 	)
@@ -982,21 +989,22 @@ func (s *Service) executeDispatchTask(ctx context.Context, t dispatchTask) {
 	}
 
 	if err := s.store.insertDelivery(ctx, deliveryInsert{
-		RuleID:         &rid,
-		RuleName:       t.Rule.Name,
-		ServerID:       &sid,
-		ServerName:     t.Server.Name,
-		ChannelID:      &cid,
-		ChannelName:    t.Channel.Name,
-		ChannelKind:    t.Channel.Kind,
-		EventType:      t.Payload.Event,
-		Severity:       t.Rule.Severity,
-		Summary:        t.Payload.Summary,
-		DeliveryStatus: res.Status,
-		HTTPStatus:     res.HTTPStatus,
-		ErrorMessage:   res.ErrorMessage,
-		TopProcesses:   t.Payload.TopProcesses,
-		CreatedAt:      now,
+		RuleID:                 &rid,
+		RuleName:               t.Rule.Name,
+		ServerID:               &sid,
+		ServerName:             t.Server.Name,
+		ChannelID:              &cid,
+		ChannelName:            t.Channel.Name,
+		ChannelKind:            t.Channel.Kind,
+		EventType:              t.Payload.Event,
+		Severity:               t.Rule.Severity,
+		Summary:                t.Payload.Summary,
+		DeliveryStatus:         res.Status,
+		HTTPStatus:             res.HTTPStatus,
+		ErrorMessage:           res.ErrorMessage,
+		TopProcesses:           t.Payload.TopProcesses,
+		TopProcessesRestricted: t.Payload.TopProcessesRestricted,
+		CreatedAt:              now,
 	}); err != nil {
 		s.log.Warn("insert alert delivery failed", "rule_id", rid, "server_id", sid, "channel_id", cid, "error", err)
 	}

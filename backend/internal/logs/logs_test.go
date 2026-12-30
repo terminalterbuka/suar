@@ -571,14 +571,14 @@ func (c *fakeConn) snapshotFrames() []string {
 }
 
 type fakeStream struct {
-	prOut, pwOut *io.PipeWriter
-	rOut         *io.PipeReader
-	rErr         *io.PipeReader
-	pwErr        *io.PipeWriter
-	exitCode     int
-	waitRelease  chan struct{}
-	closeOnce    sync.Once
-	waitOnce     sync.Once
+	pwOut       *io.PipeWriter
+	rOut        *io.PipeReader
+	rErr        *io.PipeReader
+	pwErr       *io.PipeWriter
+	exitCode    int
+	waitRelease chan struct{}
+	closeOnce   sync.Once
+	waitOnce    sync.Once
 }
 
 func newFakeStream() *fakeStream {

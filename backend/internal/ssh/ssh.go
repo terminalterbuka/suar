@@ -598,16 +598,3 @@ func (m *Manager) Test(ctx context.Context, req server.TestRequest) (server.Test
 	res.Latency = m.now().Sub(start)
 	return res, nil
 }
-
-// storedFingerprint returns the fingerprint of the stored (old) host key,
-// or "" when nothing was stored.
-func storedFingerprint(trusted string) string {
-	if trusted == "" {
-		return ""
-	}
-	key, _, _, _, err := cryptossh.ParseAuthorizedKey([]byte(trusted))
-	if err != nil {
-		return ""
-	}
-	return fingerprint(key)
-}

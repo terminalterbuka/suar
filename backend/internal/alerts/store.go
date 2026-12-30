@@ -1261,7 +1261,8 @@ func (s *Store) UpdateRule(ctx context.Context, actorID, id int64, in UpdateRule
 			if _, err := tx.ExecContext(ctx, `
 				UPDATE alert_states
 				SET status = $1, breach_count = 0, fired_at = NULL, last_notified_at = NULL,
-				    acknowledged_at = NULL, acknowledged_by = NULL, top_processes = NULL, updated_at = $2
+				    acknowledged_at = NULL, acknowledged_by = NULL, top_processes = NULL,
+				    top_processes_restricted = FALSE, updated_at = $2
 				WHERE rule_id = $3`,
 				StateOK, now, id,
 			); err != nil {
@@ -1335,7 +1336,7 @@ func scanAlertStateItem(row interface{ Scan(...any) error }) (AlertStateItem, er
 		&item.RuleID, &item.RuleName, &item.Severity, &item.Condition, &threshold,
 		&item.ServerID, &item.ServerName, &item.Status, &item.BreachCount, &lastValue,
 		&item.Summary, &firedAt, &lastNotifiedAt, &acknowledgedAt,
-		&acknowledgedBy, &acknowledgedByUsername, &topProcessesRaw, &updatedAt,
+		&acknowledgedBy, &acknowledgedByUsername, &topProcessesRaw, &item.TopProcessesRestricted, &updatedAt,
 	)
 	if err != nil {
 		return AlertStateItem{}, err
@@ -1377,7 +1378,7 @@ const alertStateSelectSQL = `
 	SELECT s.rule_id, r.name, r.severity, r.condition, r.threshold,
 	       s.server_id, srv.name, s.status, s.breach_count, s.last_value,
 	       s.summary, s.fired_at, s.last_notified_at, s.acknowledged_at,
-	       s.acknowledged_by, u.username, s.top_processes, s.updated_at
+	       s.acknowledged_by, u.username, s.top_processes, s.top_processes_restricted, s.updated_at
 	FROM alert_states s
 	JOIN alert_rules r ON r.id = s.rule_id
 	JOIN servers srv ON srv.id = s.server_id
@@ -1716,7 +1717,8 @@ func (s *Store) ListDeliveries(ctx context.Context, q DeliveryQuery) (DeliveryPa
 	rows, err := tx.QueryContext(ctx, `
 		SELECT d.id, d.rule_id, d.rule_name, d.server_id, d.server_name,
 		       d.channel_id, d.channel_name, d.channel_kind, d.event_type, d.severity,
-		       d.summary, d.delivery_status, d.http_status, d.error_message, d.top_processes, d.created_at`+
+		       d.summary, d.delivery_status, d.http_status, d.error_message,
+		       d.top_processes, d.top_processes_restricted, d.created_at`+
 		fromClause+where+fmt.Sprintf(`
 		ORDER BY d.created_at DESC, d.id DESC
 		LIMIT %s OFFSET %s`, limitParam, offsetParam), listArgs...)
@@ -1735,7 +1737,8 @@ func (s *Store) ListDeliveries(ctx context.Context, q DeliveryQuery) (DeliveryPa
 		if err := rows.Scan(
 			&rec.ID, &ruleID, &rec.RuleName, &serverID, &rec.ServerName,
 			&channelID, &rec.ChannelName, &rec.ChannelKind, &rec.EventType, &rec.Severity,
-			&rec.Summary, &rec.DeliveryStatus, &httpStatus, &rec.ErrorMessage, &topProcessesRaw, &createdAt,
+			&rec.Summary, &rec.DeliveryStatus, &httpStatus, &rec.ErrorMessage,
+			&topProcessesRaw, &rec.TopProcessesRestricted, &createdAt,
 		); err != nil {
 			return DeliveryPage{}, classifyDBError(err)
 		}
@@ -1778,21 +1781,22 @@ func (s *Store) ListDeliveries(ctx context.Context, q DeliveryQuery) (DeliveryPa
 }
 
 type deliveryInsert struct {
-	RuleID         *int64
-	RuleName       string
-	ServerID       *int64
-	ServerName     string
-	ChannelID      *int64
-	ChannelName    string
-	ChannelKind    string
-	EventType      string
-	Severity       string
-	Summary        string
-	DeliveryStatus string
-	HTTPStatus     *int
-	ErrorMessage   string
-	TopProcesses   []TopProcess
-	CreatedAt      time.Time
+	RuleID                 *int64
+	RuleName               string
+	ServerID               *int64
+	ServerName             string
+	ChannelID              *int64
+	ChannelName            string
+	ChannelKind            string
+	EventType              string
+	Severity               string
+	Summary                string
+	DeliveryStatus         string
+	HTTPStatus             *int
+	ErrorMessage           string
+	TopProcesses           []TopProcess
+	TopProcessesRestricted bool
+	CreatedAt              time.Time
 }
 
 func (s *Store) insertDelivery(ctx context.Context, d deliveryInsert) error {
@@ -1811,20 +1815,22 @@ func (s *Store) insertDelivery(ctx context.Context, d deliveryInsert) error {
 		INSERT INTO alert_deliveries (
 			rule_id, rule_name, server_id, server_name,
 			channel_id, channel_name, channel_kind, event_type, severity,
-			summary, delivery_status, http_status, error_message, top_processes, created_at
+			summary, delivery_status, http_status, error_message,
+			top_processes, top_processes_restricted, created_at
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
 		d.RuleID, d.RuleName, d.ServerID, d.ServerName,
 		d.ChannelID, d.ChannelName, d.ChannelKind, d.EventType, d.Severity,
-		d.Summary, d.DeliveryStatus, d.HTTPStatus, d.ErrorMessage, topProcsArg, d.CreatedAt.UTC(),
+		d.Summary, d.DeliveryStatus, d.HTTPStatus, d.ErrorMessage,
+		topProcsArg, d.TopProcessesRestricted, d.CreatedAt.UTC(),
 	)
 	return classifyDBError(err)
 }
 
-func (s *Store) setAlertStateTopProcesses(ctx context.Context, ruleID, serverID int64, procs []TopProcess) error {
+func (s *Store) setAlertStateTopProcesses(ctx context.Context, ruleID, serverID int64, res TopProcessCaptureResult) error {
 	var topProcsArg any
-	if len(procs) > 0 {
-		raw, err := encodeTopProcessesJSON(procs)
+	if len(res.Processes) > 0 {
+		raw, err := encodeTopProcessesJSON(res.Processes)
 		if err != nil {
 			return err
 		}
@@ -1832,26 +1838,30 @@ func (s *Store) setAlertStateTopProcesses(ctx context.Context, ruleID, serverID 
 	}
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE alert_states
-		SET top_processes = $1
-		WHERE rule_id = $2 AND server_id = $3`,
-		topProcsArg, ruleID, serverID,
+		SET top_processes = $1, top_processes_restricted = $2
+		WHERE rule_id = $3 AND server_id = $4`,
+		topProcsArg, res.Restricted, ruleID, serverID,
 	)
 	return classifyDBError(err)
 }
 
-func (s *Store) setAlertEventTopProcesses(ctx context.Context, eventID int64, procs []TopProcess) error {
-	if eventID <= 0 || len(procs) == 0 {
+func (s *Store) setAlertEventTopProcesses(ctx context.Context, eventID int64, res TopProcessCaptureResult) error {
+	if eventID <= 0 || (len(res.Processes) == 0 && !res.Restricted) {
 		return nil
 	}
-	raw, err := encodeTopProcessesJSON(procs)
-	if err != nil {
-		return err
+	var topProcsArg any
+	if len(res.Processes) > 0 {
+		raw, err := encodeTopProcessesJSON(res.Processes)
+		if err != nil {
+			return err
+		}
+		topProcsArg = raw
 	}
-	_, err = s.db.ExecContext(ctx, `
+	_, err := s.db.ExecContext(ctx, `
 		UPDATE alert_events
-		SET top_processes = $1
-		WHERE id = $2`,
-		raw, eventID,
+		SET top_processes = $1, top_processes_restricted = $2
+		WHERE id = $3`,
+		topProcsArg, res.Restricted, eventID,
 	)
 	return classifyDBError(err)
 }

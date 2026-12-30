@@ -1149,13 +1149,11 @@ func (s *Service) execGetOSUpdates(ctx context.Context, rawArgs json.RawMessage)
 			}
 			clauses = append(clauses, fmt.Sprintf(`s.id = $%d`, idx))
 			qArgs = append(qArgs, *sidPtr)
-			idx++
 		} else if !filter.Unrestricted {
-			clause, scopeArgs, nextIdx := auth.SQLServerScopeClause("s", filter, idx)
+			clause, scopeArgs, _ := auth.SQLServerScopeClause("s", filter, idx)
 			if clause != "" {
 				clauses = append(clauses, clause)
 				qArgs = append(qArgs, scopeArgs...)
-				idx = nextIdx
 			}
 		}
 

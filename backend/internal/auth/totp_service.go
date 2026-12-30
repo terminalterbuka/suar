@@ -104,8 +104,10 @@ func (s *Service) loginStep1(ctx context.Context, clientKey, username, password 
 	user, err := s.store.UserByUsername(ctx, username)
 	if errors.Is(err, ErrNoUser) {
 		// Burn hashing time anyway so response latency does not reveal
-		// whether the username exists.
+		// whether the username exists, and record the failed attempt so
+		// unknown usernames hit the exact same 429 threshold and budget.
 		_, _ = HashPassword(password)
+		s.limiter.Add(clientKey)
 		return LoginResult{}, ErrInvalidCredentials
 	}
 	if err != nil {

@@ -310,3 +310,31 @@ func TestBootstrapIsSafeUnderConcurrency(t *testing.T) {
 		t.Fatalf("users after concurrent bootstrap = %d, %v; duplicates created", users, err)
 	}
 }
+
+func TestRateLimitUnknownUsernameMatchesKnownUsernameThreshold(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newService(t)
+	if err := svc.Bootstrap(ctx, "existing_admin", "strong-password-123"); err != nil {
+		t.Fatalf("Bootstrap: %v", err)
+	}
+
+	// Exhaust threshold against an existing username from IP A.
+	for i := 0; i < 10; i++ {
+		if _, _, err := svc.Login(ctx, "198.51.100.1", "existing_admin", "wrong-password"); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("known user attempt %d: err = %v, want ErrInvalidCredentials", i+1, err)
+		}
+	}
+	if _, _, err := svc.Login(ctx, "198.51.100.1", "existing_admin", "strong-password-123"); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("known user attempt 11: err = %v, want ErrRateLimited", err)
+	}
+
+	// Exhaust the exact same threshold against unknown usernames from IP B.
+	for i := 0; i < 10; i++ {
+		if _, _, err := svc.Login(ctx, "198.51.100.2", "nonexistent_user", "wrong-password"); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("unknown user attempt %d: err = %v, want ErrInvalidCredentials", i+1, err)
+		}
+	}
+	if _, _, err := svc.Login(ctx, "198.51.100.2", "nonexistent_user", "wrong-password"); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("unknown user attempt 11: err = %v, want ErrRateLimited (username enumeration gap)", err)
+	}
+}

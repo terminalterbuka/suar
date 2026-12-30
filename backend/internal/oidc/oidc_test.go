@@ -27,6 +27,7 @@ import (
 
 func init() {
 	// Fast test KDF so auto-provisioned user password hashing stays instantaneous.
+	testing.Init()
 	auth.EnableFastTestKDF()
 }
 

@@ -1,7 +1,9 @@
 package auth
 
 import (
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -80,5 +82,39 @@ func TestValidPassword(t *testing.T) {
 	}
 	if !ValidPassword("long-enough-passphrase") {
 		t.Error("reasonable password rejected")
+	}
+}
+
+func TestVerifyPasswordRejectsOutOfBoundsPHCParameters(t *testing.T) {
+	validSalt := base64.RawStdEncoding.EncodeToString(make([]byte, 16))
+	validKey := base64.RawStdEncoding.EncodeToString(make([]byte, 32))
+	shortSalt := base64.RawStdEncoding.EncodeToString(make([]byte, 4))
+	longSalt := base64.RawStdEncoding.EncodeToString(make([]byte, 80))
+	shortKey := base64.RawStdEncoding.EncodeToString(make([]byte, 8))
+	longKey := base64.RawStdEncoding.EncodeToString(make([]byte, 80))
+
+	badHashes := []struct {
+		name string
+		hash string
+	}{
+		{"wrong_version", fmt.Sprintf("$argon2id$v=18$m=19456,t=2,p=1$%s$%s", validSalt, validKey)},
+		{"memory_too_low", fmt.Sprintf("$argon2id$v=19$m=512,t=2,p=1$%s$%s", validSalt, validKey)},
+		{"memory_too_high", fmt.Sprintf("$argon2id$v=19$m=524288,t=2,p=1$%s$%s", validSalt, validKey)},
+		{"memory_overflow_uint32", fmt.Sprintf("$argon2id$v=19$m=99999999999999,t=2,p=1$%s$%s", validSalt, validKey)},
+		{"time_zero", fmt.Sprintf("$argon2id$v=19$m=19456,t=0,p=1$%s$%s", validSalt, validKey)},
+		{"time_too_high", fmt.Sprintf("$argon2id$v=19$m=19456,t=32,p=1$%s$%s", validSalt, validKey)},
+		{"parallel_zero", fmt.Sprintf("$argon2id$v=19$m=19456,t=2,p=0$%s$%s", validSalt, validKey)},
+		{"parallel_too_high", fmt.Sprintf("$argon2id$v=19$m=19456,t=2,p=300$%s$%s", validSalt, validKey)},
+		{"salt_too_short", fmt.Sprintf("$argon2id$v=19$m=19456,t=2,p=1$%s$%s", shortSalt, validKey)},
+		{"salt_too_long", fmt.Sprintf("$argon2id$v=19$m=19456,t=2,p=1$%s$%s", longSalt, validKey)},
+		{"key_too_short", fmt.Sprintf("$argon2id$v=19$m=19456,t=2,p=1$%s$%s", validSalt, shortKey)},
+		{"key_too_long", fmt.Sprintf("$argon2id$v=19$m=19456,t=2,p=1$%s$%s", validSalt, longKey)},
+	}
+	for _, tc := range badHashes {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := VerifyPassword("any-password", tc.hash); !errors.Is(err, ErrMalformedHash) {
+				t.Fatalf("VerifyPassword(%s) = %v, want ErrMalformedHash", tc.name, err)
+			}
+		})
 	}
 }

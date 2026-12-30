@@ -6,6 +6,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"suar/internal/authz"
@@ -35,6 +36,9 @@ type Deps struct {
 	// CookieSecure sets the Secure flag on session cookies (true in
 	// production HTTPS deployments, false for plain-HTTP development).
 	CookieSecure bool
+	// TrustedProxies lists reverse proxy IP/CIDR prefixes permitted to supply
+	// X-Forwarded-For when resolving client IPs. Empty ignores XFF completely.
+	TrustedProxies []netip.Prefix
 	// WebDir, if non-empty, is served as the single-page frontend.
 	WebDir string
 	// Servers, if non-nil, enables the server inventory endpoints. Every

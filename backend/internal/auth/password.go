@@ -8,11 +8,12 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
+	"flag"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
-	"testing"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -26,6 +27,19 @@ const (
 	argon2Parallel  = 1
 	argon2KeyLen    = 32
 	argon2SaltLen   = 16
+
+	// Strict verification bounds enforced on PHC hashes read from storage to
+	// prevent integer overflow (G115) and CPU/memory DoS from tampered hashes.
+	minArgon2MemoryKiB uint64 = 1024
+	maxArgon2MemoryKiB uint64 = 256 * 1024
+	minArgon2Time      uint64 = 1
+	maxArgon2Time      uint64 = 16
+	minArgon2Parallel  uint64 = 1
+	maxArgon2Parallel  uint64 = 16
+	minArgon2SaltLen          = 8
+	maxArgon2SaltLen          = 64
+	minArgon2KeyLen           = 16
+	maxArgon2KeyLen           = 64
 )
 
 // hashFormat is the PHC string layout produced and consumed here.
@@ -43,9 +57,10 @@ var (
 )
 
 // EnableFastTestKDF lowers Argon2id cost to (m=8 MiB, t=1, p=1) for non-crypto
-// integration test fixtures. Production code must never call this.
+// integration test fixtures. Production binaries never import package testing,
+// so flag.Lookup("test.v") is guaranteed nil and any production call panics.
 func EnableFastTestKDF() {
-	if !testing.Testing() {
+	if flag.Lookup("test.v") == nil {
 		panic("EnableFastTestKDF must only be called from go test")
 	}
 	fastTestKDF.Store(true)
@@ -85,20 +100,31 @@ func VerifyPassword(password, hash string) error {
 	if m == nil {
 		return ErrMalformedHash
 	}
-	var version, memory, time, parallel uint32
-	if _, err := fmt.Sscanf(m[1]+" "+m[2]+" "+m[3]+" "+m[4], "%d %d %d %d",
-		&version, &memory, &time, &parallel); err != nil {
+	version, err := strconv.ParseUint(m[1], 10, 32)
+	if err != nil || version != uint64(argon2.Version) {
+		return ErrMalformedHash
+	}
+	memory, err := strconv.ParseUint(m[2], 10, 32)
+	if err != nil || memory < minArgon2MemoryKiB || memory > maxArgon2MemoryKiB {
+		return ErrMalformedHash
+	}
+	timeCost, err := strconv.ParseUint(m[3], 10, 32)
+	if err != nil || timeCost < minArgon2Time || timeCost > maxArgon2Time {
+		return ErrMalformedHash
+	}
+	parallel, err := strconv.ParseUint(m[4], 10, 8)
+	if err != nil || parallel < minArgon2Parallel || parallel > maxArgon2Parallel {
 		return ErrMalformedHash
 	}
 	salt, err := base64.RawStdEncoding.DecodeString(m[5])
-	if err != nil || len(salt) == 0 {
+	if err != nil || len(salt) < minArgon2SaltLen || len(salt) > maxArgon2SaltLen {
 		return ErrMalformedHash
 	}
 	want, err := base64.RawStdEncoding.DecodeString(m[6])
-	if err != nil || len(want) == 0 {
+	if err != nil || len(want) < minArgon2KeyLen || len(want) > maxArgon2KeyLen {
 		return ErrMalformedHash
 	}
-	got := argon2.IDKey([]byte(password), salt, time, memory, uint8(parallel), uint32(len(want)))
+	got := argon2.IDKey([]byte(password), salt, uint32(timeCost), uint32(memory), uint8(parallel), uint32(len(want)))
 	if subtle.ConstantTimeCompare(got, want) != 1 {
 		return ErrInvalidPassword
 	}

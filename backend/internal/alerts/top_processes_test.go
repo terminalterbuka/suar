@@ -130,8 +130,79 @@ func TestTopProcessesEdgeCasesAndTieBreakers(t *testing.T) {
 		t.Fatalf("decodeTopProcessesJSON(invalid) = %+v", got)
 	}
 	var nilCap *SSHProcessCapturer
-	if procs, err := nilCap.CaptureTopProcesses(context.Background(), 1, ConditionCPUHigh); err != nil || procs != nil {
-		t.Fatalf("nil capturer = (%+v, %v)", procs, err)
+	if res, err := nilCap.CaptureTopProcesses(context.Background(), 1, ConditionCPUHigh); err != nil || len(res.Processes) != 0 || res.Restricted {
+		t.Fatalf("nil capturer = (%+v, %v)", res, err)
+	}
+}
+
+func TestTopProcessesSelfFilterAndHidepidVisibility(t *testing.T) {
+	// 1. Self-process filtering (SUAR_SELF_PID + ps/sh/awk) with full visibility.
+	rawFull := strings.Join([]string{
+		"SUAR_PROC_VIS=full",
+		"SUAR_SELF_PID=9001",
+		"9001 monitor 25.0 0.2 bash",
+		"9002 monitor 80.0 0.5 ps",
+		"9003 monitor 60.0 0.5 awk",
+		"9004 monitor 55.0 0.5 sh",
+		"1234 mysql 42.3 18.0 mysqld",
+	}, "\n")
+	resFull := ParseTopProcessesWithVisibility(rawFull, ConditionCPUHigh)
+	if resFull.Restricted {
+		t.Fatal("expected Restricted=false for SUAR_PROC_VIS=full")
+	}
+	if len(resFull.Processes) != 1 || resFull.Processes[0].Comm != "mysqld" {
+		t.Fatalf("expected only mysqld after self-process filter, got %+v", resFull.Processes)
+	}
+
+	// 2. Restricted (/proc hidepid=2 / CageFS) with low own-user usage (<5%):
+	// suppress misleading idle own-user processes while preserving Restricted=true.
+	rawRestrictedLow := strings.Join([]string{
+		"SUAR_PROC_VIS=restricted",
+		"SUAR_SELF_PID=9100",
+		"9100 monitor 0.5 0.1 sh",
+		"9101 monitor 0.8 0.2 ps",
+		"1001 monitor 0.1 0.3 sshd",
+		"1002 monitor 0.2 0.4 sftp-server",
+	}, "\n")
+	resLow := ParseTopProcessesWithVisibility(rawRestrictedLow, ConditionCPUHigh)
+	if !resLow.Restricted {
+		t.Fatal("expected Restricted=true for SUAR_PROC_VIS=restricted")
+	}
+	if len(resLow.Processes) != 0 {
+		t.Fatalf("expected <5%% own-user processes suppressed under hidepid, got %+v", resLow.Processes)
+	}
+	if txt := FormatTopProcessesBlock(resLow.Processes, resLow.Restricted); txt != "Top processes: unavailable (monitoring user restricted by /proc hidepid or CageFS)" {
+		t.Fatalf("unexpected restricted-empty notification text: %q", txt)
+	}
+
+	// 3. Restricted with genuine high own-user usage (>=5%): keep processes + mark partial.
+	rawRestrictedHigh := strings.Join([]string{
+		"SUAR_PROC_VIS=restricted",
+		"SUAR_SELF_PID=9200",
+		"9200 monitor 1.0 0.1 sh",
+		"3001 monitor 64.5 12.0 java",
+		"3002 monitor 0.1 0.2 sshd",
+	}, "\n")
+	resHigh := ParseTopProcessesWithVisibility(rawRestrictedHigh, ConditionCPUHigh)
+	if !resHigh.Restricted {
+		t.Fatal("expected Restricted=true for partial own-user high usage")
+	}
+	if len(resHigh.Processes) != 2 || resHigh.Processes[0].Comm != "java" {
+		t.Fatalf("expected java + sshd retained when sum >= 5%%, got %+v", resHigh.Processes)
+	}
+	txtPartial := FormatTopProcessesBlock(resHigh.Processes, resHigh.Restricted)
+	if !strings.HasPrefix(txtPartial, "Top processes (partial — own user only):\n- java (PID 3001, monitor) 64.5% CPU / 12.0% MEM") {
+		t.Fatalf("unexpected restricted-partial notification text:\n%s", txtPartial)
+	}
+
+	// 4. Restricted memory threshold checks %MEM sum (not %CPU).
+	rawRestrictedMemLow := strings.Join([]string{
+		"SUAR_PROC_VIS=restricted",
+		"3001 monitor 90.0 1.2 worker",
+	}, "\n")
+	resMemLow := ParseTopProcessesWithVisibility(rawRestrictedMemLow, ConditionMemoryHigh)
+	if !resMemLow.Restricted || len(resMemLow.Processes) != 0 {
+		t.Fatalf("expected memory_high to check %%MEM sum (<5%% suppressed), got %+v", resMemLow)
 	}
 }
 
@@ -186,15 +257,15 @@ func TestSSHProcessCapturer(t *testing.T) {
 	cap := NewSSHProcessCapturer(runner)
 
 	// Non-CPU/Memory condition is skipped without invoking runner.
-	procs, err := cap.CaptureTopProcesses(context.Background(), 1, ConditionDiskHigh)
-	if err != nil || len(procs) != 0 || runner.calls != 0 {
-		t.Fatalf("disk_high capture = (%+v, %v), calls=%d", procs, err, runner.calls)
+	res, err := cap.CaptureTopProcesses(context.Background(), 1, ConditionDiskHigh)
+	if err != nil || len(res.Processes) != 0 || runner.calls != 0 {
+		t.Fatalf("disk_high capture = (%+v, %v), calls=%d", res, err, runner.calls)
 	}
 
 	// CPU high captures and sorts by CPU.
-	procs, err = cap.CaptureTopProcesses(context.Background(), 1, ConditionCPUHigh)
-	if err != nil || len(procs) != 2 || procs[0].Comm != "worker" || runner.calls != 1 {
-		t.Fatalf("cpu_high capture = (%+v, %v), calls=%d", procs, err, runner.calls)
+	res, err = cap.CaptureTopProcesses(context.Background(), 1, ConditionCPUHigh)
+	if err != nil || len(res.Processes) != 2 || res.Processes[0].Comm != "worker" || runner.calls != 1 {
+		t.Fatalf("cpu_high capture = (%+v, %v), calls=%d", res, err, runner.calls)
 	}
 
 	// Runner error propagates cleanly.
@@ -356,20 +427,24 @@ func TestNotifierChannelsIncludeTopProcessesAndKeepNonCPUUnchanged(t *testing.T)
 }
 
 type stubProcessCapturer struct {
-	mu      sync.Mutex
-	calls   int
-	conds   []string
-	procs   []TopProcess
-	err     error
-	blockCh chan struct{}
+	mu         sync.Mutex
+	calls      int
+	conds      []string
+	procs      []TopProcess
+	restricted bool
+	err        error
+	blockCh    chan struct{}
 }
 
-func (s *stubProcessCapturer) CaptureTopProcesses(ctx context.Context, _ int64, condition string) ([]TopProcess, error) {
+func (s *stubProcessCapturer) CaptureTopProcesses(ctx context.Context, _ int64, condition string) (TopProcessCaptureResult, error) {
 	s.mu.Lock()
 	s.calls++
 	s.conds = append(s.conds, condition)
 	blockCh := s.blockCh
-	procs := s.procs
+	res := TopProcessCaptureResult{
+		Processes:  s.procs,
+		Restricted: s.restricted,
+	}
 	err := s.err
 	s.mu.Unlock()
 
@@ -377,10 +452,10 @@ func (s *stubProcessCapturer) CaptureTopProcesses(ctx context.Context, _ int64, 
 		select {
 		case <-blockCh:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return TopProcessCaptureResult{}, ctx.Err()
 		}
 	}
-	return procs, err
+	return res, err
 }
 
 func TestEvaluatorTopProcessCapturePersistenceAndDedup(t *testing.T) {
@@ -713,4 +788,158 @@ func (r *realEventOnlyForensics) RecordEventAndTrigger(ctx context.Context, rule
 
 func (r *realEventOnlyForensics) ResolveOpenEvents(ctx context.Context, ruleID, serverID int64, resolvedAt time.Time) error {
 	return r.store.ResolveOpenEvents(ctx, ruleID, serverID, resolvedAt)
+}
+
+func TestEvaluatorTopProcessesRestrictedPersistenceAndNotification(t *testing.T) {
+	ctx := context.Background()
+	db := database.OpenTestDB(t)
+	v := newTestVault(t)
+	auditStore := audit.NewStore(db)
+	now := time.Now().UTC().Truncate(time.Second)
+	clock := func() time.Time { return now }
+
+	var whMu sync.Mutex
+	var whPayloads []webhookBody
+	whSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body webhookBody
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		whMu.Lock()
+		whPayloads = append(whPayloads, body)
+		whMu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer whSrv.Close()
+
+	var tgMu sync.Mutex
+	var tgTexts []string
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body telegramSendRequest
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		tgMu.Lock()
+		tgTexts = append(tgTexts, body.Text)
+		tgMu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer tgSrv.Close()
+
+	forensicsStore := forensics.NewStore(db, auditStore, clock)
+	capturer := &stubProcessCapturer{
+		procs:      nil,
+		restricted: true,
+	}
+
+	svc := NewService(ServiceOptions{
+		DB:                    db,
+		Vault:                 v,
+		Audit:                 auditStore,
+		Clock:                 clock,
+		TelegramAPIBaseURL:    tgSrv.URL,
+		AllowInsecureHTTP:     true,
+		Forensics:             &realEventOnlyForensics{store: forensicsStore},
+		ProcessCapturer:       capturer,
+		ProcessCaptureTimeout: 2 * time.Second,
+	})
+
+	var userID, srvID int64
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO users (username, password_hash, role, created_at, updated_at)
+		VALUES ('hp-admin', 'x', 'admin', $1, $1) RETURNING id`, now).Scan(&userID); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO servers (name, hostname, port, username, auth_method, status, created_at, updated_at)
+		VALUES ('hp-srv', '10.63.0.1', 22, 'deploy', 'ssh_key', 'unknown', $1, $1) RETURNING id`, now).Scan(&srvID); err != nil {
+		t.Fatalf("seed server: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO server_monitoring_snapshots (server_id, operational_status, cpu_percent, checked_at, updated_at)
+		VALUES ($1, 'online', 96.0, $2, $2)`, srvID, now); err != nil {
+		t.Fatalf("seed snapshot: %v", err)
+	}
+
+	enabled := true
+	whCh, err := svc.CreateChannel(ctx, userID, CreateChannelInput{
+		Name:    "HP Webhook",
+		Kind:    KindWebhook,
+		Enabled: &enabled,
+		Webhook: &WebhookChannelInput{URL: whSrv.URL + "/hook"},
+	})
+	if err != nil {
+		t.Fatalf("create webhook: %v", err)
+	}
+	tgCh, err := svc.CreateChannel(ctx, userID, CreateChannelInput{
+		Name:     "HP Telegram",
+		Kind:     KindTelegram,
+		Enabled:  &enabled,
+		Telegram: &TelegramChannelInput{BotToken: "123456:TESTTOKEN", ChatID: "987654321"},
+	})
+	if err != nil {
+		t.Fatalf("create telegram: %v", err)
+	}
+	th := 90.0
+	if _, err := svc.CreateRule(ctx, userID, CreateRuleInput{
+		Name:            "HP CPU",
+		Enabled:         &enabled,
+		Severity:        SeverityCritical,
+		Condition:       ConditionCPUHigh,
+		Threshold:       &th,
+		ScopeType:       ScopeAll,
+		NotifyOnResolve: &enabled,
+		ChannelIDs:      []int64{whCh.ID, tgCh.ID},
+	}); err != nil {
+		t.Fatalf("create rule: %v", err)
+	}
+
+	if err := svc.EvaluateServer(ctx, srvID); err != nil {
+		t.Fatalf("EvaluateServer fire: %v", err)
+	}
+
+	ov, err := svc.Overview(ctx)
+	if err != nil || len(ov.Firing) != 1 {
+		t.Fatalf("Overview = (%+v, %v)", ov, err)
+	}
+	if !ov.Firing[0].TopProcessesRestricted || len(ov.Firing[0].TopProcesses) != 0 {
+		t.Fatalf("state expected restricted=true procs=empty, got %+v", ov.Firing[0])
+	}
+
+	delPage, err := svc.ListDeliveries(ctx, DeliveryQuery{Page: 1, PageSize: 10})
+	if err != nil || len(delPage.Items) != 2 {
+		t.Fatalf("ListDeliveries = (%+v, %v)", delPage, err)
+	}
+	for _, d := range delPage.Items {
+		if !d.TopProcessesRestricted {
+			t.Fatalf("delivery %d expected TopProcessesRestricted=true", d.ID)
+		}
+	}
+
+	events, err := forensicsStore.ListEvents(ctx, nil, 10)
+	if err != nil || len(events) != 1 || !events[0].TopProcessesRestricted {
+		t.Fatalf("alert_events expected TopProcessesRestricted=true, got %+v err=%v", events, err)
+	}
+
+	whMu.Lock()
+	if len(whPayloads) != 1 || !whPayloads[0].TopProcessesRestricted || len(whPayloads[0].TopProcesses) != 0 {
+		whMu.Unlock()
+		t.Fatalf("webhook payload expected top_processes_restricted=true with empty procs: %+v", whPayloads)
+	}
+	whMu.Unlock()
+
+	tgMu.Lock()
+	if len(tgTexts) != 1 || !strings.Contains(tgTexts[0], "Top processes: unavailable (monitoring user restricted by /proc hidepid or CageFS)") {
+		tgMu.Unlock()
+		t.Fatalf("telegram text missing hidepid note:\n%v", tgTexts)
+	}
+	tgMu.Unlock()
+
+	// Resolve clears top_processes_restricted on alert_states.
+	if _, err := db.ExecContext(ctx, `UPDATE server_monitoring_snapshots SET cpu_percent = 10.0 WHERE server_id = $1`, srvID); err != nil {
+		t.Fatalf("update snapshot ok: %v", err)
+	}
+	if err := svc.EvaluateServer(ctx, srvID); err != nil {
+		t.Fatalf("EvaluateServer resolve: %v", err)
+	}
+	var stillRestricted int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM alert_states WHERE top_processes_restricted = TRUE`).Scan(&stillRestricted); err != nil || stillRestricted != 0 {
+		t.Fatalf("expected top_processes_restricted cleared on resolve, count=%d err=%v", stillRestricted, err)
+	}
 }

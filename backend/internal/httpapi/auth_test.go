@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -348,5 +349,134 @@ func TestProtectedEndpointsRequireSession(t *testing.T) {
 		if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("%s %s: code = %d", tc.method, tc.path, rec.Code)
 		}
+	}
+}
+
+func TestResolveClientIPAndTrustedProxies(t *testing.T) {
+	trusted := []netip.Prefix{
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("127.0.0.1/32"),
+	}
+
+	cases := []struct {
+		name       string
+		trusted    []netip.Prefix
+		remoteAddr string
+		xff        []string
+		want       string
+	}{
+		{
+			name:       "empty_trusted_ignores_spoofed_xff",
+			trusted:    nil,
+			remoteAddr: "10.0.0.5:43210",
+			xff:        []string{"203.0.113.99"},
+			want:       "10.0.0.5",
+		},
+		{
+			name:       "untrusted_direct_peer_cannot_spoof",
+			trusted:    trusted,
+			remoteAddr: "198.51.100.7:55555",
+			xff:        []string{"1.2.3.4"},
+			want:       "198.51.100.7",
+		},
+		{
+			name:       "single_trusted_proxy_ignores_spoofed_leftmost",
+			trusted:    trusted,
+			remoteAddr: "10.0.0.5:43210",
+			xff:        []string{"6.6.6.6, 203.0.113.10"},
+			want:       "203.0.113.10",
+		},
+		{
+			name:       "multi_hop_trusted_proxies_walk_right_to_left",
+			trusted:    trusted,
+			remoteAddr: "127.0.0.1:43210",
+			xff:        []string{"6.6.6.6, 203.0.113.20, 172.16.0.4", "10.0.0.9"},
+			want:       "203.0.113.20",
+		},
+		{
+			name:       "malformed_rightmost_hop_falls_back_to_peer",
+			trusted:    trusted,
+			remoteAddr: "10.0.0.5:43210",
+			xff:        []string{"203.0.113.10, garbage"},
+			want:       "10.0.0.5",
+		},
+		{
+			name:       "all_trusted_hops_fall_back_to_peer",
+			trusted:    trusted,
+			remoteAddr: "10.0.0.5:43210",
+			xff:        []string{"10.0.0.2, 172.16.0.3"},
+			want:       "10.0.0.5",
+		},
+		{
+			name:       "ipv4_mapped_ipv6_remote_addr",
+			trusted:    trusted,
+			remoteAddr: "[::ffff:10.0.0.5]:43210",
+			xff:        []string{"203.0.113.44"},
+			want:       "203.0.113.44",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
+			req.RemoteAddr = tc.remoteAddr
+			for _, v := range tc.xff {
+				req.Header.Add("X-Forwarded-For", v)
+			}
+			if got := resolveClientIP(req, tc.trusted); got != tc.want {
+				t.Fatalf("resolveClientIP = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// End-to-end login handler uses resolved real IP from TrustedProxies.
+	svc := newFakeAuth(t)
+	h := NewHandler(Deps{
+		Log:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Auth:           svc,
+		TrustedProxies: trusted,
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"username":"a","password":"b"}`))
+	req.RemoteAddr = "10.0.0.5:44444"
+	req.Header.Set("X-Forwarded-For", "6.6.6.6, 203.0.113.77")
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || svc.lastClientKey != "203.0.113.77" {
+		t.Fatalf("login with trusted proxy: code=%d clientKey=%q", rec.Code, svc.lastClientKey)
+	}
+}
+
+func TestDecodeBodyAndLoginRejectTrailingJSON(t *testing.T) {
+	// Direct decodeBody test with trailing JSON object.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/test", strings.NewReader(`{"fingerprint":"abc"}{"extra":1}`))
+	var dst hostKeyRequest
+	if ok := decodeBody(rec, req, 1024, &dst); ok {
+		t.Fatal("decodeBody accepted trailing JSON tokens")
+	}
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("decodeBody trailing JSON status = %d, want 400", rec.Code)
+	}
+
+	// Valid JSON with trailing whitespace succeeds.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/test", strings.NewReader("{\"fingerprint\":\"abc\"}\n  "))
+	if ok := decodeBody(rec, req, 1024, &dst); !ok || dst.Fingerprint != "abc" {
+		t.Fatalf("decodeBody valid JSON with trailing whitespace failed: ok=%v dst=%+v", ok, dst)
+	}
+
+	// Login endpoint also rejects trailing JSON garbage.
+	svc := newFakeAuth(t)
+	h := newAuthHandler(svc, false)
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"username":"a","password":"b"}{"c":1}`))
+	req.RemoteAddr = "203.0.113.7:44444"
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("login trailing JSON status = %d, want 400", rec.Code)
+	}
+	if svc.loginCalls != 0 {
+		t.Fatal("login with trailing JSON reached auth service")
 	}
 }

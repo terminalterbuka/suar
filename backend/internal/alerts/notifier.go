@@ -437,7 +437,7 @@ func formatTelegramMessage(p NotificationPayload) string {
 	if p.Event == EventTest {
 		return fmt.Sprintf("[Suar] Test notification\n%s\nTime: %s", p.Summary, ts)
 	}
-	topBlock := FormatTopProcessesText(p.TopProcesses)
+	topBlock := FormatTopProcessesBlock(p.TopProcesses, p.TopProcessesRestricted)
 	if topBlock != "" {
 		return fmt.Sprintf("[%s] %s: %s\nServer: %s\n%s\n%s\nTime: %s",
 			strings.ToUpper(p.Severity), strings.ToUpper(p.Event), p.RuleName, p.Server, p.Summary, topBlock, ts)
@@ -513,15 +513,16 @@ func (n *Notifier) postTelegramMessage(ctx context.Context, cfg ChannelSecretCon
 }
 
 type webhookBody struct {
-	Event        string             `json:"event"`
-	Severity     string             `json:"severity"`
-	Rule         webhookRulePayload `json:"rule"`
-	Server       webhookServerInfo  `json:"server"`
-	Summary      string             `json:"summary"`
-	Value        *float64           `json:"value"`
-	Threshold    *float64           `json:"threshold"`
-	TopProcesses []TopProcess       `json:"top_processes,omitempty"`
-	Timestamp    string             `json:"timestamp"`
+	Event                  string             `json:"event"`
+	Severity               string             `json:"severity"`
+	Rule                   webhookRulePayload `json:"rule"`
+	Server                 webhookServerInfo  `json:"server"`
+	Summary                string             `json:"summary"`
+	Value                  *float64           `json:"value"`
+	Threshold              *float64           `json:"threshold"`
+	TopProcesses           []TopProcess       `json:"top_processes,omitempty"`
+	TopProcessesRestricted bool               `json:"top_processes_restricted,omitempty"`
+	Timestamp              string             `json:"timestamp"`
 }
 
 type webhookRulePayload struct {
@@ -565,11 +566,12 @@ func (n *Notifier) sendWebhook(ctx context.Context, cfg ChannelSecretConfig, pay
 			ID:   payload.ServerID,
 			Name: payload.Server,
 		},
-		Summary:      payload.Summary,
-		Value:        payload.Value,
-		Threshold:    payload.Threshold,
-		TopProcesses: SanitizeTopProcesses(payload.TopProcesses, payload.Condition),
-		Timestamp:    payload.Timestamp.UTC().Format(time.RFC3339),
+		Summary:                payload.Summary,
+		Value:                  payload.Value,
+		Threshold:              payload.Threshold,
+		TopProcesses:           SanitizeTopProcesses(payload.TopProcesses, payload.Condition),
+		TopProcessesRestricted: payload.TopProcessesRestricted,
+		Timestamp:              payload.Timestamp.UTC().Format(time.RFC3339),
 	})
 }
 

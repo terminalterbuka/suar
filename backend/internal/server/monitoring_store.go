@@ -62,15 +62,6 @@ func applyPatch[T any](current *T, patch Patch[T]) *T {
 	}
 }
 
-func validatePatchOp[T any](field string, patch Patch[T]) error {
-	switch patch.Op {
-	case PatchUnchanged, PatchSet, PatchClear:
-		return nil
-	default:
-		return fmt.Errorf("%w: %s", ErrInvalidPatchOperation, field)
-	}
-}
-
 // ErrorCodeStage identifies which error_code allowlist applies.
 type ErrorCodeStage uint8
 

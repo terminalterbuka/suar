@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"slices"
 	"strings"
 
 	"suar/internal/auth"
@@ -635,8 +634,4 @@ func CanonicalToolNames() []string {
 		names[i] = tool.Name
 	}
 	return names
-}
-
-func isCanonicalTool(name string) bool {
-	return slices.Contains(CanonicalToolNames(), name)
 }

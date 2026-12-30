@@ -286,6 +286,7 @@ type AlertStateItem struct {
 	AcknowledgedBy         *int64
 	AcknowledgedByUsername *string
 	TopProcesses           []TopProcess
+	TopProcessesRestricted bool
 	UpdatedAt              time.Time
 }
 
@@ -319,22 +320,23 @@ type DeliveryQuery struct {
 
 // DeliveryRecord is one persisted alert delivery entry.
 type DeliveryRecord struct {
-	ID             int64
-	RuleID         *int64
-	RuleName       string
-	ServerID       *int64
-	ServerName     string
-	ChannelID      *int64
-	ChannelName    string
-	ChannelKind    string
-	EventType      string
-	Severity       string
-	Summary        string
-	DeliveryStatus string
-	HTTPStatus     *int
-	ErrorMessage   string
-	TopProcesses   []TopProcess
-	CreatedAt      time.Time
+	ID                     int64
+	RuleID                 *int64
+	RuleName               string
+	ServerID               *int64
+	ServerName             string
+	ChannelID              *int64
+	ChannelName            string
+	ChannelKind            string
+	EventType              string
+	Severity               string
+	Summary                string
+	DeliveryStatus         string
+	HTTPStatus             *int
+	ErrorMessage           string
+	TopProcesses           []TopProcess
+	TopProcessesRestricted bool
+	CreatedAt              time.Time
 }
 
 // Pagination holds page metadata for delivery queries.
@@ -353,18 +355,19 @@ type DeliveryPage struct {
 
 // NotificationPayload is the domain event passed to the notifier.
 type NotificationPayload struct {
-	Event        string
-	Severity     string
-	RuleID       int64
-	RuleName     string
-	Condition    string
-	Threshold    *float64
-	ServerID     int64
-	Server       string
-	Summary      string
-	Value        *float64
-	TopProcesses []TopProcess
-	Timestamp    time.Time
+	Event                  string
+	Severity               string
+	RuleID                 int64
+	RuleName               string
+	Condition              string
+	Threshold              *float64
+	ServerID               int64
+	Server                 string
+	Summary                string
+	Value                  *float64
+	TopProcesses           []TopProcess
+	TopProcessesRestricted bool
+	Timestamp              time.Time
 }
 
 // SendResult captures the sanitized result of one outbound delivery attempt.

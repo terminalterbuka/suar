@@ -223,7 +223,6 @@ func (s *Store) List(ctx context.Context, serverIDFilter *int64) (ListResult, er
 	if serverIDFilter != nil {
 		clauses = append(clauses, fmt.Sprintf(`c.server_id = $%d`, idx))
 		args = append(args, *serverIDFilter)
-		idx++
 	}
 
 	query := certSelectSQL

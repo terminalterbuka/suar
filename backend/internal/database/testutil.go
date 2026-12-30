@@ -11,9 +11,18 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"testing"
 	"time"
 )
+
+// TestTB is the minimal subset of testing.TB used by PostgreSQL test helpers,
+// avoiding an import of package testing in production binaries.
+type TestTB interface {
+	Helper()
+	Fatal(args ...any)
+	Fatalf(format string, args ...any)
+	Logf(format string, args ...any)
+	Cleanup(func())
+}
 
 var (
 	sharedAdminMu  sync.Mutex
@@ -31,7 +40,7 @@ type pooledTestSchema struct {
 	truncateSQL string
 }
 
-func getSharedAdminDB(t testing.TB, adminDSN string) *sql.DB {
+func getSharedAdminDB(t TestTB, adminDSN string) *sql.DB {
 	t.Helper()
 	sharedAdminMu.Lock()
 	defer sharedAdminMu.Unlock()
@@ -58,7 +67,7 @@ func getSharedAdminDB(t testing.TB, adminDSN string) *sql.DB {
 // for database-backed tests.
 const EnvTestDatabaseURL = "SUAR_TEST_DATABASE_URL"
 
-func requireTestDSN(t testing.TB) string {
+func requireTestDSN(t TestTB) string {
 	t.Helper()
 	raw := strings.TrimSpace(os.Getenv(EnvTestDatabaseURL))
 	if raw == "" {
@@ -91,7 +100,7 @@ func errorsNewRedacted(rawDSN string, err error) error {
 	return fmt.Errorf("invalid test DSN (%s): %w", RedactDSN(rawDSN), sanitizeError(err, rawDSN))
 }
 
-func createIsolatedSchema(t testing.TB, adminDSN string) string {
+func createIsolatedSchema(t TestTB, adminDSN string) string {
 	t.Helper()
 	schema := randomTestSchema()
 	admin := getSharedAdminDB(t, adminDSN)
@@ -116,7 +125,7 @@ func createIsolatedSchema(t testing.TB, adminDSN string) string {
 // OpenBareTestDB creates an isolated PostgreSQL schema for t, opens a pool
 // bound to that schema via search_path, and drops the schema in t.Cleanup.
 // No migrations are applied.
-func OpenBareTestDB(t testing.TB) *sql.DB {
+func OpenBareTestDB(t TestTB) *sql.DB {
 	t.Helper()
 	adminDSN := requireTestDSN(t)
 	schema := createIsolatedSchema(t, adminDSN)
@@ -144,7 +153,7 @@ func OpenBareTestDB(t testing.TB) *sql.DB {
 // OpenTestDB borrows or creates an isolated, migrated PostgreSQL schema for t,
 // opens a pool bound to that schema via search_path, and truncates all user
 // tables on t.Cleanup before returning the schema to the per-process pool.
-func OpenTestDB(t testing.TB) *sql.DB {
+func OpenTestDB(t TestTB) *sql.DB {
 	t.Helper()
 	adminDSN := requireTestDSN(t)
 	admin := getSharedAdminDB(t, adminDSN)
@@ -249,7 +258,7 @@ func buildSchemaTruncateSQL(ctx context.Context, admin *sql.DB, schema string) (
 // OpenTestDBPair creates one isolated, migrated PostgreSQL schema and opens two
 // independent connection pools pointing to that schema. Both pools are closed
 // before the schema is dropped in t.Cleanup.
-func OpenTestDBPair(t testing.TB) (*sql.DB, *sql.DB) {
+func OpenTestDBPair(t TestTB) (*sql.DB, *sql.DB) {
 	t.Helper()
 	adminDSN := requireTestDSN(t)
 	schema := createIsolatedSchema(t, adminDSN)

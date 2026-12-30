@@ -96,7 +96,7 @@ func handleMCP(d Deps) http.HandlerFunc {
 			return
 		}
 
-		ip := clientKey(r)
+		ip := clientKeyFor(d, r)
 		if err := transport.TouchTokenUsage(r.Context(), authTok.Token.ID, ip); err != nil && d.Log != nil {
 			d.Log.Warn("update mcp token usage failed", "token_id", authTok.Token.ID, "error", err)
 		}

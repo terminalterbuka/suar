@@ -54,11 +54,6 @@ func classifyDBError(err error, duplicateConstraint string) error {
 	}
 }
 
-func isUniqueViolation(err error) bool {
-	var dup ErrDuplicate
-	return errors.As(classifyDBError(err, ""), &dup)
-}
-
 func isConcurrentUpdate(err error) bool {
 	return errors.Is(err, ErrConcurrentUpdate)
 }

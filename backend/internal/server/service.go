@@ -909,16 +909,6 @@ func (svc *Service) validateJumpChain(ctx context.Context, selfID int64, chain [
 	return nil
 }
 
-func int64PtrEqual(a, b *int64) bool {
-	if a == nil && b == nil {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	return *a == *b
-}
-
 func (svc *Service) recordJumpHostAudit(ctx context.Context, actorUserID *int64, serverID int64, oldID, newID *int64) {
 	if svc.audit == nil {
 		return
@@ -934,14 +924,6 @@ func (svc *Service) recordJumpHostAudit(ctx context.Context, actorUserID *int64,
 			"newJumpHostId": newID,
 		},
 	})
-}
-
-func (svc *Service) resolveJumpHost(ctx context.Context, s Server) (*JumpHostRequest, error) {
-	hops, err := svc.resolveJumpHosts(ctx, s)
-	if err != nil || len(hops) == 0 {
-		return nil, err
-	}
-	return &hops[0], nil
 }
 
 // resolveJumpHosts resolves every hop of the server's explicit flat chain in

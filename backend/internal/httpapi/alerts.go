@@ -66,6 +66,7 @@ type alertStateDTO struct {
 	AcknowledgedBy         *int64              `json:"acknowledgedBy"`
 	AcknowledgedByUsername *string             `json:"acknowledgedByUsername"`
 	TopProcesses           []alerts.TopProcess `json:"top_processes,omitempty"`
+	TopProcessesRestricted bool                `json:"top_processes_restricted,omitempty"`
 	UpdatedAt              string              `json:"updatedAt"`
 }
 
@@ -79,22 +80,23 @@ type acknowledgeIncidentResponse struct {
 }
 
 type deliveryDTO struct {
-	ID             int64               `json:"id"`
-	RuleID         *int64              `json:"ruleId"`
-	RuleName       string              `json:"ruleName"`
-	ServerID       *int64              `json:"serverId"`
-	ServerName     string              `json:"serverName"`
-	ChannelID      *int64              `json:"channelId"`
-	ChannelName    string              `json:"channelName"`
-	ChannelKind    string              `json:"channelKind"`
-	EventType      string              `json:"eventType"`
-	Severity       string              `json:"severity"`
-	Summary        string              `json:"summary"`
-	DeliveryStatus string              `json:"deliveryStatus"`
-	HTTPStatus     *int                `json:"httpStatus"`
-	ErrorMessage   string              `json:"errorMessage"`
-	TopProcesses   []alerts.TopProcess `json:"top_processes,omitempty"`
-	CreatedAt      string              `json:"createdAt"`
+	ID                     int64               `json:"id"`
+	RuleID                 *int64              `json:"ruleId"`
+	RuleName               string              `json:"ruleName"`
+	ServerID               *int64              `json:"serverId"`
+	ServerName             string              `json:"serverName"`
+	ChannelID              *int64              `json:"channelId"`
+	ChannelName            string              `json:"channelName"`
+	ChannelKind            string              `json:"channelKind"`
+	EventType              string              `json:"eventType"`
+	Severity               string              `json:"severity"`
+	Summary                string              `json:"summary"`
+	DeliveryStatus         string              `json:"deliveryStatus"`
+	HTTPStatus             *int                `json:"httpStatus"`
+	ErrorMessage           string              `json:"errorMessage"`
+	TopProcesses           []alerts.TopProcess `json:"top_processes,omitempty"`
+	TopProcessesRestricted bool                `json:"top_processes_restricted,omitempty"`
+	CreatedAt              string              `json:"createdAt"`
 }
 
 type deliveriesPaginationDTO struct {
@@ -304,28 +306,30 @@ func toAlertStateDTO(item alerts.AlertStateItem) alertStateDTO {
 		AcknowledgedBy:         item.AcknowledgedBy,
 		AcknowledgedByUsername: item.AcknowledgedByUsername,
 		TopProcesses:           item.TopProcesses,
+		TopProcessesRestricted: item.TopProcessesRestricted,
 		UpdatedAt:              timeString(item.UpdatedAt),
 	}
 }
 
 func toDeliveryDTO(d alerts.DeliveryRecord) deliveryDTO {
 	return deliveryDTO{
-		ID:             d.ID,
-		RuleID:         d.RuleID,
-		RuleName:       d.RuleName,
-		ServerID:       d.ServerID,
-		ServerName:     d.ServerName,
-		ChannelID:      d.ChannelID,
-		ChannelName:    d.ChannelName,
-		ChannelKind:    d.ChannelKind,
-		EventType:      d.EventType,
-		Severity:       d.Severity,
-		Summary:        d.Summary,
-		DeliveryStatus: d.DeliveryStatus,
-		HTTPStatus:     d.HTTPStatus,
-		ErrorMessage:   d.ErrorMessage,
-		TopProcesses:   d.TopProcesses,
-		CreatedAt:      timeString(d.CreatedAt),
+		ID:                     d.ID,
+		RuleID:                 d.RuleID,
+		RuleName:               d.RuleName,
+		ServerID:               d.ServerID,
+		ServerName:             d.ServerName,
+		ChannelID:              d.ChannelID,
+		ChannelName:            d.ChannelName,
+		ChannelKind:            d.ChannelKind,
+		EventType:              d.EventType,
+		Severity:               d.Severity,
+		Summary:                d.Summary,
+		DeliveryStatus:         d.DeliveryStatus,
+		HTTPStatus:             d.HTTPStatus,
+		ErrorMessage:           d.ErrorMessage,
+		TopProcesses:           d.TopProcesses,
+		TopProcessesRestricted: d.TopProcessesRestricted,
+		CreatedAt:              timeString(d.CreatedAt),
 	}
 }
 

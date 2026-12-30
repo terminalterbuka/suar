@@ -53,23 +53,24 @@ type TopProcess struct {
 
 // AlertEvent represents a persisted firing incident lifecycle record.
 type AlertEvent struct {
-	ID               int64        `json:"id"`
-	RuleID           *int64       `json:"rule_id,omitempty"`
-	RuleName         string       `json:"rule_name"`
-	Condition        string       `json:"condition"`
-	Severity         string       `json:"severity"`
-	ServerID         int64        `json:"server_id"`
-	ServerName       string       `json:"server_name"`
-	ServerHostname   string       `json:"server_hostname,omitempty"`
-	Summary          string       `json:"summary"`
-	FiredAt          time.Time    `json:"fired_at"`
-	ResolvedAt       *time.Time   `json:"resolved_at,omitempty"`
-	CreatedAt        time.Time    `json:"created_at"`
-	TopProcesses     []TopProcess `json:"top_processes,omitempty"`
-	HasForensics     bool         `json:"has_forensics"`
-	ForensicsStatus  string       `json:"forensics_status,omitempty"`
-	HasPostmortem    bool         `json:"has_postmortem"`
-	PostmortemStatus string       `json:"postmortem_status,omitempty"`
+	ID                     int64        `json:"id"`
+	RuleID                 *int64       `json:"rule_id,omitempty"`
+	RuleName               string       `json:"rule_name"`
+	Condition              string       `json:"condition"`
+	Severity               string       `json:"severity"`
+	ServerID               int64        `json:"server_id"`
+	ServerName             string       `json:"server_name"`
+	ServerHostname         string       `json:"server_hostname,omitempty"`
+	Summary                string       `json:"summary"`
+	FiredAt                time.Time    `json:"fired_at"`
+	ResolvedAt             *time.Time   `json:"resolved_at,omitempty"`
+	CreatedAt              time.Time    `json:"created_at"`
+	TopProcesses           []TopProcess `json:"top_processes,omitempty"`
+	TopProcessesRestricted bool         `json:"top_processes_restricted,omitempty"`
+	HasForensics           bool         `json:"has_forensics"`
+	ForensicsStatus        string       `json:"forensics_status,omitempty"`
+	HasPostmortem          bool         `json:"has_postmortem"`
+	PostmortemStatus       string       `json:"postmortem_status,omitempty"`
 }
 
 // Section is one parsed diagnostic output section inside a forensic snapshot.

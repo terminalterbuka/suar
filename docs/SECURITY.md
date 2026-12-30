@@ -30,14 +30,19 @@ a request carrying an `Origin` header whose host does not match the request
 barrier (simple cross-site form posts cannot send `application/json`).
 
 ### Login rate limiting
-Failed login attempts are counted per client IP in a fixed 5-minute window;
-10 failures trigger `429` responses before credentials are evaluated, and a
-successful login resets the counter. The limiter is process-local: it is
-correct for the current single-instance, single-process architecture, but
-multi-instance deployments would each keep their own counters and need a
-shared limiter (a reason to keep the login service small). Deployments behind
-a reverse proxy currently see the proxy's address as the client IP; XFF is
-deliberately not trusted because it is client-spoofable.
+Failed login attempts (for both existing and unknown usernames) are counted per
+resolved client IP in a fixed 5-minute window; 10 failures trigger `429`
+responses before credentials are evaluated, and a successful login resets the
+counter. The limiter is process-local: it is correct for the current
+single-instance, single-process architecture, but multi-instance deployments
+would each keep their own counters and need a shared limiter (a reason to keep
+the login service small). By default (`SUAR_TRUSTED_PROXIES` unset),
+`X-Forwarded-For` is ignored completely so clients cannot spoof their IP.
+Deployments behind a reverse proxy may set `SUAR_TRUSTED_PROXIES` to a
+comma-separated list of proxy IPs or CIDRs; only when the direct TCP peer
+matches `SUAR_TRUSTED_PROXIES` does Suar walk `X-Forwarded-For` right-to-left
+and select the first valid IP outside `SUAR_TRUSTED_PROXIES` (falling back
+safely to the peer IP if headers are malformed or all hops are trusted).
 
 ### First-run bootstrap
 The initial administrator is created from `SUAR_BOOTSTRAP_ADMIN_USERNAME`

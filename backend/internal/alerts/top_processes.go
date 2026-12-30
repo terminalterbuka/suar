@@ -24,7 +24,22 @@ const (
 	DefaultTopProcessTimeout = 3 * time.Second
 	// MaxTopProcessOutputBytes caps stdout read from a target host during process capture.
 	MaxTopProcessOutputBytes = 32 * 1024
+	// MinRestrictedVisibleUsagePct is the minimum summed metric percentage
+	// required to retain own-user processes when /proc visibility is restricted
+	// (hidepid / CageFS), preventing misleading attribution to idle processes.
+	MinRestrictedVisibleUsagePct = 5.0
+
+	procVisMarkerFull       = "SUAR_PROC_VIS=full"
+	procVisMarkerRestricted = "SUAR_PROC_VIS=restricted"
+	procSelfPIDPrefix       = "SUAR_SELF_PID="
 )
+
+// TopProcessCaptureResult bundles captured top processes with whether /proc
+// visibility on the target host was restricted (e.g., hidepid=2 or CageFS).
+type TopProcessCaptureResult struct {
+	Processes  []TopProcess
+	Restricted bool
+}
 
 // TopProcess is a sanitized, comm-only process entry captured when a high CPU
 // or high Memory alert fires. Raw command-line arguments are NEVER collected,
@@ -45,19 +60,23 @@ type ProcessCommandRunner interface {
 // ProcessCapturer collects sanitized top processes on demand when a high CPU
 // or high Memory alert fires.
 type ProcessCapturer interface {
-	CaptureTopProcesses(ctx context.Context, serverID int64, condition string) ([]TopProcess, error)
+	CaptureTopProcesses(ctx context.Context, serverID int64, condition string) (TopProcessCaptureResult, error)
 }
 
-// TopProcessesCommand is a read-only cross-distro POSIX command that emits
-// "pid user pcpu pmem comm" lines without ever reading cmdline or arguments.
-// It uses procps-ng ps on Debian/Ubuntu/RHEL and falls back to a single-pass
-// /proc/*/status + /proc/*/stat awk reader on Alpine/BusyBox.
-const TopProcessesCommand = `ps -eo pid=,user=,pcpu=,pmem=,comm= 2>/dev/null || awk '
+// TopProcessesCommand is a read-only cross-distro POSIX command that checks
+// /proc/1/stat readability (detecting hidepid=2 / CageFS without sudo or extra
+// round-trips) and emits "pid user pcpu pmem comm" lines without ever reading
+// cmdline or arguments. Uses procps-ng ps on Debian/Ubuntu/RHEL and falls back
+// to a single-pass /proc/*/status + /proc/*/stat awk reader on Alpine/BusyBox.
+const TopProcessesCommand = `[ -r /proc/1/stat ] && echo "SUAR_PROC_VIS=full" || echo "SUAR_PROC_VIS=restricted"
+echo "SUAR_SELF_PID=$$"
+ps -eo pid=,user=,pcpu=,pmem=,comm= 2>/dev/null || awk -v sp="$$" '
 FNR==NR { split($0,a,":"); u[a[3]]=a[1]; next }
 FILENAME=="/proc/meminfo" { if ($1=="MemTotal:") mt=$2+0; next }
 FILENAME=="/proc/uptime" { up=$1+0; next }
 FILENAME ~ /\/status$/ {
 	split(FILENAME,p,"/"); pid=p[3]
+	if (pid==sp) next
 	if ($1=="Name:") { sub(/^Name:[ \t]+/,""); nm[pid]=$0 }
 	else if ($1=="Uid:") uid[pid]=$2
 	else if ($1=="VmRSS:") rss[pid]=$2+0
@@ -65,6 +84,7 @@ FILENAME ~ /\/status$/ {
 }
 FILENAME ~ /\/stat$/ {
 	split(FILENAME,p,"/"); pid=p[3]
+	if (pid==sp) next
 	i=index($0,")"); if (i>0) {
 		split(substr($0,i+2),f," ")
 		tot=(f[12]+f[13])/100
@@ -92,19 +112,20 @@ func NewSSHProcessCapturer(runner ProcessCommandRunner) *SSHProcessCapturer {
 }
 
 // CaptureTopProcesses runs TopProcessesCommand on serverID and returns up to
-// MaxTopProcesses sanitized entries sorted for condition (cpu_high or memory_high).
-func (c *SSHProcessCapturer) CaptureTopProcesses(ctx context.Context, serverID int64, condition string) ([]TopProcess, error) {
+// MaxTopProcesses sanitized entries sorted for condition (cpu_high or memory_high)
+// along with whether /proc visibility was restricted.
+func (c *SSHProcessCapturer) CaptureTopProcesses(ctx context.Context, serverID int64, condition string) (TopProcessCaptureResult, error) {
 	if c == nil || c.runner == nil || serverID <= 0 {
-		return nil, nil
+		return TopProcessCaptureResult{}, nil
 	}
 	if condition != ConditionCPUHigh && condition != ConditionMemoryHigh {
-		return nil, nil
+		return TopProcessCaptureResult{}, nil
 	}
 	out, err := c.runner.Run(ctx, serverID, TopProcessesCommand, MaxTopProcessOutputBytes)
 	if err != nil {
-		return nil, err
+		return TopProcessCaptureResult{}, err
 	}
-	return ParseTopProcesses(out, condition), nil
+	return ParseTopProcessesWithVisibility(out, condition), nil
 }
 
 // SanitizeProcessComm cleans a process binary name (comm only, never args):
@@ -199,18 +220,63 @@ func SanitizeTopProcesses(procs []TopProcess, condition string) []TopProcess {
 	return out
 }
 
+func isSelfCaptureComm(comm string) bool {
+	switch strings.ToLower(comm) {
+	case "ps", "sh", "awk":
+		return true
+	default:
+		return false
+	}
+}
+
 // ParseTopProcesses parses "pid user pcpu pmem comm" lines into up to
 // MaxTopProcesses sanitized TopProcess entries sorted descending by CPU or Memory.
 func ParseTopProcesses(raw, condition string) []TopProcess {
+	return ParseTopProcessesWithVisibility(raw, condition).Processes
+}
+
+// ParseTopProcessesWithVisibility parses optional SUAR_PROC_VIS / SUAR_SELF_PID
+// markers and "pid user pcpu pmem comm" lines, filtering out the capture
+// subshell's own ephemeral ps/sh/awk processes. When /proc visibility is
+// restricted (hidepid / CageFS) and visible own-user usage for the firing
+// metric sums to < 5.0%, Processes is suppressed (nil) while Restricted stays
+// true so alerts never misattribute load to idle own-user processes.
+func ParseTopProcessesWithVisibility(raw, condition string) TopProcessCaptureResult {
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
 	parsed := make([]TopProcess, 0, 16)
+	var restricted bool
+	var selfPID int
+	var visibleMetricSum float64
+
 	for _, line := range lines {
-		fields := strings.Fields(line)
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if trimmed == procVisMarkerFull {
+			restricted = false
+			continue
+		}
+		if trimmed == procVisMarkerRestricted {
+			restricted = true
+			continue
+		}
+		if strings.HasPrefix(trimmed, procSelfPIDPrefix) {
+			if pid, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(trimmed, procSelfPIDPrefix))); err == nil && pid > 0 {
+				selfPID = pid
+			}
+			continue
+		}
+
+		fields := strings.Fields(trimmed)
 		if len(fields) < 5 {
 			continue
 		}
 		pid, err := strconv.Atoi(fields[0])
 		if err != nil || pid <= 0 {
+			continue
+		}
+		if selfPID > 0 && pid == selfPID {
 			continue
 		}
 		cpuPct, err := strconv.ParseFloat(fields[2], 64)
@@ -222,22 +288,39 @@ func ParseTopProcesses(raw, condition string) []TopProcess {
 			continue
 		}
 		// Strictly fields[4] only: ignore any trailing tokens so arguments never leak.
+		comm := SanitizeProcessComm(fields[4])
+		if isSelfCaptureComm(comm) {
+			continue
+		}
+		roundedCPU := math.Round(cpuPct*10) / 10
+		roundedMem := math.Round(memPct*10) / 10
+		if condition == ConditionMemoryHigh {
+			visibleMetricSum += roundedMem
+		} else {
+			visibleMetricSum += roundedCPU
+		}
 		parsed = append(parsed, TopProcess{
 			PID:    pid,
 			User:   SanitizeProcessUser(fields[1]),
-			Comm:   SanitizeProcessComm(fields[4]),
-			CPUPct: math.Round(cpuPct*10) / 10,
-			MemPct: math.Round(memPct*10) / 10,
+			Comm:   comm,
+			CPUPct: roundedCPU,
+			MemPct: roundedMem,
 		})
 	}
 	if len(parsed) == 0 {
-		return nil
+		return TopProcessCaptureResult{Restricted: restricted}
+	}
+	if restricted && visibleMetricSum < MinRestrictedVisibleUsagePct {
+		return TopProcessCaptureResult{Restricted: true}
 	}
 	sortTopProcesses(parsed, condition)
 	if len(parsed) > MaxTopProcesses {
 		parsed = parsed[:MaxTopProcesses]
 	}
-	return parsed
+	return TopProcessCaptureResult{
+		Processes:  parsed,
+		Restricted: restricted,
+	}
 }
 
 func sortTopProcesses(procs []TopProcess, condition string) {
@@ -265,11 +348,24 @@ func sortTopProcesses(procs []TopProcess, condition string) {
 // FormatTopProcessesText formats sanitized top processes as a concise plain-text
 // block for Telegram, ntfy, and plain-text SMTP notifications.
 func FormatTopProcessesText(procs []TopProcess) string {
+	return FormatTopProcessesBlock(procs, false)
+}
+
+// FormatTopProcessesBlock formats sanitized top processes and optional /proc
+// visibility restriction context for plain-text notification channels.
+func FormatTopProcessesBlock(procs []TopProcess, restricted bool) string {
 	if len(procs) == 0 {
+		if restricted {
+			return "Top processes: unavailable (monitoring user restricted by /proc hidepid or CageFS)"
+		}
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("Top processes:")
+	if restricted {
+		b.WriteString("Top processes (partial — own user only):")
+	} else {
+		b.WriteString("Top processes:")
+	}
 	for _, p := range procs {
 		comm := SanitizeProcessComm(p.Comm)
 		user := SanitizeProcessUser(p.User)
