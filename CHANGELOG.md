@@ -1,5 +1,22 @@
 # Changelog
 
+## [v3.1.1] — 2026-12-30 — Primary Admin Owner Badge & Top Processes in CPU/Memory Alerts
+
+Patch release adding a clear visual **Owner** indicator for the protected primary bootstrap administrator and automatic read-only **Top Processes** capture on firing High CPU and High Memory alerts — with additive PostgreSQL migration `0038_alert_top_processes.sql`.
+
+### Added
+- **Primary Admin `is_owner` Indicator & `Owner` Badge:**
+  - Exposed `is_owner` (`bool`) on `GET /api/v1/auth/me`, `GET /api/v1/users`, and user mutation responses computed from the existing primary-admin rule (`SELECT COALESCE(MIN(id), 0) FROM users WHERE role = 'admin'`) without adding a fourth RBAC role (`admin`, `operator`, `viewer` remain unchanged).
+  - Updated the `Users` table to pair a crisp **`Owner`** badge alongside the `admin` role badge (and a subtle topbar `Owner` badge for the signed-in owner) with tooltip text explaining that the primary owner account cannot be deleted, disabled, or demoted, and disabled the `Disable` action alongside `Change role` and `Delete` on the owner row.
+- **Top Process Capture on High CPU & High Memory Alerts (Migration `0038`):**
+  - Added additive, idempotent migration `0038_alert_top_processes.sql` adding nullable `top_processes JSONB NULL` to `alert_states`, `alert_deliveries`, and `alert_events`.
+  - Implemented cross-distro read-only top-process capture (`ps -eo pid=,user=,pcpu=,pmem=,comm=` with Alpine/BusyBox `/proc/*/status` + `/proc/*/stat` `awk` fallback) on firing `cpu_high` and `memory_high` alerts only, capped at 5 processes sorted descending by `%CPU` or `%MEM`, strictly `comm`-only (zero command-line arguments collected, stored, logged, or sent), sanitized against control/backtick/HTML characters, deduplicated per evaluation cycle, and bounded by a strict `3s` timeout with non-blocking graceful fallback.
+  - Exposed `top_processes` (`{ pid, user, comm, cpu_pct, mem_pct }[]`, omitted when empty) on `/api/v1/alerts/overview`, `/api/v1/alerts/deliveries`, and `/api/v1/alerts/events` + `/postmortem`, and included formatted top-process blocks in firing Telegram, ntfy, SMTP, and Webhook (`top_processes` JSON array) notifications while leaving non-CPU/Memory and resolved alerts unchanged.
+  - Rendered a compact **Top processes at trigger** table (`TopProcessesTable.svelte`) on firing incidents, delivery history rows, and `IncidentPostmortemModal` when `top_processes` is present.
+
+### Changed
+- Updated `scripts/check-guardrails.sh` migration cap through `0038`, embedded `backend/internal/updates/release_notes.json` for `v3.1.1`, `VERSION`, `frontend/package.json`, `frontend/package-lock.json`, and `docs/DEPLOYMENT.md` release tag examples (`3.1.1`).
+
 ## [v3.1.0] — 2026-12-29 — Probes Console, Hourly Service SLA Rollups (24h/7d/30d), Pause/Resume & Lean Filters
 
 Minor feature release upgrading active endpoint monitoring into a first-class **Probes** console (`/probes`) backed by UTC hourly SLA rollups (`24h`/`7d`/`30d` Service SLA with maintenance & paused exclusion), dedicated `Pause`/`Resume` scheduling controls separated from on-demand `Check now`, and lean filtering/sorting across the probe inventory — with additive PostgreSQL migration `0037_probe_sla_rollups.sql` and new `SUAR_PROBE_ROLLUP_RETENTION_DAYS` configuration.

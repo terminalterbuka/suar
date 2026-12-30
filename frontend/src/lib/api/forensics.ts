@@ -1,4 +1,7 @@
 import { API_BASE, ApiError, fetchApi, initForOptions, type RequestOptions } from './client';
+import type { AlertTopProcess } from '$lib/alerts/types';
+
+export type { AlertTopProcess };
 
 export type ForensicsStatus = 'pending' | 'captured' | 'partial' | 'failed' | 'skipped';
 export type PostmortemStatus = 'draft' | 'final';
@@ -16,6 +19,7 @@ export interface AlertEvent {
 	fired_at: string;
 	resolved_at?: string | null;
 	created_at: string;
+	top_processes?: AlertTopProcess[];
 	has_forensics: boolean;
 	forensics_status?: ForensicsStatus | '';
 	has_postmortem: boolean;

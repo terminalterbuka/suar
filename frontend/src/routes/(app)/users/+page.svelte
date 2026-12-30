@@ -194,14 +194,14 @@
 	}
 
 	function userActionItems(row: UserRecord, isSelf: boolean): ActionMenuItem[] {
-		const isPrimary = row.isPrimary === true;
+		const isOwner = row.is_owner === true || row.isPrimary === true;
 		const items: ActionMenuItem[] = [
 			{
 				id: 'change-role',
 				label: 'Change role',
-				disabled: isSelf || isPrimary,
-				title: isPrimary
-					? 'Primary administrator role cannot be changed.'
+				disabled: isSelf || isOwner,
+				title: isOwner
+					? 'Primary owner account cannot be demoted, disabled, or deleted.'
 					: isSelf
 						? 'You cannot change your own role.'
 						: `Change role for ${row.username}`,
@@ -236,9 +236,13 @@
 				id: 'disable',
 				label: 'Disable',
 				variant: 'destructive',
-				disabled: isSelf,
+				disabled: isSelf || isOwner,
 				separatorBefore: true,
-				title: isSelf ? 'You cannot disable your own account.' : `Disable ${row.username}`,
+				title: isOwner
+					? 'Primary owner account cannot be demoted, disabled, or deleted.'
+					: isSelf
+						? 'You cannot disable your own account.'
+						: `Disable ${row.username}`,
 				onclick: () => (activeModal = { kind: 'disable', user: row })
 			});
 		} else {
@@ -255,9 +259,9 @@
 			id: 'delete',
 			label: 'Delete',
 			variant: 'destructive',
-			disabled: isSelf || isPrimary,
-			title: isPrimary
-				? 'Primary administrator account cannot be deleted.'
+			disabled: isSelf || isOwner,
+			title: isOwner
+				? 'Primary owner account cannot be demoted, disabled, or deleted.'
 				: isSelf
 					? 'You cannot delete your own account.'
 					: `Delete ${row.username}`,
@@ -487,25 +491,27 @@
 									<td class="px-3 py-2.5 align-middle font-medium text-foreground whitespace-nowrap">
 										<div class="flex items-center gap-2">
 											<span class="font-mono text-xs sm:text-sm">{row.username}</span>
-											{#if row.isPrimary}
-												<Badge
-													variant="secondary"
-													class="bg-primary/10 text-[11px] text-primary"
-													data-testid={`user-primary-badge-${row.id}`}
-													title="Primary bootstrap administrator account"
-												>
-													Primary
-												</Badge>
-											{/if}
 											{#if isSelf}
 												<Badge variant="outline" class="text-[11px]">You</Badge>
 											{/if}
 										</div>
 									</td>
 									<td class="px-3 py-2.5 align-middle whitespace-nowrap">
-										<Badge variant={roleBadgeVariant(row.role)} class="capitalize text-[11px]">
-											{row.role}
-										</Badge>
+										<div class="inline-flex items-center gap-1.5">
+											<Badge variant={roleBadgeVariant(row.role)} class="capitalize text-[11px]">
+												{row.role}
+											</Badge>
+											{#if row.is_owner === true}
+												<Badge
+													variant="secondary"
+													class="border border-primary/25 bg-primary/10 text-[11px] font-medium text-primary"
+													data-testid={`user-owner-badge-${row.id}`}
+													title="Primary owner account — cannot be deleted, disabled, or demoted"
+												>
+													Owner
+												</Badge>
+											{/if}
+										</div>
 									</td>
 									<td class="px-3 py-2.5 align-middle whitespace-nowrap" data-testid={`user-scope-${row.id}`}>
 										{#if scope.kind === 'all'}

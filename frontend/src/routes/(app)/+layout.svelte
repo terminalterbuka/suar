@@ -364,6 +364,16 @@
 					<Badge variant="secondary" class="hidden text-[11px] sm:inline-flex" data-testid="user-role">
 						{data.user.role}
 					</Badge>
+					{#if data.user.is_owner === true}
+						<Badge
+							variant="secondary"
+							class="hidden border border-primary/25 bg-primary/10 text-[11px] font-medium text-primary sm:inline-flex"
+							data-testid="user-owner-badge"
+							title="Primary owner account — cannot be deleted, disabled, or demoted"
+						>
+							Owner
+						</Badge>
+					{/if}
 				</div>
 
 				<Button

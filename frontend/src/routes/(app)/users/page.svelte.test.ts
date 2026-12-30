@@ -67,6 +67,7 @@ const sampleUsers: UserRecord[] = [
 		role: 'admin',
 		status: 'active',
 		isPrimary: true,
+		is_owner: true,
 		disabledAt: null,
 		activeSessions: 2,
 		lastLoginAt: '2026-12-09T12:00:00Z',
@@ -581,7 +582,7 @@ describe('users page', () => {
 		});
 	});
 
-	it('protects primary admin from role change and delete even when signed in as another admin', async () => {
+	it('renders Owner badge only when is_owner is true and protects owner from demote, disable, and delete', async () => {
 		mocks.user = {
 			id: 99,
 			username: 'second-admin',
@@ -589,18 +590,44 @@ describe('users page', () => {
 			createdAt: '2026-02-01T00:00:00Z',
 			permissions: ['servers.read', 'users.manage', 'audit.read']
 		};
+		vi.mocked(listUsers).mockResolvedValueOnce(
+			makeResponse([
+				...sampleUsers,
+				{
+					id: 99,
+					username: 'second-admin',
+					role: 'admin',
+					status: 'active',
+					isPrimary: false,
+					is_owner: false,
+					disabledAt: null,
+					activeSessions: 1,
+					lastLoginAt: '2026-12-09T12:00:00Z',
+					createdAt: '2026-02-01T00:00:00Z',
+					updatedAt: '2026-12-09T12:00:00Z',
+					totpEnabled: false
+				}
+			])
+		);
 		vi.mocked(deleteUser).mockResolvedValue(undefined);
 		render(UsersPage);
 		await waitFor(() => expect(screen.getByTestId('user-row-1')).toBeTruthy());
 
-		expect(screen.getByTestId('user-primary-badge-1')).toHaveTextContent('Primary');
+		const ownerBadge = screen.getByTestId('user-owner-badge-1');
+		expect(ownerBadge).toHaveTextContent('Owner');
+		expect(ownerBadge.getAttribute('title')).toContain('cannot be deleted, disabled, or demoted');
+		expect(screen.queryByTestId('user-owner-badge-2')).toBeNull();
+		expect(screen.queryByTestId('user-owner-badge-3')).toBeNull();
+		expect(screen.queryByTestId('user-owner-badge-99')).toBeNull();
 
 		await fireEvent.click(screen.getByTestId('user-actions-btn-1'));
 		const changeRoleItem = screen.getByRole('menuitem', { name: 'Change role' });
+		const disableItem = screen.getByRole('menuitem', { name: 'Disable' });
 		const deleteItem = screen.getByRole('menuitem', { name: 'Delete' });
 		expect(changeRoleItem).toBeDisabled();
+		expect(disableItem).toBeDisabled();
 		expect(deleteItem).toBeDisabled();
-		expect(deleteItem.getAttribute('title')).toContain('Primary administrator');
+		expect(deleteItem.getAttribute('title')).toContain('Primary owner account');
 
 		// Non-primary user can be deleted via confirmation modal
 		await fireEvent.click(screen.getByTestId('user-actions-btn-1'));

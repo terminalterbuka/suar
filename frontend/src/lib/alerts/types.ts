@@ -44,6 +44,14 @@ export interface AlertOverviewSummary {
 	failed24h: number;
 }
 
+export interface AlertTopProcess {
+	pid: number;
+	user: string;
+	comm: string;
+	cpu_pct: number;
+	mem_pct: number;
+}
+
 export interface AlertIncident {
 	ruleId: number;
 	ruleName: string;
@@ -61,6 +69,7 @@ export interface AlertIncident {
 	acknowledgedAt: string | null;
 	acknowledgedBy: number | null;
 	acknowledgedByUsername: string | null;
+	top_processes?: AlertTopProcess[];
 	updatedAt: string;
 }
 
@@ -84,6 +93,7 @@ export interface AlertDelivery {
 	deliveryStatus: AlertDeliveryStatus;
 	httpStatus: number | null;
 	errorMessage: string;
+	top_processes?: AlertTopProcess[];
 	createdAt: string;
 }
 

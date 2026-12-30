@@ -1,5 +1,20 @@
 [
   {
+    "version": "3.1.1",
+    "date": "2026-12-30",
+    "title": "Primary Admin Owner Badge & Top Processes in CPU/Memory Alerts",
+    "highlights": [
+      {
+        "category": "Access & Identity",
+        "text": "Added an Owner badge on the protected primary admin account in Users (and the topbar for the signed-in owner) backed by the is_owner API flag, clearly indicating that the primary owner cannot be deleted, disabled, or demoted without adding a fourth RBAC role."
+      },
+      {
+        "category": "Alert Diagnostics",
+        "text": "High CPU and High Memory firing alerts now perform a bounded, read-only capture (3s non-blocking timeout fallback) of up to 5 top processes (binary name comm, PID, user, %CPU, %MEM — zero command-line argument exposure), persisted via migration 0038, rendered in Alerts and Incident Postmortems, and included in Telegram, ntfy, SMTP, and Webhook notifications."
+      }
+    ]
+  },
+  {
     "version": "3.1.0",
     "date": "2026-12-29",
     "title": "Probes Console, Service SLA Rollups (24h/7d/30d), Pause/Resume & Lean Filters",

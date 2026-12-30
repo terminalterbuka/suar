@@ -30,6 +30,7 @@
 	import * as Card from '$lib/components/ui/card';
 	import ModalShell from '$lib/components/ui/ModalShell.svelte';
 	import { Select, type SelectOption } from '$lib/components/ui/select';
+	import TopProcessesTable from '$lib/components/alerts/TopProcessesTable.svelte';
 
 	interface Props {
 		event: AlertEvent | null;
@@ -298,6 +299,13 @@
 					{/if}
 				</div>
 			{:else}
+				{#if activeEvent?.top_processes && activeEvent.top_processes.length > 0}
+					<TopProcessesTable
+						processes={activeEvent.top_processes}
+						testId="incident-modal-top-processes"
+					/>
+				{/if}
+
 				<!-- Auto-Forensics Snapshot Section -->
 				<section class="space-y-3" aria-label="Auto-Forensics Snapshot">
 					<div class="flex flex-wrap items-center justify-between gap-2">

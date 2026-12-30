@@ -53,6 +53,7 @@ export interface CurrentUser {
 	id: number;
 	username: string;
 	role: 'admin' | 'operator' | 'viewer';
+	is_owner?: boolean;
 	createdAt: string;
 	totpEnabled?: boolean;
 	accessScope?: AccessScope;

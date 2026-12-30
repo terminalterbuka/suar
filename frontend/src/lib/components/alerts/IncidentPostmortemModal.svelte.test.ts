@@ -187,4 +187,54 @@ describe('IncidentPostmortemModal', () => {
 			);
 		});
 	});
+
+	it('renders Top processes at trigger when present and hides it when absent', async () => {
+		const eventWithProcs: forensicsApi.AlertEvent = {
+			...sampleEvent,
+			top_processes: [
+				{ pid: 4040, user: 'postgres', comm: 'postgres', cpu_pct: 91.5, mem_pct: 33.2 }
+			]
+		};
+		vi.spyOn(forensicsApi, 'getEventPostmortem').mockResolvedValueOnce({
+			event: eventWithProcs,
+			postmortem: null,
+			snapshot: null
+		});
+
+		const { unmount } = render(IncidentPostmortemModal, {
+			props: {
+				event: eventWithProcs,
+				canManageAlerts: true,
+				onClose: vi.fn()
+			}
+		});
+
+		await waitFor(() => {
+			const panel = screen.getByTestId('incident-modal-top-processes');
+			expect(panel).toHaveTextContent('Top processes at trigger');
+			expect(panel).toHaveTextContent('postgres');
+			expect(panel).toHaveTextContent('4040');
+			expect(panel).toHaveTextContent('91.5%');
+			expect(panel).toHaveTextContent('33.2%');
+		});
+		unmount();
+
+		vi.spyOn(forensicsApi, 'getEventPostmortem').mockResolvedValueOnce({
+			event: sampleEvent,
+			postmortem: null,
+			snapshot: null
+		});
+		render(IncidentPostmortemModal, {
+			props: {
+				event: sampleEvent,
+				canManageAlerts: true,
+				onClose: vi.fn()
+			}
+		});
+
+		await waitFor(() => {
+			expect(screen.getByTestId('forensics-empty-notice')).toBeTruthy();
+		});
+		expect(screen.queryByTestId('incident-modal-top-processes')).toBeNull();
+	});
 });

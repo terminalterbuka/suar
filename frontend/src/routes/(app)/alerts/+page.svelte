@@ -61,6 +61,7 @@
 	import AlertRoutingSection from '$lib/components/alerts/AlertRoutingSection.svelte';
 	import IncidentsTab from '$lib/components/alerts/IncidentsTab.svelte';
 	import MaintenanceTab from '$lib/components/alerts/MaintenanceTab.svelte';
+	import TopProcessesTable from '$lib/components/alerts/TopProcessesTable.svelte';
 	import ScheduledReportsTab from '$lib/components/triage/ScheduledReportsTab.svelte';
 	import { ActionMenu, type ActionMenuItem } from '$lib/components/ui/action-menu';
 	import { Badge } from '$lib/components/ui/badge';
@@ -910,6 +911,17 @@
 													{/if}
 												</td>
 											</tr>
+											{#if incident.top_processes && incident.top_processes.length > 0}
+												<tr class="bg-muted/10">
+													<td colspan="7" class="px-4 pb-3 pt-1">
+														<TopProcessesTable
+															processes={incident.top_processes}
+															compact
+															testId={`incident-top-processes-${incident.ruleId}-${incident.serverId}`}
+														/>
+													</td>
+												</tr>
+											{/if}
 										{/each}
 									</tbody>
 								</table>
@@ -1060,6 +1072,17 @@
 													{/if}
 												</td>
 											</tr>
+											{#if delivery.top_processes && delivery.top_processes.length > 0}
+												<tr class="bg-muted/10">
+													<td colspan="6" class="px-4 pb-3 pt-1">
+														<TopProcessesTable
+															processes={delivery.top_processes}
+															compact
+															testId={`delivery-top-processes-${delivery.id}`}
+														/>
+													</td>
+												</tr>
+											{/if}
 										{/each}
 									</tbody>
 								</table>

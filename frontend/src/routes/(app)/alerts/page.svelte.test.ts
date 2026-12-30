@@ -854,4 +854,59 @@ describe('alerts page', () => {
 			);
 		});
 	});
+
+	it('renders Top processes at trigger for CPU/Memory alerts and omits it when empty', async () => {
+		const cpuProcs = [
+			{ pid: 1234, user: 'mysql', comm: 'mysqld', cpu_pct: 84.2, mem_pct: 12.1 },
+			{ pid: 2201, user: 'www-data', comm: 'php-fpm', cpu_pct: 23.5, mem_pct: 8.4 }
+		];
+		vi.mocked(getAlertOverview).mockResolvedValueOnce({
+			...sampleOverview,
+			summary: { ...sampleOverview.summary, firingCount: 2 },
+			firing: [
+				{
+					...sampleIncidents[0],
+					top_processes: cpuProcs
+				},
+				{
+					...sampleIncidents[0],
+					ruleId: 12,
+					ruleName: 'Disk High',
+					condition: 'disk_high',
+					serverId: 43,
+					serverName: 'db-01',
+					summary: 'Disk usage at 92.0%',
+					top_processes: []
+				}
+			]
+		});
+		vi.mocked(listAlertDeliveries).mockResolvedValueOnce({
+			...sampleDeliveriesResponse,
+			items: [
+				{
+					...sampleDeliveries[0],
+					top_processes: cpuProcs
+				},
+				sampleDeliveries[1]
+			]
+		});
+
+		render(AlertsPage);
+		await waitFor(() => expect(screen.getByTestId('incident-row-10-42')).toBeTruthy());
+
+		const incidentProcs = screen.getByTestId('incident-top-processes-10-42');
+		expect(incidentProcs).toHaveTextContent('Top processes at trigger');
+		expect(incidentProcs).toHaveTextContent('mysqld');
+		expect(incidentProcs).toHaveTextContent('1234');
+		expect(incidentProcs).toHaveTextContent('mysql');
+		expect(incidentProcs).toHaveTextContent('84.2%');
+		expect(incidentProcs).toHaveTextContent('12.1%');
+		expect(incidentProcs).toHaveTextContent('php-fpm');
+		expect(screen.queryByTestId('incident-top-processes-12-43')).toBeNull();
+
+		const deliveryProcs = screen.getByTestId('delivery-top-processes-501');
+		expect(deliveryProcs).toHaveTextContent('Top processes at trigger');
+		expect(deliveryProcs).toHaveTextContent('mysqld');
+		expect(screen.queryByTestId('delivery-top-processes-502')).toBeNull();
+	});
 });
