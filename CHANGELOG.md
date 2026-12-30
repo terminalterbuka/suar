@@ -1,5 +1,25 @@
 # Changelog
 
+## [v3.1.2] — 2026-12-30 — Security Hardening, SUAR_TRUSTED_PROXIES, Top Processes hidepid Accuracy & Frontend Security Upgrades
+
+Security and reliability patch release closing login rate-limit username-enumeration parity, adding opt-in `SUAR_TRUSTED_PROXIES` reverse-proxy client IP resolution, hardening Argon2id PHC verification and production binary hygiene, improving Top Processes accuracy on `/proc` `hidepid`/CageFS hosts (migration `0039_alert_top_processes_visibility.sql`), and upgrading frontend build toolchain dependencies to clear all reported `npm audit` advisories.
+
+### Security & Hardening
+- **Login Rate-Limit Parity:** Recorded failed login attempts (`limiter.Add`) on unknown usernames (`ErrNoUser`) after the constant-time dummy Argon2id hash so unknown usernames incur the exact same 10-attempt `429` threshold and CPU/memory budget as existing accounts.
+- **Trusted Reverse Proxy Support (`SUAR_TRUSTED_PROXIES`):** Added opt-in `SUAR_TRUSTED_PROXIES` (comma-separated IP/CIDR list, default empty so direct deployments ignore `X-Forwarded-For` completely). When the direct TCP peer matches `SUAR_TRUSTED_PROXIES`, Suar walks `X-Forwarded-For` right-to-left and selects the first valid IP outside `SUAR_TRUSTED_PROXIES` for login rate limiting, session metadata, OIDC callbacks, and MCP token usage tracking (falling back safely on malformed or all-trusted chains). Documented in `docs/DEPLOYMENT.md`, `docs/SECURITY.md`, and `.env.example` (`70` `SUAR_*` variables total).
+- **Production Binary Hygiene & Argon2id PHC Bounds:** Removed `import "testing"` from all production packages (`internal/auth`, `internal/backup`, `internal/database`) so `go list -deps ./cmd/suar` contains zero `testing` dependency; hardened `VerifyPassword` with `strconv.ParseUint` and strict bounds (`v=19`, memory `1024..262144` KiB, time `1..16`, parallel `1..16`, salt `8..64` bytes, key `16..64` bytes).
+- **Strict JSON Decoding & Staticcheck Cleanup:** Rejected trailing JSON tokens (`io.EOF` check) in `decodeBody` and `handleLogin`, cleared `SA4006` unused assignments in `cert/store.go` and `mcp/tools_exec.go`, and removed unused dead helpers across backend packages.
+- **Frontend Toolchain Security Upgrades:** Upgraded `vite`, `@sveltejs/kit` (`^3.7.0`), `@sveltejs/adapter-static` (`^4.0.2`), `cookie`, and `source-map-js` to resolve all 5 reported `npm audit` advisories (`0 vulnerabilities`), updating SvelteKit 3 `goto(..., { replace, reset: false })` and `ReadonlyURL` usages cleanly.
+
+### Added & Improved
+- **Top Processes `hidepid` / CageFS Visibility & Self-Process Filtering (Migration `0039`):**
+  - Added additive, idempotent migration `0039_alert_top_processes_visibility.sql` adding `top_processes_restricted BOOLEAN NOT NULL DEFAULT FALSE` to `alert_states`, `alert_deliveries`, and `alert_events`.
+  - Excluded ephemeral capture subshell processes (`SUAR_SELF_PID`, `ps`, `sh`, `awk`) and added single-round-trip `/proc/1/stat` readability detection (`SUAR_PROC_VIS=full|restricted`) without `sudo`. Under restricted `/proc` visibility, misleading low-usage own-user lists (`< 5.0%` summed metric) are suppressed while marking `top_processes_restricted = true`; genuine `>= 5.0%` own-user lists are retained with a `(partial — own user only)` annotation.
+  - Exposed `top_processes_restricted` (`omitempty`) on alert overview, deliveries, events/postmortem APIs, and Webhook payloads; updated Telegram/ntfy/SMTP notification text and `TopProcessesTable.svelte` to render clear restricted/partial indicators cleanly.
+
+### Changed
+- Updated `scripts/check-guardrails.sh` migration cap through `0039`, embedded `backend/internal/updates/release_notes.json` for `v3.1.2`, `VERSION`, `frontend/package.json`, `frontend/package-lock.json`, and `docs/DEPLOYMENT.md` release tag examples (`3.1.2`).
+
 ## [v3.1.1] — 2026-12-30 — Primary Admin Owner Badge & Top Processes in CPU/Memory Alerts
 
 Patch release adding a clear visual **Owner** indicator for the protected primary bootstrap administrator and automatic read-only **Top Processes** capture on firing High CPU and High Memory alerts — with additive PostgreSQL migration `0038_alert_top_processes.sql`.

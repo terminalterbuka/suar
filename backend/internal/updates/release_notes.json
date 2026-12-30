@@ -1,5 +1,24 @@
 [
   {
+    "version": "3.1.2",
+    "date": "2026-12-30",
+    "title": "Auth & Reverse Proxy Hardening, Top Processes hidepid Accuracy & Frontend Security Upgrades",
+    "highlights": [
+      {
+        "category": "Auth & Reverse Proxy Hardening",
+        "text": "Closed login rate-limit parity for unknown usernames, added opt-in SUAR_TRUSTED_PROXIES right-to-left X-Forwarded-For resolution for per-client rate limiting and session/audit IPs behind reverse proxies, hardened Argon2id PHC parameter validation, enforced strict trailing-JSON rejection in API decoders, and removed package testing imports from production binaries."
+      },
+      {
+        "category": "Accurate Top Processes Under hidepid/CageFS",
+        "text": "Filtered ephemeral self-capture processes (ps, sh, awk) and added automatic /proc visibility detection (migration 0039, top_processes_restricted) so CPU and Memory alerts never misattribute load on hardened hidepid or CageFS hosts, annotating partial own-user captures and restricted hosts clearly across notifications and the Alerts UI."
+      },
+      {
+        "category": "Frontend Toolchain Security Updates",
+        "text": "Upgraded Vite, SvelteKit, adapter-static, cookie, and source-map-js dependencies to resolve all reported npm audit advisories (0 vulnerabilities)."
+      }
+    ]
+  },
+  {
     "version": "3.1.1",
     "date": "2026-12-30",
     "title": "Primary Admin Owner Badge & Top Processes in CPU/Memory Alerts",

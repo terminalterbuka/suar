@@ -509,9 +509,8 @@ describe('settings page', () => {
 		expect(screen.getByTestId('settings-section-title')).toHaveTextContent('MCP Access');
 		expect(screen.getByTestId('mcp-access-card')).toBeTruthy();
 		expect(vi.mocked(goto)).toHaveBeenCalledWith('/settings?section=mcp', {
-			replaceState: true,
-			noScroll: true,
-			keepFocus: true
+			replace: true,
+			reset: false
 		});
 		adminView.unmount();
 

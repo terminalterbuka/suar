@@ -238,9 +238,8 @@
 				nextUrl.searchParams.set('section', id);
 			}
 			void goto(`${nextUrl.pathname}${nextUrl.search}`, {
-				replaceState: true,
-				noScroll: true,
-				keepFocus: true
+				replace: true,
+				reset: false
 			});
 		}
 	}

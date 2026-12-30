@@ -909,4 +909,59 @@ describe('alerts page', () => {
 		expect(deliveryProcs).toHaveTextContent('mysqld');
 		expect(screen.queryByTestId('delivery-top-processes-502')).toBeNull();
 	});
+
+	it('renders hidepid restricted unavailable notice and partial own-user qualifier cleanly', async () => {
+		vi.mocked(getAlertOverview).mockResolvedValueOnce({
+			...sampleOverview,
+			summary: { ...sampleOverview.summary, firingCount: 2 },
+			firing: [
+				{
+					...sampleIncidents[0],
+					top_processes: [],
+					top_processes_restricted: true
+				},
+				{
+					...sampleIncidents[0],
+					ruleId: 13,
+					ruleName: 'Memory High',
+					condition: 'memory_high',
+					serverId: 44,
+					serverName: 'shared-01',
+					summary: 'Memory usage at 91.0%',
+					top_processes: [
+						{ pid: 3001, user: 'monitor', comm: 'java', cpu_pct: 64.5, mem_pct: 18.2 }
+					],
+					top_processes_restricted: true
+				}
+			]
+		});
+		vi.mocked(listAlertDeliveries).mockResolvedValueOnce({
+			...sampleDeliveriesResponse,
+			items: [
+				{
+					...sampleDeliveries[0],
+					top_processes: [],
+					top_processes_restricted: true
+				},
+				sampleDeliveries[1]
+			]
+		});
+
+		render(AlertsPage);
+		await waitFor(() => expect(screen.getByTestId('incident-row-10-42')).toBeTruthy());
+
+		const unavailablePanel = screen.getByTestId('incident-top-processes-10-42');
+		expect(unavailablePanel).toHaveTextContent('Top processes unavailable');
+		expect(unavailablePanel).toHaveTextContent('hidepid');
+		expect(unavailablePanel).toHaveTextContent('CageFS');
+
+		const partialPanel = screen.getByTestId('incident-top-processes-13-44');
+		expect(partialPanel).toHaveTextContent('Top processes at trigger');
+		expect(partialPanel).toHaveTextContent('(partial — own user only)');
+		expect(partialPanel).toHaveTextContent('java');
+
+		const deliveryUnavailable = screen.getByTestId('delivery-top-processes-501');
+		expect(deliveryUnavailable).toHaveTextContent('Top processes unavailable');
+		expect(screen.queryByTestId('delivery-top-processes-502')).toBeNull();
+	});
 });

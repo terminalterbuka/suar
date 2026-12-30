@@ -237,4 +237,58 @@ describe('IncidentPostmortemModal', () => {
 		});
 		expect(screen.queryByTestId('incident-modal-top-processes')).toBeNull();
 	});
+
+	it('renders hidepid restricted notice and partial qualifier in modal', async () => {
+		const restrictedEmpty: forensicsApi.AlertEvent = {
+			...sampleEvent,
+			top_processes: [],
+			top_processes_restricted: true
+		};
+		vi.spyOn(forensicsApi, 'getEventPostmortem').mockResolvedValueOnce({
+			event: restrictedEmpty,
+			postmortem: null,
+			snapshot: null
+		});
+
+		const { unmount } = render(IncidentPostmortemModal, {
+			props: {
+				event: restrictedEmpty,
+				canManageAlerts: true,
+				onClose: vi.fn()
+			}
+		});
+
+		await waitFor(() => {
+			const panel = screen.getByTestId('incident-modal-top-processes');
+			expect(panel).toHaveTextContent('Top processes unavailable');
+			expect(panel).toHaveTextContent('hidepid');
+		});
+		unmount();
+
+		const restrictedPartial: forensicsApi.AlertEvent = {
+			...sampleEvent,
+			top_processes: [
+				{ pid: 4040, user: 'monitor', comm: 'worker', cpu_pct: 42.0, mem_pct: 14.5 }
+			],
+			top_processes_restricted: true
+		};
+		vi.spyOn(forensicsApi, 'getEventPostmortem').mockResolvedValueOnce({
+			event: restrictedPartial,
+			postmortem: null,
+			snapshot: null
+		});
+		render(IncidentPostmortemModal, {
+			props: {
+				event: restrictedPartial,
+				canManageAlerts: true,
+				onClose: vi.fn()
+			}
+		});
+
+		await waitFor(() => {
+			const panel = screen.getByTestId('incident-modal-top-processes');
+			expect(panel).toHaveTextContent('(partial — own user only)');
+			expect(panel).toHaveTextContent('worker');
+		});
+	});
 });

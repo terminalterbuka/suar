@@ -20,6 +20,7 @@ export interface AlertEvent {
 	resolved_at?: string | null;
 	created_at: string;
 	top_processes?: AlertTopProcess[];
+	top_processes_restricted?: boolean;
 	has_forensics: boolean;
 	forensics_status?: ForensicsStatus | '';
 	has_postmortem: boolean;

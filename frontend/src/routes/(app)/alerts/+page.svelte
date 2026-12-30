@@ -911,11 +911,12 @@
 													{/if}
 												</td>
 											</tr>
-											{#if incident.top_processes && incident.top_processes.length > 0}
+											{#if (incident.top_processes && incident.top_processes.length > 0) || incident.top_processes_restricted}
 												<tr class="bg-muted/10">
 													<td colspan="7" class="px-4 pb-3 pt-1">
 														<TopProcessesTable
 															processes={incident.top_processes}
+															restricted={incident.top_processes_restricted}
 															compact
 															testId={`incident-top-processes-${incident.ruleId}-${incident.serverId}`}
 														/>
@@ -1072,11 +1073,12 @@
 													{/if}
 												</td>
 											</tr>
-											{#if delivery.top_processes && delivery.top_processes.length > 0}
+											{#if (delivery.top_processes && delivery.top_processes.length > 0) || delivery.top_processes_restricted}
 												<tr class="bg-muted/10">
 													<td colspan="6" class="px-4 pb-3 pt-1">
 														<TopProcessesTable
 															processes={delivery.top_processes}
+															restricted={delivery.top_processes_restricted}
 															compact
 															testId={`delivery-top-processes-${delivery.id}`}
 														/>

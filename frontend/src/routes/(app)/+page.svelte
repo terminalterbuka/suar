@@ -224,7 +224,7 @@
 		return parsed !== undefined && pageSizeOptions.includes(parsed) ? parsed : undefined;
 	}
 
-	function paramsFromUrl(url: URL): FleetQueryParams {
+	function paramsFromUrl(url: { searchParams: { get(name: string): string | null } }): FleetQueryParams {
 		const sp = url.searchParams;
 		const q = sp.get('q')?.trim();
 		const health = sp.get('health');
@@ -255,7 +255,7 @@
 	}
 
 	function urlFor(params: FleetQueryParams): URL {
-		const url = new URL(page.url);
+		const url = new URL(page.url.href);
 		put(url, 'q', params.q, '');
 		put(url, 'groupId', params.groupId, null);
 		put(url, 'tagId', params.tagId, null);
@@ -279,8 +279,8 @@
 		goto(
 			urlFor(merged),
 			replace
-				? { replaceState: true, keepFocus: true, noScroll: true }
-				: { keepFocus: true, noScroll: true }
+				? { replace: true, reset: false }
+				: { reset: false }
 		);
 	}
 

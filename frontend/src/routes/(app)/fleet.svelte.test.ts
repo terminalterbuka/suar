@@ -266,7 +266,7 @@ describe('fleet URL contract', () => {
 		await chooseSelectOption('Direction', 'Descending');
 		expect(lastGotoUrl().searchParams.get('dir')).toBe('desc');
 		const call = vi.mocked(goto).mock.calls.at(-1);
-		expect(call?.[1]).toEqual({ keepFocus: true, noScroll: true });
+		expect(call?.[1]).toEqual({ reset: false });
 	});
 
 	it('resets pagination when a filter changes', async () => {
@@ -391,9 +391,8 @@ describe('D-2 debounce lifecycle', () => {
 		vi.advanceTimersByTime(300);
 		expect(vi.mocked(goto)).toHaveBeenCalledTimes(1);
 		expect(vi.mocked(goto)).toHaveBeenLastCalledWith(expect.any(URL), {
-			replaceState: true,
-			keepFocus: true,
-			noScroll: true
+			replace: true,
+			reset: false
 		});
 		expect(lastGotoUrl().searchParams.get('q')).toBe('debounced');
 	});
@@ -409,9 +408,8 @@ describe('D-2 debounce lifecycle', () => {
 		fireEvent.input(input, { target: { value: 'web' } });
 		vi.advanceTimersByTime(300);
 		expect(vi.mocked(goto)).toHaveBeenCalledWith(expect.any(URL), {
-			replaceState: true,
-			keepFocus: true,
-			noScroll: true
+			replace: true,
+			reset: false
 		});
 
 		// Simulate SvelteKit afterNavigate reload while fetch is in flight and user keeps typing

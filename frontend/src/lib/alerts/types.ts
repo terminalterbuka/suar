@@ -70,6 +70,7 @@ export interface AlertIncident {
 	acknowledgedBy: number | null;
 	acknowledgedByUsername: string | null;
 	top_processes?: AlertTopProcess[];
+	top_processes_restricted?: boolean;
 	updatedAt: string;
 }
 
@@ -94,6 +95,7 @@ export interface AlertDelivery {
 	httpStatus: number | null;
 	errorMessage: string;
 	top_processes?: AlertTopProcess[];
+	top_processes_restricted?: boolean;
 	createdAt: string;
 }
 

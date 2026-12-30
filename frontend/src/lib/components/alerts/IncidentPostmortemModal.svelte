@@ -299,9 +299,10 @@
 					{/if}
 				</div>
 			{:else}
-				{#if activeEvent?.top_processes && activeEvent.top_processes.length > 0}
+				{#if (activeEvent?.top_processes && activeEvent.top_processes.length > 0) || activeEvent?.top_processes_restricted}
 					<TopProcessesTable
 						processes={activeEvent.top_processes}
+						restricted={activeEvent.top_processes_restricted}
 						testId="incident-modal-top-processes"
 					/>
 				{/if}
