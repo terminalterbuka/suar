@@ -49,23 +49,24 @@ type overviewSummaryDTO struct {
 }
 
 type alertStateDTO struct {
-	RuleID                 int64    `json:"ruleId"`
-	RuleName               string   `json:"ruleName"`
-	Severity               string   `json:"severity"`
-	Condition              string   `json:"condition"`
-	Threshold              *float64 `json:"threshold"`
-	ServerID               int64    `json:"serverId"`
-	ServerName             string   `json:"serverName"`
-	Status                 string   `json:"status"`
-	BreachCount            int      `json:"breachCount"`
-	LastValue              *float64 `json:"lastValue"`
-	Summary                string   `json:"summary"`
-	FiredAt                *string  `json:"firedAt"`
-	LastNotifiedAt         *string  `json:"lastNotifiedAt"`
-	AcknowledgedAt         *string  `json:"acknowledgedAt"`
-	AcknowledgedBy         *int64   `json:"acknowledgedBy"`
-	AcknowledgedByUsername *string  `json:"acknowledgedByUsername"`
-	UpdatedAt              string   `json:"updatedAt"`
+	RuleID                 int64               `json:"ruleId"`
+	RuleName               string              `json:"ruleName"`
+	Severity               string              `json:"severity"`
+	Condition              string              `json:"condition"`
+	Threshold              *float64            `json:"threshold"`
+	ServerID               int64               `json:"serverId"`
+	ServerName             string              `json:"serverName"`
+	Status                 string              `json:"status"`
+	BreachCount            int                 `json:"breachCount"`
+	LastValue              *float64            `json:"lastValue"`
+	Summary                string              `json:"summary"`
+	FiredAt                *string             `json:"firedAt"`
+	LastNotifiedAt         *string             `json:"lastNotifiedAt"`
+	AcknowledgedAt         *string             `json:"acknowledgedAt"`
+	AcknowledgedBy         *int64              `json:"acknowledgedBy"`
+	AcknowledgedByUsername *string             `json:"acknowledgedByUsername"`
+	TopProcesses           []alerts.TopProcess `json:"top_processes,omitempty"`
+	UpdatedAt              string              `json:"updatedAt"`
 }
 
 type alertsOverviewResponse struct {
@@ -78,21 +79,22 @@ type acknowledgeIncidentResponse struct {
 }
 
 type deliveryDTO struct {
-	ID             int64  `json:"id"`
-	RuleID         *int64 `json:"ruleId"`
-	RuleName       string `json:"ruleName"`
-	ServerID       *int64 `json:"serverId"`
-	ServerName     string `json:"serverName"`
-	ChannelID      *int64 `json:"channelId"`
-	ChannelName    string `json:"channelName"`
-	ChannelKind    string `json:"channelKind"`
-	EventType      string `json:"eventType"`
-	Severity       string `json:"severity"`
-	Summary        string `json:"summary"`
-	DeliveryStatus string `json:"deliveryStatus"`
-	HTTPStatus     *int   `json:"httpStatus"`
-	ErrorMessage   string `json:"errorMessage"`
-	CreatedAt      string `json:"createdAt"`
+	ID             int64               `json:"id"`
+	RuleID         *int64              `json:"ruleId"`
+	RuleName       string              `json:"ruleName"`
+	ServerID       *int64              `json:"serverId"`
+	ServerName     string              `json:"serverName"`
+	ChannelID      *int64              `json:"channelId"`
+	ChannelName    string              `json:"channelName"`
+	ChannelKind    string              `json:"channelKind"`
+	EventType      string              `json:"eventType"`
+	Severity       string              `json:"severity"`
+	Summary        string              `json:"summary"`
+	DeliveryStatus string              `json:"deliveryStatus"`
+	HTTPStatus     *int                `json:"httpStatus"`
+	ErrorMessage   string              `json:"errorMessage"`
+	TopProcesses   []alerts.TopProcess `json:"top_processes,omitempty"`
+	CreatedAt      string              `json:"createdAt"`
 }
 
 type deliveriesPaginationDTO struct {
@@ -301,6 +303,7 @@ func toAlertStateDTO(item alerts.AlertStateItem) alertStateDTO {
 		AcknowledgedAt:         timeOrNilTime(item.AcknowledgedAt),
 		AcknowledgedBy:         item.AcknowledgedBy,
 		AcknowledgedByUsername: item.AcknowledgedByUsername,
+		TopProcesses:           item.TopProcesses,
 		UpdatedAt:              timeString(item.UpdatedAt),
 	}
 }
@@ -321,6 +324,7 @@ func toDeliveryDTO(d alerts.DeliveryRecord) deliveryDTO {
 		DeliveryStatus: d.DeliveryStatus,
 		HTTPStatus:     d.HTTPStatus,
 		ErrorMessage:   d.ErrorMessage,
+		TopProcesses:   d.TopProcesses,
 		CreatedAt:      timeString(d.CreatedAt),
 	}
 }

@@ -576,3 +576,99 @@ func TestAuditEventsEndpointValidationAndMapping(t *testing.T) {
 		t.Fatalf("resp metadata = %+v", resp)
 	}
 }
+
+func TestUsersAndAuthMeExposeIsOwner(t *testing.T) {
+	now := time.Now().UTC()
+	usersSvc := &fakeUsersService{
+		listResult: auth.UserListResult{
+			Users: []auth.UserRecord{
+				{User: auth.User{ID: 1, Username: "primary_admin", Role: auth.RoleAdmin, AccessScope: auth.AccessScopeAll, CreatedAt: now, UpdatedAt: now}, IsPrimary: true},
+				{User: auth.User{ID: 2, Username: "extra_admin", Role: auth.RoleAdmin, AccessScope: auth.AccessScopeAll, CreatedAt: now, UpdatedAt: now}, IsPrimary: false},
+				{User: auth.User{ID: 3, Username: "op_user", Role: auth.RoleOperator, AccessScope: auth.AccessScopeAll, CreatedAt: now, UpdatedAt: now}, IsPrimary: false},
+				{User: auth.User{ID: 4, Username: "view_user", Role: auth.RoleViewer, AccessScope: auth.AccessScopeAll, CreatedAt: now, UpdatedAt: now}, IsPrimary: false},
+			},
+			Summary: auth.UserSummary{Total: 4, Active: 4, Admins: 2},
+		},
+		createResult: auth.UserRecord{
+			User:      auth.User{ID: 5, Username: "new_op", Role: auth.RoleOperator, AccessScope: auth.AccessScopeAll, CreatedAt: now, UpdatedAt: now},
+			IsPrimary: false,
+		},
+	}
+
+	// Primary admin calling GET /api/v1/auth/me and GET /api/v1/users.
+	primaryAuth := &fakeAuth{
+		loginUser: auth.Identity{ID: 1, Username: "primary_admin", Role: auth.RoleAdmin, IsOwner: true, AccessScope: auth.AccessScopeAll},
+	}
+	hPrimary := NewHandler(Deps{
+		Log:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Auth:  primaryAuth,
+		Users: usersSvc,
+	})
+
+	meRec := doAuthReq(hPrimary, http.MethodGet, "/api/v1/auth/me", "", "", true)
+	if meRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/auth/me = %d: %s", meRec.Code, meRec.Body.String())
+	}
+	var meResp map[string]any
+	if err := json.Unmarshal(meRec.Body.Bytes(), &meResp); err != nil {
+		t.Fatalf("decode me: %v", err)
+	}
+	if got, ok := meResp["is_owner"].(bool); !ok || !got {
+		t.Fatalf("primary admin /auth/me is_owner = %v (ok=%v), want true (body=%s)", got, ok, meRec.Body.String())
+	}
+
+	// Non-primary admin calling GET /api/v1/auth/me returns is_owner: false.
+	secondAuth := &fakeAuth{
+		loginUser: auth.Identity{ID: 2, Username: "extra_admin", Role: auth.RoleAdmin, IsOwner: false, AccessScope: auth.AccessScopeAll},
+	}
+	hSecond := NewHandler(Deps{
+		Log:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Auth:  secondAuth,
+		Users: usersSvc,
+	})
+	meRec2 := doAuthReq(hSecond, http.MethodGet, "/api/v1/auth/me", "", "", true)
+	if meRec2.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/auth/me (second admin) = %d: %s", meRec2.Code, meRec2.Body.String())
+	}
+	var meResp2 map[string]any
+	if err := json.Unmarshal(meRec2.Body.Bytes(), &meResp2); err != nil {
+		t.Fatalf("decode me 2: %v", err)
+	}
+	if got, ok := meResp2["is_owner"].(bool); !ok || got {
+		t.Fatalf("second admin /auth/me is_owner = %v (ok=%v), want false (body=%s)", got, ok, meRec2.Body.String())
+	}
+
+	// GET /api/v1/users exposes is_owner=true only on primary admin.
+	listRec := doAuthReq(hPrimary, http.MethodGet, "/api/v1/users", "", "", true)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/users = %d: %s", listRec.Code, listRec.Body.String())
+	}
+	var listResp struct {
+		Users []map[string]any `json:"users"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode users: %v", err)
+	}
+	if len(listResp.Users) != 4 {
+		t.Fatalf("got %d users, want 4", len(listResp.Users))
+	}
+	for i, want := range []bool{true, false, false, false} {
+		got, ok := listResp.Users[i]["is_owner"].(bool)
+		if !ok || got != want {
+			t.Fatalf("users[%d] is_owner = %v (ok=%v), want %v", i, got, ok, want)
+		}
+	}
+
+	// POST /api/v1/users includes is_owner: false on newly created non-primary user.
+	createRec := doAuthReq(hPrimary, http.MethodPost, "/api/v1/users", `{"username":"new_op","password":"validpassword123","role":"operator"}`, "http://suar.example", true)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/users = %d: %s", createRec.Code, createRec.Body.String())
+	}
+	var createResp map[string]any
+	if err := json.Unmarshal(createRec.Body.Bytes(), &createResp); err != nil {
+		t.Fatalf("decode create user: %v", err)
+	}
+	if got, ok := createResp["is_owner"].(bool); !ok || got {
+		t.Fatalf("created user is_owner = %v (ok=%v), want false (body=%s)", got, ok, createRec.Body.String())
+	}
+}

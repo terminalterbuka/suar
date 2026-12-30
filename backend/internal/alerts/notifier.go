@@ -437,12 +437,17 @@ func formatTelegramMessage(p NotificationPayload) string {
 	if p.Event == EventTest {
 		return fmt.Sprintf("[Suar] Test notification\n%s\nTime: %s", p.Summary, ts)
 	}
+	topBlock := FormatTopProcessesText(p.TopProcesses)
+	if topBlock != "" {
+		return fmt.Sprintf("[%s] %s: %s\nServer: %s\n%s\n%s\nTime: %s",
+			strings.ToUpper(p.Severity), strings.ToUpper(p.Event), p.RuleName, p.Server, p.Summary, topBlock, ts)
+	}
 	return fmt.Sprintf("[%s] %s: %s\nServer: %s\n%s\nTime: %s",
 		strings.ToUpper(p.Severity), strings.ToUpper(p.Event), p.RuleName, p.Server, p.Summary, ts)
 }
 
 func (n *Notifier) sendTelegram(ctx context.Context, cfg ChannelSecretConfig, payload NotificationPayload) SendResult {
-	return n.postTelegramMessage(ctx, cfg, formatTelegramMessage(payload))
+	return n.postTelegramMessage(ctx, cfg, truncateRunes(formatTelegramMessage(payload), maxTelegramMessageRunes))
 }
 
 func (n *Notifier) postTelegramMessage(ctx context.Context, cfg ChannelSecretConfig, text string) SendResult {
@@ -508,14 +513,15 @@ func (n *Notifier) postTelegramMessage(ctx context.Context, cfg ChannelSecretCon
 }
 
 type webhookBody struct {
-	Event     string             `json:"event"`
-	Severity  string             `json:"severity"`
-	Rule      webhookRulePayload `json:"rule"`
-	Server    webhookServerInfo  `json:"server"`
-	Summary   string             `json:"summary"`
-	Value     *float64           `json:"value"`
-	Threshold *float64           `json:"threshold"`
-	Timestamp string             `json:"timestamp"`
+	Event        string             `json:"event"`
+	Severity     string             `json:"severity"`
+	Rule         webhookRulePayload `json:"rule"`
+	Server       webhookServerInfo  `json:"server"`
+	Summary      string             `json:"summary"`
+	Value        *float64           `json:"value"`
+	Threshold    *float64           `json:"threshold"`
+	TopProcesses []TopProcess       `json:"top_processes,omitempty"`
+	Timestamp    string             `json:"timestamp"`
 }
 
 type webhookRulePayload struct {
@@ -559,10 +565,11 @@ func (n *Notifier) sendWebhook(ctx context.Context, cfg ChannelSecretConfig, pay
 			ID:   payload.ServerID,
 			Name: payload.Server,
 		},
-		Summary:   payload.Summary,
-		Value:     payload.Value,
-		Threshold: payload.Threshold,
-		Timestamp: payload.Timestamp.UTC().Format(time.RFC3339),
+		Summary:      payload.Summary,
+		Value:        payload.Value,
+		Threshold:    payload.Threshold,
+		TopProcesses: SanitizeTopProcesses(payload.TopProcesses, payload.Condition),
+		Timestamp:    payload.Timestamp.UTC().Format(time.RFC3339),
 	})
 }
 

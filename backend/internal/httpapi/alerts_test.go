@@ -357,3 +357,116 @@ func TestAlertsErrorMapping(t *testing.T) {
 		}
 	}
 }
+
+func TestAlertsOverviewAndDeliveriesTopProcessesDTO(t *testing.T) {
+	now := time.Now().UTC()
+	rid := int64(10)
+	sid := int64(20)
+	procs := []alerts.TopProcess{
+		{PID: 1234, User: "mysql", Comm: "mysqld", CPUPct: 84.2, MemPct: 12.1},
+	}
+	svc := &fakeAlertsService{
+		overviewResult: alerts.Overview{
+			Summary: alerts.OverviewSummary{FiringCount: 2},
+			Firing: []alerts.AlertStateItem{
+				{
+					RuleID:       rid,
+					RuleName:     "High CPU",
+					Severity:     alerts.SeverityCritical,
+					Condition:    alerts.ConditionCPUHigh,
+					ServerID:     sid,
+					ServerName:   "db-01",
+					Status:       alerts.StateFiring,
+					Summary:      "CPU usage 94.0% >= 90.0%",
+					TopProcesses: procs,
+					UpdatedAt:    now,
+				},
+				{
+					RuleID:     11,
+					RuleName:   "Disk High",
+					Severity:   alerts.SeverityWarning,
+					Condition:  alerts.ConditionDiskHigh,
+					ServerID:   sid,
+					ServerName: "db-01",
+					Status:     alerts.StateFiring,
+					Summary:    "Disk usage 91.0% >= 85.0%",
+					UpdatedAt:  now,
+				},
+			},
+		},
+		deliveriesResult: alerts.DeliveryPage{
+			Items: []alerts.DeliveryRecord{
+				{
+					ID:             1,
+					RuleID:         &rid,
+					RuleName:       "High CPU",
+					ServerID:       &sid,
+					ServerName:     "db-01",
+					ChannelName:    "Ops Webhook",
+					ChannelKind:    alerts.KindWebhook,
+					EventType:      alerts.EventFiring,
+					Severity:       alerts.SeverityCritical,
+					Summary:        "CPU usage 94.0% >= 90.0%",
+					DeliveryStatus: alerts.DeliverySent,
+					TopProcesses:   procs,
+					CreatedAt:      now,
+				},
+				{
+					ID:             2,
+					RuleName:       "Disk High",
+					ServerName:     "db-01",
+					ChannelName:    "Ops Webhook",
+					ChannelKind:    alerts.KindWebhook,
+					EventType:      alerts.EventFiring,
+					Severity:       alerts.SeverityWarning,
+					Summary:        "Disk usage 91.0% >= 85.0%",
+					DeliveryStatus: alerts.DeliverySent,
+					CreatedAt:      now,
+				},
+			},
+			Pagination: alerts.Pagination{Page: 1, PageSize: 25, Total: 2, TotalPages: 1},
+		},
+	}
+
+	h := newAlertsHandler(auth.RoleViewer, svc)
+
+	ovRec := doAuthReq(h, http.MethodGet, "/api/v1/alerts/overview", "", "", true)
+	if ovRec.Code != http.StatusOK {
+		t.Fatalf("GET overview = %d: %s", ovRec.Code, ovRec.Body.String())
+	}
+	var ovResp struct {
+		Firing []map[string]any `json:"firing"`
+	}
+	if err := json.Unmarshal(ovRec.Body.Bytes(), &ovResp); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+	if len(ovResp.Firing) != 2 {
+		t.Fatalf("got %d firing items, want 2", len(ovResp.Firing))
+	}
+	if _, present := ovResp.Firing[0]["top_processes"]; !present {
+		t.Fatalf("expected top_processes on CPU alert state: %s", ovRec.Body.String())
+	}
+	if _, present := ovResp.Firing[1]["top_processes"]; present {
+		t.Fatalf("expected top_processes omitted on non-CPU alert state: %s", ovRec.Body.String())
+	}
+
+	delRec := doAuthReq(h, http.MethodGet, "/api/v1/alerts/deliveries", "", "", true)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("GET deliveries = %d: %s", delRec.Code, delRec.Body.String())
+	}
+	var delResp struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(delRec.Body.Bytes(), &delResp); err != nil {
+		t.Fatalf("decode deliveries: %v", err)
+	}
+	if len(delResp.Items) != 2 {
+		t.Fatalf("got %d delivery items, want 2", len(delResp.Items))
+	}
+	if _, present := delResp.Items[0]["top_processes"]; !present {
+		t.Fatalf("expected top_processes on CPU delivery: %s", delRec.Body.String())
+	}
+	if _, present := delResp.Items[1]["top_processes"]; present {
+		t.Fatalf("expected top_processes omitted on Disk delivery: %s", delRec.Body.String())
+	}
+}

@@ -41,24 +41,35 @@ type CommandRunner interface {
 	Run(ctx context.Context, serverID int64, command string, maxBytes int) (string, error)
 }
 
+// TopProcess is a sanitized, comm-only process entry persisted on firing
+// CPU/Memory alert events.
+type TopProcess struct {
+	PID    int     `json:"pid"`
+	User   string  `json:"user"`
+	Comm   string  `json:"comm"`
+	CPUPct float64 `json:"cpu_pct"`
+	MemPct float64 `json:"mem_pct"`
+}
+
 // AlertEvent represents a persisted firing incident lifecycle record.
 type AlertEvent struct {
-	ID               int64      `json:"id"`
-	RuleID           *int64     `json:"rule_id,omitempty"`
-	RuleName         string     `json:"rule_name"`
-	Condition        string     `json:"condition"`
-	Severity         string     `json:"severity"`
-	ServerID         int64      `json:"server_id"`
-	ServerName       string     `json:"server_name"`
-	ServerHostname   string     `json:"server_hostname,omitempty"`
-	Summary          string     `json:"summary"`
-	FiredAt          time.Time  `json:"fired_at"`
-	ResolvedAt       *time.Time `json:"resolved_at,omitempty"`
-	CreatedAt        time.Time  `json:"created_at"`
-	HasForensics     bool       `json:"has_forensics"`
-	ForensicsStatus  string     `json:"forensics_status,omitempty"`
-	HasPostmortem    bool       `json:"has_postmortem"`
-	PostmortemStatus string     `json:"postmortem_status,omitempty"`
+	ID               int64        `json:"id"`
+	RuleID           *int64       `json:"rule_id,omitempty"`
+	RuleName         string       `json:"rule_name"`
+	Condition        string       `json:"condition"`
+	Severity         string       `json:"severity"`
+	ServerID         int64        `json:"server_id"`
+	ServerName       string       `json:"server_name"`
+	ServerHostname   string       `json:"server_hostname,omitempty"`
+	Summary          string       `json:"summary"`
+	FiredAt          time.Time    `json:"fired_at"`
+	ResolvedAt       *time.Time   `json:"resolved_at,omitempty"`
+	CreatedAt        time.Time    `json:"created_at"`
+	TopProcesses     []TopProcess `json:"top_processes,omitempty"`
+	HasForensics     bool         `json:"has_forensics"`
+	ForensicsStatus  string       `json:"forensics_status,omitempty"`
+	HasPostmortem    bool         `json:"has_postmortem"`
+	PostmortemStatus string       `json:"postmortem_status,omitempty"`
 }
 
 // Section is one parsed diagnostic output section inside a forensic snapshot.

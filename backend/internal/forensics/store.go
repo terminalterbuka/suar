@@ -58,7 +58,7 @@ const (
 	sqlGetAlertEventByID = `
 		SELECT e.id, e.rule_id, e.rule_name, e.condition, e.severity,
 		       e.server_id, e.server_name, COALESCE(srv.hostname, ''),
-		       e.summary, e.fired_at, e.resolved_at, e.created_at,
+		       e.summary, e.fired_at, e.resolved_at, e.created_at, e.top_processes,
 		       (fs.id IS NOT NULL) AS has_forensics,
 		       COALESCE(fs.status, '') AS forensics_status,
 		       (pm.id IS NOT NULL) AS has_postmortem,
@@ -72,7 +72,7 @@ const (
 	sqlListAllAlertEvents = `
 		SELECT e.id, e.rule_id, e.rule_name, e.condition, e.severity,
 		       e.server_id, e.server_name, COALESCE(srv.hostname, ''),
-		       e.summary, e.fired_at, e.resolved_at, e.created_at,
+		       e.summary, e.fired_at, e.resolved_at, e.created_at, e.top_processes,
 		       (fs.id IS NOT NULL) AS has_forensics,
 		       COALESCE(fs.status, '') AS forensics_status,
 		       (pm.id IS NOT NULL) AS has_postmortem,
@@ -87,7 +87,7 @@ const (
 	sqlListScopedAlertEvents = `
 		SELECT e.id, e.rule_id, e.rule_name, e.condition, e.severity,
 		       e.server_id, e.server_name, COALESCE(srv.hostname, ''),
-		       e.summary, e.fired_at, e.resolved_at, e.created_at,
+		       e.summary, e.fired_at, e.resolved_at, e.created_at, e.top_processes,
 		       (fs.id IS NOT NULL) AS has_forensics,
 		       COALESCE(fs.status, '') AS forensics_status,
 		       (pm.id IS NOT NULL) AS has_postmortem,
@@ -159,10 +159,11 @@ func scanAlertEvent(row interface{ Scan(...any) error }) (AlertEvent, error) {
 	var e AlertEvent
 	var ruleID sql.NullInt64
 	var resolvedAt sql.NullTime
+	var topProcessesRaw []byte
 	if err := row.Scan(
 		&e.ID, &ruleID, &e.RuleName, &e.Condition, &e.Severity,
 		&e.ServerID, &e.ServerName, &e.ServerHostname,
-		&e.Summary, &e.FiredAt, &resolvedAt, &e.CreatedAt,
+		&e.Summary, &e.FiredAt, &resolvedAt, &e.CreatedAt, &topProcessesRaw,
 		&e.HasForensics, &e.ForensicsStatus, &e.HasPostmortem, &e.PostmortemStatus,
 	); err != nil {
 		return AlertEvent{}, err
@@ -176,6 +177,12 @@ func scanAlertEvent(row interface{ Scan(...any) error }) (AlertEvent, error) {
 	if resolvedAt.Valid {
 		t := resolvedAt.Time.UTC()
 		e.ResolvedAt = &t
+	}
+	if len(topProcessesRaw) > 0 {
+		var procs []TopProcess
+		if err := json.Unmarshal(topProcessesRaw, &procs); err == nil && len(procs) > 0 {
+			e.TopProcesses = procs
+		}
 	}
 	return e, nil
 }

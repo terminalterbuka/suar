@@ -41,6 +41,7 @@ type User struct {
 	Username      string
 	PasswordHash  string
 	Role          Role
+	IsOwner       bool
 	TOTPEnabled   bool
 	AccessScope   string
 	AllowedGroups []ScopeRef
@@ -77,6 +78,7 @@ type Identity struct {
 	ID            int64      `json:"id"`
 	Username      string     `json:"username"`
 	Role          Role       `json:"role"`
+	IsOwner       bool       `json:"is_owner"`
 	TOTPEnabled   bool       `json:"totpEnabled"`
 	AccessScope   string     `json:"accessScope"`
 	AllowedGroups []ScopeRef `json:"allowedGroups"`
@@ -122,6 +124,7 @@ func (u User) identity() Identity {
 		ID:            u.ID,
 		Username:      u.Username,
 		Role:          u.Role,
+		IsOwner:       u.IsOwner,
 		TOTPEnabled:   u.TOTPEnabled,
 		AccessScope:   normalizeAccessScope(u.AccessScope),
 		AllowedGroups: nonNilScopeRefs(u.AllowedGroups),

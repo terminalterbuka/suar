@@ -257,6 +257,7 @@ func serve() error {
 		InApp:              &inAppAlertBridge{store: notifStore, hub: notifHub},
 		Maintenance:        maintenanceSvc,
 		Forensics:          forensicsCollector,
+		ProcessCapturer:    alerts.NewSSHProcessCapturer(sshProcessRunner{servers: serverSvc, mgr: sshMgr}),
 	})
 	alertsSvc.Start()
 	probePolicy, err := probes.NewIPPolicy(cfg.ProbeAllowedCIDRs)
@@ -538,6 +539,31 @@ func serve() error {
 	}
 	log.Info("shutdown complete")
 	return nil
+}
+
+type sshProcessRunner struct {
+	servers *server.Service
+	mgr     *ssh.Manager
+}
+
+func (r sshProcessRunner) Run(ctx context.Context, serverID int64, command string, maxBytes int) (string, error) {
+	dialReq, _, err := r.servers.TerminalDialRequest(ctx, serverID)
+	if err != nil {
+		return "", err
+	}
+	sess, err := r.mgr.OpenRuntimeSession(ctx, dialReq)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = sess.Close() }()
+	res, err := sess.Run(ctx, command, ssh.RuntimeCommandOptions{
+		Timeout:  alerts.DefaultTopProcessTimeout,
+		MaxBytes: maxBytes,
+	})
+	if err != nil {
+		return string(res.Stdout), err
+	}
+	return string(res.Stdout), nil
 }
 
 type sshForensicsRunner struct {

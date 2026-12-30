@@ -59,6 +59,7 @@ type userDTO struct {
 	Role           string      `json:"role"`
 	Status         string      `json:"status"`
 	IsPrimary      bool        `json:"isPrimary"`
+	IsOwner        bool        `json:"is_owner"`
 	TOTPEnabled    bool        `json:"totpEnabled"`
 	AccessScope    string      `json:"accessScope"`
 	AllowedGroups  []orgRefDTO `json:"allowedGroups"`
@@ -115,6 +116,7 @@ func toUserDTO(r auth.UserRecord) userDTO {
 		Role:           string(r.Role),
 		Status:         status,
 		IsPrimary:      r.IsPrimary,
+		IsOwner:        r.IsPrimary,
 		TOTPEnabled:    r.TOTPEnabled,
 		AccessScope:    accessScope,
 		AllowedGroups:  toScopeRefDTOs(r.AllowedGroups),

@@ -371,6 +371,13 @@ func (s *Service) VerifyLoginTwoFactor(ctx context.Context, clientKey, challenge
 		if err := loadUserScopeExec(ctx, tx, &u); err != nil {
 			return err
 		}
+		if u.Role == RoleAdmin {
+			primaryID, err := primaryAdminIDTx(ctx, tx)
+			if err != nil {
+				return err
+			}
+			u.IsOwner = primaryID > 0 && u.ID == primaryID
+		}
 		identity = u.identity()
 		sessionToken = tok
 		outErr = nil

@@ -285,6 +285,7 @@ type AlertStateItem struct {
 	AcknowledgedAt         *time.Time
 	AcknowledgedBy         *int64
 	AcknowledgedByUsername *string
+	TopProcesses           []TopProcess
 	UpdatedAt              time.Time
 }
 
@@ -332,6 +333,7 @@ type DeliveryRecord struct {
 	DeliveryStatus string
 	HTTPStatus     *int
 	ErrorMessage   string
+	TopProcesses   []TopProcess
 	CreatedAt      time.Time
 }
 
@@ -351,17 +353,18 @@ type DeliveryPage struct {
 
 // NotificationPayload is the domain event passed to the notifier.
 type NotificationPayload struct {
-	Event     string
-	Severity  string
-	RuleID    int64
-	RuleName  string
-	Condition string
-	Threshold *float64
-	ServerID  int64
-	Server    string
-	Summary   string
-	Value     *float64
-	Timestamp time.Time
+	Event        string
+	Severity     string
+	RuleID       int64
+	RuleName     string
+	Condition    string
+	Threshold    *float64
+	ServerID     int64
+	Server       string
+	Summary      string
+	Value        *float64
+	TopProcesses []TopProcess
+	Timestamp    time.Time
 }
 
 // SendResult captures the sanitized result of one outbound delivery attempt.

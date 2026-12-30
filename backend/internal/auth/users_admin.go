@@ -66,6 +66,7 @@ func (r UserRecord) MarshalJSON() ([]byte, error) {
 		Role           Role       `json:"role"`
 		Status         string     `json:"status"`
 		IsPrimary      bool       `json:"isPrimary"`
+		IsOwner        bool       `json:"is_owner"`
 		TOTPEnabled    bool       `json:"totpEnabled"`
 		AccessScope    string     `json:"accessScope"`
 		AllowedGroups  []ScopeRef `json:"allowedGroups"`
@@ -81,6 +82,7 @@ func (r UserRecord) MarshalJSON() ([]byte, error) {
 		Role:           r.Role,
 		Status:         status,
 		IsPrimary:      r.IsPrimary,
+		IsOwner:        r.IsPrimary,
 		TOTPEnabled:    r.TOTPEnabled,
 		AccessScope:    normalizeAccessScope(r.AccessScope),
 		AllowedGroups:  nonNilScopeRefs(r.AllowedGroups),
@@ -344,10 +346,12 @@ func userRecordByIDTx(ctx context.Context, tx *sql.Tx, userID int64, now time.Ti
 	if err != nil {
 		return UserRecord{}, err
 	}
+	isPrimary := primaryID > 0 && u.ID == primaryID
+	u.IsOwner = isPrimary
 	return UserRecord{
 		User:           u,
 		ActiveSessions: activeSessions,
-		IsPrimary:      primaryID > 0 && u.ID == primaryID,
+		IsPrimary:      isPrimary,
 	}, nil
 }
 
@@ -644,7 +648,16 @@ func (s *UserService) CreateUser(ctx context.Context, actorID int64, username, p
 		}, now); err != nil {
 			return err
 		}
-		rec = UserRecord{User: u, ActiveSessions: 0}
+		var isPrimary bool
+		if u.Role == RoleAdmin {
+			primaryID, err := primaryAdminIDTx(ctx, tx)
+			if err != nil {
+				return err
+			}
+			isPrimary = primaryID > 0 && u.ID == primaryID
+			u.IsOwner = isPrimary
+		}
+		rec = UserRecord{User: u, ActiveSessions: 0, IsPrimary: isPrimary}
 		return nil
 	})
 	return rec, err

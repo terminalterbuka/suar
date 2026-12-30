@@ -37,33 +37,37 @@ const (
 
 // ServiceOptions configures the alerting service, notifier, and background evaluator.
 type ServiceOptions struct {
-	DB                 *sql.DB
-	Vault              *vault.Vault
-	Audit              auditWriter
-	Log                *slog.Logger
-	TelegramAPIBaseURL string
-	AllowInsecureHTTP  bool
-	HTTPTimeout        time.Duration
-	Workers            int
-	QueueSize          int
-	Clock              func() time.Time
-	InApp              InAppNotifier
-	Maintenance        MaintenanceSuppressor
-	Forensics          ForensicsTrigger
+	DB                    *sql.DB
+	Vault                 *vault.Vault
+	Audit                 auditWriter
+	Log                   *slog.Logger
+	TelegramAPIBaseURL    string
+	AllowInsecureHTTP     bool
+	HTTPTimeout           time.Duration
+	Workers               int
+	QueueSize             int
+	Clock                 func() time.Time
+	InApp                 InAppNotifier
+	Maintenance           MaintenanceSuppressor
+	Forensics             ForensicsTrigger
+	ProcessCapturer       ProcessCapturer
+	ProcessCaptureTimeout time.Duration
 }
 
 // Service coordinates alerting CRUD, state evaluation, notification dispatch,
 // and background evaluation triggers from monitoring snapshot updates.
 type Service struct {
-	store             *Store
-	notifier          *Notifier
-	inApp             InAppNotifier
-	maintenance       MaintenanceSuppressor
-	forensics         ForensicsTrigger
-	log               *slog.Logger
-	allowInsecureHTTP bool
-	workers           int
-	queueSize         int
+	store                 *Store
+	notifier              *Notifier
+	inApp                 InAppNotifier
+	maintenance           MaintenanceSuppressor
+	forensics             ForensicsTrigger
+	processCapturer       ProcessCapturer
+	processCaptureTimeout time.Duration
+	log                   *slog.Logger
+	allowInsecureHTTP     bool
+	workers               int
+	queueSize             int
 
 	evalMu sync.Mutex
 
@@ -104,19 +108,25 @@ func NewService(opts ServiceOptions) *Service {
 		AllowInsecureHTTP:  opts.AllowInsecureHTTP,
 		HTTPTimeout:        opts.HTTPTimeout,
 	})
+	procTimeout := opts.ProcessCaptureTimeout
+	if procTimeout <= 0 {
+		procTimeout = DefaultTopProcessTimeout
+	}
 	return &Service{
-		store:             store,
-		notifier:          notifier,
-		inApp:             opts.InApp,
-		maintenance:       opts.Maintenance,
-		forensics:         opts.Forensics,
-		log:               log,
-		allowInsecureHTTP: opts.AllowInsecureHTTP,
-		workers:           workers,
-		queueSize:         queueSize,
-		probeStates:       make(map[probeAlertKey]string),
-		pendingServers:    make(map[int64]struct{}),
-		wakeCh:            make(chan struct{}, 1),
+		store:                 store,
+		notifier:              notifier,
+		inApp:                 opts.InApp,
+		maintenance:           opts.Maintenance,
+		forensics:             opts.Forensics,
+		processCapturer:       opts.ProcessCapturer,
+		processCaptureTimeout: procTimeout,
+		log:                   log,
+		allowInsecureHTTP:     opts.AllowInsecureHTTP,
+		workers:               workers,
+		queueSize:             queueSize,
+		probeStates:           make(map[probeAlertKey]string),
+		pendingServers:        make(map[int64]struct{}),
+		wakeCh:                make(chan struct{}, 1),
 	}
 }
 
@@ -481,6 +491,11 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 
 	var tasks []dispatchTask
 	var suppressed []deliveryInsert
+	type procCaptureKey struct {
+		serverID  int64
+		condition string
+	}
+	capturedProcs := make(map[procCaptureKey][]TopProcess)
 
 	for _, rule := range rules {
 		if err := ctx.Err(); err != nil {
@@ -515,6 +530,25 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 			now := s.store.clock()
 			_, snoozed := activeSnoozes[srv.ID]
 			maintSuppressed := activeMaint[srv.ID]
+
+			var topProcs []TopProcess
+			if !snoozed && !maintSuppressed &&
+				(rule.Condition == ConditionCPUHigh || rule.Condition == ConditionMemoryHigh) &&
+				(transitionEvent == EventFiring || (action == evalActionNotify && eventType == EventFiring)) {
+				key := procCaptureKey{serverID: srv.ID, condition: rule.Condition}
+				if cached, ok := capturedProcs[key]; ok {
+					topProcs = cached
+				} else {
+					topProcs = s.captureTopProcesses(ctx, srv.ID, rule.Condition)
+					capturedProcs[key] = topProcs
+				}
+				if len(topProcs) > 0 {
+					if pErr := s.store.setAlertStateTopProcesses(ctx, rule.ID, srv.ID, topProcs); pErr != nil && s.log != nil {
+						s.log.Warn("persist alert state top processes failed", "rule_id", rule.ID, "server_id", srv.ID, "error", pErr)
+					}
+				}
+			}
+
 			if transitionEvent != "" && !snoozed && !(transitionEvent == EventFiring && maintSuppressed) {
 				sid := srv.ID
 				s.emitInAppAlert(ctx, transitionEvent, rule.Name, rule.Severity, rule.Condition, rule.ID, &sid, nil, srv.Name, summary)
@@ -522,8 +556,13 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 			if s.forensics != nil {
 				if transitionEvent == EventFiring && !snoozed && !maintSuppressed {
 					rid := rule.ID
-					if _, fErr := s.forensics.RecordEventAndTrigger(ctx, &rid, rule.Name, rule.Condition, rule.Severity, srv.ID, srv.Name, summary, now); fErr != nil && s.log != nil {
+					eventID, fErr := s.forensics.RecordEventAndTrigger(ctx, &rid, rule.Name, rule.Condition, rule.Severity, srv.ID, srv.Name, summary, now)
+					if fErr != nil && s.log != nil {
 						s.log.Warn("record alert event for forensics failed", "rule_id", rule.ID, "server_id", srv.ID, "error", fErr)
+					} else if eventID > 0 && len(topProcs) > 0 {
+						if pErr := s.store.setAlertEventTopProcesses(ctx, eventID, topProcs); pErr != nil && s.log != nil {
+							s.log.Warn("persist alert event top processes failed", "event_id", eventID, "server_id", srv.ID, "error", pErr)
+						}
 					}
 				} else if transitionEvent == EventResolved {
 					if fErr := s.forensics.ResolveOpenEvents(ctx, rule.ID, srv.ID, now); fErr != nil && s.log != nil {
@@ -554,18 +593,23 @@ func (s *Service) evaluateServers(ctx context.Context, targetServerIDs []int64) 
 				if len(targetChannels) == 0 {
 					continue
 				}
+				var payloadTopProcs []TopProcess
+				if eventType == EventFiring {
+					payloadTopProcs = topProcs
+				}
 				payload := NotificationPayload{
-					Event:     eventType,
-					Severity:  rule.Severity,
-					RuleID:    rule.ID,
-					RuleName:  rule.Name,
-					Condition: rule.Condition,
-					Threshold: rule.Threshold,
-					ServerID:  srv.ID,
-					Server:    srv.Name,
-					Summary:   summary,
-					Value:     lastValue,
-					Timestamp: now,
+					Event:        eventType,
+					Severity:     rule.Severity,
+					RuleID:       rule.ID,
+					RuleName:     rule.Name,
+					Condition:    rule.Condition,
+					Threshold:    rule.Threshold,
+					ServerID:     srv.ID,
+					Server:       srv.Name,
+					Summary:      summary,
+					Value:        lastValue,
+					TopProcesses: payloadTopProcs,
+					Timestamp:    now,
 				}
 				for _, ch := range targetChannels {
 					tasks = append(tasks, dispatchTask{
@@ -804,7 +848,7 @@ func (s *Service) applyStateTransition(
 				UPDATE alert_states
 				SET status = $1, breach_count = 0, last_value = $2, summary = $3,
 				    fired_at = NULL, last_notified_at = NULL,
-				    acknowledged_at = NULL, acknowledged_by = NULL, updated_at = $4
+				    acknowledged_at = NULL, acknowledged_by = NULL, top_processes = NULL, updated_at = $4
 				WHERE rule_id = $5 AND server_id = $6`,
 				StateOK, lastValue, summary, now, rule.ID, srv.ID,
 			); err != nil {
@@ -835,12 +879,33 @@ func (s *Service) applyStateTransition(
 	return action, eventType, transitionEvent, err
 }
 
+func (s *Service) captureTopProcesses(ctx context.Context, serverID int64, condition string) []TopProcess {
+	if s.processCapturer == nil || serverID <= 0 {
+		return nil
+	}
+	if condition != ConditionCPUHigh && condition != ConditionMemoryHigh {
+		return nil
+	}
+	capCtx, cancel := context.WithTimeout(ctx, s.processCaptureTimeout)
+	defer cancel()
+
+	procs, err := s.processCapturer.CaptureTopProcesses(capCtx, serverID, condition)
+	if err != nil {
+		if s.log != nil {
+			s.log.Warn("top process capture failed; dispatching alert without top processes",
+				"server_id", serverID, "condition", condition, "error", err)
+		}
+		return nil
+	}
+	return SanitizeTopProcesses(procs, condition)
+}
+
 func (s *Service) cleanupOutOfScopeStates(ctx context.Context, ruleID int64, matched []evalServer) error {
 	if len(matched) == 0 {
 		_, err := s.store.db.ExecContext(ctx, `
 			UPDATE alert_states
 			SET status = $1, breach_count = 0, fired_at = NULL, last_notified_at = NULL,
-			    acknowledged_at = NULL, acknowledged_by = NULL, updated_at = $2
+			    acknowledged_at = NULL, acknowledged_by = NULL, top_processes = NULL, updated_at = $2
 			WHERE rule_id = $3 AND (status = 'firing' OR breach_count > 0)`,
 			StateOK, s.store.clock(), ruleID,
 		)
@@ -853,7 +918,7 @@ func (s *Service) cleanupOutOfScopeStates(ctx context.Context, ruleID int64, mat
 	_, err := s.store.db.ExecContext(ctx, `
 		UPDATE alert_states
 		SET status = $1, breach_count = 0, fired_at = NULL, last_notified_at = NULL,
-		    acknowledged_at = NULL, acknowledged_by = NULL, updated_at = $2
+		    acknowledged_at = NULL, acknowledged_by = NULL, top_processes = NULL, updated_at = $2
 		WHERE rule_id = $3 AND (status = 'firing' OR breach_count > 0) AND NOT (server_id = ANY($4))`,
 		StateOK, s.store.clock(), ruleID, ids,
 	)
@@ -930,6 +995,7 @@ func (s *Service) executeDispatchTask(ctx context.Context, t dispatchTask) {
 		DeliveryStatus: res.Status,
 		HTTPStatus:     res.HTTPStatus,
 		ErrorMessage:   res.ErrorMessage,
+		TopProcesses:   t.Payload.TopProcesses,
 		CreatedAt:      now,
 	}); err != nil {
 		s.log.Warn("insert alert delivery failed", "rule_id", rid, "server_id", sid, "channel_id", cid, "error", err)

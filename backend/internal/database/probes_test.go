@@ -344,6 +344,7 @@ func TestMigration0037ProbeRollupBackfill(t *testing.T) {
 		t.Fatalf("read migrations dir: %v", err)
 	}
 	upTo36 := fstest.MapFS{}
+	upTo37 := fstest.MapFS{}
 	var m37SQL string
 	for _, entry := range entries {
 		if entry.IsDir() {
@@ -355,9 +356,14 @@ func TestMigration0037ProbeRollupBackfill(t *testing.T) {
 		}
 		if strings.HasPrefix(entry.Name(), "0037_") {
 			m37SQL = string(data)
+			upTo37[entry.Name()] = &fstest.MapFile{Data: data}
+			continue
+		}
+		if entry.Name() > "0037_" {
 			continue
 		}
 		upTo36[entry.Name()] = &fstest.MapFile{Data: data}
+		upTo37[entry.Name()] = &fstest.MapFile{Data: data}
 	}
 	if m37SQL == "" {
 		t.Fatal("migration 0037 not found in embedded migrations")
@@ -391,7 +397,7 @@ func TestMigration0037ProbeRollupBackfill(t *testing.T) {
 		t.Fatalf("seed raw probe results: %v", err)
 	}
 
-	applied, err := Migrate(ctx, db, allMigs)
+	applied, err := Migrate(ctx, db, upTo37)
 	if err != nil {
 		t.Fatalf("apply migration 37: %v", err)
 	}

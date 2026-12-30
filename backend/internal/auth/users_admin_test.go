@@ -618,3 +618,108 @@ func TestUserServiceUpdateScopeAndPromoteReset(t *testing.T) {
 		t.Fatalf("cleared JSON had null slices: %s", emptyJSON)
 	}
 }
+
+func TestPrimaryAdminIsOwnerFlag(t *testing.T) {
+	ctx := context.Background()
+	_, store, authSvc, userSvc, _ := newUserTestEnv(t)
+
+	primary, err := userSvc.CreateUser(ctx, 1, "owner_admin", "ownerpass123", RoleAdmin)
+	if err != nil {
+		t.Fatalf("create primary admin: %v", err)
+	}
+	secondAdmin, err := userSvc.CreateUser(ctx, primary.ID, "second_admin", "secondpass123", RoleAdmin)
+	if err != nil {
+		t.Fatalf("create second admin: %v", err)
+	}
+	op, err := userSvc.CreateUser(ctx, primary.ID, "ops_user", "opspass12345", RoleOperator)
+	if err != nil {
+		t.Fatalf("create operator: %v", err)
+	}
+	viewer, err := userSvc.CreateUser(ctx, primary.ID, "view_user", "viewpass1234", RoleViewer)
+	if err != nil {
+		t.Fatalf("create viewer: %v", err)
+	}
+
+	if !primary.IsPrimary {
+		t.Fatal("primary admin should have IsPrimary=true")
+	}
+	if secondAdmin.IsPrimary || op.IsPrimary || viewer.IsPrimary {
+		t.Fatalf("non-primary users must have IsPrimary=false: second=%v op=%v viewer=%v",
+			secondAdmin.IsPrimary, op.IsPrimary, viewer.IsPrimary)
+	}
+
+	// Verify UserRecord JSON exposes is_owner matching IsPrimary.
+	checkRecordJSON := func(rec UserRecord, want bool) {
+		t.Helper()
+		raw, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", rec.Username, err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatalf("unmarshal %s: %v", rec.Username, err)
+		}
+		got, ok := m["is_owner"].(bool)
+		if !ok || got != want {
+			t.Fatalf("%s JSON is_owner = %v (present=%v), want %v (json=%s)", rec.Username, got, ok, want, raw)
+		}
+	}
+	checkRecordJSON(primary, true)
+	checkRecordJSON(secondAdmin, false)
+	checkRecordJSON(op, false)
+	checkRecordJSON(viewer, false)
+
+	// Verify ListUsers returns is_owner=true ONLY on the single primary admin.
+	list, err := userSvc.ListUsers(ctx, UserListQuery{})
+	if err != nil {
+		t.Fatalf("ListUsers: %v", err)
+	}
+	ownerCount := 0
+	for _, u := range list.Users {
+		if u.ID == primary.ID {
+			checkRecordJSON(u, true)
+			ownerCount++
+		} else {
+			checkRecordJSON(u, false)
+		}
+	}
+	if ownerCount != 1 {
+		t.Fatalf("expected exactly 1 primary admin owner, found %d", ownerCount)
+	}
+
+	// Verify Store.UserByID, Store.UserByUsername, and Auth Login/Authenticate Identity.IsOwner.
+	for _, tc := range []struct {
+		id       int64
+		username string
+		password string
+		want     bool
+	}{
+		{primary.ID, "owner_admin", "ownerpass123", true},
+		{secondAdmin.ID, "second_admin", "secondpass123", false},
+		{op.ID, "ops_user", "opspass12345", false},
+		{viewer.ID, "view_user", "viewpass1234", false},
+	} {
+		byID, err := store.UserByID(ctx, tc.id)
+		if err != nil || byID.IsOwner != tc.want {
+			t.Fatalf("UserByID(%s) IsOwner=%v err=%v, want %v", tc.username, byID.IsOwner, err, tc.want)
+		}
+		byName, err := store.UserByUsername(ctx, tc.username)
+		if err != nil || byName.IsOwner != tc.want {
+			t.Fatalf("UserByUsername(%s) IsOwner=%v err=%v, want %v", tc.username, byName.IsOwner, err, tc.want)
+		}
+		loginID, tok, err := authSvc.Login(ctx, "127.0.0.1", tc.username, tc.password)
+		if err != nil {
+			t.Fatalf("Login(%s): %v", tc.username, err)
+		}
+		if loginID.IsOwner != tc.want {
+			t.Fatalf("Login(%s) Identity.IsOwner=%v, want %v", tc.username, loginID.IsOwner, tc.want)
+		}
+		authID, err := authSvc.IdentityBySessionHash(ctx, HashToken(tok))
+		if err != nil {
+			t.Fatalf("IdentityBySessionHash(%s): %v", tc.username, err)
+		}
+		if authID.IsOwner != tc.want {
+			t.Fatalf("IdentityBySessionHash(%s) Identity.IsOwner=%v, want %v", tc.username, authID.IsOwner, tc.want)
+		}
+	}
+}

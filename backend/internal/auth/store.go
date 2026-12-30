@@ -179,6 +179,13 @@ func (s *Store) UserByUsername(ctx context.Context, username string) (User, erro
 	if err := loadUserScopeExec(ctx, s.db, &u); err != nil {
 		return User{}, err
 	}
+	if u.Role == RoleAdmin {
+		primaryID, err := s.PrimaryAdminID(ctx)
+		if err != nil {
+			return User{}, err
+		}
+		u.IsOwner = primaryID > 0 && u.ID == primaryID
+	}
 	return u, nil
 }
 
@@ -195,6 +202,13 @@ func (s *Store) UserByID(ctx context.Context, id int64) (User, error) {
 	}
 	if err := loadUserScopeExec(ctx, s.db, &u); err != nil {
 		return User{}, err
+	}
+	if u.Role == RoleAdmin {
+		primaryID, err := s.PrimaryAdminID(ctx)
+		if err != nil {
+			return User{}, err
+		}
+		u.IsOwner = primaryID > 0 && u.ID == primaryID
 	}
 	return u, nil
 }
