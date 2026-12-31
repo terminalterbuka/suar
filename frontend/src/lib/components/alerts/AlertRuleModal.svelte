@@ -50,6 +50,8 @@
 		{ value: 'service_down', label: 'Service / container down' },
 		{ value: 'probe_down', label: 'Endpoint probe down' },
 		{ value: 'tls_expiring', label: 'TLS certificate expiring (days)' },
+		{ value: 'probe_security_drift', label: 'Probe Security Drift' },
+		{ value: 'probe_tls_weak', label: 'Probe Weak TLS / Grade' },
 		{ value: 'zfs_degraded', label: 'ZFS Pool Degraded' },
 		{ value: 'raid_degraded', label: 'RAID (mdadm) Degraded' },
 		{ value: 'smart_failing', label: 'SMART / NVMe Disk Failing' },
@@ -428,6 +430,14 @@
 					{:else if condition === 'firewall_inactive'}
 						<p class="text-[11px] text-muted-foreground" data-testid="alert-rule-condition-hint">
 							Fires when a detected host firewall (ufw, firewalld, nftables, or iptables) reports inactive status.
+						</p>
+					{:else if condition === 'probe_security_drift'}
+						<p class="text-[11px] text-muted-foreground" data-testid="alert-rule-condition-hint">
+							Fires when an audited probe experiences a TLS or security header regression compared to its accepted baseline.
+						</p>
+					{:else if condition === 'probe_tls_weak'}
+						<p class="text-[11px] text-muted-foreground" data-testid="alert-rule-condition-hint">
+							Fires when an audited probe receives security grade D or F, or accepts deprecated TLS 1.0/1.1 protocols.
 						</p>
 					{/if}
 

@@ -223,6 +223,10 @@ export function formatAlertCondition(
 			return 'Endpoint probe down';
 		case 'tls_expiring':
 			return hasThreshold ? `TLS certificate expiring <= ${threshold}d` : 'TLS certificate expiring';
+		case 'probe_security_drift':
+			return 'Probe Security Drift';
+		case 'probe_tls_weak':
+			return 'Probe Weak TLS / Grade';
 		case 'zfs_degraded':
 			return 'ZFS Pool Degraded';
 		case 'raid_degraded':

@@ -42,11 +42,16 @@ type ProbeAuditWriter interface {
 
 // ProbesDeps wires active endpoint probe HTTP handlers.
 type ProbesDeps struct {
-	DB       *sql.DB
-	Executor *probes.Executor
-	Audit    ProbeAuditWriter
-	OnResult probes.ResultObserver
-	Now      func() time.Time
+	DB                 *sql.DB
+	Executor           *probes.Executor
+	SecurityStore      *probes.SecurityStore
+	LegacyProber       *probes.LegacyTLSProber
+	Audit              ProbeAuditWriter
+	OnResult           probes.ResultObserver
+	OnSecurityResult   probes.SecurityResultObserver
+	OnSecurityDisabled func(ctx context.Context, probe database.EndpointProbe)
+	OnDeleted          func(probeID int64)
+	Now                func() time.Time
 }
 
 func (p *ProbesDeps) clock() time.Time {
@@ -61,6 +66,27 @@ func (p *ProbesDeps) executor() *probes.Executor {
 		return p.Executor
 	}
 	return probes.NewExecutor(nil)
+}
+
+func (p *ProbesDeps) securityStore() *probes.SecurityStore {
+	if p != nil && p.SecurityStore != nil {
+		return p.SecurityStore
+	}
+	if p != nil && p.DB != nil {
+		return probes.NewSecurityStore(p.DB)
+	}
+	return nil
+}
+
+func (p *ProbesDeps) legacyProber() *probes.LegacyTLSProber {
+	if p != nil && p.LegacyProber != nil {
+		return p.LegacyProber
+	}
+	var policy *probes.IPPolicy
+	if p != nil && p.Executor != nil && p.Executor.Dialer != nil {
+		policy = p.Executor.Dialer.Policy
+	}
+	return probes.NewLegacyTLSProber(policy, false)
 }
 
 type probeResultDTO struct {
@@ -117,36 +143,48 @@ type probeSLAResponse struct {
 }
 
 type probeDTO struct {
-	ID                int64            `json:"id"`
-	Name              string           `json:"name"`
-	ProbeType         string           `json:"probeType"`
-	Target            string           `json:"target"`
-	ServerID          *int64           `json:"serverId"`
-	GroupID           *int64           `json:"groupId"`
-	IntervalSec       int              `json:"intervalSec"`
-	TimeoutMS         int              `json:"timeoutMs"`
-	HTTPMethod        string           `json:"httpMethod"`
-	ExpectedStatusMin int              `json:"expectedStatusMin"`
-	ExpectedStatusMax int              `json:"expectedStatusMax"`
-	FollowRedirects   bool             `json:"followRedirects"`
-	TLSVerify         bool             `json:"tlsVerify"`
-	TLSWarnDays       int              `json:"tlsWarnDays"`
-	TLSCritDays       int              `json:"tlsCritDays"`
-	SNIServerName     string           `json:"sniServerName"`
-	Enabled           bool             `json:"enabled"`
-	LastStatus        string           `json:"lastStatus"`
-	LastCheckedAt     *string          `json:"lastCheckedAt"`
-	LastLatencyMS     *int             `json:"lastLatencyMs"`
-	LastHTTPStatus    *int             `json:"lastHttpStatus"`
-	LastTLSNotAfter   *string          `json:"lastTlsNotAfter"`
-	LastErrorCode     string           `json:"lastErrorCode"`
-	LastErrorMessage  string           `json:"lastErrorMessage"`
-	CreatedAt         string           `json:"createdAt"`
-	UpdatedAt         string           `json:"updatedAt"`
-	SLA24h            *float64         `json:"sla_24h"`
-	SLA7d             *float64         `json:"sla_7d"`
-	SLA30d            *float64         `json:"sla_30d"`
-	History           []probeResultDTO `json:"history"`
+	ID                    int64            `json:"id"`
+	Name                  string           `json:"name"`
+	ProbeType             string           `json:"probeType"`
+	Target                string           `json:"target"`
+	ServerID              *int64           `json:"serverId"`
+	GroupID               *int64           `json:"groupId"`
+	IntervalSec           int              `json:"intervalSec"`
+	TimeoutMS             int              `json:"timeoutMs"`
+	HTTPMethod            string           `json:"httpMethod"`
+	ExpectedStatusMin     int              `json:"expectedStatusMin"`
+	ExpectedStatusMax     int              `json:"expectedStatusMax"`
+	FollowRedirects       bool             `json:"followRedirects"`
+	TLSVerify             bool             `json:"tlsVerify"`
+	TLSWarnDays           int              `json:"tlsWarnDays"`
+	TLSCritDays           int              `json:"tlsCritDays"`
+	SNIServerName         string           `json:"sniServerName"`
+	Enabled               bool             `json:"enabled"`
+	LastStatus            string           `json:"lastStatus"`
+	LastCheckedAt         *string          `json:"lastCheckedAt"`
+	LastLatencyMS         *int             `json:"lastLatencyMs"`
+	LastHTTPStatus        *int             `json:"lastHttpStatus"`
+	LastTLSNotAfter       *string          `json:"lastTlsNotAfter"`
+	LastErrorCode         string           `json:"lastErrorCode"`
+	LastErrorMessage      string           `json:"lastErrorMessage"`
+	SecurityAuditMode     string           `json:"security_audit_mode"`
+	SecurityGrade         *string          `json:"security_grade"`
+	SecurityScore         *int             `json:"security_score"`
+	SecurityDriftDetected bool             `json:"security_drift_detected"`
+	SecurityAuditedAt     *string          `json:"security_audited_at"`
+	CreatedAt             string           `json:"createdAt"`
+	UpdatedAt             string           `json:"updatedAt"`
+	SLA24h                *float64         `json:"sla_24h"`
+	SLA7d                 *float64         `json:"sla_7d"`
+	SLA30d                *float64         `json:"sla_30d"`
+	History               []probeResultDTO `json:"history"`
+}
+
+type probeSecurityResponse struct {
+	ProbeID           int64                         `json:"probe_id"`
+	SecurityAuditMode string                        `json:"security_audit_mode"`
+	Audited           bool                          `json:"audited"`
+	Snapshot          *probes.ProbeSecuritySnapshot `json:"snapshot"`
 }
 
 type probeListResponse struct {
@@ -179,6 +217,7 @@ type probeWriteRequest struct {
 	TLSCritDays       *int          `json:"tlsCritDays"`
 	SNIServerName     *string       `json:"sniServerName"`
 	Enabled           *bool         `json:"enabled"`
+	SecurityAuditMode *string       `json:"security_audit_mode"`
 }
 
 func toProbeResultDTO(r database.EndpointProbeResult) probeResultDTO {
@@ -224,33 +263,41 @@ func toProbeDTO(p database.EndpointProbe, history []database.EndpointProbeResult
 		histDTO = append(histDTO, toProbeResultDTO(r))
 	}
 	dto := probeDTO{
-		ID:                p.ID,
-		Name:              p.Name,
-		ProbeType:         p.ProbeType,
-		Target:            p.Target,
-		ServerID:          p.ServerID,
-		GroupID:           p.GroupID,
-		IntervalSec:       p.IntervalSec,
-		TimeoutMS:         p.TimeoutMS,
-		HTTPMethod:        p.HTTPMethod,
-		ExpectedStatusMin: p.ExpectedStatusMin,
-		ExpectedStatusMax: p.ExpectedStatusMax,
-		FollowRedirects:   p.FollowRedirects,
-		TLSVerify:         p.TLSVerify,
-		TLSWarnDays:       p.TLSWarnDays,
-		TLSCritDays:       p.TLSCritDays,
-		SNIServerName:     p.SNIServerName,
-		Enabled:           p.Enabled,
-		LastStatus:        p.LastStatus,
-		LastCheckedAt:     timeOrNilTime(p.LastCheckedAt),
-		LastLatencyMS:     p.LastLatencyMS,
-		LastHTTPStatus:    p.LastHTTPStatus,
-		LastTLSNotAfter:   timeOrNilTime(p.LastTLSNotAfter),
-		LastErrorCode:     p.LastErrorCode,
-		LastErrorMessage:  p.LastErrorMessage,
-		CreatedAt:         timeString(p.CreatedAt),
-		UpdatedAt:         timeString(p.UpdatedAt),
-		History:           histDTO,
+		ID:                    p.ID,
+		Name:                  p.Name,
+		ProbeType:             p.ProbeType,
+		Target:                p.Target,
+		ServerID:              p.ServerID,
+		GroupID:               p.GroupID,
+		IntervalSec:           p.IntervalSec,
+		TimeoutMS:             p.TimeoutMS,
+		HTTPMethod:            p.HTTPMethod,
+		ExpectedStatusMin:     p.ExpectedStatusMin,
+		ExpectedStatusMax:     p.ExpectedStatusMax,
+		FollowRedirects:       p.FollowRedirects,
+		TLSVerify:             p.TLSVerify,
+		TLSWarnDays:           p.TLSWarnDays,
+		TLSCritDays:           p.TLSCritDays,
+		SNIServerName:         p.SNIServerName,
+		Enabled:               p.Enabled,
+		LastStatus:            p.LastStatus,
+		LastCheckedAt:         timeOrNilTime(p.LastCheckedAt),
+		LastLatencyMS:         p.LastLatencyMS,
+		LastHTTPStatus:        p.LastHTTPStatus,
+		LastTLSNotAfter:       timeOrNilTime(p.LastTLSNotAfter),
+		LastErrorCode:         p.LastErrorCode,
+		LastErrorMessage:      p.LastErrorMessage,
+		SecurityAuditMode:     p.SecurityAuditMode,
+		SecurityGrade:         p.SecurityGrade,
+		SecurityScore:         p.SecurityScore,
+		SecurityDriftDetected: p.SecurityDriftDetected,
+		SecurityAuditedAt:     timeOrNilTime(p.SecurityAuditedAt),
+		CreatedAt:             timeString(p.CreatedAt),
+		UpdatedAt:             timeString(p.UpdatedAt),
+		History:               histDTO,
+	}
+	if dto.SecurityAuditMode == "" {
+		dto.SecurityAuditMode = string(probes.SecurityAuditModeOff)
 	}
 	if sla != nil {
 		dto.SLA24h = sla.Window24h.UptimePct
@@ -273,6 +320,8 @@ func registerProbeRoutes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("POST /api/v1/probes", manage(handleCreateProbe(d)))
 	mux.HandleFunc("GET /api/v1/probes/{id}", read(handleGetProbe(d)))
 	mux.HandleFunc("GET /api/v1/probes/{id}/sla", read(handleGetProbeSLA(d)))
+	mux.HandleFunc("GET /api/v1/probes/{id}/security", read(handleGetProbeSecurity(d)))
+	mux.HandleFunc("POST /api/v1/probes/{id}/security/baseline", manage(handleAcceptProbeSecurityBaseline(d)))
 	mux.HandleFunc("PUT /api/v1/probes/{id}", manage(handleUpdateProbe(d)))
 	mux.HandleFunc("PATCH /api/v1/probes/{id}", manage(handleUpdateProbe(d)))
 	mux.HandleFunc("DELETE /api/v1/probes/{id}", manage(handleDeleteProbe(d)))
@@ -413,6 +462,7 @@ func defaultProbeInput() database.EndpointProbeInput {
 		TLSWarnDays:       30,
 		TLSCritDays:       7,
 		Enabled:           true,
+		SecurityAuditMode: string(probes.SecurityAuditModeOff),
 	}
 }
 
@@ -465,6 +515,12 @@ func applyAndValidateProbeInput(base database.EndpointProbeInput, req probeWrite
 	}
 	if req.Enabled != nil {
 		in.Enabled = *req.Enabled
+	}
+	if req.SecurityAuditMode != nil {
+		in.SecurityAuditMode = strings.ToLower(strings.TrimSpace(*req.SecurityAuditMode))
+	}
+	if in.SecurityAuditMode == "" {
+		in.SecurityAuditMode = string(probes.SecurityAuditModeOff)
 	}
 
 	if in.Name == "" || len(in.Name) > 200 {
@@ -522,16 +578,20 @@ func applyAndValidateProbeInput(base database.EndpointProbeInput, req probeWrite
 	if in.TLSCritDays > in.TLSWarnDays {
 		return in, "tlsCritDays must be <= tlsWarnDays"
 	}
+	if err := probes.ValidateSecurityAuditMode(in.ProbeType, probes.SecurityAuditMode(in.SecurityAuditMode)); err != nil {
+		return in, err.Error()
+	}
 	return in, ""
 }
 
 func probeAuditMetadata(p database.EndpointProbe) map[string]any {
 	meta := map[string]any{
-		"probe_id":   p.ID,
-		"name":       p.Name,
-		"probe_type": p.ProbeType,
-		"target":     p.Target,
-		"enabled":    p.Enabled,
+		"probe_id":            p.ID,
+		"name":                p.Name,
+		"probe_type":          p.ProbeType,
+		"target":              p.Target,
+		"enabled":             p.Enabled,
+		"security_audit_mode": p.SecurityAuditMode,
 	}
 	if p.ServerID != nil {
 		meta["server_id"] = *p.ServerID
@@ -857,6 +917,7 @@ func handleUpdateProbe(d Deps) http.HandlerFunc {
 			TLSCritDays:       existing.TLSCritDays,
 			SNIServerName:     existing.SNIServerName,
 			Enabled:           existing.Enabled,
+			SecurityAuditMode: existing.SecurityAuditMode,
 		}
 		in, msg := applyAndValidateProbeInput(base, req)
 		if msg != "" {
@@ -902,6 +963,11 @@ func handleUpdateProbe(d Deps) http.HandlerFunc {
 		if err := tx.Commit(); err != nil {
 			writeProbeDBError(w, d, err)
 			return
+		}
+		if existing.SecurityAuditMode != string(probes.SecurityAuditModeOff) &&
+			updated.SecurityAuditMode == string(probes.SecurityAuditModeOff) &&
+			d.Probes.OnSecurityDisabled != nil {
+			d.Probes.OnSecurityDisabled(r.Context(), updated)
 		}
 		slaMap, err := database.GetEndpointProbeSLASummaries(r.Context(), d.Probes.DB, []int64{updated.ID}, d.Probes.clock())
 		if err != nil {
@@ -1045,7 +1111,166 @@ func handleDeleteProbe(d Deps) http.HandlerFunc {
 			writeProbeDBError(w, d, err)
 			return
 		}
+		if d.Probes.OnDeleted != nil {
+			d.Probes.OnDeleted(existing.ID)
+		}
 		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func decodeOptionalEmptyJSON(w http.ResponseWriter, r *http.Request) bool {
+	if r.Body == nil || r.ContentLength == 0 {
+		return true
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxProbeBody)
+	var body struct{}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		if errors.Is(err, io.EOF) {
+			return true
+		}
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, "invalid_request", "request body too large")
+			return false
+		}
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body")
+		return false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body")
+		return false
+	}
+	return true
+}
+
+func handleGetProbeSecurity(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		probe, err := database.GetEndpointProbeByID(r.Context(), d.Probes.DB, id)
+		if err != nil {
+			writeProbeDBError(w, d, err)
+			return
+		}
+		if !ensureProbeAccessOrNotFound(w, r, d, probe.ServerID, probe.GroupID) {
+			return
+		}
+
+		mode := probe.SecurityAuditMode
+		if mode == "" {
+			mode = string(probes.SecurityAuditModeOff)
+		}
+		snap, err := d.Probes.securityStore().GetProbeSecuritySnapshot(r.Context(), probe.ID)
+		if errors.Is(err, probes.ErrProbeSecuritySnapshotNotFound) {
+			writeJSON(w, http.StatusOK, probeSecurityResponse{
+				ProbeID:           probe.ID,
+				SecurityAuditMode: mode,
+				Audited:           false,
+				Snapshot:          nil,
+			})
+			return
+		}
+		if err != nil {
+			writeProbeDBError(w, d, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, probeSecurityResponse{
+			ProbeID:           probe.ID,
+			SecurityAuditMode: mode,
+			Audited:           true,
+			Snapshot:          &snap,
+		})
+	}
+}
+
+func handleAcceptProbeSecurityBaseline(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actorID, ok := certActorID(w, r)
+		if !ok {
+			return
+		}
+		id, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		if !decodeOptionalEmptyJSON(w, r) {
+			return
+		}
+		probe, err := database.GetEndpointProbeByID(r.Context(), d.Probes.DB, id)
+		if err != nil {
+			writeProbeDBError(w, d, err)
+			return
+		}
+		if !ensureProbeAccessOrNotFound(w, r, d, probe.ServerID, probe.GroupID) {
+			return
+		}
+		if d.Probes.Audit == nil {
+			writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable")
+			return
+		}
+
+		tx, err := d.Probes.DB.BeginTx(r.Context(), nil)
+		if err != nil {
+			writeProbeDBError(w, d, err)
+			return
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		updatedSnap, err := probes.AcceptProbeSecurityBaselineTx(r.Context(), tx, probe.ID)
+		if errors.Is(err, probes.ErrProbeSecuritySnapshotNotFound) {
+			writeError(w, http.StatusConflict, "conflict", "probe has no security audit snapshot yet")
+			return
+		}
+		if err != nil {
+			writeProbeDBError(w, d, err)
+			return
+		}
+
+		meta := map[string]any{
+			"probe_id":      probe.ID,
+			"name":          probe.Name,
+			"baseline_hash": updatedSnap.BaselineHash,
+		}
+		if err := d.Probes.Audit.InsertTx(r.Context(), tx, audit.Event{
+			UserID:       &actorID,
+			Action:       audit.ActionProbeSecurityBaselineAccepted,
+			ResourceType: audit.ResourceTypeProbe,
+			ResourceID:   &probe.ID,
+			Outcome:      audit.OutcomeSuccess,
+			Source:       audit.SourceWeb,
+			Metadata:     meta,
+			CreatedAt:    d.Probes.clock(),
+		}); err != nil {
+			if d.Log != nil {
+				d.Log.Error("probe security baseline audit failed", "probe_id", probe.ID, "error", err)
+			}
+			writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable")
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			writeProbeDBError(w, d, err)
+			return
+		}
+
+		if d.Probes.OnSecurityResult != nil {
+			d.Probes.OnSecurityResult(r.Context(), probe, updatedSnap, false)
+		}
+
+		mode := probe.SecurityAuditMode
+		if mode == "" {
+			mode = string(probes.SecurityAuditModeOff)
+		}
+		writeJSON(w, http.StatusOK, probeSecurityResponse{
+			ProbeID:           probe.ID,
+			SecurityAuditMode: mode,
+			Audited:           true,
+			Snapshot:          &updatedSnap,
+		})
 	}
 }
 
@@ -1074,13 +1299,27 @@ func handleRunProbe(d Deps, limiter *dualActionLimiter) http.HandlerFunc {
 			return
 		}
 
-		res := d.Probes.executor().Execute(r.Context(), probe)
+		res, obs := d.Probes.executor().ExecuteWithObservation(r.Context(), probe)
 		resID, err := database.RecordEndpointProbeResult(r.Context(), d.Probes.DB, res)
 		if err != nil {
 			writeProbeDBError(w, d, err)
 			return
 		}
 		res.ID = resID
+
+		if secStore := d.Probes.securityStore(); secStore != nil &&
+			probe.SecurityAuditMode != "" && probe.SecurityAuditMode != string(probes.SecurityAuditModeOff) {
+			snap, persisted, secErr := probes.RunSecurityAuditFromObservation(
+				r.Context(), secStore, d.Probes.legacyProber(), d.Log, probe, obs, true, res.CheckedAt,
+			)
+			if secErr != nil {
+				if d.Log != nil {
+					d.Log.WarnContext(r.Context(), "manual probe security audit failed", "probe_id", probe.ID, "error", secErr)
+				}
+			} else if persisted && snap != nil && d.Probes.OnSecurityResult != nil {
+				d.Probes.OnSecurityResult(r.Context(), probe, *snap, res.InMaintenance)
+			}
+		}
 
 		if d.Probes.OnResult != nil {
 			d.Probes.OnResult(r.Context(), probe, res)

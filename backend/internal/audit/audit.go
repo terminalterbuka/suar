@@ -109,11 +109,12 @@ const (
 	ActionCertDeleted = "certificates.deleted"
 	ActionCertChecked = "certificates.checked"
 
-	ActionProbeCreated = "probe.created"
-	ActionProbeUpdated = "probe.updated"
-	ActionProbeDeleted = "probe.deleted"
-	ActionProbePaused  = "probe.paused"
-	ActionProbeResumed = "probe.resumed"
+	ActionProbeCreated                  = "probe.created"
+	ActionProbeUpdated                  = "probe.updated"
+	ActionProbeDeleted                  = "probe.deleted"
+	ActionProbePaused                   = "probe.paused"
+	ActionProbeResumed                  = "probe.resumed"
+	ActionProbeSecurityBaselineAccepted = "probe.security_baseline_accepted"
 
 	ActionNetworkBaselineUpdated = "network.baseline.updated"
 

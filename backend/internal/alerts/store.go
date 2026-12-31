@@ -675,6 +675,7 @@ func validateRuleFields(
 	condition = strings.TrimSpace(conditionRaw)
 	switch condition {
 	case ConditionServerOffline, ConditionServerDegraded, ConditionServiceDown, ConditionProbeDown,
+		ConditionProbeSecurityDrift, ConditionProbeTLSWeak,
 		ConditionZFSDegraded, ConditionRAIDDegraded, ConditionSMARTFailing,
 		ConditionPublicPortDrift, ConditionFirewallInactive:
 		if threshold != nil {
@@ -1180,6 +1181,8 @@ func (s *Store) UpdateRule(ctx context.Context, actorID, id int64, in UpdateRule
 			strings.TrimSpace(condition) == ConditionServerDegraded ||
 			strings.TrimSpace(condition) == ConditionServiceDown ||
 			strings.TrimSpace(condition) == ConditionProbeDown ||
+			strings.TrimSpace(condition) == ConditionProbeSecurityDrift ||
+			strings.TrimSpace(condition) == ConditionProbeTLSWeak ||
 			strings.TrimSpace(condition) == ConditionZFSDegraded ||
 			strings.TrimSpace(condition) == ConditionRAIDDegraded ||
 			strings.TrimSpace(condition) == ConditionSMARTFailing ||

@@ -14,32 +14,38 @@ var ErrEndpointProbeNotFound = errors.New("endpoint probe not found")
 
 // EndpointProbe mirrors a row in endpoint_probes.
 type EndpointProbe struct {
-	ID                int64
-	Name              string
-	ProbeType         string
-	Target            string
-	ServerID          *int64
-	GroupID           *int64
-	IntervalSec       int
-	TimeoutMS         int
-	HTTPMethod        string
-	ExpectedStatusMin int
-	ExpectedStatusMax int
-	FollowRedirects   bool
-	TLSVerify         bool
-	TLSWarnDays       int
-	TLSCritDays       int
-	SNIServerName     string
-	Enabled           bool
-	LastStatus        string
-	LastCheckedAt     *time.Time
-	LastLatencyMS     *int
-	LastHTTPStatus    *int
-	LastTLSNotAfter   *time.Time
-	LastErrorCode     string
-	LastErrorMessage  string
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	ID                         int64
+	Name                       string
+	ProbeType                  string
+	Target                     string
+	ServerID                   *int64
+	GroupID                    *int64
+	IntervalSec                int
+	TimeoutMS                  int
+	HTTPMethod                 string
+	ExpectedStatusMin          int
+	ExpectedStatusMax          int
+	FollowRedirects            bool
+	TLSVerify                  bool
+	TLSWarnDays                int
+	TLSCritDays                int
+	SNIServerName              string
+	Enabled                    bool
+	LastStatus                 string
+	LastCheckedAt              *time.Time
+	LastLatencyMS              *int
+	LastHTTPStatus             *int
+	LastTLSNotAfter            *time.Time
+	LastErrorCode              string
+	LastErrorMessage           string
+	SecurityAuditMode          string
+	SecurityGrade              *string
+	SecurityScore              *int
+	SecurityDriftDetected      bool
+	SecurityAuditedAt          *time.Time
+	SecurityLegacyTLSCheckedAt *time.Time
+	CreatedAt                  time.Time
+	UpdatedAt                  time.Time
 }
 
 // EndpointProbeInput holds writable configuration fields for creating or updating a probe.
@@ -60,6 +66,7 @@ type EndpointProbeInput struct {
 	TLSCritDays       int
 	SNIServerName     string
 	Enabled           bool
+	SecurityAuditMode string
 }
 
 // EndpointProbeResult mirrors a row in endpoint_probe_results.
@@ -118,19 +125,22 @@ const sqlCreateEndpointProbe = `
 		name, probe_type, target, server_id, group_id,
 		interval_sec, timeout_ms, http_method, expected_status_min, expected_status_max,
 		follow_redirects, tls_verify, tls_warn_days, tls_crit_days, sni_server_name,
-		enabled, created_at, updated_at
+		enabled, security_audit_mode, created_at, updated_at
 	) VALUES (
 		$1, $2, $3, $4, $5,
 		$6, $7, $8, $9, $10,
 		$11, $12, $13, $14, $15,
-		$16, NOW(), NOW()
+		$16, $17, NOW(), NOW()
 	)
 	RETURNING
 		id, name, probe_type, target, server_id, group_id,
 		interval_sec, timeout_ms, http_method, expected_status_min, expected_status_max,
 		follow_redirects, tls_verify, tls_warn_days, tls_crit_days, sni_server_name,
 		enabled, last_status, last_checked_at, last_latency_ms, last_http_status,
-		last_tls_not_after, last_error_code, last_error_message, created_at, updated_at`
+		last_tls_not_after, last_error_code, last_error_message,
+		security_audit_mode, security_grade, security_score,
+		security_drift_detected, security_audited_at, security_legacy_tls_checked_at,
+		created_at, updated_at`
 
 const sqlGetEndpointProbeByID = `
 	SELECT
@@ -138,7 +148,10 @@ const sqlGetEndpointProbeByID = `
 		interval_sec, timeout_ms, http_method, expected_status_min, expected_status_max,
 		follow_redirects, tls_verify, tls_warn_days, tls_crit_days, sni_server_name,
 		enabled, last_status, last_checked_at, last_latency_ms, last_http_status,
-		last_tls_not_after, last_error_code, last_error_message, created_at, updated_at
+		last_tls_not_after, last_error_code, last_error_message,
+		security_audit_mode, security_grade, security_score,
+		security_drift_detected, security_audited_at, security_legacy_tls_checked_at,
+		created_at, updated_at
 	FROM endpoint_probes
 	WHERE id = $1`
 
@@ -148,7 +161,10 @@ const sqlGetEndpointProbeByName = `
 		interval_sec, timeout_ms, http_method, expected_status_min, expected_status_max,
 		follow_redirects, tls_verify, tls_warn_days, tls_crit_days, sni_server_name,
 		enabled, last_status, last_checked_at, last_latency_ms, last_http_status,
-		last_tls_not_after, last_error_code, last_error_message, created_at, updated_at
+		last_tls_not_after, last_error_code, last_error_message,
+		security_audit_mode, security_grade, security_score,
+		security_drift_detected, security_audited_at, security_legacy_tls_checked_at,
+		created_at, updated_at
 	FROM endpoint_probes
 	WHERE LOWER(name) = LOWER($1)`
 
@@ -171,14 +187,18 @@ const sqlUpdateEndpointProbe = `
 		tls_crit_days = $14,
 		sni_server_name = $15,
 		enabled = $16,
+		security_audit_mode = $17,
 		updated_at = NOW()
-	WHERE id = $17
+	WHERE id = $18
 	RETURNING
 		id, name, probe_type, target, server_id, group_id,
 		interval_sec, timeout_ms, http_method, expected_status_min, expected_status_max,
 		follow_redirects, tls_verify, tls_warn_days, tls_crit_days, sni_server_name,
 		enabled, last_status, last_checked_at, last_latency_ms, last_http_status,
-		last_tls_not_after, last_error_code, last_error_message, created_at, updated_at`
+		last_tls_not_after, last_error_code, last_error_message,
+		security_audit_mode, security_grade, security_score,
+		security_drift_detected, security_audited_at, security_legacy_tls_checked_at,
+		created_at, updated_at`
 
 const sqlDeleteEndpointProbe = `DELETE FROM endpoint_probes WHERE id = $1`
 
@@ -191,7 +211,10 @@ const sqlSetEndpointProbeEnabled = `
 		interval_sec, timeout_ms, http_method, expected_status_min, expected_status_max,
 		follow_redirects, tls_verify, tls_warn_days, tls_crit_days, sni_server_name,
 		enabled, last_status, last_checked_at, last_latency_ms, last_http_status,
-		last_tls_not_after, last_error_code, last_error_message, created_at, updated_at`
+		last_tls_not_after, last_error_code, last_error_message,
+		security_audit_mode, security_grade, security_score,
+		security_drift_detected, security_audited_at, security_legacy_tls_checked_at,
+		created_at, updated_at`
 
 const sqlListEndpointProbesAll = `
 	SELECT
@@ -199,7 +222,10 @@ const sqlListEndpointProbesAll = `
 		interval_sec, timeout_ms, http_method, expected_status_min, expected_status_max,
 		follow_redirects, tls_verify, tls_warn_days, tls_crit_days, sni_server_name,
 		enabled, last_status, last_checked_at, last_latency_ms, last_http_status,
-		last_tls_not_after, last_error_code, last_error_message, created_at, updated_at
+		last_tls_not_after, last_error_code, last_error_message,
+		security_audit_mode, security_grade, security_score,
+		security_drift_detected, security_audited_at, security_legacy_tls_checked_at,
+		created_at, updated_at
 	FROM endpoint_probes
 	ORDER BY LOWER(name), id`
 
@@ -209,7 +235,10 @@ const sqlListEndpointProbesScoped = `
 		interval_sec, timeout_ms, http_method, expected_status_min, expected_status_max,
 		follow_redirects, tls_verify, tls_warn_days, tls_crit_days, sni_server_name,
 		enabled, last_status, last_checked_at, last_latency_ms, last_http_status,
-		last_tls_not_after, last_error_code, last_error_message, created_at, updated_at
+		last_tls_not_after, last_error_code, last_error_message,
+		security_audit_mode, security_grade, security_score,
+		security_drift_detected, security_audited_at, security_legacy_tls_checked_at,
+		created_at, updated_at
 	FROM endpoint_probes
 	WHERE server_id = ANY($1) OR group_id = ANY($2)
 	ORDER BY LOWER(name), id`
@@ -357,7 +386,10 @@ const sqlListDueEndpointProbes = `
 		interval_sec, timeout_ms, http_method, expected_status_min, expected_status_max,
 		follow_redirects, tls_verify, tls_warn_days, tls_crit_days, sni_server_name,
 		enabled, last_status, last_checked_at, last_latency_ms, last_http_status,
-		last_tls_not_after, last_error_code, last_error_message, created_at, updated_at
+		last_tls_not_after, last_error_code, last_error_message,
+		security_audit_mode, security_grade, security_score,
+		security_drift_detected, security_audited_at, security_legacy_tls_checked_at,
+		created_at, updated_at
 	FROM endpoint_probes
 	WHERE enabled = TRUE
 	  AND (last_checked_at IS NULL OR last_checked_at + make_interval(secs => interval_sec) <= $1)
@@ -373,13 +405,19 @@ func scanEndpointProbe(row probeRowScanner) (EndpointProbe, error) {
 	var serverID, groupID sql.NullInt64
 	var lastCheckedAt, lastTLSNotAfter sql.NullTime
 	var lastLatencyMS, lastHTTPStatus sql.NullInt32
+	var securityGrade sql.NullString
+	var securityScore sql.NullInt32
+	var securityAuditedAt, securityLegacyTLSCheckedAt sql.NullTime
 
 	err := row.Scan(
 		&p.ID, &p.Name, &p.ProbeType, &p.Target, &serverID, &groupID,
 		&p.IntervalSec, &p.TimeoutMS, &p.HTTPMethod, &p.ExpectedStatusMin, &p.ExpectedStatusMax,
 		&p.FollowRedirects, &p.TLSVerify, &p.TLSWarnDays, &p.TLSCritDays, &p.SNIServerName,
 		&p.Enabled, &p.LastStatus, &lastCheckedAt, &lastLatencyMS, &lastHTTPStatus,
-		&lastTLSNotAfter, &p.LastErrorCode, &p.LastErrorMessage, &p.CreatedAt, &p.UpdatedAt,
+		&lastTLSNotAfter, &p.LastErrorCode, &p.LastErrorMessage,
+		&p.SecurityAuditMode, &securityGrade, &securityScore,
+		&p.SecurityDriftDetected, &securityAuditedAt, &securityLegacyTLSCheckedAt,
+		&p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
 		return EndpointProbe{}, err
@@ -408,9 +446,32 @@ func scanEndpointProbe(row probeRowScanner) (EndpointProbe, error) {
 		t := lastTLSNotAfter.Time.UTC()
 		p.LastTLSNotAfter = &t
 	}
+	if securityGrade.Valid {
+		v := securityGrade.String
+		p.SecurityGrade = &v
+	}
+	if securityScore.Valid {
+		v := int(securityScore.Int32)
+		p.SecurityScore = &v
+	}
+	if securityAuditedAt.Valid {
+		t := securityAuditedAt.Time.UTC()
+		p.SecurityAuditedAt = &t
+	}
+	if securityLegacyTLSCheckedAt.Valid {
+		t := securityLegacyTLSCheckedAt.Time.UTC()
+		p.SecurityLegacyTLSCheckedAt = &t
+	}
 	p.CreatedAt = p.CreatedAt.UTC()
 	p.UpdatedAt = p.UpdatedAt.UTC()
 	return p, nil
+}
+
+func normalizedSecurityAuditMode(mode string) string {
+	if mode == "" {
+		return "off"
+	}
+	return mode
 }
 
 // CreateEndpointProbe inserts a new endpoint probe configuration.
@@ -420,7 +481,7 @@ func CreateEndpointProbe(ctx context.Context, db *sql.DB, in EndpointProbeInput)
 		in.Name, in.ProbeType, in.Target, in.ServerID, in.GroupID,
 		in.IntervalSec, in.TimeoutMS, in.HTTPMethod, in.ExpectedStatusMin, in.ExpectedStatusMax,
 		in.FollowRedirects, in.TLSVerify, in.TLSWarnDays, in.TLSCritDays, in.SNIServerName,
-		in.Enabled,
+		in.Enabled, normalizedSecurityAuditMode(in.SecurityAuditMode),
 	)
 	return scanEndpointProbe(row)
 }
@@ -432,7 +493,7 @@ func CreateEndpointProbeTx(ctx context.Context, tx *sql.Tx, in EndpointProbeInpu
 		in.Name, in.ProbeType, in.Target, in.ServerID, in.GroupID,
 		in.IntervalSec, in.TimeoutMS, in.HTTPMethod, in.ExpectedStatusMin, in.ExpectedStatusMax,
 		in.FollowRedirects, in.TLSVerify, in.TLSWarnDays, in.TLSCritDays, in.SNIServerName,
-		in.Enabled,
+		in.Enabled, normalizedSecurityAuditMode(in.SecurityAuditMode),
 	)
 	return scanEndpointProbe(row)
 }
@@ -462,7 +523,7 @@ func UpdateEndpointProbe(ctx context.Context, db *sql.DB, id int64, in EndpointP
 		in.Name, in.ProbeType, in.Target, in.ServerID, in.GroupID,
 		in.IntervalSec, in.TimeoutMS, in.HTTPMethod, in.ExpectedStatusMin, in.ExpectedStatusMax,
 		in.FollowRedirects, in.TLSVerify, in.TLSWarnDays, in.TLSCritDays, in.SNIServerName,
-		in.Enabled, id,
+		in.Enabled, normalizedSecurityAuditMode(in.SecurityAuditMode), id,
 	)
 	p, err := scanEndpointProbe(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -478,7 +539,7 @@ func UpdateEndpointProbeTx(ctx context.Context, tx *sql.Tx, id int64, in Endpoin
 		in.Name, in.ProbeType, in.Target, in.ServerID, in.GroupID,
 		in.IntervalSec, in.TimeoutMS, in.HTTPMethod, in.ExpectedStatusMin, in.ExpectedStatusMax,
 		in.FollowRedirects, in.TLSVerify, in.TLSWarnDays, in.TLSCritDays, in.SNIServerName,
-		in.Enabled, id,
+		in.Enabled, normalizedSecurityAuditMode(in.SecurityAuditMode), id,
 	)
 	p, err := scanEndpointProbe(row)
 	if errors.Is(err, sql.ErrNoRows) {

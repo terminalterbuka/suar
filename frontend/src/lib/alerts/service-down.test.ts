@@ -25,5 +25,9 @@ describe('service_down alert condition helpers', () => {
 		expect(conditionUsesThreshold('public_port_drift')).toBe(false);
 		expect(formatAlertCondition('firewall_inactive')).toBe('Host Firewall Inactive');
 		expect(conditionUsesThreshold('firewall_inactive')).toBe(false);
+		expect(formatAlertCondition('probe_security_drift')).toBe('Probe Security Drift');
+		expect(conditionUsesThreshold('probe_security_drift')).toBe(false);
+		expect(formatAlertCondition('probe_tls_weak')).toBe('Probe Weak TLS / Grade');
+		expect(conditionUsesThreshold('probe_tls_weak')).toBe(false);
 	});
 });

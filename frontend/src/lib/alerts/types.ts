@@ -6,6 +6,8 @@ export type AlertCondition =
 	| 'service_down'
 	| 'probe_down'
 	| 'tls_expiring'
+	| 'probe_security_drift'
+	| 'probe_tls_weak'
 	| 'zfs_degraded'
 	| 'raid_degraded'
 	| 'smart_failing'

@@ -1,5 +1,24 @@
 [
   {
+    "version": "3.2.0",
+    "date": "2026-12-31",
+    "title": "Probe Security Audit (TLS Hardening & Security Headers), Drift Detection & Security Alerts",
+    "highlights": [
+      {
+        "category": "Probe Security Audit",
+        "text": "Added zero-extra-RTT passive TLS and strict 7-header security auditing plus opt-in Full mode active Legacy TLS 1.0/1.1 probing (6h scheduled / 60s manual cooldown, 4-goroutine cap, 4s timeout) with deterministic 0-100 scoring (grades A-F with hard caps), canonical baseline hashing, and regression-only drift detection via migration 0040 while reusing SUAR_PROBE_ALLOWED_CIDRS."
+      },
+      {
+        "category": "Probes Security UI",
+        "text": "Upgraded /probes with a clickable Security grade column and Drift pill, a Security Issues quick filter, an adaptive Security Audit mode selector on probe forms, and the ProbeSecurityModal displaying TLS posture, 7 allowlisted headers, findings with remediation, and RBAC-gated Accept as Baseline with fail-closed audit logging."
+      },
+      {
+        "category": "Security Alerting",
+        "text": "Added probe_security_drift and probe_tls_weak alert conditions (19 total) honoring Maintenance Windows, snoozes, and paused probes with automatic resolution on recovery or baseline acceptance and safe markup escaping across Telegram, ntfy, SMTP, and Webhook notifications."
+      }
+    ]
+  },
+  {
     "version": "3.1.2",
     "date": "2026-12-30",
     "title": "Auth & Reverse Proxy Hardening, Top Processes hidepid Accuracy & Frontend Security Upgrades",

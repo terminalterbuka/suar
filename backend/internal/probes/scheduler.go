@@ -58,6 +58,8 @@ type ResultObserver func(ctx context.Context, probe database.EndpointProbe, resu
 // SchedulerOptions configures the endpoint probe worker pool scheduler.
 type SchedulerOptions struct {
 	Store               ProbeStore
+	SecurityStore       SecuritySnapshotStore
+	LegacyProber        *LegacyTLSProber
 	Executor            *Executor
 	Log                 *slog.Logger
 	Concurrency         int
@@ -67,12 +69,15 @@ type SchedulerOptions struct {
 	PruneInterval       time.Duration
 	Now                 func() time.Time
 	OnResult            ResultObserver
+	OnSecurityResult    SecurityResultObserver
 }
 
 // Scheduler polls due endpoint probes with bounded concurrency, per-probe
 // single-flight protection, and periodic retention pruning.
 type Scheduler struct {
 	store               ProbeStore
+	securityStore       SecuritySnapshotStore
+	legacyProber        *LegacyTLSProber
 	executor            *Executor
 	log                 *slog.Logger
 	concurrency         int
@@ -82,6 +87,7 @@ type Scheduler struct {
 	pruneInterval       time.Duration
 	now                 func() time.Time
 	onResult            ResultObserver
+	onSecurityResult    SecurityResultObserver
 
 	sem chan struct{}
 
@@ -129,6 +135,8 @@ func NewScheduler(opts SchedulerOptions) *Scheduler {
 	}
 	return &Scheduler{
 		store:               opts.Store,
+		securityStore:       opts.SecurityStore,
+		legacyProber:        opts.LegacyProber,
 		executor:            exec,
 		log:                 log,
 		concurrency:         conc,
@@ -138,6 +146,7 @@ func NewScheduler(opts SchedulerOptions) *Scheduler {
 		pruneInterval:       prune,
 		now:                 nowFn,
 		onResult:            opts.OnResult,
+		onSecurityResult:    opts.OnSecurityResult,
 		sem:                 make(chan struct{}, conc),
 		inFlight:            make(map[int64]struct{}),
 	}
@@ -250,7 +259,7 @@ func (s *Scheduler) runProbe(ctx context.Context, p database.EndpointProbe) {
 	defer func() { <-s.sem }()
 	defer s.releaseInFlight(p.ID)
 
-	res := s.executor.Execute(ctx, p)
+	res, obs := s.executor.ExecuteWithObservation(ctx, p)
 	id, err := s.store.RecordEndpointProbeResult(ctx, res)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -261,6 +270,21 @@ func (s *Scheduler) runProbe(ctx context.Context, p database.EndpointProbe) {
 	res.ID = id
 	if s.onResult != nil {
 		s.onResult(ctx, p, res)
+	}
+
+	if s.securityStore != nil && isSecurityAuditActive(p.SecurityAuditMode) {
+		snap, persisted, secErr := RunSecurityAuditFromObservation(
+			ctx, s.securityStore, s.legacyProber, s.log, p, obs, false, res.CheckedAt,
+		)
+		if secErr != nil {
+			if ctx.Err() == nil {
+				s.log.Warn("endpoint probe security audit failed", "probe_id", p.ID, "error", secErr)
+			}
+			return
+		}
+		if persisted && snap != nil && s.onSecurityResult != nil {
+			s.onSecurityResult(ctx, p, *snap, res.InMaintenance)
+		}
 	}
 }
 

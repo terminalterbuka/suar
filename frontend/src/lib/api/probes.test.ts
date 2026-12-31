@@ -1,13 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+	acceptProbeSecurityBaseline,
 	computeTlsDaysRemaining,
 	createProbe,
 	deleteProbe,
 	formatProbeApiError,
 	formatProbeStatus,
+	formatSecurityAuditMode,
 	getProbe,
+	getProbeSecurity,
 	getProbeSLA,
 	getProbeWindowSLA,
+	hasProbeSecurityIssue,
+	isSecurityAuditModeValidForType,
 	listProbes,
 	pauseProbe,
 	ProbeApiError,
@@ -196,5 +201,78 @@ describe('probes API client', () => {
 		expect(getProbeWindowSLA(withSla, '24h')).toBe(99.95);
 		expect(getProbeWindowSLA(withSla, '7d')).toBe(99.2);
 		expect(getProbeWindowSLA(withSla, '30d')).toBeNull();
+	});
+
+	it('fetches security audit details, accepts baseline, and evaluates security helpers', async () => {
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce(
+				jsonRes({
+					probe_id: 1,
+					security_audit_mode: 'passive',
+					audited: false,
+					snapshot: null
+				})
+			)
+			.mockResolvedValueOnce(
+				jsonRes({
+					probe_id: 1,
+					security_audit_mode: 'full',
+					audited: true,
+					snapshot: {
+						probe_id: 1,
+						grade: 'B',
+						score: 80,
+						tls_summary: {
+							applicable: true,
+							weak_cipher: false,
+							legacy_tls_checked: true,
+							legacy_tls_accepted: false,
+							verified: true,
+							verification_skipped: false,
+							chain_complete: true
+						},
+						header_summary: { applicable: true, checks: [] },
+						findings: [],
+						baseline_hash: 'abc123',
+						baseline_posture: {},
+						drift_detected: false,
+						drift_summary: [],
+						audited_at: '2026-12-31T07:00:00Z',
+						updated_at: '2026-12-31T07:05:00Z'
+					}
+				})
+			);
+
+		const sec = await getProbeSecurity(1, fetchMock);
+		expect(sec.audited).toBe(false);
+		expect(fetchMock.mock.calls[0]?.[0]).toContain('/probes/1/security');
+
+		const accepted = await acceptProbeSecurityBaseline(1, fetchMock);
+		expect(accepted.audited).toBe(true);
+		expect(accepted.snapshot?.drift_detected).toBe(false);
+		expect(fetchMock.mock.calls[1]?.[0]).toContain('/probes/1/security/baseline');
+		expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('POST');
+		expect(fetchMock.mock.calls[1]?.[1]?.body).toBe('{}');
+
+		expect(hasProbeSecurityIssue({ security_grade: 'A', security_drift_detected: false })).toBe(false);
+		expect(hasProbeSecurityIssue({ security_grade: 'D', security_drift_detected: false })).toBe(true);
+		expect(hasProbeSecurityIssue({ security_grade: 'F', security_drift_detected: false })).toBe(true);
+		expect(hasProbeSecurityIssue({ security_grade: 'A', security_drift_detected: true })).toBe(true);
+
+		expect(formatSecurityAuditMode('off')).toBe('Off');
+		expect(formatSecurityAuditMode('passive')).toBe('Passive');
+		expect(formatSecurityAuditMode('full')).toBe('Full');
+
+		expect(isSecurityAuditModeValidForType('https', 'full')).toBe(true);
+		expect(isSecurityAuditModeValidForType('tls', 'full')).toBe(true);
+		expect(isSecurityAuditModeValidForType('http', 'passive')).toBe(true);
+		expect(isSecurityAuditModeValidForType('http', 'full')).toBe(false);
+		expect(isSecurityAuditModeValidForType('tcp', 'passive')).toBe(false);
+		expect(isSecurityAuditModeValidForType('tcp', 'off')).toBe(true);
+
+		expect(
+			formatProbeApiError(new ProbeApiError(409, 'conflict', 'probe has no security audit snapshot yet'))
+		).toBe('probe has no security audit snapshot yet');
 	});
 });

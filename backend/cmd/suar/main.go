@@ -276,6 +276,8 @@ func serve() error {
 	probeExecutor := probes.NewExecutor(probeDialer)
 	probeExecutor.Maintenance = maintenanceSvc
 	probeExecutor.Log = log
+	probeSecurityStore := probes.NewSecurityStore(db)
+	probeLegacyProber := probes.NewLegacyTLSProber(probePolicy, false)
 	probeObserver := func(ctx context.Context, probe database.EndpointProbe, result database.EndpointProbeResult) {
 		err := alertsSvc.NotifyProbeResult(ctx, alerts.ProbeAlertEvent{
 			ProbeID:          probe.ID,
@@ -294,14 +296,70 @@ func serve() error {
 			log.WarnContext(ctx, "probe alert evaluation failed", "probe_id", probe.ID, "error", err)
 		}
 	}
+	probeSecurityObserver := func(ctx context.Context, probe database.EndpointProbe, snap probes.ProbeSecuritySnapshot, inMaintenance bool) {
+		driftItems := make([]string, 0, min(len(snap.DriftSummary), 3))
+		for _, d := range snap.DriftSummary {
+			driftItems = append(driftItems, fmt.Sprintf("%s: %s -> %s", d.Field, d.Previous, d.Current))
+			if len(driftItems) >= 3 {
+				break
+			}
+		}
+		topFindings := make([]string, 0, min(len(snap.Findings), 3))
+		negotiatedLegacy := snap.TLSSummary.NegotiatedVersion == "TLS 1.0" || snap.TLSSummary.NegotiatedVersion == "TLS 1.1"
+		for _, f := range snap.Findings {
+			if f.Code == probes.FindingTLSNegotiatedLegacy {
+				negotiatedLegacy = true
+			}
+			if len(topFindings) < 3 {
+				topFindings = append(topFindings, f.Title)
+			}
+		}
+		if err := alertsSvc.NotifyProbeSecurityResult(ctx, alerts.ProbeSecurityAlertEvent{
+			ProbeID:           probe.ID,
+			ProbeName:         probe.Name,
+			ProbeType:         probe.ProbeType,
+			Target:            probe.Target,
+			ServerID:          probe.ServerID,
+			GroupID:           probe.GroupID,
+			Enabled:           probe.Enabled,
+			SecurityAuditMode: probe.SecurityAuditMode,
+			Grade:             snap.Grade,
+			Score:             snap.Score,
+			DriftDetected:     snap.DriftDetected,
+			DriftSummary:      driftItems,
+			LegacyTLSAccepted: snap.TLSSummary.LegacyTLSAccepted,
+			NegotiatedLegacy:  negotiatedLegacy,
+			TopFindings:       topFindings,
+			InMaintenance:     inMaintenance,
+		}); err != nil {
+			log.WarnContext(ctx, "probe security alert evaluation failed", "probe_id", probe.ID, "error", err)
+		}
+	}
+	probeSecurityDisabledObserver := func(ctx context.Context, probe database.EndpointProbe) {
+		if err := alertsSvc.NotifyProbeSecurityResult(ctx, alerts.ProbeSecurityAlertEvent{
+			ProbeID:           probe.ID,
+			ProbeName:         probe.Name,
+			ProbeType:         probe.ProbeType,
+			Target:            probe.Target,
+			ServerID:          probe.ServerID,
+			GroupID:           probe.GroupID,
+			Enabled:           probe.Enabled,
+			SecurityAuditMode: string(probes.SecurityAuditModeOff),
+		}); err != nil {
+			log.WarnContext(ctx, "probe security alert resolve on disable failed", "probe_id", probe.ID, "error", err)
+		}
+	}
 	probeScheduler := probes.NewScheduler(probes.SchedulerOptions{
 		Store:               probes.SQLProbeStore{DB: db},
+		SecurityStore:       probeSecurityStore,
+		LegacyProber:        probeLegacyProber,
 		Executor:            probeExecutor,
 		Log:                 log,
 		Concurrency:         cfg.ProbeConcurrency,
 		RetentionDays:       cfg.ProbeRetentionDays,
 		RollupRetentionDays: cfg.ProbeRollupRetentionDays,
 		OnResult:            probeObserver,
+		OnSecurityResult:    probeSecurityObserver,
 	})
 	probeScheduler.Start(cleanupCtx)
 
@@ -447,10 +505,15 @@ func serve() error {
 		SSHKeys:        sshKeySvc,
 		Certificates:   certSvc,
 		Probes: &httpapi.ProbesDeps{
-			DB:       db,
-			Executor: probeExecutor,
-			Audit:    auditStore,
-			OnResult: probeObserver,
+			DB:                 db,
+			Executor:           probeExecutor,
+			SecurityStore:      probeSecurityStore,
+			LegacyProber:       probeLegacyProber,
+			Audit:              auditStore,
+			OnResult:           probeObserver,
+			OnSecurityResult:   probeSecurityObserver,
+			OnSecurityDisabled: probeSecurityDisabledObserver,
+			OnDeleted:          alertsSvc.PruneProbeState,
 		},
 		Storage: &httpapi.StorageDeps{
 			DB:        db,

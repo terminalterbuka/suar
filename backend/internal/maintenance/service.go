@@ -269,6 +269,17 @@ func (s *Service) SLAExclusionIntervalsForServer(ctx context.Context, serverID i
 // exclude_from_sla = true is active at timestamp at and covers a probe attached
 // to serverID or groupID (or a global probe when both are nil).
 func (s *Service) IsProbeInMaintenance(ctx context.Context, serverID, groupID *int64, at time.Time) (bool, error) {
+	return s.isProbeCoveredByMaintenance(ctx, serverID, groupID, at, false)
+}
+
+// IsProbeAlertSuppressed reports whether any enabled maintenance window with
+// suppress_alerts = true is active at timestamp at and covers a probe attached
+// to serverID or groupID (or a global probe when both are nil).
+func (s *Service) IsProbeAlertSuppressed(ctx context.Context, serverID, groupID *int64, at time.Time) (bool, error) {
+	return s.isProbeCoveredByMaintenance(ctx, serverID, groupID, at, true)
+}
+
+func (s *Service) isProbeCoveredByMaintenance(ctx context.Context, serverID, groupID *int64, at time.Time, checkSuppressAlerts bool) (bool, error) {
 	if s == nil || s.store == nil {
 		return false, nil
 	}
@@ -279,7 +290,11 @@ func (s *Service) IsProbeInMaintenance(ctx context.Context, serverID, groupID *i
 	atUTC := at.UTC()
 	var active []Window
 	for _, w := range windows {
-		if !w.ExcludeFromSLA {
+		if checkSuppressAlerts {
+			if !w.SuppressAlerts {
+				continue
+			}
+		} else if !w.ExcludeFromSLA {
 			continue
 		}
 		ok, _, err := IsActiveAt(w, atUTC)

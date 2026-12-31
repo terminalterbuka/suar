@@ -5,7 +5,19 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"html"
+	"net/url"
+	"strings"
+	"time"
+
+	"suar/internal/maintenance"
 )
+
+// ProbeMaintenanceSuppressor reports whether a probe (server, group, or global)
+// is suppressed by an active maintenance window with suppress_alerts=true.
+type ProbeMaintenanceSuppressor interface {
+	IsProbeAlertSuppressed(ctx context.Context, serverID, groupID *int64, at time.Time) (bool, error)
+}
 
 // ProbeAlertEvent carries one persisted endpoint probe outcome into the alert engine.
 type ProbeAlertEvent struct {
@@ -20,6 +32,27 @@ type ProbeAlertEvent struct {
 	TLSWarnDays      int
 	ErrorCode        string
 	ErrorMessage     string
+}
+
+// ProbeSecurityAlertEvent carries one persisted probe security audit snapshot
+// (or mode-disabled / baseline-accepted transition) into the alert engine.
+type ProbeSecurityAlertEvent struct {
+	ProbeID           int64
+	ProbeName         string
+	ProbeType         string
+	Target            string
+	ServerID          *int64
+	GroupID           *int64
+	Enabled           bool
+	SecurityAuditMode string
+	Grade             string
+	Score             int
+	DriftDetected     bool
+	DriftSummary      []string
+	LegacyTLSAccepted bool
+	NegotiatedLegacy  bool
+	TopFindings       []string
+	InMaintenance     bool
 }
 
 type probeAlertKey struct {
@@ -93,6 +126,12 @@ const sqlListEnabledProbeAlertRules = `
 	SELECT id, name, severity, condition, threshold, notify_on_resolve, scope_type, scope_id
 	FROM alert_rules
 	WHERE enabled = TRUE AND condition IN ('probe_down', 'tls_expiring')
+	ORDER BY id ASC`
+
+const sqlListEnabledProbeSecurityAlertRules = `
+	SELECT id, name, severity, condition, threshold, notify_on_resolve, scope_type, scope_id
+	FROM alert_rules
+	WHERE enabled = TRUE AND condition IN ('probe_security_drift', 'probe_tls_weak')
 	ORDER BY id ASC`
 
 const sqlListProbeAlertRuleChannels = `
@@ -178,9 +217,9 @@ func (s *Service) NotifyProbeResult(ctx context.Context, ev ProbeAlertEvent) err
 	}
 	now := s.store.clock()
 
-	var snoozed bool
-	if err := s.store.db.QueryRowContext(ctx, sqlCheckProbeTargetSnoozed, now, ev.ServerID, ev.GroupID).Scan(&snoozed); err != nil {
-		return classifyDBError(err)
+	snoozed, err := s.isProbeSuppressed(ctx, now, ev.ServerID, ev.GroupID, false)
+	if err != nil {
+		return err
 	}
 
 	rules, err := s.loadProbeAlertRules(ctx)
@@ -318,13 +357,325 @@ func (s *Service) NotifyProbeResult(ctx context.Context, ev ProbeAlertEvent) err
 	return nil
 }
 
+func (s *Service) isProbeSuppressed(ctx context.Context, now time.Time, serverID, groupID *int64, inMaintenance bool) (bool, error) {
+	if inMaintenance {
+		return true, nil
+	}
+	var snoozed bool
+	if err := s.store.db.QueryRowContext(ctx, sqlCheckProbeTargetSnoozed, now, serverID, groupID).Scan(&snoozed); err != nil {
+		return false, classifyDBError(err)
+	}
+	if snoozed {
+		return true, nil
+	}
+	if s.maintenance == nil {
+		return false, nil
+	}
+	if pm, ok := s.maintenance.(ProbeMaintenanceSuppressor); ok {
+		return pm.IsProbeAlertSuppressed(ctx, serverID, groupID, now)
+	}
+	if serverID != nil {
+		groupIDs, err := s.loadInt64Column(ctx, sqlListServerGroupIDs, *serverID)
+		if err != nil {
+			return false, err
+		}
+		tagIDs, err := s.loadInt64Column(ctx, sqlListServerTagIDs, *serverID)
+		if err != nil {
+			return false, err
+		}
+		m, err := s.maintenance.SuppressedServerIDs(ctx, []maintenance.ServerTarget{{
+			ServerID: *serverID,
+			GroupIDs: groupIDs,
+			TagIDs:   tagIDs,
+		}}, now)
+		if err != nil {
+			return false, err
+		}
+		return m[*serverID], nil
+	}
+	return false, nil
+}
+
+// SanitizeAlertFragment strips control characters, escapes HTML entities, and
+// escapes Markdown metacharacters so untrusted external strings (headers,
+// probe targets, findings) can never inject markup into Telegram/SMTP/ntfy.
+func SanitizeAlertFragment(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if (r >= 0x00 && r <= 0x1f) || r == 0x7f {
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	cleaned := strings.TrimSpace(b.String())
+	if cleaned == "" {
+		return ""
+	}
+	cleaned = html.EscapeString(cleaned)
+	cleaned = strings.NewReplacer(
+		`*`, `\*`,
+		`_`, `\_`,
+		"`", "\\`",
+		`[`, `\[`,
+		`]`, `\]`,
+	).Replace(cleaned)
+	return truncateRunes(cleaned, 160)
+}
+
+// SanitizeAlertTarget strips credentials from URL targets and escapes markup.
+func SanitizeAlertTarget(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if strings.Contains(trimmed, "://") {
+		if u, err := url.Parse(trimmed); err == nil {
+			u.User = nil
+			trimmed = u.String()
+		}
+	}
+	return SanitizeAlertFragment(trimmed)
+}
+
+func formatTopItemsSuffix(items []string) string {
+	if len(items) == 0 {
+		return ""
+	}
+	const maxItems = 3
+	clean := make([]string, 0, min(len(items), maxItems))
+	for _, item := range items {
+		s := SanitizeAlertFragment(item)
+		if s == "" {
+			continue
+		}
+		clean = append(clean, s)
+		if len(clean) >= maxItems {
+			break
+		}
+	}
+	if len(clean) == 0 {
+		return ""
+	}
+	return " | Top issues: " + strings.Join(clean, "; ")
+}
+
+func evaluateProbeSecurityCondition(rule probeAlertRule, ev ProbeSecurityAlertEvent) (evaluated bool, firing bool, val *float64, summary string) {
+	name := SanitizeAlertFragment(ev.ProbeName)
+	target := SanitizeAlertTarget(ev.Target)
+	scoreVal := float64(ev.Score)
+	mode := strings.ToLower(strings.TrimSpace(ev.SecurityAuditMode))
+
+	switch rule.Condition {
+	case ConditionProbeSecurityDrift:
+		if mode == "" || mode == "off" {
+			return true, false, nil, fmt.Sprintf("Probe %s (%s) security audit disabled; drift alert resolved", name, target)
+		}
+		if ev.DriftDetected {
+			items := ev.DriftSummary
+			if len(items) == 0 {
+				items = ev.TopFindings
+			}
+			return true, true, &scoreVal, fmt.Sprintf("Probe %s (%s) security posture drift detected — %s (%d/100)%s",
+				name, target, SanitizeAlertFragment(ev.Grade), ev.Score, formatTopItemsSuffix(items))
+		}
+		return true, false, &scoreVal, fmt.Sprintf("Probe %s (%s) security drift cleared — %s (%d/100)",
+			name, target, SanitizeAlertFragment(ev.Grade), ev.Score)
+
+	case ConditionProbeTLSWeak:
+		if mode == "" || mode == "off" {
+			return true, false, nil, fmt.Sprintf("Probe %s (%s) security audit disabled; TLS alert resolved", name, target)
+		}
+		grade := strings.ToUpper(strings.TrimSpace(ev.Grade))
+		weak := grade == "D" || grade == "F" || ev.LegacyTLSAccepted || ev.NegotiatedLegacy
+		if weak {
+			return true, true, &scoreVal, fmt.Sprintf("Probe %s (%s) weak TLS/security posture — %s (%d/100)%s",
+				name, target, SanitizeAlertFragment(grade), ev.Score, formatTopItemsSuffix(ev.TopFindings))
+		}
+		if grade == "A" || grade == "B" || grade == "C" {
+			return true, false, &scoreVal, fmt.Sprintf("Probe %s (%s) TLS/security posture recovered — %s (%d/100)",
+				name, target, SanitizeAlertFragment(grade), ev.Score)
+		}
+		return false, false, nil, ""
+
+	default:
+		return false, false, nil, ""
+	}
+}
+
+// NotifyProbeSecurityResult evaluates enabled probe_security_drift and
+// probe_tls_weak alert rules against a probe security audit outcome (or
+// baseline acceptance / audit-off transition), respecting Maintenance Windows,
+// alert snoozes, and paused probe state.
+func (s *Service) NotifyProbeSecurityResult(ctx context.Context, ev ProbeSecurityAlertEvent) error {
+	if s == nil || s.store == nil || s.store.db == nil {
+		return nil
+	}
+	now := s.store.clock()
+
+	suppressed, err := s.isProbeSuppressed(ctx, now, ev.ServerID, ev.GroupID, ev.InMaintenance)
+	if err != nil {
+		return err
+	}
+
+	rules, err := s.loadProbeSecurityAlertRules(ctx)
+	if err != nil {
+		return err
+	}
+	if len(rules) == 0 {
+		return nil
+	}
+
+	scopeEv := ProbeAlertEvent{
+		ProbeID:  ev.ProbeID,
+		ServerID: ev.ServerID,
+		GroupID:  ev.GroupID,
+	}
+	ruleIDs := make([]int64, 0, len(rules))
+	matched := make([]probeAlertRule, 0, len(rules))
+	for _, r := range rules {
+		if probeRuleMatchesScope(r, scopeEv) {
+			ruleIDs = append(ruleIDs, r.ID)
+			matched = append(matched, r)
+		}
+	}
+	if len(matched) == 0 {
+		return nil
+	}
+
+	channelsByRule, err := s.loadProbeRuleChannels(ctx, ruleIDs)
+	if err != nil {
+		return err
+	}
+
+	safeServerLabel := SanitizeAlertFragment(ev.ProbeName)
+	for _, rule := range matched {
+		evaluated, firing, value, summary := evaluateProbeSecurityCondition(rule, ev)
+		if !evaluated || summary == "" {
+			continue
+		}
+		key := probeAlertKey{ruleID: rule.ID, probeID: ev.ProbeID}
+
+		s.probeStatesMu.Lock()
+		if s.probeStates == nil {
+			s.probeStates = make(map[probeAlertKey]string)
+		}
+		prev, exists := s.probeStates[key]
+		s.probeStatesMu.Unlock()
+
+		if !exists {
+			hydrated, err := s.hydrateProbeState(ctx, rule.ID, ev.ProbeName)
+			if err != nil {
+				return err
+			}
+			prev = hydrated
+		}
+
+		s.probeStatesMu.Lock()
+		if existing, ok := s.probeStates[key]; ok {
+			prev = existing
+		} else {
+			s.probeStates[key] = prev
+		}
+		var eventType string
+		if firing && prev == StateOK {
+			if suppressed || !ev.Enabled {
+				s.probeStatesMu.Unlock()
+				continue
+			}
+			s.probeStates[key] = StateFiring
+			eventType = EventFiring
+		} else if !firing && prev == StateFiring {
+			s.probeStates[key] = StateOK
+			if !rule.NotifyOnResolve || suppressed {
+				s.probeStatesMu.Unlock()
+				continue
+			}
+			eventType = EventResolved
+		}
+		s.probeStatesMu.Unlock()
+
+		if eventType == "" {
+			continue
+		}
+
+		pid := ev.ProbeID
+		s.emitInAppAlert(ctx, eventType, rule.Name, rule.Severity, rule.Condition, rule.ID, ev.ServerID, &pid, safeServerLabel, summary)
+
+		channels := channelsByRule[rule.ID]
+		if len(channels) == 0 {
+			continue
+		}
+
+		rid := rule.ID
+		payload := NotificationPayload{
+			Event:     eventType,
+			Severity:  rule.Severity,
+			RuleID:    rule.ID,
+			RuleName:  rule.Name,
+			Condition: rule.Condition,
+			Threshold: rule.Threshold,
+			Server:    safeServerLabel,
+			Summary:   summary,
+			Value:     value,
+			Timestamp: now,
+		}
+		if ev.ServerID != nil {
+			payload.ServerID = *ev.ServerID
+		}
+
+		for _, ch := range channels {
+			cid := ch.ID
+			var res SendResult
+			if ch.DecryptErr != nil {
+				res = SendResult{
+					OK:           false,
+					Status:       DeliveryFailed,
+					ErrorMessage: "channel secret decryption unavailable",
+				}
+			} else {
+				res = s.notifier.Send(ctx, ch.Kind, ch.Config, payload)
+			}
+			if err := s.store.insertDelivery(ctx, deliveryInsert{
+				RuleID:         &rid,
+				RuleName:       rule.Name,
+				ServerID:       ev.ServerID,
+				ServerName:     ev.ProbeName,
+				ChannelID:      &cid,
+				ChannelName:    ch.Name,
+				ChannelKind:    ch.Kind,
+				EventType:      eventType,
+				Severity:       rule.Severity,
+				Summary:        summary,
+				DeliveryStatus: res.Status,
+				HTTPStatus:     res.HTTPStatus,
+				ErrorMessage:   res.ErrorMessage,
+				CreatedAt:      now,
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Service) loadProbeAlertRules(ctx context.Context) ([]probeAlertRule, error) {
 	rows, err := s.store.db.QueryContext(ctx, sqlListEnabledProbeAlertRules)
 	if err != nil {
 		return nil, classifyDBError(err)
 	}
 	defer rows.Close()
+	return scanProbeAlertRules(rows)
+}
 
+func (s *Service) loadProbeSecurityAlertRules(ctx context.Context) ([]probeAlertRule, error) {
+	rows, err := s.store.db.QueryContext(ctx, sqlListEnabledProbeSecurityAlertRules)
+	if err != nil {
+		return nil, classifyDBError(err)
+	}
+	defer rows.Close()
+	return scanProbeAlertRules(rows)
+}
+
+func scanProbeAlertRules(rows *sql.Rows) ([]probeAlertRule, error) {
 	var out []probeAlertRule
 	for rows.Next() {
 		var r probeAlertRule

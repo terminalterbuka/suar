@@ -12,10 +12,12 @@
 	import {
 		createProbe,
 		formatProbeApiError,
+		isSecurityAuditModeValidForType,
 		updateProbe,
 		type ProbeHTTPMethod,
 		type ProbeType,
-		type ProbeWriteInput
+		type ProbeWriteInput,
+		type SecurityAuditMode
 	} from '$lib/api/probes';
 	import TargetScopePicker from '$lib/components/shared/TargetScopePicker.svelte';
 	import { Button } from '$lib/components/ui/button';
@@ -78,10 +80,30 @@
 	let tlsCritDays = $state<string | number>('7');
 	let sniServerName = $state('');
 	let enabled = $state(true);
+	let securityAuditMode = $state<SecurityAuditMode>('off');
 
 	const isEdit = $derived(modal?.kind === 'edit');
 	const isHttp = $derived(probeType === 'http' || probeType === 'https');
 	const hasTls = $derived(probeType === 'https' || probeType === 'tls');
+	const supportsSecurityAudit = $derived(probeType === 'http' || probeType === 'https' || probeType === 'tls');
+
+	const securityAuditOptions = $derived.by<SelectOption[]>(() => {
+		if (probeType === 'https' || probeType === 'tls') {
+			return [
+				{ value: 'off', label: 'Off' },
+				{ value: 'passive', label: 'Passive — TLS & Headers' },
+				{ value: 'full', label: 'Full — + Legacy TLS 1.0/1.1' }
+			];
+		}
+		if (probeType === 'http') {
+			return [
+				{ value: 'off', label: 'Off' },
+				{ value: 'passive', label: 'Passive — HTTPS Redirect & Headers' },
+				{ value: 'full', label: 'Full — + Legacy TLS 1.0/1.1 (HTTPS/TLS only)', disabled: true }
+			];
+		}
+		return [{ value: 'off', label: 'Off (HTTP/HTTPS/TLS only)' }];
+	});
 
 	const targetOptions = $derived<SelectOption[]>(
 		scopeKind === 'server'
@@ -127,6 +149,7 @@
 			tlsCritDays = '7';
 			sniServerName = '';
 			enabled = true;
+			securityAuditMode = 'passive';
 		} else {
 			const p = modal.probe;
 			name = p.name;
@@ -153,8 +176,17 @@
 			tlsCritDays = String(p.tlsCritDays);
 			sniServerName = p.sniServerName;
 			enabled = p.enabled;
+			securityAuditMode = p.security_audit_mode ?? 'off';
 		}
 	});
+
+	function handleProbeTypeChange(next: string): void {
+		const nextType = next as ProbeType;
+		probeType = nextType;
+		if (!isSecurityAuditModeValidForType(nextType, securityAuditMode)) {
+			securityAuditMode = nextType === 'http' && securityAuditMode === 'full' ? 'passive' : 'off';
+		}
+	}
 
 	function handleScopeKindChange(next: string): void {
 		const kind = next as ScopeKind;
@@ -266,7 +298,8 @@
 			tlsWarnDays: warnDays,
 			tlsCritDays: critDays,
 			sniServerName: hasTls ? sniServerName.trim() : '',
-			enabled
+			enabled,
+			security_audit_mode: supportsSecurityAudit ? securityAuditMode : 'off'
 		};
 
 		busy = true;
@@ -333,7 +366,7 @@
 						options={PROBE_TYPE_OPTIONS}
 						value={probeType}
 						disabled={busy}
-						onchange={(v) => (probeType = v as ProbeType)}
+						onchange={handleProbeTypeChange}
 					/>
 				</div>
 			</div>
@@ -510,6 +543,30 @@
 					</label>
 				</div>
 			{/if}
+
+			<div class="space-y-1.5" data-testid="probe-security-audit-field">
+				<label for="probe-security-audit-mode" class="block text-xs font-medium text-foreground">
+					Security Audit
+				</label>
+				<Select
+					id="probe-security-audit-mode"
+					aria-label="Security Audit"
+					class="w-full"
+					options={securityAuditOptions}
+					value={supportsSecurityAudit ? securityAuditMode : 'off'}
+					disabled={busy || !supportsSecurityAudit}
+					onchange={(v) => (securityAuditMode = v as SecurityAuditMode)}
+				/>
+				<p class="text-[11px] text-muted-foreground">
+					{#if probeType === 'https' || probeType === 'tls'}
+						Passive inspects TLS &amp; security headers with zero extra requests; Full adds cooldown-gated legacy TLS 1.0/1.1 probing.
+					{:else if probeType === 'http'}
+						Passive inspects HTTPS 301/308 redirects &amp; security headers. Full mode is only supported for HTTPS and TLS probes.
+					{:else}
+						Security audit is only supported for HTTP, HTTPS, and TLS probes.
+					{/if}
+				</p>
+			</div>
 
 			<label class="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
 				<input

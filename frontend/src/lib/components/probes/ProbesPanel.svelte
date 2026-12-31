@@ -10,6 +10,7 @@
 		RefreshCw,
 		Search,
 		ShieldAlert,
+		ShieldCheck,
 		X,
 		Zap
 	} from '@lucide/svelte';
@@ -22,6 +23,7 @@
 		getProbe,
 		getProbeSLA,
 		getProbeWindowSLA,
+		hasProbeSecurityIssue,
 		listProbes,
 		pauseProbe,
 		ProbeApiError,
@@ -31,11 +33,13 @@
 		type ProbeSLAResponse,
 		type ProbeSLAWindowKey,
 		type ProbeStatus,
-		type ProbeType
+		type ProbeType,
+		type SecurityGrade
 	} from '$lib/api/probes';
 	import HeartbeatStrip from '$lib/components/fleet/HeartbeatStrip.svelte';
 	import ProbeDetailModal from '$lib/components/probes/ProbeDetailModal.svelte';
 	import ProbeModal, { type ProbeModalState } from '$lib/components/probes/ProbeModal.svelte';
+	import ProbeSecurityModal from '$lib/components/probes/ProbeSecurityModal.svelte';
 	import { ActionMenu, type ActionMenuItem } from '$lib/components/ui/action-menu';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -61,7 +65,7 @@
 	} = $props();
 
 	type StatusFilterValue = 'all' | ProbeStatus | 'paused';
-	type QuickFilterValue = 'all' | 'healthy' | 'down' | 'tls_expiring';
+	type QuickFilterValue = 'all' | 'healthy' | 'down' | 'tls_expiring' | 'security_issues';
 	type SortOptionValue = 'name' | 'worst_sla' | 'tls_expiry' | 'highest_latency';
 
 	let probes = $state<EndpointProbe[]>([]);
@@ -82,6 +86,7 @@
 	let cooldownTimer: ReturnType<typeof setInterval> | null = null;
 
 	let activeModal = $state<ProbeModalState | null>(null);
+	let securityTarget = $state<EndpointProbe | null>(null);
 	let detailTarget = $state<EndpointProbe | null>(null);
 	let detailLoading = $state(false);
 	let detailSLA = $state<ProbeSLAResponse | null>(null);
@@ -239,6 +244,8 @@
 				if (!p.enabled || p.lastStatus !== 'down') return false;
 			} else if (quickFilter === 'tls_expiring') {
 				if (!isTlsExpiring(p)) return false;
+			} else if (quickFilter === 'security_issues') {
+				if (!hasProbeSecurityIssue(p)) return false;
 			}
 
 			if (!q) return true;
@@ -268,6 +275,7 @@
 		let degraded = 0;
 		let down = 0;
 		let tlsExpiring = 0;
+		let securityIssues = 0;
 		for (const p of probes) {
 			if (p.enabled) {
 				if (p.lastStatus === 'up') up++;
@@ -277,8 +285,11 @@
 			if (isTlsExpiring(p)) {
 				tlsExpiring++;
 			}
+			if (hasProbeSecurityIssue(p)) {
+				securityIssues++;
+			}
 		}
-		return { total: probes.length, up, degraded, down, tlsExpiring };
+		return { total: probes.length, up, degraded, down, tlsExpiring, securityIssues };
 	});
 
 	function ensureCooldownTicker(): void {
@@ -362,6 +373,29 @@
 
 	function statusBadgeLabel(probe: EndpointProbe): string {
 		return probe.enabled ? formatProbeStatus(probe.lastStatus) : 'Paused';
+	}
+
+	function securityGradeBadgeClass(grade: SecurityGrade): string {
+		switch (grade) {
+			case 'A':
+			case 'B':
+				return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300';
+			case 'C':
+				return 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300';
+			case 'D':
+			case 'F':
+				return 'border-destructive/30 bg-destructive/10 text-destructive';
+		}
+	}
+
+	function handleSecurityUpdated(probeId: number, patch: Partial<EndpointProbe>): void {
+		probes = probes.map((p) => (p.id === probeId ? { ...p, ...patch } : p));
+		if (securityTarget?.id === probeId) {
+			securityTarget = { ...securityTarget, ...patch };
+		}
+		if (detailTarget?.id === probeId) {
+			detailTarget = { ...detailTarget, ...patch };
+		}
 	}
 
 	function tlsDaysClass(probe: EndpointProbe, days: number): string {
@@ -531,6 +565,13 @@
 			label: 'Details & SLA',
 			onclick: () => void openDetail(probe)
 		});
+		if (probe.probeType !== 'tcp') {
+			items.push({
+				id: 'security',
+				label: 'Security audit',
+				onclick: () => (securityTarget = probe)
+			});
+		}
 		if (canManage) {
 			items.push({
 				id: 'edit',
@@ -701,6 +742,23 @@
 				value={sortBy}
 				onchange={(v) => (sortBy = v as SortOptionValue)}
 			/>
+			<button
+				type="button"
+				aria-pressed={quickFilter === 'security_issues'}
+				data-testid="filter-security-issues"
+				onclick={() => toggleQuickFilter('security_issues')}
+				class="inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring {quickFilter === 'security_issues'
+					? 'border-destructive/60 bg-destructive/10 text-destructive'
+					: 'border-input bg-background text-muted-foreground hover:bg-muted/40 hover:text-foreground'}"
+			>
+				<ShieldCheck class="size-3.5 shrink-0" aria-hidden="true" />
+				<span>Security Issues</span>
+				{#if summaryStats.securityIssues > 0}
+					<span class="rounded bg-destructive/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-destructive">
+						{summaryStats.securityIssues}
+					</span>
+				{/if}
+			</button>
 			{#if hasActiveFilters}
 				<Button
 					type="button"
@@ -799,6 +857,7 @@
 							<th class="px-3 py-2.5 font-medium">History (20)</th>
 							<th class="px-3 py-2.5 text-right font-medium whitespace-nowrap">SLA ({slaWindow})</th>
 							<th class="px-3 py-2.5 font-medium">Status</th>
+							<th class="px-3 py-2.5 font-medium whitespace-nowrap">Security</th>
 							<th class="px-3 py-2.5 text-right font-medium">Latency / TLS</th>
 							<th class="px-4 py-2.5 text-right font-medium">Actions</th>
 						</tr>
@@ -854,6 +913,47 @@
 									>
 										{statusBadgeLabel(probe)}
 									</Badge>
+								</td>
+								<td class="px-3 py-2.5 whitespace-nowrap" data-testid={`probe-security-cell-${probe.id}`}>
+									{#if (probe.security_audit_mode ?? 'off') === 'off' && !probe.security_grade}
+										<span class="text-muted-foreground">Off</span>
+									{:else if !probe.security_grade}
+										<button
+											type="button"
+											data-testid={`probe-security-btn-${probe.id}`}
+											aria-label={`View security audit for ${probe.name} (Pending)`}
+											onclick={() => (securityTarget = probe)}
+											class="inline-flex items-center gap-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+										>
+											<Badge variant="outline" class="border-border bg-muted/40 text-muted-foreground hover:bg-muted">
+												Pending
+											</Badge>
+										</button>
+									{:else}
+										<button
+											type="button"
+											data-testid={`probe-security-btn-${probe.id}`}
+											aria-label={`View security audit for ${probe.name} (Grade ${probe.security_grade}${probe.security_drift_detected ? ', drift detected' : ''})`}
+											onclick={() => (securityTarget = probe)}
+											class="inline-flex items-center gap-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+										>
+											<Badge
+												variant="outline"
+												class="font-mono font-semibold {securityGradeBadgeClass(probe.security_grade)}"
+											>
+												{probe.security_grade}
+											</Badge>
+											{#if probe.security_drift_detected}
+												<Badge
+													variant="outline"
+													data-testid={`probe-drift-pill-${probe.id}`}
+													class="border-amber-500/40 bg-amber-500/15 px-1.5 py-0 text-[10px] text-amber-800 dark:text-amber-300"
+												>
+													Drift
+												</Badge>
+											{/if}
+										</button>
+									{/if}
 								</td>
 								<td class="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
 									<div class="text-foreground">{probe.lastLatencyMs !== null ? `${probe.lastLatencyMs}ms` : '—'}</div>
@@ -939,6 +1039,13 @@
 	checking={detailTarget !== null && runningId === detailTarget.id}
 	onCheckNow={(p) => void handleRunNow(p)}
 	onClose={closeDetail}
+/>
+
+<ProbeSecurityModal
+	probe={securityTarget}
+	{canManage}
+	onClose={() => (securityTarget = null)}
+	onUpdated={handleSecurityUpdated}
 />
 
 <ModalShell

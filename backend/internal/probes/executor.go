@@ -11,6 +11,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -74,8 +75,29 @@ func (e *Executor) probeTimeout(p database.EndpointProbe) time.Duration {
 	return time.Duration(p.TimeoutMS) * time.Millisecond
 }
 
+// ProbeSecurityObservation captures passive TLS connection state, redirect
+// upgrade status, and strictly allowlisted security headers from a single main
+// probe execution (zero extra HTTP RTT).
+type ProbeSecurityObservation struct {
+	Captured      bool
+	TLSState      *tls.ConnectionState
+	TLSVerifyErr  error
+	Headers       http.Header
+	FinalIsHTTPS  bool
+	HTTPProbe     bool
+	HTTPSUpgraded bool
+}
+
 // Execute runs one probe and returns a structured EndpointProbeResult.
 func (e *Executor) Execute(ctx context.Context, p database.EndpointProbe) database.EndpointProbeResult {
+	res, _ := e.ExecuteWithObservation(ctx, p)
+	return res
+}
+
+// ExecuteWithObservation runs one probe and returns both the availability result
+// and any passively observed security audit telemetry (without issuing an extra
+// HTTP request).
+func (e *Executor) ExecuteWithObservation(ctx context.Context, p database.EndpointProbe) (database.EndpointProbeResult, ProbeSecurityObservation) {
 	checkedAt := e.clock()
 	timeout := e.probeTimeout(p)
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -83,13 +105,14 @@ func (e *Executor) Execute(ctx context.Context, p database.EndpointProbe) databa
 
 	start := time.Now()
 	var res database.EndpointProbeResult
+	var obs ProbeSecurityObservation
 	switch p.ProbeType {
 	case "tcp":
 		res = e.execTCP(runCtx, p)
 	case "tls":
-		res = e.execTLS(runCtx, p, checkedAt)
+		res, obs = e.execTLS(runCtx, p, checkedAt)
 	case "http", "https":
-		res = e.execHTTP(runCtx, p, checkedAt)
+		res, obs = e.execHTTP(runCtx, p, checkedAt)
 	default:
 		res = database.EndpointProbeResult{
 			Status:       StatusDown,
@@ -121,7 +144,7 @@ func (e *Executor) Execute(ctx context.Context, p database.EndpointProbe) databa
 			res.InMaintenance = inMaint
 		}
 	}
-	return res
+	return res, obs
 }
 
 func (e *Executor) execTCP(ctx context.Context, p database.EndpointProbe) database.EndpointProbeResult {
@@ -137,38 +160,87 @@ func (e *Executor) execTCP(ctx context.Context, p database.EndpointProbe) databa
 	return database.EndpointProbeResult{Status: StatusUp}
 }
 
-func (e *Executor) execTLS(ctx context.Context, p database.EndpointProbe, now time.Time) database.EndpointProbeResult {
+func isSecurityAuditActive(mode string) bool {
+	return mode == string(SecurityAuditModePassive) || mode == string(SecurityAuditModeFull)
+}
+
+func extractAllowlistedHeaders(h http.Header) http.Header {
+	out := make(http.Header, 8)
+	if h == nil {
+		return out
+	}
+	for _, key := range []string{
+		"Strict-Transport-Security",
+		"Content-Security-Policy",
+		"X-Frame-Options",
+		"X-Content-Type-Options",
+		"Referrer-Policy",
+		"Permissions-Policy",
+		"Server",
+		"X-Powered-By",
+	} {
+		vals := h.Values(key)
+		if len(vals) > 0 {
+			copied := make([]string, len(vals))
+			copy(copied, vals)
+			out[key] = copied
+		}
+	}
+	return out
+}
+
+func (e *Executor) execTLS(ctx context.Context, p database.EndpointProbe, now time.Time) (database.EndpointProbeResult, ProbeSecurityObservation) {
 	host, port, err := ValidateHostPortTarget(p.Target)
 	if err != nil {
-		return failureResult(err)
+		return failureResult(err), ProbeSecurityObservation{}
 	}
 	serverName := strings.TrimSpace(p.SNIServerName)
 	if serverName == "" {
 		serverName = host
 	}
 	addr := net.JoinHostPort(host, port)
+	auditEnabled := isSecurityAuditActive(p.SecurityAuditMode)
 
-	leaf, err := e.dialTLSLeaf(ctx, addr, serverName, !p.TLSVerify)
-	if err == nil && leaf != nil {
+	state, err := e.dialTLSState(ctx, addr, serverName, !p.TLSVerify, auditEnabled)
+	if err == nil && state != nil && len(state.PeerCertificates) > 0 {
 		res := database.EndpointProbeResult{Status: StatusUp}
-		populateCertMetadata(&res, leaf, now)
+		populateCertMetadata(&res, state.PeerCertificates[0], now)
 		applyTLSExpiryPolicy(&res, p)
-		return res
+		var obs ProbeSecurityObservation
+		if auditEnabled {
+			cs := *state
+			obs = ProbeSecurityObservation{
+				Captured:     true,
+				TLSState:     &cs,
+				FinalIsHTTPS: true,
+			}
+		}
+		return res, obs
 	}
 
 	res := failureResult(err)
+	var obs ProbeSecurityObservation
 	if shouldFallbackTLS(p.TLSVerify, err) {
-		if fbLeaf, fbErr := e.dialTLSLeaf(ctx, addr, serverName, true); fbErr == nil && fbLeaf != nil {
-			populateCertMetadata(&res, fbLeaf, now)
+		if fbState, fbErr := e.dialTLSState(ctx, addr, serverName, true, true); fbErr == nil && fbState != nil && len(fbState.PeerCertificates) > 0 {
+			populateCertMetadata(&res, fbState.PeerCertificates[0], now)
+			if auditEnabled {
+				cs := *fbState
+				obs = ProbeSecurityObservation{
+					Captured:     true,
+					TLSState:     &cs,
+					TLSVerifyErr: err,
+					FinalIsHTTPS: true,
+				}
+			}
 		}
 	}
-	return res
+	return res, obs
 }
 
-func (e *Executor) execHTTP(ctx context.Context, p database.EndpointProbe, now time.Time) database.EndpointProbeResult {
+func (e *Executor) execHTTP(ctx context.Context, p database.EndpointProbe, now time.Time) (database.EndpointProbeResult, ProbeSecurityObservation) {
 	u, err := ValidateHTTPTargetURL(p.Target)
 	if err != nil {
-		return failureResult(err)
+		return failureResult(err), ProbeSecurityObservation{}
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if p.ProbeType == "https" && scheme != "https" {
@@ -176,19 +248,24 @@ func (e *Executor) execHTTP(ctx context.Context, p database.EndpointProbe, now t
 			Status:       StatusDown,
 			ErrorCode:    "invalid_target",
 			ErrorMessage: "https probe target must use https:// scheme",
-		}
+		}, ProbeSecurityObservation{}
 	}
 
+	auditEnabled := isSecurityAuditActive(p.SecurityAuditMode)
 	serverName := strings.TrimSpace(p.SNIServerName)
 	if serverName == "" {
 		serverName = u.Hostname()
+	}
+	minVersion := uint16(tls.VersionTLS12)
+	if auditEnabled {
+		minVersion = tls.VersionTLS10
 	}
 	tlsCfg := &tls.Config{
 		ServerName:         serverName,
 		RootCAs:            e.RootCAs,
 		Time:               e.Now,
 		InsecureSkipVerify: !p.TLSVerify, //nolint:gosec // Operator-configured tls_verify=false probe option.
-		MinVersion:         tls.VersionTLS12,
+		MinVersion:         minVersion,
 	}
 
 	transport := &http.Transport{
@@ -199,9 +276,20 @@ func (e *Executor) execHTTP(ctx context.Context, p database.EndpointProbe, now t
 	}
 	defer transport.CloseIdleConnections()
 
+	baseCheckRedirect := SafeCheckRedirect(p.FollowRedirects)
+	httpsUpgraded := false
 	client := &http.Client{
-		Transport:     transport,
-		CheckRedirect: SafeCheckRedirect(p.FollowRedirects),
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) == 1 && req.Response != nil &&
+				strings.EqualFold(via[0].URL.Scheme, "http") &&
+				strings.EqualFold(req.URL.Scheme, "https") &&
+				(req.Response.StatusCode == http.StatusMovedPermanently ||
+					req.Response.StatusCode == http.StatusPermanentRedirect) {
+				httpsUpgraded = true
+			}
+			return baseCheckRedirect(req, via)
+		},
 	}
 
 	method := p.HTTPMethod
@@ -210,23 +298,33 @@ func (e *Executor) execHTTP(ctx context.Context, p database.EndpointProbe, now t
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {
-		return failureResult(err)
+		return failureResult(err), ProbeSecurityObservation{}
 	}
 
 	resp, err := client.Do(req)
 	if err != nil {
 		res := failureResult(err)
+		var obs ProbeSecurityObservation
 		if scheme == "https" && shouldFallbackTLS(p.TLSVerify, err) {
 			port := u.Port()
 			if port == "" {
 				port = "443"
 			}
 			addr := net.JoinHostPort(u.Hostname(), port)
-			if fbLeaf, fbErr := e.dialTLSLeaf(ctx, addr, serverName, true); fbErr == nil && fbLeaf != nil {
-				populateCertMetadata(&res, fbLeaf, now)
+			if fbState, fbErr := e.dialTLSState(ctx, addr, serverName, true, true); fbErr == nil && fbState != nil && len(fbState.PeerCertificates) > 0 {
+				populateCertMetadata(&res, fbState.PeerCertificates[0], now)
+				if auditEnabled {
+					cs := *fbState
+					obs = ProbeSecurityObservation{
+						Captured:     true,
+						TLSState:     &cs,
+						TLSVerifyErr: err,
+						FinalIsHTTPS: true,
+					}
+				}
 			}
 		}
-		return res
+		return res, obs
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, MaxResponseBytes))
@@ -241,26 +339,53 @@ func (e *Executor) execHTTP(ctx context.Context, p database.EndpointProbe, now t
 		populateCertMetadata(&res, resp.TLS.PeerCertificates[0], now)
 	}
 
+	var obs ProbeSecurityObservation
+	if auditEnabled {
+		if !httpsUpgraded && p.ProbeType == ProbeTypeHTTP &&
+			(statusCode == http.StatusMovedPermanently || statusCode == http.StatusPermanentRedirect) {
+			if loc := strings.TrimSpace(resp.Header.Get("Location")); loc != "" {
+				if parsedLoc, parseErr := url.Parse(loc); parseErr == nil {
+					resolved := u.ResolveReference(parsedLoc)
+					if strings.EqualFold(resolved.Scheme, "https") {
+						httpsUpgraded = true
+					}
+				}
+			}
+		}
+		finalIsHTTPS := resp.TLS != nil || (resp.Request != nil && resp.Request.URL != nil && strings.EqualFold(resp.Request.URL.Scheme, "https"))
+		obs = ProbeSecurityObservation{
+			Captured:      true,
+			Headers:       extractAllowlistedHeaders(resp.Header),
+			FinalIsHTTPS:  finalIsHTTPS,
+			HTTPProbe:     p.ProbeType == ProbeTypeHTTP,
+			HTTPSUpgraded: httpsUpgraded,
+		}
+		if resp.TLS != nil {
+			cs := *resp.TLS
+			obs.TLSState = &cs
+		}
+	}
+
 	if statusCode < p.ExpectedStatusMin || statusCode > p.ExpectedStatusMax {
 		res.Status = StatusDown
 		res.ErrorCode = "http_status_mismatch"
 		res.ErrorMessage = fmt.Sprintf("HTTP status %d outside expected range %d-%d", statusCode, p.ExpectedStatusMin, p.ExpectedStatusMax)
-		return res
+		return res, obs
 	}
 
 	if res.TLSNotAfter != nil {
 		applyTLSExpiryPolicy(&res, p)
 	}
-	return res
+	return res, obs
 }
 
-func (e *Executor) dialTLSLeaf(ctx context.Context, addr, serverName string, insecureSkipVerify bool) (*x509.Certificate, error) {
+func (e *Executor) dialTLSState(ctx context.Context, addr, serverName string, insecureSkipVerify, allowLegacy bool) (*tls.ConnectionState, error) {
 	rawConn, err := e.safeDialer().DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
 	}
 	minVersion := uint16(tls.VersionTLS12)
-	if insecureSkipVerify {
+	if insecureSkipVerify || allowLegacy {
 		minVersion = tls.VersionTLS10
 	}
 	tlsConn := tls.Client(rawConn, &tls.Config{
@@ -279,7 +404,7 @@ func (e *Executor) dialTLSLeaf(ctx context.Context, addr, serverName string, ins
 	if len(state.PeerCertificates) == 0 {
 		return nil, errors.New("server presented no TLS certificates")
 	}
-	return state.PeerCertificates[0], nil
+	return &state, nil
 }
 
 func populateCertMetadata(res *database.EndpointProbeResult, leaf *x509.Certificate, now time.Time) {

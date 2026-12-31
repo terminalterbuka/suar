@@ -17,7 +17,7 @@ describe('AlertRuleModal network conditions', () => {
 		vi.clearAllMocks();
 	});
 
-	it('exposes all 17 conditions and treats public_port_drift and firewall_inactive as binary rules', async () => {
+	it('exposes all 19 conditions and treats network and probe security rules as binary rules', async () => {
 		vi.mocked(createAlertRule).mockResolvedValue({
 			id: 10,
 			name: 'Port drift watch',
@@ -50,9 +50,21 @@ describe('AlertRuleModal network conditions', () => {
 		const condCombo = screen.getByRole('combobox', { name: 'Condition' });
 		await fireEvent.click(condCombo);
 		const options = await screen.findAllByRole('option');
-		expect(options).toHaveLength(17);
+		expect(options).toHaveLength(19);
+
+		// Select probe_security_drift -> threshold hidden & hint shown
+		await fireEvent.click(screen.getByRole('option', { name: 'Probe Security Drift' }));
+		expect(screen.queryByLabelText(/Threshold/)).not.toBeInTheDocument();
+		expect(screen.getByTestId('alert-rule-condition-hint')).toHaveTextContent('baseline');
+
+		// Select probe_tls_weak -> threshold hidden & hint shown
+		await fireEvent.click(condCombo);
+		await fireEvent.click(screen.getByRole('option', { name: 'Probe Weak TLS / Grade' }));
+		expect(screen.queryByLabelText(/Threshold/)).not.toBeInTheDocument();
+		expect(screen.getByTestId('alert-rule-condition-hint')).toHaveTextContent('TLS 1.0/1.1');
 
 		// Select firewall_inactive -> threshold hidden & hint shown
+		await fireEvent.click(condCombo);
 		await fireEvent.click(screen.getByRole('option', { name: 'Host Firewall Inactive' }));
 		expect(screen.queryByLabelText(/Threshold/)).not.toBeInTheDocument();
 		expect(screen.getByTestId('alert-rule-condition-hint')).toHaveTextContent('inactive');

@@ -1,5 +1,27 @@
 # Changelog
 
+## [v3.2.0] — 2026-12-31 — Probe Security Audit (TLS Hardening & Security Headers), Drift Detection & Security Alerts
+
+Minor feature release launching Phase 1 of the Suar Security Roadmap: built-in **TLS Hardening & Security Header Auditing** inside active endpoint **Probes** (`/probes`) with zero extra RTT in passive mode, opt-in active Legacy TLS 1.0/1.1 probing, deterministic `0–100` scoring (`A`–`F`), canonical security baseline & regression-only drift detection, and Maintenance-Window-aware security alerting — backed by additive PostgreSQL migration `0040_probe_security_audit.sql` and zero new `SUAR_*` environment variables (total remains `70`).
+
+### Added
+- **Probe Security Audit Engine (`off` / `passive` / `full`):**
+  - **Zero-Extra-RTT Passive Inspection:** Captures `*tls.ConnectionState` (negotiated TLS version, weak/non-FS cipher suites, certificate verification & `insecure_skip_verify` detection, incomplete intermediate certificate chains, weak RSA `< 2048`-bit / ECDSA `< 256`-bit / SHA-1/MD5 signatures, and expiry thresholds) plus a strict **7-header security allowlist** (`Strict-Transport-Security`, `Content-Security-Policy`, `X-Frame-Options` with CSP `frame-ancestors` awareness, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `Server`/`X-Powered-By`) and `HTTP → HTTPS` `301`/`308` upgrade checks directly from the primary probe execution.
+  - **Bounded Active Legacy TLS 1.0/1.1 Check (`full` mode for `https`/`tls`):** Isolated handshake-only probe (no HTTP payload) gated by a 6-hour scheduled / 60-second manual cooldown (carrying over last known legacy TLS state during cooldown to prevent alert flapping), global concurrency semaphore of 4 goroutines, and strict 4-second handshake timeout.
+  - **Deterministic Scoring, Canonical Baseline & Regression-Only Drift:** Deterministic `0–100` scoring and `A`–`F` grading with hard caps (`critical` caps at `F`/`39`; `high` TLS/certificate findings cap at `C`/`74`), canonical SHA-256 `baseline_hash` over deterministic `BaselinePosture`, regression-only drift detection (improvements never trigger false drift), and atomic **`Accept as Baseline`** with fail-closed `probe.security_baseline_accepted` audit logging (`admin`/`operator` only).
+- **Database, API & Alerting (Migration `0040`):**
+  - Added additive, idempotent migration `0040_probe_security_audit.sql` adding 6 security summary/config columns on `endpoint_probes` (safe upgrade default `security_audit_mode = 'off'`), 1-row-per-probe upsert table `probe_security_snapshots` (`ON DELETE CASCADE`), and expanding `alert_rules_condition_check` from 17 to 19 conditions.
+  - Extended `/api/v1/probes` CRUD & manual `/run` endpoints with strict mode compatibility validation (`off`/`passive`/`full`) and `security_*` summary fields, and added `GET /api/v1/probes/{id}/security` (`admin`/`operator`/`viewer`) and `POST /api/v1/probes/{id}/security/baseline` (`admin`/`operator`, `403` for `viewer`, `409` if unaudited).
+  - Added binary alert conditions **`probe_security_drift`** (*Probe Security Drift*) and **`probe_tls_weak`** (*Probe Weak TLS / Grade*) respecting Maintenance Windows (`IsProbeAlertSuppressed`), alert snoozes, and paused probe state, auto-resolving on recovery, baseline acceptance, or audit disablement, with HTML/Markdown escaping and URL credential redaction across Telegram, `ntfy`, SMTP, and Webhook notifications.
+- **Frontend `/probes` Security Audit Console:**
+  - Added the **`Security`** column (grade badge `A`–`F` / `Pending` / `Off` + clickable `Drift` pill), **`Security Issues`** quick filter chip, adaptive **`Security Audit`** selector on Create/Edit Probe forms (automatically restricting/resetting incompatible modes across `https`/`tls`/`http`/`tcp`), and **`ProbeSecurityModal`** (`ModalShell`, read-only for `viewer`, plain-text anti-XSS rendering of TLS metadata, 7 headers, findings & remediation, and `Accept as Baseline` / `Run Check Now` actions).
+
+### Security & Guardrails
+- **Dial-Time SSRF & Zero-Secret-Leak Guarantees:** Enforced `net.Dialer.Control` with `netip.Addr.Unmap()` and IPv6 zone stripping unconditionally blocking loopback, link-local/cloud metadata, unspecified, multicast, and broadcast while reusing existing `SUAR_PROBE_ALLOWED_CIDRS` (`IPPolicy`, zero new env vars); capped redirects at 5 hops (`http`/`https` only) and response body drains via `io.LimitReader`; strictly excluded sensitive headers (`Set-Cookie`, `Authorization`, `Cookie`, `Proxy-Authenticate`) from snapshots/baselines/logs and stripped control/CRLF characters with `<= 512`-byte UTF-8 truncation.
+
+### Changed
+- Updated `scripts/check-guardrails.sh` migration cap through `0040`, embedded `backend/internal/updates/release_notes.json` for `v3.2.0`, `VERSION`, `frontend/package.json`, `frontend/package-lock.json`, `README.md`, `README.id.md`, and `docs/DEPLOYMENT.md` release tag examples (`3.2.0`).
+
 ## [v3.1.2] — 2026-12-30 — Security Hardening, SUAR_TRUSTED_PROXIES, Top Processes hidepid Accuracy & Frontend Security Upgrades
 
 Security and reliability patch release closing login rate-limit username-enumeration parity, adding opt-in `SUAR_TRUSTED_PROXIES` reverse-proxy client IP resolution, hardening Argon2id PHC verification and production binary hygiene, improving Top Processes accuracy on `/proc` `hidepid`/CageFS hosts (migration `0039_alert_top_processes_visibility.sql`), and upgrading frontend build toolchain dependencies to clear all reported `npm audit` advisories.

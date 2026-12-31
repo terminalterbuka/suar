@@ -6,6 +6,82 @@ export type ProbeType = 'http' | 'https' | 'tls' | 'tcp';
 export type ProbeStatus = 'unknown' | 'up' | 'degraded' | 'down';
 export type ProbeHTTPMethod = 'GET' | 'HEAD';
 export type ProbeSLAWindowKey = '24h' | '7d' | '30d';
+export type SecurityAuditMode = 'off' | 'passive' | 'full';
+export type SecurityGrade = 'A' | 'B' | 'C' | 'D' | 'F';
+export type SecurityFindingSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+export type SecurityHeaderStatus = 'pass' | 'warn' | 'fail' | 'info';
+export type SecurityDriftSeverity = 'high' | 'medium' | 'low';
+
+export interface ProbeSecurityFinding {
+	code: string;
+	category: string;
+	severity: SecurityFindingSeverity;
+	title: string;
+	detail: string;
+	remediation: string;
+}
+
+export interface ProbeSecurityTLSSummary {
+	applicable: boolean;
+	negotiated_version?: string;
+	cipher_suite?: string;
+	weak_cipher: boolean;
+	legacy_tls_checked: boolean;
+	legacy_tls_accepted: boolean;
+	legacy_tls_version?: string;
+	legacy_tls_cipher?: string;
+	verified: boolean;
+	verification_skipped: boolean;
+	chain_complete: boolean;
+	subject_cn?: string;
+	issuer_cn?: string;
+	key_algorithm?: string;
+	signature_algorithm?: string;
+	not_after?: string;
+	days_remaining?: number;
+}
+
+export interface ProbeSecurityHeaderCheck {
+	name: string;
+	status: SecurityHeaderStatus;
+	value?: string;
+	note?: string;
+}
+
+export interface ProbeSecurityHeaderSummary {
+	applicable: boolean;
+	https_upgraded?: boolean | null;
+	checks: ProbeSecurityHeaderCheck[];
+}
+
+export interface ProbeSecurityDriftEntry {
+	field: string;
+	previous: string;
+	current: string;
+	severity: SecurityDriftSeverity;
+}
+
+export interface ProbeSecuritySnapshot {
+	probe_id: number;
+	grade: SecurityGrade;
+	score: number;
+	tls_summary: ProbeSecurityTLSSummary;
+	header_summary: ProbeSecurityHeaderSummary;
+	findings: ProbeSecurityFinding[];
+	baseline_hash: string;
+	baseline_posture: Record<string, unknown>;
+	drift_detected: boolean;
+	drift_summary: ProbeSecurityDriftEntry[];
+	audited_at: string;
+	updated_at: string;
+}
+
+export interface ProbeSecurityResponse {
+	probe_id: number;
+	security_audit_mode: SecurityAuditMode;
+	audited: boolean;
+	snapshot: ProbeSecuritySnapshot | null;
+}
 
 export interface ProbeResult {
 	id: number;
@@ -85,6 +161,11 @@ export interface EndpointProbe {
 	lastTlsNotAfter: string | null;
 	lastErrorCode: string;
 	lastErrorMessage: string;
+	security_audit_mode?: SecurityAuditMode;
+	security_grade?: SecurityGrade | null;
+	security_score?: number | null;
+	security_drift_detected?: boolean;
+	security_audited_at?: string | null;
 	createdAt: string;
 	updatedAt: string;
 	sla_24h?: number | null;
@@ -110,6 +191,7 @@ export interface ProbeWriteInput {
 	tlsCritDays?: number;
 	sniServerName?: string;
 	enabled?: boolean;
+	security_audit_mode?: SecurityAuditMode;
 }
 
 export interface ProbeListParams {
@@ -206,8 +288,11 @@ async function probeRequest<T>(
 
 export function formatProbeApiError(err: unknown, fallback = 'Probe request failed.'): string {
 	if (err instanceof ProbeApiError) {
-		if (err.code === 'already_exists' || err.status === 409) {
+		if (err.code === 'already_exists') {
 			return 'A probe with this name already exists.';
+		}
+		if (err.status === 409) {
+			return err.message || 'A probe with this name already exists.';
 		}
 		if (err.status === 429) {
 			return err.retryAfterSeconds
@@ -223,6 +308,38 @@ export function formatProbeApiError(err: unknown, fallback = 'Probe request fail
 		return err.message;
 	}
 	return fallback;
+}
+
+export function hasProbeSecurityIssue(
+	probe: Pick<EndpointProbe, 'security_grade' | 'security_drift_detected'>
+): boolean {
+	return (
+		probe.security_grade === 'D' ||
+		probe.security_grade === 'F' ||
+		Boolean(probe.security_drift_detected)
+	);
+}
+
+export function formatSecurityAuditMode(mode: SecurityAuditMode | null | undefined): string {
+	switch (mode) {
+		case 'passive':
+			return 'Passive';
+		case 'full':
+			return 'Full';
+		default:
+			return 'Off';
+	}
+}
+
+export function isSecurityAuditModeValidForType(
+	probeType: ProbeType,
+	mode: SecurityAuditMode
+): boolean {
+	if (mode === 'off') return true;
+	if (mode === 'passive') {
+		return probeType === 'http' || probeType === 'https' || probeType === 'tls';
+	}
+	return probeType === 'https' || probeType === 'tls';
 }
 
 export function computeTlsDaysRemaining(
@@ -359,4 +476,23 @@ export async function resumeProbe(id: number, fetchFn: FetchFn = fetch): Promise
 		fetchFn
 	);
 	return data.probe;
+}
+
+export async function getProbeSecurity(
+	id: number,
+	fetchFn: FetchFn = fetch,
+	init?: RequestInit
+): Promise<ProbeSecurityResponse> {
+	return probeRequest<ProbeSecurityResponse>(`/probes/${id}/security`, init, fetchFn);
+}
+
+export async function acceptProbeSecurityBaseline(
+	id: number,
+	fetchFn: FetchFn = fetch
+): Promise<ProbeSecurityResponse> {
+	return probeRequest<ProbeSecurityResponse>(
+		`/probes/${id}/security/baseline`,
+		{ method: 'POST', body: JSON.stringify({}) },
+		fetchFn
+	);
 }
