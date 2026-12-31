@@ -21,9 +21,9 @@ podman compose up -d --build
 
 To run a published GHCR image instead of building locally:
 ```bash
-SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=3.2.0 docker compose up -d
+SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=3.3.0 docker compose up -d
 # or with Podman:
-SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=3.2.0 podman compose up -d
+SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=3.3.0 podman compose up -d
 ```
 
 For air-gapped or offline VPS installations, generate a self-contained `.tar.gz` bundle with `./scripts/pack-offline-release.sh`.
@@ -142,7 +142,7 @@ shutdown before the database is closed.
 | `SUAR_BIND` | `127.0.0.1` | Host bind IP for the published HTTP port |
 | `SUAR_PORT` | `8080` | Host port mapped to container port `8080` |
 | `SUAR_IMAGE` | `localhost/suar` | Container image repository (e.g. `ghcr.io/terminalterbuka/suar`) |
-| `SUAR_IMAGE_TAG` | `latest` | Container image tag (pin an explicit release tag such as `3.2.0` in production) |
+| `SUAR_IMAGE_TAG` | `latest` | Container image tag (pin an explicit release tag such as `3.3.0` in production) |
 | `SUAR_COMMIT` | `unknown` | Optional Docker build arg recording the Git commit SHA |
 | `SUAR_BUILD_DATE` | `unknown` | Optional Docker build arg recording the image build timestamp |
 

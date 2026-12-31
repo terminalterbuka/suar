@@ -57,6 +57,8 @@
 		{ value: 'smart_failing', label: 'SMART / NVMe Disk Failing' },
 		{ value: 'public_port_drift', label: 'New Public Port Exposed' },
 		{ value: 'firewall_inactive', label: 'Host Firewall Inactive' },
+		{ value: 'server_security_posture_low', label: 'Server Security Posture Low' },
+		{ value: 'server_security_patches_overdue', label: 'Security Patches / Reboot Overdue' },
 		{ value: 'cpu_high', label: 'CPU usage high (%)' },
 		{ value: 'memory_high', label: 'Memory usage high (%)' },
 		{ value: 'disk_high', label: 'Disk usage high (%)' },
@@ -438,6 +440,14 @@
 					{:else if condition === 'probe_tls_weak'}
 						<p class="text-[11px] text-muted-foreground" data-testid="alert-rule-condition-hint">
 							Fires when an audited probe receives security grade D or F, or accepts deprecated TLS 1.0/1.1 protocols.
+						</p>
+					{:else if condition === 'server_security_posture_low'}
+						<p class="text-[11px] text-muted-foreground" data-testid="alert-rule-condition-hint">
+							Fires when a Linux server receives security posture grade D or F, or has any open critical hardening finding.
+						</p>
+					{:else if condition === 'server_security_patches_overdue'}
+						<p class="text-[11px] text-muted-foreground" data-testid="alert-rule-condition-hint">
+							Fires when a server has pending OS security updates or a required kernel reboot pending for 7 or more days.
 						</p>
 					{/if}
 

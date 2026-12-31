@@ -46,33 +46,41 @@ const maxServersBody = 96 << 10
 // ciphertext and host-key material are structurally absent: the fields
 // are never serialized, so a response cannot leak them.
 type serverResponse struct {
-	ID                int64    `json:"id"`
-	Name              string   `json:"name"`
-	Hostname          string   `json:"hostname"`
-	Port              int      `json:"port"`
-	Username          string   `json:"username"`
-	AuthMethod        string   `json:"authMethod"`
-	CredentialStatus  string   `json:"credentialStatus"`
-	SSHKeyID          *int64   `json:"sshKeyId,omitempty"`
-	SSHKeyName        string   `json:"sshKeyName,omitempty"`
-	SSHKeyFingerprint string   `json:"sshKeyFingerprint,omitempty"`
-	JumpHostID        *int64   `json:"jumpHostId"`
-	JumpHostName      string   `json:"jumpHostName,omitempty"`
-	JumpHostIDs       []int64  `json:"jumpHostIds"`
-	PowerMode         string   `json:"powerMode"`
-	IdleWatts         *float64 `json:"idleWatts"`
-	MaxWatts          *float64 `json:"maxWatts"`
-	HiddenFromFleet   bool     `json:"hiddenFromFleet"`
-	HostKeyStatus     string   `json:"hostKeyStatus"`
-	HostKeyAddedAt    *string  `json:"hostKeyAddedAt"`
-	OS                *string  `json:"os"`
-	Kernel            *string  `json:"kernel"`
-	Architecture      *string  `json:"architecture"`
-	RemoteHostname    *string  `json:"remoteHostname"`
-	Status            string   `json:"status"`
-	LastTestedAt      *string  `json:"lastTestedAt"`
-	CreatedAt         string   `json:"createdAt"`
-	UpdatedAt         string   `json:"updatedAt"`
+	ID                       int64    `json:"id"`
+	Name                     string   `json:"name"`
+	Hostname                 string   `json:"hostname"`
+	Port                     int      `json:"port"`
+	Username                 string   `json:"username"`
+	AuthMethod               string   `json:"authMethod"`
+	CredentialStatus         string   `json:"credentialStatus"`
+	SSHKeyID                 *int64   `json:"sshKeyId,omitempty"`
+	SSHKeyName               string   `json:"sshKeyName,omitempty"`
+	SSHKeyFingerprint        string   `json:"sshKeyFingerprint,omitempty"`
+	JumpHostID               *int64   `json:"jumpHostId"`
+	JumpHostName             string   `json:"jumpHostName,omitempty"`
+	JumpHostIDs              []int64  `json:"jumpHostIds"`
+	PowerMode                string   `json:"powerMode"`
+	IdleWatts                *float64 `json:"idleWatts"`
+	MaxWatts                 *float64 `json:"maxWatts"`
+	HiddenFromFleet          bool     `json:"hiddenFromFleet"`
+	HostKeyStatus            string   `json:"hostKeyStatus"`
+	HostKeyAddedAt           *string  `json:"hostKeyAddedAt"`
+	OS                       *string  `json:"os"`
+	Kernel                   *string  `json:"kernel"`
+	Architecture             *string  `json:"architecture"`
+	RemoteHostname           *string  `json:"remoteHostname"`
+	Status                   string   `json:"status"`
+	LastTestedAt             *string  `json:"lastTestedAt"`
+	SecurityGrade            *string  `json:"security_grade"`
+	SecurityScore            *int     `json:"security_score"`
+	SecurityOpenCritical     int      `json:"security_open_critical"`
+	SecurityOpenHigh         int      `json:"security_open_high"`
+	SecurityRestrictedChecks int      `json:"security_restricted_checks"`
+	SecurityUpdatesPending   int      `json:"security_updates_pending"`
+	RebootRequiredSince      *string  `json:"reboot_required_since"`
+	SecurityAuditedAt        *string  `json:"security_audited_at"`
+	CreatedAt                string   `json:"createdAt"`
+	UpdatedAt                string   `json:"updatedAt"`
 }
 
 func strOrNil(s string) *string {
@@ -101,28 +109,44 @@ func toServerResponse(s server.Server, credStatus string) serverResponse {
 	return serverResponse{
 		ID: s.ID, Name: s.Name, Hostname: s.Hostname, Port: s.Port,
 		Username: s.Username, AuthMethod: s.AuthMethod,
-		CredentialStatus:  credStatus,
-		SSHKeyID:          s.SSHKeyID,
-		SSHKeyName:        s.SSHKeyName,
-		SSHKeyFingerprint: s.SSHKeyFingerprint,
-		JumpHostID:        s.JumpHostID,
-		JumpHostName:      s.JumpHostName,
-		JumpHostIDs:       jumpHostIDsOrEmpty(s),
-		PowerMode:         s.PowerMode,
-		IdleWatts:         s.IdleWatts,
-		MaxWatts:          s.MaxWatts,
-		HiddenFromFleet:   s.HiddenFromFleet,
-		HostKeyStatus:     hostKeyStatus,
-		HostKeyAddedAt:    timeOrNil(s.HostKeyAdded),
-		OS:                strOrNil(s.OS),
-		Kernel:            strOrNil(s.Kernel),
-		Architecture:      strOrNil(s.Architecture),
-		RemoteHostname:    strOrNil(s.RemoteHostname),
-		Status:            s.Status,
-		LastTestedAt:      timeOrNil(s.LastTested),
-		CreatedAt:         s.CreatedAt.UTC().Format(time.RFC3339),
-		UpdatedAt:         s.UpdatedAt.UTC().Format(time.RFC3339),
+		CredentialStatus:         credStatus,
+		SSHKeyID:                 s.SSHKeyID,
+		SSHKeyName:               s.SSHKeyName,
+		SSHKeyFingerprint:        s.SSHKeyFingerprint,
+		JumpHostID:               s.JumpHostID,
+		JumpHostName:             s.JumpHostName,
+		JumpHostIDs:              jumpHostIDsOrEmpty(s),
+		PowerMode:                s.PowerMode,
+		IdleWatts:                s.IdleWatts,
+		MaxWatts:                 s.MaxWatts,
+		HiddenFromFleet:          s.HiddenFromFleet,
+		HostKeyStatus:            hostKeyStatus,
+		HostKeyAddedAt:           timeOrNil(s.HostKeyAdded),
+		OS:                       strOrNil(s.OS),
+		Kernel:                   strOrNil(s.Kernel),
+		Architecture:             strOrNil(s.Architecture),
+		RemoteHostname:           strOrNil(s.RemoteHostname),
+		Status:                   s.Status,
+		LastTestedAt:             timeOrNil(s.LastTested),
+		SecurityGrade:            s.SecurityGrade,
+		SecurityScore:            s.SecurityScore,
+		SecurityOpenCritical:     s.SecurityOpenCritical,
+		SecurityOpenHigh:         s.SecurityOpenHigh,
+		SecurityRestrictedChecks: s.SecurityRestrictedChecks,
+		SecurityUpdatesPending:   s.SecurityUpdatesPending,
+		RebootRequiredSince:      timeOrNilPtr(s.RebootRequiredSince),
+		SecurityAuditedAt:        timeOrNilPtr(s.SecurityAuditedAt),
+		CreatedAt:                s.CreatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt:                s.UpdatedAt.UTC().Format(time.RFC3339),
 	}
+}
+
+func timeOrNilPtr(t *time.Time) *string {
+	if t == nil || t.IsZero() {
+		return nil
+	}
+	s := t.UTC().Format(time.RFC3339)
+	return &s
 }
 
 // credentialRequest is the credential part of create/patch bodies.
@@ -493,6 +517,9 @@ func handleDeleteServer(d Deps) http.HandlerFunc {
 			return
 		}
 		if !writeServiceError(w, d.Log, err) {
+			if d.Security != nil && d.Security.Runner != nil {
+				d.Security.Runner.PruneServerState(id)
+			}
 			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		}
 	}

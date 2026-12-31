@@ -1,0 +1,301 @@
+// Typed client for Suar's Server Security Posture & Patch/Reboot Exposure API
+// (/api/v1/security/posture and /api/v1/servers/{id}/security*).
+
+import { API_BASE, notifyUnauthorizedIfSessionExpired } from './client';
+
+export type SecurityPostureGrade = 'A' | 'B' | 'C' | 'D' | 'F';
+export type SecurityCheckStatus = 'pass' | 'fail' | 'restricted' | 'info';
+export type SecurityFindingSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+export type SecurityFindingStatus = 'open' | 'waived';
+
+export interface FleetSecuritySummary {
+	total_servers: number;
+	audited_servers: number;
+	average_score: number | null;
+	grade_distribution: Record<SecurityPostureGrade, number>;
+	servers_with_open_critical: number;
+	servers_with_open_high: number;
+	total_security_updates_pending: number;
+	servers_reboot_required: number;
+}
+
+export interface FleetServerPostureRow {
+	server_id: number;
+	server_name: string;
+	hostname: string;
+	os: string;
+	security_grade: SecurityPostureGrade | null;
+	security_score: number | null;
+	raw_score: number | null;
+	security_open_critical: number;
+	security_open_high: number;
+	security_restricted_checks: number;
+	security_updates_pending: number;
+	reboot_required: boolean;
+	reboot_required_since: string | null;
+	security_audited_at: string | null;
+}
+
+export interface FleetSecurityPostureResponse {
+	summary: FleetSecuritySummary;
+	servers: FleetServerPostureRow[];
+}
+
+export interface ServerSecurityCheck {
+	code: string;
+	category: 'ssh' | 'accounts' | 'firewall' | 'kernel' | 'mac' | 'patches' | string;
+	status: SecurityCheckStatus;
+	title: string;
+	observed?: string;
+	expected?: string;
+}
+
+export interface ServerSecurityFinding {
+	code: string;
+	category: string;
+	severity: SecurityFindingSeverity;
+	status?: SecurityFindingStatus;
+	title: string;
+	detail: string;
+	remediation: string;
+}
+
+export interface ServerPatchExposure {
+	os_pretty?: string;
+	package_manager?: string;
+	running_kernel?: string;
+	latest_installed_kernel?: string;
+	kernel_mismatch: boolean;
+	reboot_required: boolean;
+	reboot_required_since?: string | null;
+	reboot_pending_days: number;
+	security_updates: number;
+	total_updates: number;
+	auto_updates?: string;
+	bruteforce_guard?: string;
+	proc_restricted: boolean;
+}
+
+export interface ServerSecurityWaiver {
+	server_id: number;
+	finding_code: string;
+	reason: string;
+	created_by?: number | null;
+	expires_at?: string | null;
+	created_at: string;
+}
+
+export interface ServerSecuritySnapshot {
+	server_id: number;
+	grade: SecurityPostureGrade;
+	score: number;
+	raw_score: number;
+	checks_total: number;
+	checks_passed: number;
+	checks_failed: number;
+	checks_restricted: number;
+	open_critical: number;
+	open_high: number;
+	checks: ServerSecurityCheck[];
+	findings: ServerSecurityFinding[];
+	patch_exposure: ServerPatchExposure;
+	posture_hash: string;
+	posture_facts: Record<string, unknown>;
+	waivers: ServerSecurityWaiver[];
+	audited_at: string;
+	updated_at: string;
+}
+
+export interface ServerSecurityResponse {
+	server_id: number;
+	audited: boolean;
+	snapshot: ServerSecuritySnapshot | null;
+	waivers: ServerSecurityWaiver[];
+}
+
+export interface UpsertServerSecurityWaiverInput {
+	finding_code: string;
+	reason: string;
+	expires_at?: string | null;
+}
+
+/** Error raised by /api/v1/security* and /api/v1/servers/{id}/security* endpoints. */
+export class SecurityApiError extends Error {
+	constructor(
+		readonly status: number,
+		readonly code: string,
+		message: string,
+		readonly retryAfterSeconds: number | null = null
+	) {
+		super(message);
+		this.name = 'SecurityApiError';
+	}
+}
+
+export type FetchFn = typeof fetch;
+
+function parseRetryAfterHeader(header: string | null): number | null {
+	if (!header) return null;
+	const trimmed = header.trim();
+	if (!/^\d+$/.test(trimmed)) return null;
+	const n = Number(trimmed);
+	return Number.isFinite(n) && n > 0 ? Math.ceil(n) : null;
+}
+
+async function parseSecurityError(path: string, res: Response): Promise<SecurityApiError> {
+	const body: unknown = await res.json().catch(() => null);
+	let code = 'http_error';
+	let message = `HTTP ${res.status}`;
+	let retryAfter = parseRetryAfterHeader(res.headers.get('Retry-After'));
+
+	if (typeof body === 'object' && body !== null) {
+		const rawErr = 'error' in body ? body.error : undefined;
+		if (typeof rawErr === 'object' && rawErr !== null) {
+			if ('code' in rawErr && typeof rawErr.code === 'string') code = rawErr.code;
+			if ('message' in rawErr && typeof rawErr.message === 'string') message = rawErr.message;
+			if (
+				retryAfter === null &&
+				'retryAfterSeconds' in rawErr &&
+				typeof rawErr.retryAfterSeconds === 'number' &&
+				Number.isFinite(rawErr.retryAfterSeconds) &&
+				rawErr.retryAfterSeconds > 0
+			) {
+				retryAfter = Math.ceil(rawErr.retryAfterSeconds);
+			}
+		}
+	}
+
+	if (res.status === 401) {
+		notifyUnauthorizedIfSessionExpired(path, res.status, code);
+	}
+	return new SecurityApiError(res.status, code, message, retryAfter);
+}
+
+async function securityRequest<T>(
+	path: string,
+	init?: RequestInit,
+	fetchFn: FetchFn = fetch
+): Promise<T> {
+	const headers = new Headers(init?.headers);
+	if (init?.body !== undefined && !headers.has('Content-Type')) {
+		headers.set('Content-Type', 'application/json');
+	}
+	let res: Response;
+	try {
+		res = await fetchFn(`${API_BASE}${path}`, {
+			credentials: 'same-origin',
+			...init,
+			headers
+		});
+	} catch (err) {
+		const msg = err instanceof Error && err.message ? err.message : 'Unable to reach Suar API.';
+		throw new SecurityApiError(0, 'network_error', msg);
+	}
+	if (!res.ok) {
+		throw await parseSecurityError(path, res);
+	}
+	return (await res.json()) as T;
+}
+
+export function getFleetSecurityPosture(
+	fetchFn: FetchFn = fetch,
+	init?: RequestInit
+): Promise<FleetSecurityPostureResponse> {
+	return securityRequest<FleetSecurityPostureResponse>('/security/posture', init, fetchFn);
+}
+
+export function getServerSecurity(
+	serverId: number,
+	fetchFn: FetchFn = fetch,
+	init?: RequestInit
+): Promise<ServerSecurityResponse> {
+	return securityRequest<ServerSecurityResponse>(
+		`/servers/${encodeURIComponent(String(serverId))}/security`,
+		init,
+		fetchFn
+	);
+}
+
+export function triggerServerSecurityAudit(
+	serverId: number,
+	fetchFn: FetchFn = fetch
+): Promise<ServerSecurityResponse> {
+	return securityRequest<ServerSecurityResponse>(
+		`/servers/${encodeURIComponent(String(serverId))}/security/audit`,
+		{ method: 'POST', body: JSON.stringify({}) },
+		fetchFn
+	);
+}
+
+export function upsertServerSecurityWaiver(
+	serverId: number,
+	input: UpsertServerSecurityWaiverInput,
+	fetchFn: FetchFn = fetch
+): Promise<ServerSecurityResponse> {
+	const payload: Record<string, unknown> = {
+		finding_code: input.finding_code,
+		reason: input.reason
+	};
+	if (input.expires_at) {
+		payload.expires_at = input.expires_at;
+	}
+	return securityRequest<ServerSecurityResponse>(
+		`/servers/${encodeURIComponent(String(serverId))}/security/waivers`,
+		{ method: 'POST', body: JSON.stringify(payload) },
+		fetchFn
+	);
+}
+
+export function deleteServerSecurityWaiver(
+	serverId: number,
+	findingCode: string,
+	fetchFn: FetchFn = fetch
+): Promise<ServerSecurityResponse> {
+	return securityRequest<ServerSecurityResponse>(
+		`/servers/${encodeURIComponent(String(serverId))}/security/waivers/${encodeURIComponent(findingCode)}`,
+		{ method: 'DELETE' },
+		fetchFn
+	);
+}
+
+export function formatSecurityApiError(
+	err: unknown,
+	fallback = 'Security posture request failed.'
+): string {
+	if (err instanceof SecurityApiError) {
+		if (err.status === 429) {
+			return err.retryAfterSeconds
+				? `Security audit cooldown active. Retry in ${err.retryAfterSeconds}s.`
+				: 'Security audit cooldown active. Please wait up to 60 seconds before auditing again.';
+		}
+		if (err.status === 502 || err.code === 'ssh_audit_failed') {
+			return 'Unable to reach target server over SSH for security audit. Previous snapshot was preserved.';
+		}
+		if (err.status === 403 || err.code === 'forbidden') {
+			return err.message || 'You do not have permission for this security action.';
+		}
+		return err.message || fallback;
+	}
+	if (err instanceof Error && err.message.trim() !== '') {
+		return err.message;
+	}
+	return fallback;
+}
+
+export function computeRebootPendingDays(
+	sinceIso: string | null | undefined,
+	nowMs: number = Date.now()
+): number {
+	if (!sinceIso) return 0;
+	const parsed = Date.parse(sinceIso);
+	if (!Number.isFinite(parsed) || parsed > nowMs) return 0;
+	return Math.floor((nowMs - parsed) / 86_400_000);
+}
+
+export function isRowNeedsAttention(row: FleetServerPostureRow): boolean {
+	return (
+		row.security_grade === 'D' ||
+		row.security_grade === 'F' ||
+		row.security_open_critical > 0
+	);
+}

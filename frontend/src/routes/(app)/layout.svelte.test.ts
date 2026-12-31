@@ -139,6 +139,7 @@ describe('authenticated application shell', () => {
 		const nav = mainNav();
 		expect(within(nav).getByRole('link', { name: /Fleet/i })).toHaveAttribute('href', '/');
 		expect(within(nav).getByRole('link', { name: /Servers/i })).toHaveAttribute('href', '/servers');
+		expect(within(nav).getByRole('link', { name: /Security/i })).toHaveAttribute('href', '/security');
 		expect(within(nav).getByRole('link', { name: /Alerts/i })).toHaveAttribute('href', '/alerts');
 		expect(within(nav).getByRole('link', { name: /Terminal/i })).toHaveAttribute('href', '/terminal');
 		expect(within(nav).getByRole('link', { name: /Radar/i })).toHaveAttribute('href', '/radar');

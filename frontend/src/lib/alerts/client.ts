@@ -237,6 +237,10 @@ export function formatAlertCondition(
 			return 'New Public Port Exposed';
 		case 'firewall_inactive':
 			return 'Host Firewall Inactive';
+		case 'server_security_posture_low':
+			return 'Server Security Posture Low';
+		case 'server_security_patches_overdue':
+			return 'Security Patches / Reboot Overdue';
 		case 'cpu_high':
 			return hasThreshold ? `CPU usage >= ${threshold}%` : 'High CPU usage';
 		case 'memory_high':

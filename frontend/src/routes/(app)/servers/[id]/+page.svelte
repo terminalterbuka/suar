@@ -34,6 +34,7 @@
 	} from '$lib/api/snooze';
 	import ServerProbesCard from '$lib/components/probes/ServerProbesCard.svelte';
 	import ServerNetworkCard from '$lib/components/network/ServerNetworkCard.svelte';
+	import ServerSecurityPanel from '$lib/components/security/ServerSecurityPanel.svelte';
 	import ServerStorageCard from '$lib/components/storage/ServerStorageCard.svelte';
 	import ServerWatchlistCard from '$lib/components/watchlist/ServerWatchlistCard.svelte';
 	import ServerPostureStrip, { type ServerDetailTab } from '$lib/components/servers/ServerPostureStrip.svelte';
@@ -134,7 +135,7 @@ import type {
 	let probesLoading = $state(false);
 	let probesError = $state<string | null>(null);
 
-	const VALID_DETAIL_TABS: readonly ServerDetailTab[] = ['telemetry', 'services', 'posture', 'access'];
+	const VALID_DETAIL_TABS: readonly ServerDetailTab[] = ['telemetry', 'services', 'posture', 'security', 'access'];
 
 	function parseDetailTab(raw: string | null): ServerDetailTab {
 		if (raw && (VALID_DETAIL_TABS as readonly string[]).includes(raw)) {
@@ -379,6 +380,20 @@ import type {
 			((networkSnapshot.driftPortCount ?? 0) > 0 || (networkSnapshot.sensitiveExposedCount ?? 0) > 0);
 		const storageDeg = storageSnapshot?.collected === true && storageSnapshot.overallStatus === 'degraded';
 		return driftOrSens || storageDeg ? 'warning' : null;
+	});
+	const securityTabDot = $derived.by((): 'critical' | 'warning' | null => {
+		if (!server) return null;
+		if (
+			server.security_grade === 'D' ||
+			server.security_grade === 'F' ||
+			(server.security_open_critical ?? 0) > 0
+		) {
+			return 'critical';
+		}
+		if (server.security_grade === 'C' || (server.security_updates_pending ?? 0) > 0) {
+			return 'warning';
+		}
+		return null;
 	});
 	let monitoringAttempt = $state<MonitoringAttempt>({ status: 'idle', reason: null, error: null });
 	let monitoringEpoch = 0;
@@ -995,6 +1010,7 @@ import type {
 			{ id: 'telemetry', label: 'Telemetry & Uptime', dot: telemetryTabDot },
 			{ id: 'services', label: 'Services & Probes', dot: servicesTabDot },
 			{ id: 'posture', label: 'Network & Storage', dot: postureTabDot },
+			{ id: 'security', label: 'Security', dot: securityTabDot },
 			{ id: 'access', label: 'Access & Identity', dot: null }
 		] as const as tab (tab.id)}
 			<button
@@ -1010,6 +1026,14 @@ import type {
 				}`}
 			>
 				<span>{tab.label}</span>
+				{#if tab.id === 'security' && server?.security_grade}
+					<span
+						class="rounded border border-border px-1 py-0.5 font-mono text-[10px] leading-none text-foreground"
+						data-testid="server-tab-security-grade"
+					>
+						{server.security_grade}
+					</span>
+				{/if}
 				{#if tab.dot === 'critical'}
 					<span
 						class="size-2 rounded-full bg-destructive"
@@ -1149,6 +1173,31 @@ import type {
 						onSnapshotChange={(next) => (storageSnapshot = next)}
 					/>
 				</div>
+			{/if}
+		</div>
+	{:else if activeDetailTab === 'security'}
+		<div class="space-y-5" role="tabpanel" data-testid="server-tabpanel-security">
+			{#if server}
+				<ServerSecurityPanel
+					serverId={server.id}
+					serverName={server.name}
+					canAudit={canConnect}
+					canManageWaivers={canUpdate}
+					onUpdated={(res) => {
+						if (!server || !res.snapshot) return;
+						server = {
+							...server,
+							security_grade: res.snapshot.grade,
+							security_score: res.snapshot.score,
+							security_open_critical: res.snapshot.open_critical,
+							security_open_high: res.snapshot.open_high,
+							security_restricted_checks: res.snapshot.checks_restricted,
+							security_updates_pending: res.snapshot.patch_exposure.security_updates,
+							reboot_required_since: res.snapshot.patch_exposure.reboot_required_since ?? null,
+							security_audited_at: res.snapshot.audited_at
+						};
+					}}
+				/>
 			{/if}
 		</div>
 	{:else}

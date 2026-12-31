@@ -50,7 +50,10 @@ const serverColumns = `s.id, s.name, s.hostname, s.port, s.username, s.auth_meth
 	s.power_mode, s.idle_watts, s.max_watts, s.hidden_from_fleet,
 	s.host_key, s.host_key_added_at,
 	s.os, s.kernel, s.architecture, s.remote_hostname,
-	s.status, s.last_tested_at, s.created_at, s.updated_at`
+	s.status, s.last_tested_at,
+	s.security_grade, s.security_score, s.security_open_critical, s.security_open_high,
+	s.security_restricted_checks, s.security_updates_pending, s.reboot_required_since, s.security_audited_at,
+	s.created_at, s.updated_at`
 
 const serverFrom = ` FROM servers s LEFT JOIN ssh_keys k ON k.id = s.ssh_key_id LEFT JOIN servers jh ON jh.id = s.jump_host_id`
 
@@ -63,6 +66,9 @@ func scanServer(row interface{ Scan(...any) error }) (Server, error) {
 	var sshKeyName, sshKeyFingerprint, jumpHostName sql.NullString
 	var idleWatts, maxWatts sql.NullFloat64
 	var encPriv, encPass []byte
+	var secGrade sql.NullString
+	var secScore sql.NullInt32
+	var rebootSince, secAuditedAt sql.NullTime
 	err := row.Scan(&s.ID, &s.Name, &s.Hostname, &s.Port, &s.Username, &s.AuthMethod,
 		&credential, &sshKeyID, &sshKeyName, &sshKeyFingerprint,
 		&encPriv, &encPass,
@@ -70,7 +76,10 @@ func scanServer(row interface{ Scan(...any) error }) (Server, error) {
 		&s.PowerMode, &idleWatts, &maxWatts, &s.HiddenFromFleet,
 		&hostKey, &hostKeyAdded,
 		&osName, &kernel, &arch, &remoteHostname,
-		&s.Status, &lastTested, &createdAt, &updatedAt)
+		&s.Status, &lastTested,
+		&secGrade, &secScore, &s.SecurityOpenCritical, &s.SecurityOpenHigh,
+		&s.SecurityRestrictedChecks, &s.SecurityUpdatesPending, &rebootSince, &secAuditedAt,
+		&createdAt, &updatedAt)
 	if err != nil {
 		return Server{}, err
 	}
@@ -110,6 +119,22 @@ func scanServer(row interface{ Scan(...any) error }) (Server, error) {
 	}
 	if lastTested.Valid {
 		s.LastTested = lastTested.Time.UTC()
+	}
+	if secGrade.Valid {
+		v := secGrade.String
+		s.SecurityGrade = &v
+	}
+	if secScore.Valid {
+		v := int(secScore.Int32)
+		s.SecurityScore = &v
+	}
+	if rebootSince.Valid {
+		t := rebootSince.Time.UTC()
+		s.RebootRequiredSince = &t
+	}
+	if secAuditedAt.Valid {
+		t := secAuditedAt.Time.UTC()
+		s.SecurityAuditedAt = &t
 	}
 	s.CreatedAt = createdAt.UTC()
 	s.UpdatedAt = updatedAt.UTC()

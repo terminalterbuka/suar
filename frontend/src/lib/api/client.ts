@@ -312,6 +312,14 @@ export interface ServerResponse {
 	remoteHostname: string | null;
 	status: ServerStatus;
 	lastTestedAt: string | null;
+	security_grade?: 'A' | 'B' | 'C' | 'D' | 'F' | null;
+	security_score?: number | null;
+	security_open_critical?: number;
+	security_open_high?: number;
+	security_restricted_checks?: number;
+	security_updates_pending?: number;
+	reboot_required_since?: string | null;
+	security_audited_at?: string | null;
 	createdAt: string;
 	updatedAt: string;
 }

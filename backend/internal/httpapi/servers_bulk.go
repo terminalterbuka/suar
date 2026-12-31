@@ -564,6 +564,11 @@ func handleBulkServerDelete(d Deps) http.HandlerFunc {
 		if !commitBulkAudit(w, r, d, tx, audit.ActionServerBulkDeleted, ids, nil) {
 			return
 		}
+		if d.Security != nil && d.Security.Runner != nil {
+			for _, id := range ids {
+				d.Security.Runner.PruneServerState(id)
+			}
+		}
 		writeJSON(w, http.StatusOK, bulkServerResult{Affected: int(affected), ServerIDs: ids})
 	}
 }

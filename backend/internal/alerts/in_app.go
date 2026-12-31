@@ -85,7 +85,7 @@ func (s *Service) emitInAppAlert(
 
 func inAppAlertSeverity(condition, ruleSeverity string) string {
 	switch condition {
-	case ConditionPublicPortDrift, ConditionTLSExpiring, ConditionProbeSecurityDrift, ConditionServerDegraded:
+	case ConditionPublicPortDrift, ConditionTLSExpiring, ConditionProbeSecurityDrift, ConditionServerDegraded, ConditionServerSecurityPatchesDue:
 		if ruleSeverity == SeverityCritical {
 			return SeverityCritical
 		}
@@ -126,6 +126,11 @@ func inAppAlertLinkPath(condition string, serverID *int64) string {
 			return fmt.Sprintf("/servers/%d?tab=services#card-probes", *serverID)
 		}
 		return "/alerts"
+	case ConditionServerSecurityPostureLow, ConditionServerSecurityPatchesDue:
+		if hasServer {
+			return fmt.Sprintf("/servers/%d?tab=security", *serverID)
+		}
+		return "/security"
 	default:
 		if hasServer {
 			return fmt.Sprintf("/servers/%d?tab=telemetry", *serverID)

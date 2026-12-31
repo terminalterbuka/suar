@@ -1,5 +1,24 @@
 [
   {
+    "version": "3.3.0",
+    "date": "2026-12-31",
+    "title": "Agentless Linux Hardening Audit, Security Posture Score & Patch/Reboot Exposure",
+    "highlights": [
+      {
+        "category": "Linux Hardening Posture",
+        "text": "Added a 16-check read-only POSIX SSH hardening auditor (Debian, Ubuntu, RHEL, Alma, Rocky, Alpine, and WHM/CloudLinux CSF) via migration 0041 with deterministic 0-100 scoring (grades A-F), least-privilege restricted check coverage (0 penalty), per-finding waivers with optional expiration, 6-hour crypto-jittered scheduling, and 60s cooldown on-demand Audit Now."
+      },
+      {
+        "category": "Security & Patch Exposure UI",
+        "text": "Launched the /security fleet console with 4 KPI cards, Hardening Posture (with Needs Attention filter) and Patch & Reboot Exposure tabs, reusable ServerSecurityPanel/Modal with inline waiver controls, and deep-linked /servers/{id}?tab=security detail tabs."
+      },
+      {
+        "category": "Security Posture Alerting",
+        "text": "Expanded alert conditions from 19 to 21 by adding server_security_posture_low and server_security_patches_overdue with Maintenance Window, snooze, and waiver awareness, in-app deep links to /servers/{id}?tab=security, and per-channel escaping across Telegram, ntfy, SMTP, and Webhook with zero new SUAR_* env vars."
+      }
+    ]
+  },
+  {
     "version": "3.2.0",
     "date": "2026-12-31",
     "title": "Probe Security Audit (TLS Hardening & Security Headers), Drift Detection & Security Alerts",

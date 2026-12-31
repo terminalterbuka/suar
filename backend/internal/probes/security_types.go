@@ -6,7 +6,8 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
+
+	"suar/internal/secposture"
 )
 
 // Probe type constants matching endpoint_probes.probe_type CHECK constraint.
@@ -34,13 +35,13 @@ const (
 	FindingCategoryRedirect    = "redirect"
 )
 
-// Finding and drift severities.
+// Finding and drift severities (reused from shared secposture package).
 const (
-	SeverityCritical = "critical"
-	SeverityHigh     = "high"
-	SeverityMedium   = "medium"
-	SeverityLow      = "low"
-	SeverityInfo     = "info"
+	SeverityCritical = secposture.SeverityCritical
+	SeverityHigh     = secposture.SeverityHigh
+	SeverityMedium   = secposture.SeverityMedium
+	SeverityLow      = secposture.SeverityLow
+	SeverityInfo     = secposture.SeverityInfo
 )
 
 // HeaderCheck statuses.
@@ -117,15 +118,9 @@ func ValidateSecurityAuditMode(probeType string, mode SecurityAuditMode) error {
 	}
 }
 
-// Finding represents one deterministic security audit finding.
-type Finding struct {
-	Code        string `json:"code"`
-	Category    string `json:"category"` // "tls" | "certificate" | "headers" | "redirect"
-	Severity    string `json:"severity"` // "critical" | "high" | "medium" | "low" | "info"
-	Title       string `json:"title"`
-	Detail      string `json:"detail"`
-	Remediation string `json:"remediation"`
-}
+// Finding aliases secposture.Finding so probe and server hardening audits share
+// one canonical finding schema without altering v3.2.0 JSON contracts.
+type Finding = secposture.Finding
 
 // TLSSummary captures passive and optional active TLS/certificate audit observations.
 type TLSSummary struct {
@@ -215,45 +210,18 @@ type ProbeSecuritySnapshot struct {
 	UpdatedAt       time.Time       `json:"updated_at"`
 }
 
-func severityRank(sev string) int {
-	switch sev {
-	case SeverityCritical:
-		return 0
-	case SeverityHigh:
-		return 1
-	case SeverityMedium:
-		return 2
-	case SeverityLow:
-		return 3
-	case SeverityInfo:
-		return 4
-	default:
-		return 5
-	}
-}
-
 // SortFindings sorts findings deterministically by severity priority
 // (critical -> high -> medium -> low -> info) and then code ascending.
 func SortFindings(findings []Finding) {
-	sort.SliceStable(findings, func(i, j int) bool {
-		ri := severityRank(findings[i].Severity)
-		rj := severityRank(findings[j].Severity)
-		if ri != rj {
-			return ri < rj
-		}
-		if findings[i].Code != findings[j].Code {
-			return findings[i].Code < findings[j].Code
-		}
-		return findings[i].Title < findings[j].Title
-	})
+	secposture.SortFindings(findings)
 }
 
 // SortDriftEntries sorts drift entries deterministically by severity priority
 // (high -> medium -> low) and then field ascending.
 func SortDriftEntries(entries []DriftEntry) {
 	sort.SliceStable(entries, func(i, j int) bool {
-		ri := severityRank(entries[i].Severity)
-		rj := severityRank(entries[j].Severity)
+		ri := secposture.SeverityRank(entries[i].Severity)
+		rj := secposture.SeverityRank(entries[j].Severity)
 		if ri != rj {
 			return ri < rj
 		}
@@ -261,45 +229,12 @@ func SortDriftEntries(entries []DriftEntry) {
 	})
 }
 
-// stripControlAndTruncate removes ASCII control characters (\x00-\x1f, \x7f),
-// trims surrounding whitespace, and truncates safely at a UTF-8 rune boundary
-// within maxBytes.
-func stripControlAndTruncate(raw string, maxBytes int) string {
-	if raw == "" || maxBytes <= 0 {
-		return ""
-	}
-	var b strings.Builder
-	b.Grow(min(len(raw), maxBytes))
-	for _, r := range raw {
-		if (r >= 0x00 && r <= 0x1f) || r == 0x7f {
-			continue
-		}
-		if !utf8.ValidRune(r) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	cleaned := strings.TrimSpace(b.String())
-	if len(cleaned) <= maxBytes {
-		return cleaned
-	}
-	// Truncate on valid UTF-8 rune boundary.
-	cut := 0
-	for idx := range cleaned {
-		if idx > maxBytes {
-			break
-		}
-		cut = idx
-	}
-	return strings.TrimSpace(cleaned[:cut])
-}
-
 // SanitizeCertificateString strips control chars and truncates to 256 UTF-8 bytes.
 func SanitizeCertificateString(raw string) string {
-	return stripControlAndTruncate(raw, maxCertStringBytes)
+	return secposture.SanitizeSingleLine(raw, maxCertStringBytes)
 }
 
 // SanitizeHeaderValue strips control chars (\x00-\x1f, \x7f) and truncates to 512 UTF-8 bytes.
 func SanitizeHeaderValue(raw string) string {
-	return stripControlAndTruncate(raw, maxHeaderValueBytes)
+	return secposture.SanitizeSingleLine(raw, maxHeaderValueBytes)
 }

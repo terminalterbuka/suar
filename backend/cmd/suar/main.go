@@ -29,6 +29,7 @@ import (
 	"suar/internal/database"
 	"suar/internal/files"
 	"suar/internal/forensics"
+	"suar/internal/hardening"
 	"suar/internal/health"
 	"suar/internal/httpapi"
 	"suar/internal/logs"
@@ -411,6 +412,21 @@ func serve() error {
 	})
 	networkScheduler.Start(cleanupCtx)
 
+	hardeningStore := hardening.NewStore(db)
+	hardeningRunner := hardening.NewRunner(hardening.RunnerOptions{
+		Store:    hardeningStore,
+		Exec:     sshHardeningRunner{servers: serverSvc, mgr: sshMgr},
+		Fallback: hardening.SQLMonitoringFallbackReader{DB: db},
+		OnResult: alertsSvc.NotifyServerSecuritySnapshot,
+		Log:      log,
+	})
+	hardeningScheduler := hardening.NewScheduler(hardening.SchedulerOptions{
+		DueLister: hardening.SQLDueServerLister{DB: db},
+		Runner:    hardeningRunner,
+		Log:       log,
+	})
+	hardeningScheduler.Start(cleanupCtx)
+
 	certSvc := cert.NewService(cert.ServiceOptions{
 		DB:            db,
 		Audit:         auditStore,
@@ -525,6 +541,13 @@ func serve() error {
 			AlertEvaluator: alertsSvc,
 			Audit:          auditStore,
 		},
+		Security: &httpapi.SecurityDeps{
+			DB:               db,
+			Store:            hardeningStore,
+			Runner:           hardeningRunner,
+			Audit:            auditStore,
+			OnSecurityResult: alertsSvc.NotifyServerSecuritySnapshot,
+		},
 		ServerBulk: &httpapi.ServerBulkDeps{
 			DB:    db,
 			Audit: auditStore,
@@ -583,6 +606,7 @@ func serve() error {
 		StopProbes:         probeScheduler.Stop,
 		StopStorage:        storageScheduler.Stop,
 		StopNetwork:        networkScheduler.Stop,
+		StopHardening:      hardeningScheduler.Stop,
 		StopTriage:         triageSvc.Stop,
 		StopAlerts:         alertsSvc.Stop,
 		StopForensics:      forensicsCollector.Stop,
@@ -647,6 +671,31 @@ func (r sshForensicsRunner) Run(ctx context.Context, serverID int64, command str
 	defer func() { _ = sess.Close() }()
 	res, err := sess.Run(ctx, command, ssh.RuntimeCommandOptions{
 		Timeout:  forensics.DefaultCaptureTimeout,
+		MaxBytes: maxBytes,
+	})
+	if err != nil {
+		return string(res.Stdout), err
+	}
+	return string(res.Stdout), nil
+}
+
+type sshHardeningRunner struct {
+	servers *server.Service
+	mgr     *ssh.Manager
+}
+
+func (r sshHardeningRunner) Run(ctx context.Context, serverID int64, command string, maxBytes int) (string, error) {
+	dialReq, _, err := r.servers.TerminalDialRequest(ctx, serverID)
+	if err != nil {
+		return "", err
+	}
+	sess, err := r.mgr.OpenRuntimeSession(ctx, dialReq)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = sess.Close() }()
+	res, err := sess.Run(ctx, command, ssh.RuntimeCommandOptions{
+		Timeout:  hardening.DefaultAuditTimeout,
 		MaxBytes: maxBytes,
 	})
 	if err != nil {

@@ -118,6 +118,10 @@ const (
 
 	ActionNetworkBaselineUpdated = "network.baseline.updated"
 
+	ActionServerSecurityAuditTriggered = "server.security_audit_triggered"
+	ActionServerSecurityWaiverSet      = "server.security_waiver_set"
+	ActionServerSecurityWaiverRemoved  = "server.security_waiver_removed"
+
 	ActionTriageRunStarted       = "triage.run.started"
 	ActionTriageRunCompleted     = "triage.run.completed"
 	ActionTriageScheduleCreated  = "triage.schedule.created"

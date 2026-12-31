@@ -19,6 +19,7 @@
 		ScrollText,
 		Server,
 		Settings,
+		ShieldCheck,
 		Terminal,
 		TerminalSquare,
 		Users,
@@ -71,7 +72,8 @@
 							...(hasPermission(data.user, 'servers.read')
 								? [
 										{ href: '/radar', label: 'Radar', icon: Radar },
-										{ href: '/servers', label: 'Servers', icon: Server }
+										{ href: '/servers', label: 'Servers', icon: Server },
+										{ href: '/security', label: 'Security', icon: ShieldCheck }
 									]
 								: []),
 							...(hasPermission(data.user, 'servers.connect')

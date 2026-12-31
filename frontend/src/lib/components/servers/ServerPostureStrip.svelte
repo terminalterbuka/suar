@@ -8,7 +8,7 @@
 	import type { ServerWatchlistResponse } from '$lib/api/watchlist';
 	import { formatAbsoluteTime } from '$lib/fleet/format';
 
-	export type ServerDetailTab = 'telemetry' | 'services' | 'posture' | 'access';
+	export type ServerDetailTab = 'telemetry' | 'services' | 'posture' | 'security' | 'access';
 
 	interface PostureChip {
 		id: string;

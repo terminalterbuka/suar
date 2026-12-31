@@ -1,5 +1,29 @@
 # Changelog
 
+## [v3.3.0] — 2026-12-31 — Agentless Linux Hardening Audit, Security Posture Score & Patch/Reboot Exposure
+
+Minor feature release delivering Phase 2 of the Suar Security Roadmap: **Agentless Linux Hardening Audit & Security Posture Scoring** (`/security` and `/servers/{id}?tab=security`) plus a dedicated **Patch & Kernel Reboot Exposure** view — backed by shared `internal/secposture`, additive PostgreSQL migration `0041_server_security_posture.sql`, 21 total alert conditions, and zero new `SUAR_*` environment variables (total remains `70`).
+
+### Added
+- **Agentless Linux Hardening Audit & Shared `secposture` Engine:**
+  - Extracted shared zero-DB/zero-SSH `internal/secposture` (`Finding`, deterministic `0–100` scoring & `A`–`F` grade mapping, hard caps, waiver evaluation, and UTF-8 single-line sanitization) reused across both `internal/probes` (zero `v3.2.0` JSON contract changes) and `internal/hardening`.
+  - Implemented static read-only POSIX `sh` collector (`HardeningCollectorScript` Go `const`, zero user interpolation, zero temp files, zero `sudo`, zero `/etc/shadow` or `/etc/sudoers` content printing, `12s` timeout, `64 KiB` stdout cap, MOTD-tolerant framing) evaluating **16 Linux hardening checks** across Debian/Ubuntu, RHEL/Alma/Rocky, Alpine/BusyBox, and WHM/cPanel/DirectAdmin/CloudLinux (`ufw`, `firewalld`, `nftables`, `iptables`, `csf`).
+  - Enforced least-privilege semantics: checks blocked by non-root permissions are recorded as **`restricted`** (0 penalty) with transparent check coverage counts rather than false failures.
+  - Added per-server finding **waivers** (`reason` 3–500 chars + optional future `expires_at`) tracking `raw_score` alongside effective `score`/`grade` with atomic score recomputation on add/revoke.
+  - Added a 6-hour background SSH audit scheduler with `crypto/rand` jitter (zero `math/rand`) and a 4-goroutine concurrency semaphore, plus on-demand `Audit Now` with a `60s` per-server cooldown (`429 Retry-After`) and snapshot preservation on SSH/parse errors.
+- **Security Patch & Kernel Reboot Exposure View:**
+  - Tracks persistent `reboot_required_since` exposure age, `running_kernel` vs `latest_installed_kernel` mismatch, pending OS security updates (enriched from `server_monitoring_snapshots` when local cache reports `unknown`), `unattended-upgrades`/`dnf-automatic` status, brute-force guard (`fail2ban`/`crowdsec`), and `/proc` `hidepid`/CageFS visibility.
+- **Database, HTTP API, RBAC & Alerting (Migration `0041`, 19 → 21 Conditions):**
+  - Added additive, idempotent migration `0041_server_security_posture.sql`: 8 summary columns on `servers`, 1-row-per-server upsert table `server_security_snapshots` (including canonical `posture_hash` & `posture_facts` as the Stage 3 drift foundation), `server_security_waivers` (`ON DELETE CASCADE`), and `alert_rules_condition_check` expanded to **21 conditions**.
+  - Extended `GET /api/v1/servers` & `GET /api/v1/servers/{id}` DTOs with 8 `security_*` / `reboot_required_since` fields and added 5 `ScopeFilter`-isolated endpoints: `GET /api/v1/security/posture`, `GET /api/v1/servers/{id}/security`, `POST /api/v1/servers/{id}/security/audit`, `POST /api/v1/servers/{id}/security/waivers`, and `DELETE /api/v1/servers/{id}/security/waivers/{code}` (`admin`/`operator` for mutations with fail-closed `audit_logs`, `viewer` read-only).
+  - Added binary alert conditions **`server_security_posture_low`** (*Server Security Posture Low*) and **`server_security_patches_overdue`** (*Security Patches / Reboot Overdue*) honoring Maintenance Windows, alert snoozes, waivers, and in-app deep-linking to `/servers/{id}?tab=security`, with per-channel escaping (HTML/Markdown escaped on Telegram/SMTP; clean plain text without double-escaping on `ntfy`/Webhook JSON).
+- **Frontend `/security` Console & `/servers/[id]?tab=security`:**
+  - Added the **`Security`** navigation item and `/security` fleet posture page with 4 KPI cards (*Fleet Posture*, *Open Findings*, *Security Patches*, *Reboot Exposure*) and 2 tabs (**Hardening Posture** with `Needs Attention` filter and **Patch & Reboot Exposure** sorted by highest exposure).
+  - Built reusable **`ServerSecurityPanel`** & **`ServerSecurityModal`** (`ModalShell`, plain-text anti-XSS rendering, read-only for `viewer`, inline `autocomplete="off"` waiver form, `Audit Now` `429`/`502` handling, and 16-check coverage table), integrated into `/servers/[id]` with `?tab=security` deep-link support.
+
+### Changed
+- Updated `scripts/check-guardrails.sh` migration cap through `0041`, embedded `backend/internal/updates/release_notes.json` for `v3.3.0`, `VERSION`, `frontend/package.json`, `frontend/package-lock.json`, `README.md`, `README.id.md`, and `docs/DEPLOYMENT.md` release tag examples (`3.3.0`).
+
 ## [v3.2.0] — 2026-12-31 — Probe Security Audit (TLS Hardening & Security Headers), Drift Detection & Security Alerts
 
 Minor feature release launching Phase 1 of the Suar Security Roadmap: built-in **TLS Hardening & Security Header Auditing** inside active endpoint **Probes** (`/probes`) with zero extra RTT in passive mode, opt-in active Legacy TLS 1.0/1.1 probing, deterministic `0–100` scoring (`A`–`F`), canonical security baseline & regression-only drift detection, and Maintenance-Window-aware security alerting — backed by additive PostgreSQL migration `0040_probe_security_audit.sql` and zero new `SUAR_*` environment variables (total remains `70`).

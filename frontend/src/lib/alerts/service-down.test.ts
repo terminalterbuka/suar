@@ -29,5 +29,11 @@ describe('service_down alert condition helpers', () => {
 		expect(conditionUsesThreshold('probe_security_drift')).toBe(false);
 		expect(formatAlertCondition('probe_tls_weak')).toBe('Probe Weak TLS / Grade');
 		expect(conditionUsesThreshold('probe_tls_weak')).toBe(false);
+		expect(formatAlertCondition('server_security_posture_low')).toBe('Server Security Posture Low');
+		expect(conditionUsesThreshold('server_security_posture_low')).toBe(false);
+		expect(formatAlertCondition('server_security_patches_overdue')).toBe(
+			'Security Patches / Reboot Overdue'
+		);
+		expect(conditionUsesThreshold('server_security_patches_overdue')).toBe(false);
 	});
 });

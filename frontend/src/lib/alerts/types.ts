@@ -13,6 +13,8 @@ export type AlertCondition =
 	| 'smart_failing'
 	| 'public_port_drift'
 	| 'firewall_inactive'
+	| 'server_security_posture_low'
+	| 'server_security_patches_overdue'
 	| 'cpu_high'
 	| 'memory_high'
 	| 'disk_high'
