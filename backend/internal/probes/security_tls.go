@@ -557,6 +557,9 @@ func (p *LegacyTLSProber) Check(ctx context.Context, addr, serverName string) (L
 		}
 	}
 
+	// Intentionally negotiate TLS 1.0/1.1 without certificate/hostname verification
+	// solely to detect deprecated protocol support on the target. No HTTP payload or
+	// credentials are ever sent on this socket and the connection is closed immediately.
 	tlsCfg := &tls.Config{
 		ServerName:         serverName,
 		MinVersion:         tls.VersionTLS10,

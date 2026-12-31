@@ -341,7 +341,7 @@ func (a *SecurityAuditor) singleTLSDial(
 		RootCAs:            a.rootCAs,
 		Time:               a.now,
 		InsecureSkipVerify: insecureSkipVerify, //nolint:gosec // Explicit probe option or post-verify-failure cert inspection.
-		MinVersion:         tls.VersionTLS10,
+		MinVersion:         tls.VersionTLS12,
 	})
 	defer func() { _ = tlsConn.Close() }()
 
@@ -391,7 +391,7 @@ func (a *SecurityAuditor) singleHTTPRequest(
 			RootCAs:            a.rootCAs,
 			Time:               a.now,
 			InsecureSkipVerify: insecureSkipVerify, //nolint:gosec // Explicit probe option or post-verify-failure inspection.
-			MinVersion:         tls.VersionTLS10,
+			MinVersion:         tls.VersionTLS12,
 		},
 	}
 	defer transport.CloseIdleConnections()

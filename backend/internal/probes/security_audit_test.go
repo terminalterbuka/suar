@@ -250,17 +250,33 @@ func TestAuditLegacyTLS10And11PassiveAndActive(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 
 	caCert, caX509 := makeRSATestCert(t, 2048, "Legacy Test CA", nil, now.Add(-24*time.Hour), now.Add(365*24*time.Hour), nil, nil)
-	leafCert, _ := makeRSATestCert(t, 2048, "legacy.example.com", []string{"legacy.example.com"}, now.Add(-24*time.Hour), now.Add(90*24*time.Hour), caX509, caCert.PrivateKey)
+	leafCert, leafX509 := makeRSATestCert(t, 2048, "legacy.example.com", []string{"legacy.example.com"}, now.Add(-24*time.Hour), now.Add(90*24*time.Hour), caX509, caCert.PrivateKey)
 	roots := x509.NewCertPool()
 	roots.AddCert(caX509)
 
-	// 1. Server restricted to TLS 1.1 max: passive inspection MUST detect negotiated legacy TLS -> critical -> grade F.
+	// 1. Passive evaluation of a negotiated TLS 1.1 state MUST flag critical legacy TLS -> grade F (<= 39).
+	passiveTLS, passiveTLSFindings := EvaluateTLS(TLSInspectionInput{
+		State: &tls.ConnectionState{
+			Version:          tls.VersionTLS11,
+			CipherSuite:      tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+			PeerCertificates: []*x509.Certificate{leafX509},
+		},
+		Now: now,
+	})
+	passiveScore, passiveGrade := ScoreFindings(passiveTLSFindings)
+	if !passiveTLS.Applicable || passiveTLS.NegotiatedVersion != "TLS 1.1" {
+		t.Fatalf("expected negotiated TLS 1.1 summary, got %+v", passiveTLS)
+	}
+	if passiveGrade != "F" || passiveScore > 39 {
+		t.Fatalf("expected grade F (score <= 39) for negotiated TLS 1.1, got %s (%d)", passiveGrade, passiveScore)
+	}
+	if !hasFindingCode(passiveTLSFindings, FindingTLSNegotiatedLegacy) {
+		t.Fatalf("expected %s finding, got %+v", FindingTLSNegotiatedLegacy, passiveTLSFindings)
+	}
+
+	// Standard passive audit client enforces MinVersion TLS 1.2 (refusing legacy-only TLS 1.1 servers);
+	// active detection of TLS 1.0/1.1 is handled in isolation by LegacyTLSProber below.
 	legacyOnlySrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Permissions-Policy", "camera=()")
 		w.WriteHeader(http.StatusOK)
 	}))
 	legacyOnlySrv.TLS = &tls.Config{
@@ -277,24 +293,14 @@ func TestAuditLegacyTLS10And11PassiveAndActive(t *testing.T) {
 		Now:         func() time.Time { return now },
 		DialContext: loopbackBridgeDialContext(legacyOnlySrv.Listener.Addr().String()),
 	})
-	passiveRes, err := passiveAuditor.Audit(ctx, SecurityAuditRequest{
+	if _, err := passiveAuditor.Audit(ctx, SecurityAuditRequest{
 		ProbeID:   10,
 		ProbeType: ProbeTypeHTTPS,
 		Target:    "https://legacy.example.com/",
 		TLSVerify: true,
 		Mode:      SecurityAuditModePassive,
-	})
-	if err != nil {
-		t.Fatalf("passive legacy audit failed: %v", err)
-	}
-	if passiveRes.Snapshot.Grade != "F" || passiveRes.Snapshot.Score > 39 {
-		t.Fatalf("expected grade F (score <= 39) for negotiated TLS 1.1, got %s (%d)", passiveRes.Snapshot.Grade, passiveRes.Snapshot.Score)
-	}
-	if !hasFindingCode(passiveRes.Snapshot.Findings, FindingTLSNegotiatedLegacy) {
-		t.Fatalf("expected %s finding, got %+v", FindingTLSNegotiatedLegacy, passiveRes.Snapshot.Findings)
-	}
-	if passiveRes.LegacyTLSCheckedAt != nil {
-		t.Fatalf("passive mode must not run active legacy check")
+	}); err == nil {
+		t.Fatalf("expected TLS 1.2+ passive auditor to reject TLS 1.1-only server")
 	}
 
 	// 2. Server supporting TLS 1.0..1.3: passive negotiates TLS 1.3, active check detects TLS 1.1 accepted -> high -> grade C cap.

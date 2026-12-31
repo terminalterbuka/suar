@@ -62,8 +62,8 @@ jobs:
           build-args: |
             COMMIT=${{ github.sha }}
             BUILD_DATE=${{ steps.meta.outputs.created }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          no-cache: true
+          provenance: false
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
