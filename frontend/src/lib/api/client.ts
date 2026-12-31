@@ -320,6 +320,9 @@ export interface ServerResponse {
 	security_updates_pending?: number;
 	reboot_required_since?: string | null;
 	security_audited_at?: string | null;
+	security_drift_detected?: boolean;
+	security_persistence_drift?: boolean;
+	authorized_keys_count?: number;
 	createdAt: string;
 	updatedAt: string;
 }

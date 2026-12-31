@@ -3,9 +3,13 @@ package hardening
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -13,7 +17,7 @@ import (
 const (
 	// DefaultAuditTimeout is the strict per-server SSH execution timeout for
 	// the read-only hardening collector script.
-	DefaultAuditTimeout = 12 * time.Second
+	DefaultAuditTimeout = 15 * time.Second
 
 	// DefaultManualCooldown enforces a per-server minimum interval between
 	// operator-triggered manual hardening audits.
@@ -73,10 +77,114 @@ type MonitoringFallbackReader interface {
 	GetMonitoringFallback(ctx context.Context, serverID int64) (MonitoringFallback, bool, error)
 }
 
-const sqlGetMonitoringFallback = `
-	SELECT pending_updates, security_updates, reboot_required, package_manager
-	FROM server_monitoring_snapshots
-	WHERE server_id = $1`
+// ListeningPortsReader loads the latest non-loopback listening ports observed
+// for a server from the existing network_exposure snapshots table.
+type ListeningPortsReader interface {
+	LatestPublicListeningPorts(ctx context.Context, serverID int64) ([]string, error)
+}
+
+const (
+	sqlGetMonitoringFallback = `
+		SELECT pending_updates, security_updates, reboot_required, package_manager
+		FROM server_monitoring_snapshots
+		WHERE server_id = $1`
+
+	sqlGetNetworkExposurePayload = `
+		SELECT sockets_capability, payload_json
+		FROM server_network_snapshots
+		WHERE server_id = $1`
+)
+
+// SQLListeningPortsReader queries server_network_snapshots (migration 0030)
+// and extracts deduplicated, sorted non-loopback listening ports as proto:bind:port.
+type SQLListeningPortsReader struct {
+	DB *sql.DB
+}
+
+type networkSnapshotListeningPayload struct {
+	Sockets []struct {
+		Protocol string `json:"protocol"`
+		Address  string `json:"address"`
+		Port     int    `json:"port"`
+		Scope    string `json:"scope"`
+	} `json:"sockets"`
+}
+
+// LatestPublicListeningPorts returns sorted, deduplicated non-loopback listening
+// ports ("proto:bind:port") for serverID, or (nil, nil) if unavailable.
+func (r SQLListeningPortsReader) LatestPublicListeningPorts(ctx context.Context, serverID int64) ([]string, error) {
+	if r.DB == nil {
+		return nil, nil
+	}
+	var (
+		capState string
+		rawJSON  []byte
+	)
+	err := r.DB.QueryRowContext(ctx, sqlGetNetworkExposurePayload, serverID).Scan(&capState, &rawJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if strings.ToLower(strings.TrimSpace(capState)) != "available" || len(rawJSON) == 0 {
+		return nil, nil
+	}
+	var payload networkSnapshotListeningPayload
+	if err := json.Unmarshal(rawJSON, &payload); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(payload.Sockets))
+	out := make([]string, 0, len(payload.Sockets))
+	for _, s := range payload.Sockets {
+		if s.Port <= 0 || s.Port > 65535 {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(s.Scope), "loopback") {
+			continue
+		}
+		addr := strings.TrimSpace(s.Address)
+		if isLoopbackBindAddress(addr) {
+			continue
+		}
+		proto := strings.ToLower(strings.TrimSpace(s.Protocol))
+		if proto == "" {
+			proto = "tcp"
+		}
+		if addr == "" {
+			addr = "*"
+		}
+		entry := fmt.Sprintf("%s:%s:%d", proto, strings.ToLower(addr), s.Port)
+		if _, dup := seen[entry]; dup {
+			continue
+		}
+		seen[entry] = struct{}{}
+		out = append(out, entry)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func isLoopbackBindAddress(raw string) bool {
+	s := strings.TrimSpace(strings.Trim(raw, "[]"))
+	if s == "" {
+		return false
+	}
+	if strings.EqualFold(s, "localhost") {
+		return true
+	}
+	// Strip optional IPv6 zone identifier (e.g. ::1%lo).
+	if pct := strings.IndexByte(s, '%'); pct >= 0 {
+		s = s[:pct]
+	}
+	if addr, err := netip.ParseAddr(s); err == nil {
+		return addr.Unmap().IsLoopback()
+	}
+	return false
+}
 
 // SQLMonitoringFallbackReader queries server_monitoring_snapshots in PostgreSQL.
 type SQLMonitoringFallbackReader struct {
@@ -129,6 +237,7 @@ type RunnerOptions struct {
 	Store          *Store
 	Exec           CommandRunner
 	Fallback       MonitoringFallbackReader
+	ListeningPorts ListeningPortsReader
 	OnResult       ResultObserver
 	Log            *slog.Logger
 	AuditTimeout   time.Duration
@@ -144,6 +253,7 @@ type Runner struct {
 	store          *Store
 	exec           CommandRunner
 	fallback       MonitoringFallbackReader
+	listeningPorts ListeningPortsReader
 	log            *slog.Logger
 	auditTimeout   time.Duration
 	manualCooldown time.Duration
@@ -182,6 +292,7 @@ func NewRunner(opts RunnerOptions) *Runner {
 		store:          opts.Store,
 		exec:           opts.Exec,
 		fallback:       opts.Fallback,
+		listeningPorts: opts.ListeningPorts,
 		log:            log,
 		auditTimeout:   timeout,
 		manualCooldown: cooldown,
@@ -287,6 +398,14 @@ func (r *Runner) AuditServer(ctx context.Context, serverID int64) (ServerSecurit
 			evalOpts.FallbackTotalUpdates = fb.PendingUpdates
 			evalOpts.FallbackRebootRequired = fb.RebootRequired
 			evalOpts.FallbackPackageManager = fb.PackageManager
+		}
+	}
+	if r.listeningPorts != nil {
+		ports, pErr := r.listeningPorts.LatestPublicListeningPorts(ctx, serverID)
+		if pErr != nil {
+			r.log.DebugContext(ctx, "hardening listening ports lookup skipped", "server_id", serverID, "error", pErr)
+		} else if len(ports) > 0 {
+			evalOpts.ListeningPorts = ports
 		}
 	}
 

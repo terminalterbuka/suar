@@ -43,6 +43,8 @@ const (
 	ConditionFirewallInactive         = "firewall_inactive"
 	ConditionServerSecurityPostureLow = "server_security_posture_low"
 	ConditionServerSecurityPatchesDue = "server_security_patches_overdue"
+	ConditionServerSecurityDrift      = "server_security_drift"
+	ConditionServerPersistenceChanged = "server_persistence_changed"
 
 	ScopeAll    = "all"
 	ScopeGroup  = "group"

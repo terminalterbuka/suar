@@ -59,6 +59,8 @@
 		{ value: 'firewall_inactive', label: 'Host Firewall Inactive' },
 		{ value: 'server_security_posture_low', label: 'Server Security Posture Low' },
 		{ value: 'server_security_patches_overdue', label: 'Security Patches / Reboot Overdue' },
+		{ value: 'server_security_drift', label: 'Server Security Drift' },
+		{ value: 'server_persistence_changed', label: 'Server Persistence Watch Changed' },
 		{ value: 'cpu_high', label: 'CPU usage high (%)' },
 		{ value: 'memory_high', label: 'Memory usage high (%)' },
 		{ value: 'disk_high', label: 'Disk usage high (%)' },
@@ -448,6 +450,14 @@
 					{:else if condition === 'server_security_patches_overdue'}
 						<p class="text-[11px] text-muted-foreground" data-testid="alert-rule-condition-hint">
 							Fires when a server has pending OS security updates or a required kernel reboot pending for 7 or more days.
+						</p>
+					{:else if condition === 'server_security_drift'}
+						<p class="text-[11px] text-muted-foreground" data-testid="alert-rule-condition-hint">
+							Fires when a server’s security posture facts drift from its accepted baseline (SSH/sudoers config, firewall, login users, public ports, or root/revoked keys).
+						</p>
+					{:else if condition === 'server_persistence_changed'}
+						<p class="text-[11px] text-muted-foreground" data-testid="alert-rule-condition-hint">
+							Fires when a tracked Linux persistence entry (ld.so.preload, cron, systemd unit, or startup hook) is added, modified, or removed outside the accepted baseline.
 						</p>
 					{/if}
 

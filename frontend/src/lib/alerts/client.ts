@@ -241,6 +241,10 @@ export function formatAlertCondition(
 			return 'Server Security Posture Low';
 		case 'server_security_patches_overdue':
 			return 'Security Patches / Reboot Overdue';
+		case 'server_security_drift':
+			return 'Server Security Drift';
+		case 'server_persistence_changed':
+			return 'Server Persistence Watch Changed';
 		case 'cpu_high':
 			return hasThreshold ? `CPU usage >= ${threshold}%` : 'High CPU usage';
 		case 'memory_high':

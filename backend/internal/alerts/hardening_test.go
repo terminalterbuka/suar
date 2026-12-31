@@ -322,3 +322,216 @@ func TestServerSecurityAlertsLifecycleMaintenanceAndPerChannelEscaping(t *testin
 		t.Fatalf("expected maintenance window to suppress both alerts: before=%d after=%d", beforeMaintCount, afterMaintCount)
 	}
 }
+
+func TestServerSecurityDriftAndPersistenceAlertsMaintenanceAndEscaping(t *testing.T) {
+	ctx := context.Background()
+	db := database.OpenTestDB(t)
+	v := newTestVault(t)
+	auditW := &failingAuditWriter{}
+
+	var (
+		mu              sync.Mutex
+		webhookPayloads []webhookBody
+		telegramTexts   []string
+		ntfyBodies      []string
+	)
+
+	webhookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body webhookBody
+		if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
+			mu.Lock()
+			webhookPayloads = append(webhookPayloads, body)
+			mu.Unlock()
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(webhookSrv.Close)
+
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body telegramSendRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
+			mu.Lock()
+			telegramTexts = append(telegramTexts, body.Text)
+			mu.Unlock()
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(tgSrv.Close)
+
+	ntfySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		ntfyBodies = append(ntfyBodies, string(raw))
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(ntfySrv.Close)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	clock := func() time.Time { return now }
+	maintSvc := maintenance.NewService(db, auditW, clock)
+
+	svc := NewService(ServiceOptions{
+		DB:                 db,
+		Vault:              v,
+		Audit:              auditW,
+		TelegramAPIBaseURL: tgSrv.URL,
+		AllowInsecureHTTP:  true,
+		HTTPTimeout:        3 * time.Second,
+		Clock:              clock,
+		Maintenance:        maintSvc,
+	})
+
+	var userID, srvID int64
+	if err := db.QueryRowContext(ctx,
+		`INSERT INTO users (username, password_hash, role, created_at, updated_at) VALUES ('drift-admin', 'x', 'admin', NOW(), NOW()) RETURNING id`,
+	).Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx,
+		`INSERT INTO servers (name, hostname, port, username, auth_method, status, created_at, updated_at)
+		 VALUES ('edge <script> *bold* & host', '10.95.0.1', 22, 'suar', 'ssh_key', 'reachable', NOW(), NOW())
+		 RETURNING id`,
+	).Scan(&srvID); err != nil {
+		t.Fatal(err)
+	}
+
+	enabled := true
+	notifyResolve := true
+	whCh, _ := svc.CreateChannel(ctx, userID, CreateChannelInput{
+		Name: "drift-wh", Kind: KindWebhook, Enabled: &enabled,
+		Webhook: &WebhookChannelInput{URL: webhookSrv.URL},
+	})
+	tgCh, _ := svc.CreateChannel(ctx, userID, CreateChannelInput{
+		Name: "drift-tg", Kind: KindTelegram, Enabled: &enabled,
+		Telegram: &TelegramChannelInput{BotToken: "123456:ABCDEF", ChatID: "987654321"},
+	})
+	ntfyCh, _ := svc.CreateChannel(ctx, userID, CreateChannelInput{
+		Name: "drift-ntfy", Kind: KindNtfy, Enabled: &enabled,
+		Ntfy: &NtfyChannelInput{ServerURL: ntfySrv.URL, Topic: "suar-drift"},
+	})
+
+	// Reject numeric thresholds on both binary conditions.
+	badThresh := 1.0
+	for _, cond := range []string{ConditionServerSecurityDrift, ConditionServerPersistenceChanged} {
+		if _, err := svc.CreateRule(ctx, userID, CreateRuleInput{
+			Name: "bad-" + cond, Enabled: &enabled, Severity: SeverityWarning,
+			Condition: cond, Threshold: &badThresh, ScopeType: ScopeAll, ChannelIDs: []int64{whCh.ID},
+		}); err == nil {
+			t.Fatalf("expected error when %s specifies threshold", cond)
+		}
+	}
+
+	if _, err := svc.CreateRule(ctx, userID, CreateRuleInput{
+		Name: "Security Drift", Enabled: &enabled, Severity: SeverityWarning,
+		Condition: ConditionServerSecurityDrift, NotifyOnResolve: &notifyResolve,
+		ScopeType: ScopeServer, ScopeID: &srvID, ChannelIDs: []int64{whCh.ID, tgCh.ID, ntfyCh.ID},
+	}); err != nil {
+		t.Fatalf("create drift rule: %v", err)
+	}
+	if _, err := svc.CreateRule(ctx, userID, CreateRuleInput{
+		Name: "Persistence Changed", Enabled: &enabled, Severity: SeverityCritical,
+		Condition: ConditionServerPersistenceChanged, NotifyOnResolve: &notifyResolve,
+		ScopeType: ScopeServer, ScopeID: &srvID, ChannelIDs: []int64{whCh.ID, tgCh.ID, ntfyCh.ID},
+	}); err != nil {
+		t.Fatalf("create persistence rule: %v", err)
+	}
+
+	// 1. Fire both alerts & verify per-channel escaping (Telegram/SMTP escaped, ntfy/Webhook clean).
+	driftedSnap := hardening.ServerSecuritySnapshot{
+		ServerID:      srvID,
+		Grade:         secposture.GradeC,
+		Score:         70,
+		DriftDetected: true,
+		DriftSummary: []hardening.PostureDriftEntry{{
+			Field:    "ssh.root_authorized_keys",
+			Current:  "added: <script>*key*&1",
+			Severity: secposture.SeverityHigh,
+		}},
+		PersistenceDriftDetected: true,
+		PersistenceDriftSummary: []hardening.PersistenceDriftEntry{{
+			Kind:     hardening.PersistenceKindCron,
+			Path:     "/etc/cron.d/<evil>&*job*",
+			Change:   hardening.DriftChangeAdded,
+			Severity: secposture.SeverityHigh,
+		}},
+	}
+	if err := svc.EvaluateServerSecuritySnapshot(ctx, driftedSnap); err != nil {
+		t.Fatalf("evaluate drifted snap: %v", err)
+	}
+
+	mu.Lock()
+	if len(telegramTexts) != 2 || len(ntfyBodies) != 2 || len(webhookPayloads) != 2 {
+		mu.Unlock()
+		t.Fatalf("expected 2 deliveries per channel (tg=%d ntfy=%d wh=%d)", len(telegramTexts), len(ntfyBodies), len(webhookPayloads))
+	}
+	for _, tg := range telegramTexts {
+		if strings.Contains(tg, "<script>") || strings.Contains(tg, "*bold*") {
+			mu.Unlock()
+			t.Fatalf("telegram leaked unescaped markup: %q", tg)
+		}
+		if !strings.Contains(tg, "&lt;script&gt;") || !strings.Contains(tg, `\*bold\*`) || !strings.Contains(tg, "&amp;") {
+			mu.Unlock()
+			t.Fatalf("telegram missing escaped entities: %q", tg)
+		}
+	}
+	for _, nb := range ntfyBodies {
+		if strings.Contains(nb, "&lt;") || strings.Contains(nb, "&amp;") {
+			mu.Unlock()
+			t.Fatalf("ntfy should not double-escape HTML entities: %q", nb)
+		}
+	}
+	for _, wp := range webhookPayloads {
+		if strings.Contains(wp.Summary, "&lt;") || strings.Contains(wp.Summary, "&amp;") {
+			mu.Unlock()
+			t.Fatalf("webhook JSON should not double-escape HTML entities: %+v", wp)
+		}
+	}
+	mu.Unlock()
+
+	// 2. Baseline acceptance (DriftDetected=false, PersistenceDriftDetected=false) resolves BOTH alerts!
+	cleanSnap := hardening.ServerSecuritySnapshot{
+		ServerID:                 srvID,
+		Grade:                    secposture.GradeA,
+		Score:                    100,
+		DriftDetected:            false,
+		PersistenceDriftDetected: false,
+	}
+	if err := svc.EvaluateServerSecuritySnapshot(ctx, cleanSnap); err != nil {
+		t.Fatalf("evaluate clean snap: %v", err)
+	}
+	mu.Lock()
+	if len(webhookPayloads) != 4 || webhookPayloads[2].Event != EventResolved || webhookPayloads[3].Event != EventResolved {
+		mu.Unlock()
+		t.Fatalf("expected 2 resolved webhooks, got %+v", webhookPayloads)
+	}
+	beforeMaint := len(webhookPayloads)
+	mu.Unlock()
+
+	// 3. Active Maintenance Window (suppress_alerts=true) suppresses BOTH alerts!
+	startsAt := now.Add(-10 * time.Minute)
+	endsAt := now.Add(30 * time.Minute)
+	if _, err := maintSvc.Create(ctx, &userID, maintenance.UpsertInput{
+		Name:           "Drift Maint Window",
+		Enabled:        true,
+		ScheduleType:   maintenance.ScheduleTypeOneTime,
+		StartsAt:       &startsAt,
+		EndsAt:         &endsAt,
+		Timezone:       "UTC",
+		TargetType:     maintenance.TargetTypeServer,
+		TargetID:       &srvID,
+		SuppressAlerts: true,
+		ExcludeFromSLA: true,
+	}); err != nil {
+		t.Fatalf("create maintenance window: %v", err)
+	}
+	if err := svc.EvaluateServerSecuritySnapshot(ctx, driftedSnap); err != nil {
+		t.Fatalf("evaluate during maintenance: %v", err)
+	}
+	mu.Lock()
+	afterMaint := len(webhookPayloads)
+	mu.Unlock()
+	if afterMaint != beforeMaint {
+		t.Fatalf("maintenance window failed to suppress drift/persistence alerts: before=%d after=%d", beforeMaint, afterMaint)
+	}
+}

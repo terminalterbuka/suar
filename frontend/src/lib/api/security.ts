@@ -7,6 +7,9 @@ export type SecurityPostureGrade = 'A' | 'B' | 'C' | 'D' | 'F';
 export type SecurityCheckStatus = 'pass' | 'fail' | 'restricted' | 'info';
 export type SecurityFindingSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
 export type SecurityFindingStatus = 'open' | 'waived';
+export type SecurityBaselineScope = 'all' | 'posture' | 'persistence';
+export type KnownSSHKeyStatus = 'trusted' | 'revoked';
+export type AuthorizedKeyStatus = 'trusted' | 'revoked' | 'unclassified';
 
 export interface FleetSecuritySummary {
 	total_servers: number;
@@ -17,6 +20,10 @@ export interface FleetSecuritySummary {
 	servers_with_open_high: number;
 	total_security_updates_pending: number;
 	servers_reboot_required: number;
+	servers_with_security_drift: number;
+	servers_with_persistence_drift: number;
+	unclassified_authorized_keys: number;
+	revoked_keys_present: number;
 }
 
 export interface FleetServerPostureRow {
@@ -34,6 +41,9 @@ export interface FleetServerPostureRow {
 	reboot_required: boolean;
 	reboot_required_since: string | null;
 	security_audited_at: string | null;
+	security_drift_detected: boolean;
+	security_persistence_drift: boolean;
+	authorized_keys_count: number;
 }
 
 export interface FleetSecurityPostureResponse {
@@ -85,6 +95,121 @@ export interface ServerSecurityWaiver {
 	created_at: string;
 }
 
+export interface PostureDriftEntry {
+	field: string;
+	previous: string;
+	current: string;
+	severity: 'critical' | 'high' | 'medium' | 'low';
+}
+
+export interface PersistenceItem {
+	kind: 'preload' | 'cron' | 'systemd' | 'startup' | string;
+	path: string;
+	owner?: string;
+	sha256: string;
+	exec_summary?: string;
+}
+
+export interface PersistenceDriftEntry {
+	kind: string;
+	path: string;
+	change: 'added' | 'modified' | 'removed';
+	previous_sha256?: string;
+	current_sha256?: string;
+	severity: 'critical' | 'high' | 'info';
+}
+
+export interface ServerAuthorizedKeyEntry {
+	server_id?: number;
+	os_user: string;
+	source_path: string;
+	fingerprint_sha256: string;
+	key_type: string;
+	key_bits: number;
+	is_weak: boolean;
+	comment?: string;
+	options_flags?: string;
+	status?: AuthorizedKeyStatus;
+	label?: string;
+	owner?: string;
+	first_seen_at?: string | null;
+	last_seen_at?: string | null;
+}
+
+export interface KnownSSHKey {
+	fingerprint_sha256: string;
+	label: string;
+	owner?: string;
+	status: KnownSSHKeyStatus;
+	notes?: string;
+	updated_by?: number | null;
+	updated_at: string;
+}
+
+export interface FleetAuthorizedKeyLocation {
+	server_id: number;
+	server_name: string;
+	os_user: string;
+	source_path: string;
+	comment?: string;
+	options_flags?: string;
+	first_seen_at: string;
+	last_seen_at: string;
+}
+
+export interface FleetAuthorizedKey {
+	fingerprint_sha256: string;
+	status: AuthorizedKeyStatus;
+	label?: string;
+	owner?: string;
+	notes?: string;
+	key_type: string;
+	key_bits: number;
+	is_weak: boolean;
+	server_count: number;
+	has_root_access: boolean;
+	locations: FleetAuthorizedKeyLocation[];
+}
+
+export interface FleetAuthorizedKeysSummary {
+	total_unique_keys: number;
+	unclassified_count: number;
+	revoked_count: number;
+	root_access_count: number;
+	weak_count: number;
+}
+
+export interface FleetAuthorizedKeysResponse {
+	summary: FleetAuthorizedKeysSummary;
+	keys: FleetAuthorizedKey[];
+}
+
+export interface FleetAuthorizedKeysQueryParams {
+	status?: AuthorizedKeyStatus | '';
+	root_only?: boolean;
+	weak_only?: boolean;
+	q?: string;
+}
+
+export interface KnownSSHKeyPayload {
+	fingerprint_sha256: string;
+	label: string;
+	owner?: string;
+	status: KnownSSHKeyStatus;
+	notes?: string;
+}
+
+export interface KnownSSHKeyMutationResponse {
+	key: KnownSSHKey;
+	affected_server_ids: number[];
+}
+
+export interface KnownSSHKeyDeleteResponse {
+	fingerprint_sha256: string;
+	deleted: boolean;
+	affected_server_ids: number[];
+}
+
 export interface ServerSecuritySnapshot {
 	server_id: number;
 	grade: SecurityPostureGrade;
@@ -101,6 +226,19 @@ export interface ServerSecuritySnapshot {
 	patch_exposure: ServerPatchExposure;
 	posture_hash: string;
 	posture_facts: Record<string, unknown>;
+	baseline_hash: string;
+	baseline_facts: Record<string, unknown>;
+	drift_detected: boolean;
+	drift_summary: PostureDriftEntry[];
+	persistence_items: PersistenceItem[];
+	persistence_baseline: PersistenceItem[];
+	persistence_drift_detected: boolean;
+	persistence_drift_summary: PersistenceDriftEntry[];
+	persistence_restricted: boolean;
+	persistence_truncated?: boolean;
+	authorized_keys: ServerAuthorizedKeyEntry[];
+	authorized_keys_restricted: boolean;
+	authorized_keys_truncated?: boolean;
 	waivers: ServerSecurityWaiver[];
 	audited_at: string;
 	updated_at: string;
@@ -258,6 +396,69 @@ export function deleteServerSecurityWaiver(
 	);
 }
 
+export function acceptServerSecurityBaseline(
+	serverId: number,
+	scope: SecurityBaselineScope = 'all',
+	fetchFn: FetchFn = fetch
+): Promise<ServerSecurityResponse> {
+	return securityRequest<ServerSecurityResponse>(
+		`/servers/${encodeURIComponent(String(serverId))}/security/baseline`,
+		{ method: 'POST', body: JSON.stringify({ scope }) },
+		fetchFn
+	);
+}
+
+export function getFleetAuthorizedKeys(
+	params: FleetAuthorizedKeysQueryParams = {},
+	fetchFn: FetchFn = fetch,
+	init?: RequestInit
+): Promise<FleetAuthorizedKeysResponse> {
+	const query = new URLSearchParams();
+	if (params.status) query.set('status', params.status);
+	if (params.root_only) query.set('root_only', 'true');
+	if (params.weak_only) query.set('weak_only', 'true');
+	const trimmedQ = params.q?.trim();
+	if (trimmedQ) query.set('q', trimmedQ);
+	const encoded = query.toString();
+	return securityRequest<FleetAuthorizedKeysResponse>(
+		`/security/authorized-keys${encoded ? `?${encoded}` : ''}`,
+		init,
+		fetchFn
+	);
+}
+
+export function upsertKnownSSHKey(
+	payload: KnownSSHKeyPayload,
+	fetchFn: FetchFn = fetch
+): Promise<KnownSSHKeyMutationResponse> {
+	return securityRequest<KnownSSHKeyMutationResponse>(
+		'/security/authorized-keys',
+		{
+			method: 'PUT',
+			body: JSON.stringify({
+				fingerprint_sha256: payload.fingerprint_sha256,
+				label: payload.label,
+				owner: payload.owner ?? '',
+				status: payload.status,
+				notes: payload.notes ?? ''
+			})
+		},
+		fetchFn
+	);
+}
+
+export function deleteKnownSSHKey(
+	fingerprint: string,
+	fetchFn: FetchFn = fetch
+): Promise<KnownSSHKeyDeleteResponse> {
+	const qs = new URLSearchParams({ fingerprint }).toString();
+	return securityRequest<KnownSSHKeyDeleteResponse>(
+		`/security/authorized-keys?${qs}`,
+		{ method: 'DELETE' },
+		fetchFn
+	);
+}
+
 export function formatSecurityApiError(
 	err: unknown,
 	fallback = 'Security posture request failed.'
@@ -298,4 +499,20 @@ export function isRowNeedsAttention(row: FleetServerPostureRow): boolean {
 		row.security_grade === 'F' ||
 		row.security_open_critical > 0
 	);
+}
+
+export function isRowDrifted(row: FleetServerPostureRow): boolean {
+	return Boolean(row.security_drift_detected || row.security_persistence_drift);
+}
+
+export function truncateFingerprint(fp: string, maxLen = 24): string {
+	const clean = fp.trim();
+	if (clean.length <= maxLen) return clean;
+	return `${clean.slice(0, maxLen - 1)}…`;
+}
+
+export function shortSha256(hash: string | null | undefined): string {
+	const clean = (hash ?? '').trim();
+	if (!clean) return '—';
+	return clean.length > 12 ? clean.slice(0, 12) : clean;
 }

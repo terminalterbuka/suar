@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"suar/internal/audit"
 	"suar/internal/auth"
@@ -76,13 +77,44 @@ type upsertServerSecurityWaiverRequest struct {
 	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
 }
 
+type acceptServerSecurityBaselineRequest struct {
+	Scope string `json:"scope"`
+}
+
+type upsertKnownSSHKeyRequest struct {
+	FingerprintSHA256 string `json:"fingerprint_sha256"`
+	Label             string `json:"label"`
+	Owner             string `json:"owner"`
+	Status            string `json:"status"`
+	Notes             string `json:"notes"`
+}
+
+type knownSSHKeyMutationResponse struct {
+	Key               hardening.KnownSSHKey `json:"key"`
+	AffectedServerIDs []int64               `json:"affected_server_ids"`
+}
+
+type knownSSHKeyDeleteResponse struct {
+	FingerprintSHA256 string  `json:"fingerprint_sha256"`
+	Deleted           bool    `json:"deleted"`
+	AffectedServerIDs []int64 `json:"affected_server_ids"`
+}
+
 func registerSecurityRoutes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("GET /api/v1/security/posture",
 		requirePermission(authz.ServersRead, d.Auth, handleGetFleetSecurityPosture(d)))
+	mux.HandleFunc("GET /api/v1/security/authorized-keys",
+		requirePermission(authz.ServersRead, d.Auth, handleListFleetAuthorizedKeys(d)))
+	mux.HandleFunc("PUT /api/v1/security/authorized-keys",
+		requirePermission(authz.ServersUpdate, d.Auth, handleUpsertKnownSSHKey(d)))
+	mux.HandleFunc("DELETE /api/v1/security/authorized-keys",
+		requirePermission(authz.ServersUpdate, d.Auth, handleDeleteKnownSSHKey(d)))
 	mux.HandleFunc("GET /api/v1/servers/{id}/security",
 		requirePermission(authz.ServersRead, d.Auth, handleGetServerSecurity(d)))
 	mux.HandleFunc("POST /api/v1/servers/{id}/security/audit",
 		requirePermission(authz.ServersConnect, d.Auth, handleRunServerSecurityAudit(d)))
+	mux.HandleFunc("POST /api/v1/servers/{id}/security/baseline",
+		requirePermission(authz.ServersUpdate, d.Auth, handleAcceptServerSecurityBaseline(d)))
 	mux.HandleFunc("POST /api/v1/servers/{id}/security/waivers",
 		requirePermission(authz.ServersUpdate, d.Auth, handleUpsertServerSecurityWaiver(d)))
 	mux.HandleFunc("DELETE /api/v1/servers/{id}/security/waivers/{code}",
@@ -455,6 +487,399 @@ func handleDeleteServerSecurityWaiver(d Deps) http.HandlerFunc {
 		}
 		writeJSON(w, http.StatusOK, makeServerSecurityResponse(serverID, nil, waivers))
 	}
+}
+
+func handleAcceptServerSecurityBaseline(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actorID, ok := certActorID(w, r)
+		if !ok {
+			return
+		}
+		serverID, ok := parseID(w, r)
+		if !ok {
+			return
+		}
+		if d.Security.DB == nil {
+			writeError(w, http.StatusServiceUnavailable, "service_unavailable", "security posture store unavailable")
+			return
+		}
+		if !ensureScopedServerAccess(w, r, d, d.Security.DB, serverID) {
+			return
+		}
+
+		var req acceptServerSecurityBaselineRequest
+		if !decodeOptionalJSONBody(w, r, maxSecurityBody, &req) {
+			return
+		}
+		scope, err := hardening.ValidateBaselineScope(req.Scope)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return
+		}
+
+		if d.Security.Audit == nil {
+			writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable")
+			return
+		}
+
+		now := d.Security.clock()
+		tx, err := d.Security.DB.BeginTx(r.Context(), nil)
+		if err != nil {
+			writeSecurityInternalError(w, d, "begin baseline accept tx failed", err)
+			return
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		updatedSnap, err := hardening.AcceptServerSecurityBaselineTx(r.Context(), tx, serverID, scope, now)
+		if errors.Is(err, hardening.ErrServerNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "server not found")
+			return
+		}
+		if errors.Is(err, hardening.ErrServerSecuritySnapshotNotFound) {
+			writeError(w, http.StatusConflict, "conflict", "server has no security posture snapshot yet")
+			return
+		}
+		if errors.Is(err, hardening.ErrInvalidBaselineScope) {
+			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return
+		}
+		if err != nil {
+			writeSecurityInternalError(w, d, "accept server security baseline failed", err)
+			return
+		}
+
+		sid := serverID
+		if err := d.Security.Audit.InsertTx(r.Context(), tx, audit.Event{
+			UserID:       &actorID,
+			Action:       audit.ActionServerSecurityBaselineAccepted,
+			ResourceType: audit.ResourceTypeServer,
+			ResourceID:   &sid,
+			Outcome:      audit.OutcomeSuccess,
+			Source:       audit.SourceWeb,
+			Metadata: map[string]any{
+				"server_id":     serverID,
+				"scope":         scope,
+				"baseline_hash": updatedSnap.BaselineHash,
+			},
+			CreatedAt: now,
+		}); err != nil {
+			if d.Log != nil {
+				d.Log.Error("server security baseline audit log insert failed", "server_id", serverID, "error", err)
+			}
+			writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable")
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			writeSecurityInternalError(w, d, "commit baseline accept tx failed", err)
+			return
+		}
+
+		if d.Security.OnSecurityResult != nil {
+			d.Security.OnSecurityResult(r.Context(), updatedSnap)
+		}
+
+		writeJSON(w, http.StatusOK, makeServerSecurityResponse(serverID, &updatedSnap, updatedSnap.Waivers))
+	}
+}
+
+func handleListFleetAuthorizedKeys(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		secStore := d.Security.store()
+		if secStore == nil || d.Security.DB == nil {
+			writeError(w, http.StatusServiceUnavailable, "service_unavailable", "security posture store unavailable")
+			return
+		}
+
+		q := r.URL.Query()
+		status := strings.ToLower(strings.TrimSpace(q.Get("status")))
+		switch status {
+		case "", hardening.KeyStatusTrusted, hardening.KeyStatusRevoked, hardening.KeyStatusUnclassified:
+		default:
+			writeError(w, http.StatusBadRequest, "invalid_request", "status must be trusted, revoked, or unclassified")
+			return
+		}
+
+		rootOnly, ok := parseOptionalBoolQuery(w, "root_only", q.Get("root_only"))
+		if !ok {
+			return
+		}
+		weakOnly, ok := parseOptionalBoolQuery(w, "weak_only", q.Get("weak_only"))
+		if !ok {
+			return
+		}
+
+		searchQ := strings.TrimSpace(q.Get("q"))
+		if utf8.RuneCountInString(searchQ) > 128 {
+			runes := []rune(searchQ)
+			searchQ = string(runes[:128])
+		}
+
+		filter := auth.ScopeFilterFrom(r.Context())
+		var allowedIDs []int64
+		if !filter.Unrestricted {
+			if filter.IsEmpty() {
+				allowedIDs = []int64{}
+			} else {
+				ids, err := listScopedServerIDs(r.Context(), d.Security.DB, filter)
+				if err != nil {
+					writeSecurityInternalError(w, d, "list scoped servers for authorized keys failed", err)
+					return
+				}
+				allowedIDs = ids
+			}
+		}
+
+		res, err := secStore.ListFleetAuthorizedKeys(r.Context(), hardening.FleetAuthorizedKeysFilter{
+			AllowedServerIDs: allowedIDs,
+			Status:           status,
+			RootOnly:         rootOnly,
+			WeakOnly:         weakOnly,
+			Query:            searchQ,
+		})
+		if err != nil {
+			writeSecurityInternalError(w, d, "list fleet authorized keys failed", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}
+}
+
+func handleUpsertKnownSSHKey(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actorID, ok := certActorID(w, r)
+		if !ok {
+			return
+		}
+		if !auth.ScopeFilterFrom(r.Context()).Unrestricted {
+			writeError(w, http.StatusForbidden, "forbidden", "unrestricted server scope is required to classify global SSH keys")
+			return
+		}
+		if d.Security.DB == nil {
+			writeError(w, http.StatusServiceUnavailable, "service_unavailable", "security posture store unavailable")
+			return
+		}
+
+		var req upsertKnownSSHKeyRequest
+		if !decodeBody(w, r, maxSecurityBody, &req) {
+			return
+		}
+
+		input := hardening.KnownSSHKey{
+			FingerprintSHA256: req.FingerprintSHA256,
+			Label:             req.Label,
+			Owner:             req.Owner,
+			Status:            req.Status,
+			Notes:             req.Notes,
+			UpdatedBy:         &actorID,
+		}
+		if _, err := hardening.ValidateKnownSSHKeyInput(input); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return
+		}
+
+		if d.Security.Audit == nil {
+			writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable")
+			return
+		}
+
+		now := d.Security.clock()
+		tx, err := d.Security.DB.BeginTx(r.Context(), nil)
+		if err != nil {
+			writeSecurityInternalError(w, d, "begin known ssh key upsert tx failed", err)
+			return
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		savedKey, affectedIDs, err := hardening.UpsertKnownSSHKeyTx(r.Context(), tx, input, now)
+		if errors.Is(err, hardening.ErrInvalidKnownKey) {
+			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return
+		}
+		if err != nil {
+			writeSecurityInternalError(w, d, "upsert known ssh key failed", err)
+			return
+		}
+		if affectedIDs == nil {
+			affectedIDs = []int64{}
+		}
+
+		if err := d.Security.Audit.InsertTx(r.Context(), tx, audit.Event{
+			UserID:       &actorID,
+			Action:       audit.ActionSecuritySSHKeyClassified,
+			ResourceType: audit.ResourceTypeSSHKey,
+			Outcome:      audit.OutcomeSuccess,
+			Source:       audit.SourceWeb,
+			Metadata: map[string]any{
+				"fingerprint_sha256": savedKey.FingerprintSHA256,
+				"status":             savedKey.Status,
+				"label":              savedKey.Label,
+				"affected_servers":   len(affectedIDs),
+			},
+			CreatedAt: now,
+		}); err != nil {
+			if d.Log != nil {
+				d.Log.Error("known ssh key classify audit log insert failed", "error", err)
+			}
+			writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable")
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			writeSecurityInternalError(w, d, "commit known ssh key upsert tx failed", err)
+			return
+		}
+
+		notifyAffectedServersAfterKnownKeyChange(r.Context(), d, affectedIDs)
+
+		writeJSON(w, http.StatusOK, knownSSHKeyMutationResponse{
+			Key:               savedKey,
+			AffectedServerIDs: affectedIDs,
+		})
+	}
+}
+
+func handleDeleteKnownSSHKey(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actorID, ok := certActorID(w, r)
+		if !ok {
+			return
+		}
+		if !auth.ScopeFilterFrom(r.Context()).Unrestricted {
+			writeError(w, http.StatusForbidden, "forbidden", "unrestricted server scope is required to unclassify global SSH keys")
+			return
+		}
+		if d.Security.DB == nil {
+			writeError(w, http.StatusServiceUnavailable, "service_unavailable", "security posture store unavailable")
+			return
+		}
+
+		fp := strings.TrimSpace(r.URL.Query().Get("fingerprint"))
+		if !strings.HasPrefix(fp, "SHA256:") || len(fp) < 16 || len(fp) > 128 || strings.ContainsAny(fp, " \t\r\n") {
+			writeError(w, http.StatusBadRequest, "invalid_request", "fingerprint query parameter must be a valid SHA256:... value")
+			return
+		}
+
+		if d.Security.Audit == nil {
+			writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable")
+			return
+		}
+
+		now := d.Security.clock()
+		tx, err := d.Security.DB.BeginTx(r.Context(), nil)
+		if err != nil {
+			writeSecurityInternalError(w, d, "begin known ssh key delete tx failed", err)
+			return
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		affectedIDs, err := hardening.DeleteKnownSSHKeyTx(r.Context(), tx, fp, now)
+		if errors.Is(err, hardening.ErrKnownKeyNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "ssh key classification not found")
+			return
+		}
+		if err != nil {
+			writeSecurityInternalError(w, d, "delete known ssh key failed", err)
+			return
+		}
+		if affectedIDs == nil {
+			affectedIDs = []int64{}
+		}
+
+		if err := d.Security.Audit.InsertTx(r.Context(), tx, audit.Event{
+			UserID:       &actorID,
+			Action:       audit.ActionSecuritySSHKeyUnclassified,
+			ResourceType: audit.ResourceTypeSSHKey,
+			Outcome:      audit.OutcomeSuccess,
+			Source:       audit.SourceWeb,
+			Metadata: map[string]any{
+				"fingerprint_sha256": fp,
+				"affected_servers":   len(affectedIDs),
+			},
+			CreatedAt: now,
+		}); err != nil {
+			if d.Log != nil {
+				d.Log.Error("known ssh key unclassify audit log insert failed", "error", err)
+			}
+			writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable")
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			writeSecurityInternalError(w, d, "commit known ssh key delete tx failed", err)
+			return
+		}
+
+		notifyAffectedServersAfterKnownKeyChange(r.Context(), d, affectedIDs)
+
+		writeJSON(w, http.StatusOK, knownSSHKeyDeleteResponse{
+			FingerprintSHA256: fp,
+			Deleted:           true,
+			AffectedServerIDs: affectedIDs,
+		})
+	}
+}
+
+func notifyAffectedServersAfterKnownKeyChange(ctx context.Context, d Deps, serverIDs []int64) {
+	if d.Security == nil || d.Security.OnSecurityResult == nil || len(serverIDs) == 0 {
+		return
+	}
+	secStore := d.Security.store()
+	if secStore == nil {
+		return
+	}
+	for _, srvID := range serverIDs {
+		snap, err := secStore.GetServerSecuritySnapshot(ctx, srvID)
+		if err != nil {
+			if d.Log != nil {
+				d.Log.WarnContext(ctx, "reload affected server snapshot after known key change failed", "server_id", srvID, "error", err)
+			}
+			continue
+		}
+		d.Security.OnSecurityResult(ctx, snap)
+	}
+}
+
+func parseOptionalBoolQuery(w http.ResponseWriter, name, raw string) (bool, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "", "false", "0":
+		return false, true
+	case "true", "1":
+		return true, true
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_request", name+" must be true or false")
+		return false, false
+	}
+}
+
+func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
+	if r.Body == nil {
+		return true
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, "body_too_large", "request body too large")
+			return false
+		}
+		writeError(w, http.StatusBadRequest, "invalid_json", "invalid request body")
+		return false
+	}
+	if strings.TrimSpace(string(raw)) == "" {
+		return true
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "invalid JSON request body")
+		return false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "invalid_json", "unexpected trailing JSON data")
+		return false
+	}
+	return true
 }
 
 func makeServerSecurityResponse(serverID int64, snap *hardening.ServerSecuritySnapshot, waivers []hardening.Waiver) ServerSecurityResponse {

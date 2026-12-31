@@ -1,5 +1,32 @@
 # Changelog
 
+## [v3.4.0] — 2026-12-31 — Security Drift Detection, Fleet-Wide authorized_keys Map & Persistence Watch
+
+Minor feature release delivering Phase 3 of the Suar Security Roadmap: **Security Drift Detection**, a **Fleet-Wide `authorized_keys` Map & Orphan Key Audit**, and read-only **Persistence Watch** inside `/security` and `/servers/{id}?tab=security` — backed by additive PostgreSQL migration `0042_server_security_drift_persistence.sql`, 23 total alert conditions, zero new `SUAR_*` environment variables (total remains `70`), and zero new Go dependencies.
+
+### Added
+- **Security Drift Detection (Posture & Public Listening Ports):**
+  - Extends the read-only POSIX `sh` `HardeningCollectorScript` (`128 KiB` stdout cap, `15s` timeout) and canonical `posture_hash` / `posture_facts` with automatic safe baseline capture on the first audit after upgrade (zero upgrade alert storms).
+  - Detects security regressions and high-risk changes: canonical `sshd_config`/`sshd_config.d` hash, canonical `sudoers`/`sudoers.d` hash, newly added UID `0` or login-shell accounts, firewall or `sysctl` weakening, newly exposed non-loopback public listening ports (correlated from `server_network_snapshots` via `SQLListeningPortsReader`), new SSH keys on `root`, and presence of revoked SSH keys (`ssh.revoked_authorized_key_present`).
+  - Adds scoped **`Accept as Baseline`** (`all` / `posture` / `persistence`) for `admin` and `operator` with fail-closed `audit_logs` (`server.security_baseline_accepted`) and automatic resolution of related drift alerts.
+- **Fleet-Wide `authorized_keys` Map & Orphan Key Audit:**
+  - Collects SSH public keys across active login-shell accounts (capped at `200` entries/server with `authorized_keys_truncated` and least-privilege `authorized_keys_restricted` indicators, zero private-key `id_*`/`*.pem`/`*.key` access, and sanitized `options_flags` stripping `command=`/`environment=` payloads).
+  - Parses public keys deterministically in Go with `golang.org/x/crypto/ssh` (`FingerprintSHA256`, key type/bit length, weak RSA `< 2048`-bit detection plus RFC 4253 fallback for legacy `ssh-dss`, storing zero raw key blobs).
+  - Adds global key classification catalog `ssh_known_keys` (`trusted` / `revoked` vs `unclassified` orphan keys), `ScopeFilter`-isolated fleet blast-radius aggregation, and atomic recomputation of findings, scores, and drift on affected servers whenever a key is classified as `revoked` or unclassified.
+- **Read-Only Persistence Watch:**
+  - Tracks `preload` (`/etc/ld.so.preload` -> critical `persistence.ld_so_preload_present` finding), `cron` (`/etc/crontab`, `/etc/cron.*`, spool), custom `systemd` units/timers/drop-ins (`/etc/systemd/system` with sanitized `ExecStart` binary-only summaries), and `startup` hooks (`/etc/rc.local`, `/etc/profile.d/*`) up to `150` items/server with least-privilege `persistence_restricted` visibility.
+  - Distinguishes `added`/`modified` changes (`critical`/`high` drift) from clean `removed` entries (`info`, no false-positive drift).
+- **Database, HTTP API, RBAC & Alerting (Migration `0042`, 21 → 23 Conditions):**
+  - Added additive, idempotent migration `0042_server_security_drift_persistence.sql`: 3 summary columns on `servers` (`security_drift_detected`, `security_persistence_drift`, `authorized_keys_count`), 10 drift/persistence columns on `server_security_snapshots`, `server_authorized_keys` (preserving `first_seen_at` across scans), `ssh_known_keys`, and `alert_rules_condition_check` expanded to **23 conditions**.
+  - Added `POST /api/v1/servers/{id}/security/baseline`, `GET /api/v1/security/authorized-keys` (`ScopeFilter`-scoped with `status`, `root_only`, `weak_only`, `q` filters), and `PUT` / `DELETE /api/v1/security/authorized-keys` (using `?fingerprint=...` query param safe for base64 `/` and `+`, restricted strictly to `admin` and unrestricted `operator`, returning `403` for `viewer` and scoped operators, with fail-closed `audit_logs`).
+  - Added binary alert conditions **`server_security_drift`** (*Server Security Drift*) and **`server_persistence_changed`** (*Server Persistence Watch Changed*) honoring Maintenance Windows, alert snoozes, in-app deep-linking to `/servers/{id}?tab=security`, and safe per-channel escaping (Telegram/SMTP HTML vs plain-text `ntfy`/Webhook JSON).
+- **Frontend `/security` (4 Tabs) & `/servers/[id]?tab=security`:**
+  - Updated the 4 KPI cards (*Fleet Posture*, *Open Findings & Drift*, *Patches & Reboots*, *Authorized Keys* with red revoked-key warning) and expanded `/security` to 4 tabs: **Hardening Posture** (+ `Drift` quick filter & `Drift`/`Persistence` pills), **Patch & Reboot Exposure**, **Authorized Keys** (Fleet Map with filters, expandable `Locations`, and `KnownSSHKeyModal`), and **Persistence Watch**.
+  - Expanded **`ServerSecurityPanel`** with Posture/Persistence Drift banners + scoped baseline acceptance buttons (read-only for `viewer`), **Authorized Keys on Server**, and **Persistence Inventory** with critical `preload` highlighting.
+
+### Changed
+- Updated `scripts/check-guardrails.sh` migration cap through `0042`, embedded `backend/internal/updates/release_notes.json` for `v3.4.0`, `VERSION`, `frontend/package.json`, `frontend/package-lock.json`, `README.md`, `README.id.md`, and `docs/DEPLOYMENT.md` release tag examples (`3.4.0`).
+
 ## [v3.3.0] — 2026-12-31 — Agentless Linux Hardening Audit, Security Posture Score & Patch/Reboot Exposure
 
 Minor feature release delivering Phase 2 of the Suar Security Roadmap: **Agentless Linux Hardening Audit & Security Posture Scoring** (`/security` and `/servers/{id}?tab=security`) plus a dedicated **Patch & Kernel Reboot Exposure** view — backed by shared `internal/secposture`, additive PostgreSQL migration `0041_server_security_posture.sql`, 21 total alert conditions, and zero new `SUAR_*` environment variables (total remains `70`).

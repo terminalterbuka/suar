@@ -53,6 +53,7 @@ const serverColumns = `s.id, s.name, s.hostname, s.port, s.username, s.auth_meth
 	s.status, s.last_tested_at,
 	s.security_grade, s.security_score, s.security_open_critical, s.security_open_high,
 	s.security_restricted_checks, s.security_updates_pending, s.reboot_required_since, s.security_audited_at,
+	s.security_drift_detected, s.security_persistence_drift, s.authorized_keys_count,
 	s.created_at, s.updated_at`
 
 const serverFrom = ` FROM servers s LEFT JOIN ssh_keys k ON k.id = s.ssh_key_id LEFT JOIN servers jh ON jh.id = s.jump_host_id`
@@ -79,6 +80,7 @@ func scanServer(row interface{ Scan(...any) error }) (Server, error) {
 		&s.Status, &lastTested,
 		&secGrade, &secScore, &s.SecurityOpenCritical, &s.SecurityOpenHigh,
 		&s.SecurityRestrictedChecks, &s.SecurityUpdatesPending, &rebootSince, &secAuditedAt,
+		&s.SecurityDriftDetected, &s.SecurityPersistenceDrift, &s.AuthorizedKeysCount,
 		&createdAt, &updatedAt)
 	if err != nil {
 		return Server{}, err

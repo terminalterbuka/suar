@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -281,5 +282,97 @@ func TestRunnerConcurrencySemaphoreLimitAndScheduler(t *testing.T) {
 	defer stopCancel()
 	if err := sched.Stop(stopCtx); err != nil {
 		t.Fatalf("Scheduler.Stop: %v", err)
+	}
+}
+
+func TestRunnerListeningPortsReaderAndDriftIntegration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	db := database.OpenTestDB(t)
+	srvID := seedTestServer(t, db, "netdrift-01", "10.70.0.1", "Debian 12")
+
+	// Seed server_network_snapshots with both loopback and non-loopback sockets.
+	initialPayload := `{
+		"schemaVersion": 1,
+		"socketsCapability": "available",
+		"sockets": [
+			{"protocol": "tcp", "address": "127.0.0.1", "port": 5432, "scope": "loopback"},
+			{"protocol": "tcp", "address": "::1", "port": 6379, "scope": "loopback"},
+			{"protocol": "tcp", "address": "localhost", "port": 8080, "scope": "private"},
+			{"protocol": "tcp", "address": "0.0.0.0", "port": 22, "scope": "wildcard"},
+			{"protocol": "tcp", "address": "::", "port": 443, "scope": "wildcard"}
+		]
+	}`
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO server_network_snapshots (
+			server_id, overall_status, sockets_capability, firewall_capability,
+			firewall_backend, firewall_status, payload_json, collected_at, updated_at
+		) VALUES ($1, 'healthy', 'available', 'available', 'ufw', 'active', $2::jsonb, NOW(), NOW())`,
+		srvID, initialPayload,
+	); err != nil {
+		t.Fatalf("seed network snapshot: %v", err)
+	}
+
+	portsReader := SQLListeningPortsReader{DB: db}
+	ports, err := portsReader.LatestPublicListeningPorts(ctx, srvID)
+	if err != nil {
+		t.Fatalf("LatestPublicListeningPorts: %v", err)
+	}
+	if len(ports) != 2 || ports[0] != "tcp:0.0.0.0:22" || ports[1] != "tcp::::443" {
+		t.Fatalf("ports = %v, want [tcp:0.0.0.0:22 tcp::::443] (loopback filtered)", ports)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	store := NewStore(db)
+	store.now = func() time.Time { return now }
+	exec := &mockCommandRunner{outputs: map[int64]string{srvID: fixtureDebian12Hardened}}
+	runner := NewRunner(RunnerOptions{
+		Store:          store,
+		Exec:           exec,
+		ListeningPorts: portsReader,
+		Log:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now:            func() time.Time { return now },
+	})
+
+	// Audit 1 auto-baselines with [tcp:0.0.0.0:22, tcp::::443] -> drift=false.
+	snap1, err := runner.AuditServer(ctx, srvID)
+	if err != nil {
+		t.Fatalf("AuditServer 1: %v", err)
+	}
+	if snap1.DriftDetected || len(snap1.PostureFacts.ListeningPorts) != 2 {
+		t.Fatalf("audit 1 unexpected drift=%v ports=%v", snap1.DriftDetected, snap1.PostureFacts.ListeningPorts)
+	}
+
+	// Update network snapshot to expose public port 3306 -> Audit 2 MUST flag network.listening_ports_added!
+	updatedPayload := `{
+		"schemaVersion": 1,
+		"socketsCapability": "available",
+		"sockets": [
+			{"protocol": "tcp", "address": "127.0.0.1", "port": 5432, "scope": "loopback"},
+			{"protocol": "tcp", "address": "0.0.0.0", "port": 22, "scope": "wildcard"},
+			{"protocol": "tcp", "address": "::", "port": 443, "scope": "wildcard"},
+			{"protocol": "tcp", "address": "0.0.0.0", "port": 3306, "scope": "wildcard"}
+		]
+	}`
+	if _, err := db.ExecContext(ctx, `UPDATE server_network_snapshots SET payload_json = $1::jsonb WHERE server_id = $2`, updatedPayload, srvID); err != nil {
+		t.Fatalf("update network snapshot: %v", err)
+	}
+
+	snap2, err := runner.AuditServer(ctx, srvID)
+	if err != nil {
+		t.Fatalf("AuditServer 2: %v", err)
+	}
+	if !snap2.DriftDetected {
+		t.Fatalf("expected posture drift on newly exposed public port 3306")
+	}
+	foundPortDrift := false
+	for _, d := range snap2.DriftSummary {
+		if d.Field == "network.listening_ports_added" && strings.Contains(d.Current, "tcp:0.0.0.0:3306") {
+			foundPortDrift = true
+		}
+	}
+	if !foundPortDrift {
+		t.Fatalf("expected network.listening_ports_added drift entry, got %+v", snap2.DriftSummary)
 	}
 }

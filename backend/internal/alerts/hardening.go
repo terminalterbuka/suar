@@ -17,7 +17,12 @@ const (
 		SELECT id, name, severity, condition, notify_on_resolve, scope_type, scope_id
 		FROM alert_rules
 		WHERE enabled = TRUE
-		  AND condition IN ('server_security_posture_low', 'server_security_patches_overdue')
+		  AND condition IN (
+			'server_security_posture_low',
+			'server_security_patches_overdue',
+			'server_security_drift',
+			'server_persistence_changed'
+		  )
 		ORDER BY id ASC`
 
 	sqlGetServerNameAndStatus = `
@@ -272,9 +277,84 @@ func evaluateServerSecurityCondition(
 		return true, false, &scoreVal, fmt.Sprintf("Server %s security patches & reboot posture clear — %s (%d/100)",
 			serverLabel, sanitize(grade), snap.Score)
 
+	case ConditionServerSecurityDrift:
+		if snap.DriftDetected {
+			count := len(snap.DriftSummary)
+			v := float64(count)
+			topItems := topPostureDriftLabels(snap.DriftSummary, 3, sanitize)
+			suffix := ""
+			if len(topItems) > 0 {
+				suffix = " | Drift: " + strings.Join(topItems, "; ")
+			}
+			return true, true, &v, fmt.Sprintf("Server %s security posture drift detected (%d change(s)) — %s (%d/100)%s",
+				serverLabel, count, sanitize(grade), snap.Score, suffix)
+		}
+		return true, false, &scoreVal, fmt.Sprintf("Server %s security posture drift cleared — %s (%d/100)",
+			serverLabel, sanitize(grade), snap.Score)
+
+	case ConditionServerPersistenceChanged:
+		if snap.PersistenceDriftDetected {
+			activeCount := 0
+			for _, p := range snap.PersistenceDriftSummary {
+				if p.Severity != secposture.SeverityInfo {
+					activeCount++
+				}
+			}
+			if activeCount == 0 {
+				activeCount = len(snap.PersistenceDriftSummary)
+			}
+			v := float64(activeCount)
+			topItems := topPersistenceDriftLabels(snap.PersistenceDriftSummary, 3, sanitize)
+			suffix := ""
+			if len(topItems) > 0 {
+				suffix = " | Changes: " + strings.Join(topItems, "; ")
+			}
+			return true, true, &v, fmt.Sprintf("Server %s persistence surface changed (%d change(s))%s",
+				serverLabel, activeCount, suffix)
+		}
+		return true, false, nil, fmt.Sprintf("Server %s persistence watch baseline clean", serverLabel)
+
 	default:
 		return false, false, nil, ""
 	}
+}
+
+func topPostureDriftLabels(entries []hardening.PostureDriftEntry, maxItems int, sanitize func(string) string) []string {
+	out := make([]string, 0, maxItems)
+	for _, e := range entries {
+		field := sanitize(e.Field)
+		cur := sanitize(e.Current)
+		if field == "" {
+			continue
+		}
+		if cur != "" {
+			out = append(out, field+" ("+cur+")")
+		} else {
+			out = append(out, field)
+		}
+		if len(out) >= maxItems {
+			break
+		}
+	}
+	return out
+}
+
+func topPersistenceDriftLabels(entries []hardening.PersistenceDriftEntry, maxItems int, sanitize func(string) string) []string {
+	out := make([]string, 0, maxItems)
+	for _, e := range entries {
+		if e.Severity == secposture.SeverityInfo {
+			continue
+		}
+		label := strings.TrimSpace(sanitize(e.Change) + " " + sanitize(e.Kind) + " " + sanitize(e.Path))
+		if label == "" {
+			continue
+		}
+		out = append(out, label)
+		if len(out) >= maxItems {
+			break
+		}
+	}
+	return out
 }
 
 func topOpenFindingLabels(findings []secposture.Finding, maxItems int, sanitize func(string) string) []string {

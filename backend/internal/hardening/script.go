@@ -305,6 +305,219 @@ printf "SUAR_SEC_TOTAL_UPDATES=%s\n" "$tot_upd"
 printf "SUAR_SEC_AUTO_UPDATES=%s\n" "$auto_upd"
 printf "SUAR_SEC_BRUTEFORCE_GUARD=%s\n" "$bf_guard"
 
+# 11. Portable SHA-256 helper (read-only, zero temp files)
+hash_stdin() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum 2>/dev/null | awk '\''{print $1}'\''
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 2>/dev/null | awk '\''{print $NF}'\''
+  elif command -v busybox >/dev/null 2>&1; then
+    busybox sha256sum 2>/dev/null | awk '\''{print $1}'\''
+  else
+    printf "unknown"
+  fi
+}
+
+# 12. Canonical config hashes & active login-shell users (ZERO raw secret printing)
+sshd_hash="restricted"
+if [ -r /etc/ssh/sshd_config ]; then
+  sshd_list="/etc/ssh/sshd_config"
+  if [ -d /etc/ssh/sshd_config.d ]; then
+    for sf in $(ls -1 /etc/ssh/sshd_config.d/*.conf 2>/dev/null | LC_ALL=C sort); do
+      [ -r "$sf" ] && sshd_list="$sshd_list $sf"
+    done
+  fi
+  sshd_hash=$(awk '\''/^[[:space:]]*#/ || /^[[:space:]]*$/ {next} {print}'\'' $sshd_list 2>/dev/null | hash_stdin)
+fi
+printf "SUAR_SEC_SSHD_CONFIG_HASH=%s\n" "${sshd_hash:-restricted}"
+
+sudo_hash="restricted"
+sudo_files=""
+[ -r /etc/sudoers ] && sudo_files="/etc/sudoers"
+if [ -d /etc/sudoers.d ] && [ -r /etc/sudoers.d ]; then
+  for sd in $(ls -1 /etc/sudoers.d/* 2>/dev/null | LC_ALL=C sort); do
+    [ -f "$sd" ] && [ -r "$sd" ] && sudo_files="$sudo_files $sd"
+  done
+fi
+if [ -n "$sudo_files" ]; then
+  sudo_hash=$(awk '\''/^[[:space:]]*#/ || /^[[:space:]]*$/ {next} {print}'\'' $sudo_files 2>/dev/null | hash_stdin)
+fi
+printf "SUAR_SEC_SUDOERS_HASH=%s\n" "${sudo_hash:-restricted}"
+
+login_users=""
+if [ -r /etc/passwd ]; then
+  login_users=$(awk -F: '\''$1 != "" && substr($1,1,1) != "#" && $7 != "" && $7 !~ /(nologin|false|sync)$/ {print $1}'\'' /etc/passwd 2>/dev/null | LC_ALL=C sort -u | head -n 100 | paste -sd, - 2>/dev/null || true)
+fi
+printf "SUAR_SEC_LOGIN_USERS=%s\n" "$login_users"
+
+# 13. SSH authorized_keys public-key inventory ONLY (NEVER read private keys)
+ak_count=0
+ak_trunc="no"
+ak_rest="no"
+printf "SUAR_SEC_AUTHKEYS_BEGIN\n"
+emit_authkeys_file() {
+  ak_u="$1"
+  ak_p="$2"
+  [ -f "$ak_p" ] || return 0
+  if [ ! -r "$ak_p" ]; then
+    ak_rest="yes"
+    return 0
+  fi
+  while IFS= read -r ak_line || [ -n "$ak_line" ]; do
+    case "$ak_line" in
+      ""|\#*) continue ;;
+    esac
+    ak_trim=$(printf "%s" "$ak_line" | sed "s/^[[:space:]]*//")
+    case "$ak_trim" in
+      ""|\#*) continue ;;
+    esac
+    if [ "$ak_count" -ge 200 ]; then
+      ak_trunc="yes"
+      return 0
+    fi
+    printf "%s\t%s\t%s\n" "$ak_u" "$ak_p" "$ak_trim"
+    ak_count=$((ak_count + 1))
+  done < "$ak_p"
+}
+
+if [ -d /root/.ssh ] && [ ! -r /root/.ssh ]; then
+  ak_rest="yes"
+else
+  emit_authkeys_file "root" "/root/.ssh/authorized_keys"
+  emit_authkeys_file "root" "/root/.ssh/authorized_keys2"
+fi
+
+for ek in /etc/ssh/authorized_keys*; do
+  [ -f "$ek" ] || continue
+  emit_authkeys_file "system" "$ek"
+done
+
+if [ -r /etc/passwd ]; then
+  awk -F: '\''$1 != "" && substr($1,1,1) != "#" && $1 != "root" && $6 != "" && $7 != "" && $7 !~ /(nologin|false|sync)$/ {print $1 "\t" $6}'\'' /etc/passwd 2>/dev/null | while IFS="$(printf "\t")" read -r lu lh; do
+    [ -d "$lh/.ssh" ] || continue
+    if [ ! -r "$lh/.ssh" ]; then
+      printf "SUAR_SEC_AUTHKEYS_RESTRICTED_HINT=yes\n"
+      continue
+    fi
+    for kf in "$lh/.ssh/authorized_keys" "$lh/.ssh/authorized_keys2"; do
+      [ -f "$kf" ] || continue
+      if [ ! -r "$kf" ]; then
+        printf "SUAR_SEC_AUTHKEYS_RESTRICTED_HINT=yes\n"
+        continue
+      fi
+      awk -v u="$lu" -v p="$kf" '\''/^[[:space:]]*#/ || /^[[:space:]]*$/ {next} {sub(/^[[:space:]]+/, ""); print u "\t" p "\t" $0}'\'' "$kf" 2>/dev/null
+    done
+  done | head -n 201 | while IFS= read -r sub_line; do
+    if [ "$sub_line" = "SUAR_SEC_AUTHKEYS_RESTRICTED_HINT=yes" ]; then
+      ak_rest="yes"
+      continue
+    fi
+    if [ "$ak_count" -ge 200 ]; then
+      ak_trunc="yes"
+      break
+    fi
+    printf "%s\n" "$sub_line"
+    ak_count=$((ak_count + 1))
+  done
+fi
+printf "SUAR_SEC_AUTHKEYS_END\n"
+printf "SUAR_SEC_AUTHKEYS_TRUNCATED=%s\n" "$ak_trunc"
+printf "SUAR_SEC_AUTHKEYS_RESTRICTED=%s\n" "$ak_rest"
+
+# 14. Persistence Watch (preload, cron, systemd, startup; max 150 items)
+ps_count=0
+ps_trunc="no"
+ps_rest="no"
+printf "SUAR_SEC_PERSIST_BEGIN\n"
+file_owner() {
+  if command -v stat >/dev/null 2>&1; then
+    stat -c "%U" "$1" 2>/dev/null || ls -ld "$1" 2>/dev/null | awk '\''{print $3}'\''
+  else
+    ls -ld "$1" 2>/dev/null | awk '\''{print $3}'\''
+  fi
+}
+emit_persist() {
+  pk="$1"
+  pp="$2"
+  px="$3"
+  [ -e "$pp" ] || return 0
+  if [ -L "$pp" ]; then
+    lt=$(readlink "$pp" 2>/dev/null || true)
+    [ "$lt" = "/dev/null" ] && return 0
+  fi
+  [ -f "$pp" ] || return 0
+  if [ ! -r "$pp" ]; then
+    ps_rest="yes"
+    return 0
+  fi
+  if [ "$ps_count" -ge 150 ]; then
+    ps_trunc="yes"
+    return 0
+  fi
+  po=$(file_owner "$pp")
+  ph=$(hash_stdin < "$pp")
+  printf "%s\t%s\t%s\t%s\t%s\n" "$pk" "$pp" "${po:-unknown}" "${ph:-unknown}" "$px"
+  ps_count=$((ps_count + 1))
+}
+
+# preload: only emit /etc/ld.so.preload when non-empty/non-comment lines exist
+if [ -f /etc/ld.so.preload ]; then
+  if [ ! -r /etc/ld.so.preload ]; then
+    ps_rest="yes"
+  elif awk '\''/^[[:space:]]*#/ || /^[[:space:]]*$/ {next} {found=1; exit} END {exit !found}'\'' /etc/ld.so.preload 2>/dev/null; then
+    emit_persist "preload" "/etc/ld.so.preload" "ld.so.preload"
+  fi
+fi
+
+# cron
+emit_persist "cron" "/etc/crontab" ""
+for cdir in /etc/cron.d /etc/cron.hourly /etc/cron.daily /etc/cron.weekly /etc/cron.monthly; do
+  [ -d "$cdir" ] || continue
+  if [ ! -r "$cdir" ]; then
+    ps_rest="yes"
+    continue
+  fi
+  for cf in "$cdir"/*; do
+    [ -f "$cf" ] || continue
+    emit_persist "cron" "$cf" ""
+  done
+done
+for sdir in /var/spool/cron/crontabs /var/spool/cron; do
+  [ -d "$sdir" ] || continue
+  if [ ! -r "$sdir" ]; then
+    ps_rest="yes"
+    continue
+  fi
+  for sf in "$sdir"/*; do
+    [ -f "$sf" ] || continue
+    emit_persist "cron" "$sf" ""
+  done
+done
+
+# systemd (/etc/systemd/system only; skip /dev/null symlinks; ExecStart binary token ONLY)
+if [ -d /etc/systemd/system ]; then
+  for uf in /etc/systemd/system/*.service /etc/systemd/system/*.timer /etc/systemd/system/*.d/*.conf; do
+    [ -e "$uf" ] || continue
+    ex=""
+    if [ -r "$uf" ]; then
+      ex=$(awk -F= '\''/^[[:space:]]*ExecStart[[:space:]]*=/ {v=$2; sub(/^[[:space:]]+/, "", v); split(v, a, /[[:space:]]+/); b=a[1]; sub(/^[-@+!:]+/, "", b); if (b != "") {print b; exit}}'\'' "$uf" 2>/dev/null || true)
+    fi
+    emit_persist "systemd" "$uf" "$ex"
+  done
+fi
+
+# startup
+emit_persist "startup" "/etc/rc.local" ""
+if [ -d /etc/profile.d ] && [ -r /etc/profile.d ]; then
+  for pf in /etc/profile.d/*; do
+    [ -f "$pf" ] || continue
+    emit_persist "startup" "$pf" ""
+  done
+fi
+printf "SUAR_SEC_PERSIST_END\n"
+printf "SUAR_SEC_PERSIST_TRUNCATED=%s\n" "$ps_trunc"
+printf "SUAR_SEC_PERSIST_RESTRICTED=%s\n" "$ps_rest"
+
 printf "SUAR_SEC_END\n"
 '
 `

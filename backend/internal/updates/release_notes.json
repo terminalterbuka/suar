@@ -1,5 +1,24 @@
 [
   {
+    "version": "3.4.0",
+    "date": "2026-12-31",
+    "title": "Security Drift Detection, Fleet-Wide authorized_keys Map & Persistence Watch",
+    "highlights": [
+      {
+        "category": "Security Drift Detection",
+        "text": "Added canonical posture and public listening-port drift detection (sshd_config, sudoers, UID 0 and login-shell accounts, firewall/sysctl regressions, root and revoked SSH keys, plus server_network_snapshots correlation) with safe auto-baselining on first audit and scoped Accept as Baseline (all, posture, persistence) via migration 0042."
+      },
+      {
+        "category": "Fleet Authorized Keys Map",
+        "text": "Added read-only SSH authorized_keys inventory (parsed with golang.org/x/crypto/ssh plus RFC 4253 legacy ssh-dss detection, weak RSA under 2048-bit flagging, zero private-key reads) and a global Trusted/Revoked key catalog with blast-radius views, instant affected-server score recomputation, and unrestricted RBAC controls."
+      },
+      {
+        "category": "Persistence Watch & Alerting",
+        "text": "Added read-only Linux persistence tracking (ld.so.preload critical detection, cron, custom systemd units, and startup hooks), expanded /security to 4 tabs, and increased alert conditions from 21 to 23 with server_security_drift and server_persistence_changed honoring Maintenance Windows with zero new SUAR_* env vars."
+      }
+    ]
+  },
+  {
     "version": "3.3.0",
     "date": "2026-12-31",
     "title": "Agentless Linux Hardening Audit, Security Posture Score & Patch/Reboot Exposure",

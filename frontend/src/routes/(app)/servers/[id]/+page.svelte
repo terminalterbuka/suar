@@ -390,7 +390,12 @@ import type {
 		) {
 			return 'critical';
 		}
-		if (server.security_grade === 'C' || (server.security_updates_pending ?? 0) > 0) {
+		if (
+			server.security_grade === 'C' ||
+			(server.security_updates_pending ?? 0) > 0 ||
+			server.security_drift_detected === true ||
+			server.security_persistence_drift === true
+		) {
 			return 'warning';
 		}
 		return null;
@@ -1194,7 +1199,10 @@ import type {
 							security_restricted_checks: res.snapshot.checks_restricted,
 							security_updates_pending: res.snapshot.patch_exposure.security_updates,
 							reboot_required_since: res.snapshot.patch_exposure.reboot_required_since ?? null,
-							security_audited_at: res.snapshot.audited_at
+							security_audited_at: res.snapshot.audited_at,
+							security_drift_detected: res.snapshot.drift_detected,
+							security_persistence_drift: res.snapshot.persistence_drift_detected,
+							authorized_keys_count: res.snapshot.authorized_keys?.length ?? 0
 						};
 					}}
 				/>

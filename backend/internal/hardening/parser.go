@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -16,10 +17,15 @@ import (
 const (
 	// MaxCollectorOutputBytes caps raw collector stdout processed by the parser
 	// to prevent memory exhaustion from noisy or misbehaving targets.
-	MaxCollectorOutputBytes = 64 * 1024
+	MaxCollectorOutputBytes = 128 * 1024
 
 	collectorBeginMarker = "SUAR_SEC_BEGIN"
 	collectorEndMarker   = "SUAR_SEC_END"
+
+	authKeysBeginMarker = "SUAR_SEC_AUTHKEYS_BEGIN"
+	authKeysEndMarker   = "SUAR_SEC_AUTHKEYS_END"
+	persistBeginMarker  = "SUAR_SEC_PERSIST_BEGIN"
+	persistEndMarker    = "SUAR_SEC_PERSIST_END"
 
 	maxObservedBytes = 128
 	maxOSPrettyBytes = 128
@@ -29,39 +35,50 @@ const (
 // RawTelemetry stores sanitized key/value readings extracted between
 // SUAR_SEC_BEGIN and SUAR_SEC_END.
 type RawTelemetry struct {
-	OSPretty          string
-	ProcRestricted    string
-	SSHPermitRoot     string
-	SSHPasswordAuth   string
-	SSHEmptyPasswords string
-	SSHMaxAuthTries   string
-	SSHX11Forwarding  string
-	ExtraUID0Count    string
-	ExtraUID0Users    string
-	ShadowEmpty       string
-	SudoNoPasswdAll   string
-	Firewall          string
-	SysctlSyncookies  string
-	SysctlRedirects   string
-	SysctlDmesg       string
-	SysctlKptr        string
-	MAC               string
-	RunningKernel     string
-	LatestKernel      string
-	RebootRequired    string
-	PkgManager        string
-	SecurityUpdates   string
-	TotalUpdates      string
-	AutoUpdates       string
-	BruteforceGuard   string
+	OSPretty           string
+	ProcRestricted     string
+	SSHPermitRoot      string
+	SSHPasswordAuth    string
+	SSHEmptyPasswords  string
+	SSHMaxAuthTries    string
+	SSHX11Forwarding   string
+	ExtraUID0Count     string
+	ExtraUID0Users     string
+	ShadowEmpty        string
+	SudoNoPasswdAll    string
+	Firewall           string
+	SysctlSyncookies   string
+	SysctlRedirects    string
+	SysctlDmesg        string
+	SysctlKptr         string
+	MAC                string
+	RunningKernel      string
+	LatestKernel       string
+	RebootRequired     string
+	PkgManager         string
+	SecurityUpdates    string
+	TotalUpdates       string
+	AutoUpdates        string
+	BruteforceGuard    string
+	SSHDConfigHash     string
+	SudoersHash        string
+	LoginUsers         string
+	AuthKeysLines      []string
+	AuthKeysTruncated  string
+	AuthKeysRestricted string
+	PersistLines       []string
+	PersistTruncated   string
+	PersistRestricted  string
 }
 
-// EvaluateOptions supplies server context, clock, active waivers, and optional
-// fallback update/reboot metadata from monitoring snapshots.
+// EvaluateOptions supplies server context, clock, active waivers, known SSH keys,
+// listening ports, and optional fallback update/reboot metadata from monitoring snapshots.
 type EvaluateOptions struct {
 	ServerID                int64
 	Now                     time.Time
 	Waivers                 []Waiver
+	KnownKeys               map[string]KnownSSHKey
+	ListeningPorts          []string
 	RebootRequiredSince     *time.Time
 	FallbackSecurityUpdates *int
 	FallbackTotalUpdates    *int
@@ -78,14 +95,17 @@ func ParseCollectorOutput(raw string) (RawTelemetry, error) {
 	}
 
 	var (
-		t       RawTelemetry
-		inBlock bool
-		found   bool
+		t          RawTelemetry
+		inBlock    bool
+		found      bool
+		inAuthKeys bool
+		inPersist  bool
 	)
 
 	lines := strings.Split(raw, "\n")
 	for _, line := range lines {
-		trimmed := strings.TrimSpace(strings.TrimRight(line, "\r"))
+		rawLine := strings.TrimRight(line, "\r")
+		trimmed := strings.TrimSpace(rawLine)
 		if !inBlock {
 			if trimmed == collectorBeginMarker {
 				inBlock = true
@@ -95,6 +115,34 @@ func ParseCollectorOutput(raw string) (RawTelemetry, error) {
 		}
 		if trimmed == collectorEndMarker {
 			break
+		}
+		if inAuthKeys {
+			if trimmed == authKeysEndMarker {
+				inAuthKeys = false
+				continue
+			}
+			if trimmed != "" && len(t.AuthKeysLines) < MaxAuthorizedKeysPerServer+10 {
+				t.AuthKeysLines = append(t.AuthKeysLines, rawLine)
+			}
+			continue
+		}
+		if inPersist {
+			if trimmed == persistEndMarker {
+				inPersist = false
+				continue
+			}
+			if trimmed != "" && len(t.PersistLines) < MaxPersistenceItemsPerServer+10 {
+				t.PersistLines = append(t.PersistLines, rawLine)
+			}
+			continue
+		}
+		if trimmed == authKeysBeginMarker {
+			inAuthKeys = true
+			continue
+		}
+		if trimmed == persistBeginMarker {
+			inPersist = true
+			continue
 		}
 		eq := strings.IndexByte(trimmed, '=')
 		if eq <= 0 {
@@ -154,6 +202,20 @@ func ParseCollectorOutput(raw string) (RawTelemetry, error) {
 			t.AutoUpdates = strings.ToLower(secposture.SanitizeSingleLine(val, 48))
 		case "SUAR_SEC_BRUTEFORCE_GUARD":
 			t.BruteforceGuard = strings.ToLower(secposture.SanitizeSingleLine(val, 32))
+		case "SUAR_SEC_SSHD_CONFIG_HASH":
+			t.SSHDConfigHash = strings.ToLower(secposture.SanitizeSingleLine(val, 64))
+		case "SUAR_SEC_SUDOERS_HASH":
+			t.SudoersHash = strings.ToLower(secposture.SanitizeSingleLine(val, 64))
+		case "SUAR_SEC_LOGIN_USERS":
+			t.LoginUsers = secposture.SanitizeSingleLine(val, 2048)
+		case "SUAR_SEC_AUTHKEYS_TRUNCATED":
+			t.AuthKeysTruncated = strings.ToLower(secposture.SanitizeSingleLine(val, 16))
+		case "SUAR_SEC_AUTHKEYS_RESTRICTED":
+			t.AuthKeysRestricted = strings.ToLower(secposture.SanitizeSingleLine(val, 16))
+		case "SUAR_SEC_PERSIST_TRUNCATED":
+			t.PersistTruncated = strings.ToLower(secposture.SanitizeSingleLine(val, 16))
+		case "SUAR_SEC_PERSIST_RESTRICTED":
+			t.PersistRestricted = strings.ToLower(secposture.SanitizeSingleLine(val, 16))
 		}
 	}
 
@@ -685,6 +747,41 @@ func Evaluate(t RawTelemetry, opts EvaluateOptions) (ServerSecuritySnapshot, err
 		facts.PatchesKernelRebootState = "clean"
 	}
 
+	// Parse authorized_keys and persistence watch inventories.
+	authKeys := ParseAuthorizedKeysLines(t.AuthKeysLines)
+	for i := range authKeys {
+		authKeys[i].ServerID = opts.ServerID
+	}
+	rootFPs, revokedFPs := EnrichAuthorizedKeysWithKnown(authKeys, opts.KnownKeys)
+
+	persistItems := ParsePersistenceLines(t.PersistLines)
+	hasPreload := false
+	for _, pi := range persistItems {
+		if pi.Kind == PersistenceKindPreload {
+			hasPreload = true
+			break
+		}
+	}
+
+	if len(revokedFPs) > 0 {
+		addFinding(buildRevokedKeyFinding(revokedFPs))
+	}
+	if hasPreload {
+		addFinding(buildLDPreloadFinding())
+	}
+
+	// Populate v3.4.0 canonical drift facts.
+	if t.SSHDConfigHash != "" {
+		facts.SSHDConfigHash = t.SSHDConfigHash
+	}
+	if t.SudoersHash != "" {
+		facts.SudoersHash = t.SudoersHash
+	}
+	facts.LoginUsers = parseNormalizedStringList(t.LoginUsers, MaxLoginUsersTracked)
+	facts.ListeningPorts = normalizeStringSlice(opts.ListeningPorts)
+	facts.RootKeyFingerprints = rootFPs
+	facts.RevokedKeyFingerprints = revokedFPs
+
 	// Compute raw_score (pre-waiver) and effective score/grade (post-waiver).
 	secposture.SortFindings(rawFindings)
 	rawScore, _ := secposture.ScoreFindings(rawFindings, HighCapCategories)
@@ -735,24 +832,154 @@ func Evaluate(t RawTelemetry, opts EvaluateOptions) (ServerSecuritySnapshot, err
 	}
 
 	return ServerSecuritySnapshot{
-		ServerID:         opts.ServerID,
-		Grade:            grade,
-		Score:            score,
-		RawScore:         rawScore,
-		ChecksTotal:      len(checks),
-		ChecksPassed:     passed,
-		ChecksFailed:     failed,
-		ChecksRestricted: restricted,
-		OpenCritical:     openCritical,
-		OpenHigh:         openHigh,
-		Checks:           checks,
-		Findings:         effectiveFindings,
-		PatchExposure:    patchExp,
-		PostureHash:      postureHash,
-		PostureFacts:     facts,
-		AuditedAt:        now,
-		UpdatedAt:        now,
+		ServerID:                 opts.ServerID,
+		Grade:                    grade,
+		Score:                    score,
+		RawScore:                 rawScore,
+		ChecksTotal:              len(checks),
+		ChecksPassed:             passed,
+		ChecksFailed:             failed,
+		ChecksRestricted:         restricted,
+		OpenCritical:             openCritical,
+		OpenHigh:                 openHigh,
+		Checks:                   checks,
+		Findings:                 effectiveFindings,
+		PatchExposure:            patchExp,
+		PostureHash:              postureHash,
+		PostureFacts:             facts,
+		DriftSummary:             []PostureDriftEntry{},
+		PersistenceItems:         persistItems,
+		PersistenceBaseline:      []PersistenceItem{},
+		PersistenceDriftSummary:  []PersistenceDriftEntry{},
+		PersistenceRestricted:    t.PersistRestricted == "yes",
+		PersistenceTruncated:     t.PersistTruncated == "yes",
+		AuthorizedKeys:           authKeys,
+		AuthorizedKeysRestricted: t.AuthKeysRestricted == "yes",
+		AuthorizedKeysTruncated:  t.AuthKeysTruncated == "yes",
+		AuditedAt:                now,
+		UpdatedAt:                now,
 	}, nil
+}
+
+// EnrichAuthorizedKeysWithKnown overlays ssh_known_keys classifications onto
+// keys in-place and returns deterministic sorted unique root and revoked
+// fingerprint slices.
+func EnrichAuthorizedKeysWithKnown(keys []AuthorizedKeyEntry, known map[string]KnownSSHKey) (rootFPs []string, revokedFPs []string) {
+	rootSet := make(map[string]struct{})
+	revokedSet := make(map[string]struct{})
+	for i := range keys {
+		if k, ok := known[keys[i].FingerprintSHA256]; ok {
+			keys[i].Status = k.Status
+			keys[i].Label = k.Label
+			keys[i].Owner = k.Owner
+			if k.Status == KeyStatusRevoked {
+				revokedSet[keys[i].FingerprintSHA256] = struct{}{}
+			}
+		} else {
+			keys[i].Status = KeyStatusUnclassified
+			keys[i].Label = ""
+			keys[i].Owner = ""
+		}
+		if strings.EqualFold(keys[i].OSUser, "root") {
+			rootSet[keys[i].FingerprintSHA256] = struct{}{}
+		}
+	}
+	if len(rootSet) > 0 {
+		rootFPs = make([]string, 0, len(rootSet))
+		for fp := range rootSet {
+			rootFPs = append(rootFPs, fp)
+		}
+		sort.Strings(rootFPs)
+	}
+	if len(revokedSet) > 0 {
+		revokedFPs = make([]string, 0, len(revokedSet))
+		for fp := range revokedSet {
+			revokedFPs = append(revokedFPs, fp)
+		}
+		sort.Strings(revokedFPs)
+	}
+	return rootFPs, revokedFPs
+}
+
+func buildRevokedKeyFinding(revokedFPs []string) secposture.Finding {
+	listed := revokedFPs
+	if len(listed) > 3 {
+		listed = listed[:3]
+	}
+	detail := fmt.Sprintf("%d revoked SSH key(s) still present in authorized_keys: %s.", len(revokedFPs), strings.Join(listed, ", "))
+	return secposture.Finding{
+		Code:        CodeSSHRevokedAuthorizedKey,
+		Category:    CategorySSH,
+		Severity:    secposture.SeverityCritical,
+		Status:      secposture.FindingStatusOpen,
+		Title:       "Revoked SSH authorized key still active",
+		Detail:      secposture.SanitizeSingleLine(detail, 256),
+		Remediation: "Remove the revoked public key entry from every affected authorized_keys file on this host immediately.",
+	}
+}
+
+func buildLDPreloadFinding() secposture.Finding {
+	return secposture.Finding{
+		Code:        CodePersistenceLDPreload,
+		Category:    CategoryPersistence,
+		Severity:    secposture.SeverityCritical,
+		Status:      secposture.FindingStatusOpen,
+		Title:       "Non-empty /etc/ld.so.preload detected",
+		Detail:      "/etc/ld.so.preload contains active shared library entries that preload into every dynamically linked process.",
+		Remediation: "Inspect /etc/ld.so.preload immediately for unauthorized userland rootkits or unexpected preloaded libraries and remove unauthorized entries.",
+	}
+}
+
+func parseNormalizedStringList(csv string, maxItems int) []string {
+	if strings.TrimSpace(csv) == "" {
+		return nil
+	}
+	parts := strings.Split(csv, ",")
+	seen := make(map[string]struct{}, len(parts))
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		s := secposture.SanitizeSingleLine(p, 64)
+		if s == "" {
+			continue
+		}
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+		if maxItems > 0 && len(out) >= maxItems {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Strings(out)
+	return out
+}
+
+func normalizeStringSlice(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		s := strings.ToLower(secposture.SanitizeSingleLine(raw, 48))
+		if s == "" {
+			continue
+		}
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Strings(out)
+	return out
 }
 
 func evalSysctlCheck(

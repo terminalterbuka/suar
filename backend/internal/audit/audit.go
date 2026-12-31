@@ -118,9 +118,12 @@ const (
 
 	ActionNetworkBaselineUpdated = "network.baseline.updated"
 
-	ActionServerSecurityAuditTriggered = "server.security_audit_triggered"
-	ActionServerSecurityWaiverSet      = "server.security_waiver_set"
-	ActionServerSecurityWaiverRemoved  = "server.security_waiver_removed"
+	ActionServerSecurityAuditTriggered   = "server.security_audit_triggered"
+	ActionServerSecurityWaiverSet        = "server.security_waiver_set"
+	ActionServerSecurityWaiverRemoved    = "server.security_waiver_removed"
+	ActionServerSecurityBaselineAccepted = "server.security_baseline_accepted"
+	ActionSecuritySSHKeyClassified       = "security.ssh_key_classified"
+	ActionSecuritySSHKeyUnclassified     = "security.ssh_key_unclassified"
 
 	ActionTriageRunStarted       = "triage.run.started"
 	ActionTriageRunCompleted     = "triage.run.completed"

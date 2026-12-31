@@ -41,27 +41,50 @@ const (
 			patch_exposure,
 			posture_hash,
 			posture_facts,
+			baseline_hash,
+			baseline_facts,
+			drift_detected,
+			drift_summary,
+			persistence_items,
+			persistence_baseline,
+			persistence_drift_detected,
+			persistence_drift_summary,
+			persistence_restricted,
+			authorized_keys_restricted,
 			audited_at,
 			updated_at
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7, $8,
-			$9::jsonb, $10::jsonb, $11::jsonb, $12, $13::jsonb, $14, NOW()
+			$9::jsonb, $10::jsonb, $11::jsonb, $12, $13::jsonb,
+			$14, $15::jsonb, $16, $17::jsonb,
+			$18::jsonb, $19::jsonb, $20, $21::jsonb, $22, $23,
+			$24, NOW()
 		)
 		ON CONFLICT (server_id) DO UPDATE SET
-			grade             = EXCLUDED.grade,
-			score             = EXCLUDED.score,
-			raw_score         = EXCLUDED.raw_score,
-			checks_total      = EXCLUDED.checks_total,
-			checks_passed     = EXCLUDED.checks_passed,
-			checks_failed     = EXCLUDED.checks_failed,
-			checks_restricted = EXCLUDED.checks_restricted,
-			checks            = EXCLUDED.checks,
-			findings          = EXCLUDED.findings,
-			patch_exposure    = EXCLUDED.patch_exposure,
-			posture_hash      = EXCLUDED.posture_hash,
-			posture_facts     = EXCLUDED.posture_facts,
-			audited_at        = EXCLUDED.audited_at,
-			updated_at        = NOW()
+			grade                      = EXCLUDED.grade,
+			score                      = EXCLUDED.score,
+			raw_score                  = EXCLUDED.raw_score,
+			checks_total               = EXCLUDED.checks_total,
+			checks_passed              = EXCLUDED.checks_passed,
+			checks_failed              = EXCLUDED.checks_failed,
+			checks_restricted          = EXCLUDED.checks_restricted,
+			checks                     = EXCLUDED.checks,
+			findings                   = EXCLUDED.findings,
+			patch_exposure             = EXCLUDED.patch_exposure,
+			posture_hash               = EXCLUDED.posture_hash,
+			posture_facts              = EXCLUDED.posture_facts,
+			baseline_hash              = EXCLUDED.baseline_hash,
+			baseline_facts             = EXCLUDED.baseline_facts,
+			drift_detected             = EXCLUDED.drift_detected,
+			drift_summary              = EXCLUDED.drift_summary,
+			persistence_items          = EXCLUDED.persistence_items,
+			persistence_baseline       = EXCLUDED.persistence_baseline,
+			persistence_drift_detected = EXCLUDED.persistence_drift_detected,
+			persistence_drift_summary  = EXCLUDED.persistence_drift_summary,
+			persistence_restricted     = EXCLUDED.persistence_restricted,
+			authorized_keys_restricted = EXCLUDED.authorized_keys_restricted,
+			audited_at                 = EXCLUDED.audited_at,
+			updated_at                 = NOW()
 		RETURNING audited_at, updated_at`
 
 	sqlUpdateServerSecuritySummary = `
@@ -75,8 +98,11 @@ const (
 			security_updates_pending   = $6,
 			reboot_required_since      = $7,
 			security_audited_at        = $8,
+			security_drift_detected    = $9,
+			security_persistence_drift = $10,
+			authorized_keys_count      = $11,
 			updated_at                 = NOW()
-		WHERE id = $9`
+		WHERE id = $12`
 
 	sqlUpdateServerSecurityScoresOnly = `
 		UPDATE servers
@@ -103,6 +129,16 @@ const (
 			patch_exposure,
 			posture_hash,
 			posture_facts,
+			baseline_hash,
+			baseline_facts,
+			drift_detected,
+			drift_summary,
+			persistence_items,
+			persistence_baseline,
+			persistence_drift_detected,
+			persistence_drift_summary,
+			persistence_restricted,
+			authorized_keys_restricted,
 			audited_at,
 			updated_at
 		FROM server_security_snapshots
@@ -123,6 +159,16 @@ const (
 			patch_exposure,
 			posture_hash,
 			posture_facts,
+			baseline_hash,
+			baseline_facts,
+			drift_detected,
+			drift_summary,
+			persistence_items,
+			persistence_baseline,
+			persistence_drift_detected,
+			persistence_drift_summary,
+			persistence_restricted,
+			authorized_keys_restricted,
 			audited_at,
 			updated_at
 		FROM server_security_snapshots
@@ -175,7 +221,10 @@ const (
 			s.security_restricted_checks,
 			s.security_updates_pending,
 			s.reboot_required_since,
-			s.security_audited_at
+			s.security_audited_at,
+			s.security_drift_detected,
+			s.security_persistence_drift,
+			s.authorized_keys_count
 		FROM servers s
 		LEFT JOIN server_security_snapshots snap ON snap.server_id = s.id
 		ORDER BY
@@ -198,7 +247,10 @@ const (
 			s.security_restricted_checks,
 			s.security_updates_pending,
 			s.reboot_required_since,
-			s.security_audited_at
+			s.security_audited_at,
+			s.security_drift_detected,
+			s.security_persistence_drift,
+			s.authorized_keys_count
 		FROM servers s
 		LEFT JOIN server_security_snapshots snap ON snap.server_id = s.id
 		WHERE s.id = ANY($1)
@@ -207,10 +259,25 @@ const (
 			s.security_score ASC,
 			LOWER(s.name) ASC,
 			s.id ASC`
+
+	sqlCountFleetAuthorizedKeyStatusAll = `
+		SELECT
+			COUNT(DISTINCT CASE WHEN k.fingerprint_sha256 IS NULL THEN sak.fingerprint_sha256 END),
+			COUNT(DISTINCT CASE WHEN k.status = 'revoked' THEN sak.fingerprint_sha256 END)
+		FROM server_authorized_keys sak
+		LEFT JOIN ssh_known_keys k ON k.fingerprint_sha256 = sak.fingerprint_sha256`
+
+	sqlCountFleetAuthorizedKeyStatusScoped = `
+		SELECT
+			COUNT(DISTINCT CASE WHEN k.fingerprint_sha256 IS NULL THEN sak.fingerprint_sha256 END),
+			COUNT(DISTINCT CASE WHEN k.status = 'revoked' THEN sak.fingerprint_sha256 END)
+		FROM server_authorized_keys sak
+		LEFT JOIN ssh_known_keys k ON k.fingerprint_sha256 = sak.fingerprint_sha256
+		WHERE sak.server_id = ANY($1)`
 )
 
-// Store persists Linux hardening snapshots, summary columns on servers, and
-// server security waivers atomically in PostgreSQL.
+// Store persists Linux hardening snapshots, summary columns on servers,
+// authorized_keys inventory, known SSH key catalog, and waivers atomically in PostgreSQL.
 type Store struct {
 	db  *sql.DB
 	now func() time.Time
@@ -231,9 +298,10 @@ func (s *Store) clock() time.Time {
 	return time.Now().UTC()
 }
 
-// UpsertServerSecuritySnapshot atomically manages reboot_required_since, applies
-// active waivers, upserts server_security_snapshots, and updates servers summary
-// columns.
+// UpsertServerSecuritySnapshot atomically manages reboot_required_since, enriches
+// authorized keys with ssh_known_keys, applies posture/persistence drift and
+// active waivers, syncs server_authorized_keys, upserts server_security_snapshots,
+// and updates servers summary columns.
 func (s *Store) UpsertServerSecuritySnapshot(ctx context.Context, snap ServerSecuritySnapshot) (ServerSecuritySnapshot, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -263,6 +331,12 @@ func UpsertServerSecuritySnapshotTx(ctx context.Context, tx *sql.Tx, snap Server
 	}
 	if snap.Findings == nil {
 		snap.Findings = []secposture.Finding{}
+	}
+	if snap.PersistenceItems == nil {
+		snap.PersistenceItems = []PersistenceItem{}
+	}
+	if snap.AuthorizedKeys == nil {
+		snap.AuthorizedKeys = []AuthorizedKeyEntry{}
 	}
 
 	// Lock server row and resolve authoritative reboot_required_since.
@@ -294,13 +368,39 @@ func UpsertServerSecuritySnapshotTx(ctx context.Context, tx *sql.Tx, snap Server
 		} else {
 			snap.PostureFacts.PatchesKernelRebootState = "pending_<7d"
 		}
-		if h, err := CanonicalPostureHash(snap.PostureFacts); err == nil {
-			snap.PostureHash = h
-		}
 	} else {
 		snap.PatchExposure.RebootRequiredSince = nil
 		snap.PatchExposure.RebootPendingDays = 0
 	}
+
+	// Load prior snapshot (if any) for baseline & drift comparison.
+	var prevSnap *ServerSecuritySnapshot
+	existing, err := scanServerSecuritySnapshot(tx.QueryRowContext(ctx, sqlGetServerSecuritySnapshotForUpdate, snap.ServerID))
+	if err == nil {
+		prevSnap = &existing
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return ServerSecuritySnapshot{}, err
+	}
+
+	// Enrich authorized keys against ssh_known_keys and reconcile revoked-key finding.
+	knownKeys, err := listAllKnownSSHKeysTx(ctx, tx)
+	if err != nil {
+		return ServerSecuritySnapshot{}, err
+	}
+	for i := range snap.AuthorizedKeys {
+		snap.AuthorizedKeys[i].ServerID = snap.ServerID
+	}
+	rootFPs, revokedFPs := EnrichAuthorizedKeysWithKnown(snap.AuthorizedKeys, knownKeys)
+	snap.PostureFacts.RootKeyFingerprints = rootFPs
+	snap.PostureFacts.RevokedKeyFingerprints = revokedFPs
+	snap.Findings = reconcileRevokedKeyFinding(snap.Findings, revokedFPs)
+
+	if h, hErr := CanonicalPostureHash(snap.PostureFacts); hErr == nil {
+		snap.PostureHash = h
+	}
+
+	// Compute Posture Drift and Persistence Drift (auto-baseline on first audit).
+	ApplyBaselineAndDrift(prevSnap, &snap)
 
 	// Load active waivers at snapshot.AuditedAt and recompute raw + effective scores.
 	activeWaivers, err := listActiveWaiversTx(ctx, tx, snap.ServerID, snap.AuditedAt)
@@ -308,7 +408,6 @@ func UpsertServerSecuritySnapshotTx(ctx context.Context, tx *sql.Tx, snap Server
 		return ServerSecuritySnapshot{}, err
 	}
 
-	// Compute raw_score with all findings open.
 	openAll := make([]secposture.Finding, len(snap.Findings))
 	for i, f := range snap.Findings {
 		f.Status = secposture.FindingStatusOpen
@@ -321,6 +420,13 @@ func UpsertServerSecuritySnapshotTx(ctx context.Context, tx *sql.Tx, snap Server
 	snap.Score, snap.Grade = secposture.ScoreFindings(snap.Findings, HighCapCategories)
 	snap.OpenCritical, snap.OpenHigh = secposture.CountOpenBySeverity(snap.Findings)
 	snap.Waivers = activeWaivers
+
+	// Sync server_authorized_keys atomically while preserving first_seen_at.
+	syncedKeys, err := syncServerAuthorizedKeysTx(ctx, tx, snap.ServerID, snap.AuthorizedKeys, snap.AuditedAt)
+	if err != nil {
+		return ServerSecuritySnapshot{}, err
+	}
+	snap.AuthorizedKeys = syncedKeys
 
 	checksJSON, err := json.Marshal(snap.Checks)
 	if err != nil {
@@ -337,6 +443,26 @@ func UpsertServerSecuritySnapshotTx(ctx context.Context, tx *sql.Tx, snap Server
 	factsJSON, err := json.Marshal(snap.PostureFacts)
 	if err != nil {
 		return ServerSecuritySnapshot{}, fmt.Errorf("marshal posture_facts: %w", err)
+	}
+	baseFactsJSON, err := json.Marshal(snap.BaselineFacts)
+	if err != nil {
+		return ServerSecuritySnapshot{}, fmt.Errorf("marshal baseline_facts: %w", err)
+	}
+	driftSummaryJSON, err := json.Marshal(snap.DriftSummary)
+	if err != nil {
+		return ServerSecuritySnapshot{}, fmt.Errorf("marshal drift_summary: %w", err)
+	}
+	persistItemsJSON, err := json.Marshal(snap.PersistenceItems)
+	if err != nil {
+		return ServerSecuritySnapshot{}, fmt.Errorf("marshal persistence_items: %w", err)
+	}
+	persistBaseJSON, err := json.Marshal(snap.PersistenceBaseline)
+	if err != nil {
+		return ServerSecuritySnapshot{}, fmt.Errorf("marshal persistence_baseline: %w", err)
+	}
+	persistDriftJSON, err := json.Marshal(snap.PersistenceDriftSummary)
+	if err != nil {
+		return ServerSecuritySnapshot{}, fmt.Errorf("marshal persistence_drift_summary: %w", err)
 	}
 
 	var auditedAt, updatedAt time.Time
@@ -356,6 +482,16 @@ func UpsertServerSecuritySnapshotTx(ctx context.Context, tx *sql.Tx, snap Server
 		string(patchJSON),
 		snap.PostureHash,
 		string(factsJSON),
+		snap.BaselineHash,
+		string(baseFactsJSON),
+		snap.DriftDetected,
+		string(driftSummaryJSON),
+		string(persistItemsJSON),
+		string(persistBaseJSON),
+		snap.PersistenceDriftDetected,
+		string(persistDriftJSON),
+		snap.PersistenceRestricted,
+		snap.AuthorizedKeysRestricted,
 		snap.AuditedAt,
 	).Scan(&auditedAt, &updatedAt); err != nil {
 		return ServerSecuritySnapshot{}, err
@@ -372,6 +508,9 @@ func UpsertServerSecuritySnapshotTx(ctx context.Context, tx *sql.Tx, snap Server
 		snap.PatchExposure.SecurityUpdates,
 		nextRebootSince,
 		auditedAt.UTC(),
+		snap.DriftDetected,
+		snap.PersistenceDriftDetected,
+		len(snap.AuthorizedKeys),
 		snap.ServerID,
 	); err != nil {
 		return ServerSecuritySnapshot{}, err
@@ -382,8 +521,8 @@ func UpsertServerSecuritySnapshotTx(ctx context.Context, tx *sql.Tx, snap Server
 	return snap, nil
 }
 
-// GetServerSecuritySnapshot returns the stored security snapshot and active
-// waivers for serverID, or ErrServerSecuritySnapshotNotFound if never audited.
+// GetServerSecuritySnapshot returns the stored security snapshot, active waivers,
+// and classified authorized keys for serverID, or ErrServerSecuritySnapshotNotFound.
 func (s *Store) GetServerSecuritySnapshot(ctx context.Context, serverID int64) (ServerSecuritySnapshot, error) {
 	snap, err := scanServerSecuritySnapshot(s.db.QueryRowContext(ctx, sqlGetServerSecuritySnapshot, serverID))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -396,7 +535,12 @@ func (s *Store) GetServerSecuritySnapshot(ctx context.Context, serverID int64) (
 	if err != nil {
 		return ServerSecuritySnapshot{}, err
 	}
+	keys, err := listServerAuthorizedKeysDB(ctx, s.db, serverID)
+	if err != nil {
+		return ServerSecuritySnapshot{}, err
+	}
 	snap.Waivers = waivers
+	snap.AuthorizedKeys = keys
 	return snap, nil
 }
 
@@ -465,6 +609,9 @@ func (s *Store) ListFleetSecurityPosture(ctx context.Context, filterServerIDs []
 			&row.SecurityUpdatesPending,
 			&rebootSince,
 			&auditedAt,
+			&row.SecurityDriftDetected,
+			&row.SecurityPersistenceDrift,
+			&row.AuthorizedKeysCount,
 		); err != nil {
 			return FleetSecurityPosture{}, err
 		}
@@ -499,6 +646,12 @@ func (s *Store) ListFleetSecurityPosture(ctx context.Context, filterServerIDs []
 		if row.OpenHigh > 0 {
 			result.Summary.ServersWithOpenHigh++
 		}
+		if row.SecurityDriftDetected {
+			result.Summary.ServersWithSecurityDrift++
+		}
+		if row.SecurityPersistenceDrift {
+			result.Summary.ServersWithPersistenceDrift++
+		}
 		result.Summary.TotalSecurityUpdatesPending += row.SecurityUpdatesPending
 		result.Summary.TotalServers++
 		result.Servers = append(result.Servers, row)
@@ -510,6 +663,19 @@ func (s *Store) ListFleetSecurityPosture(ctx context.Context, filterServerIDs []
 		avg := math.Round((float64(scoreSum)/float64(result.Summary.AuditedServers))*10) / 10
 		result.Summary.AverageScore = &avg
 	}
+
+	// Count scoped unclassified and revoked authorized keys.
+	var unclassCount, revokedCount int
+	if filterServerIDs == nil {
+		err = s.db.QueryRowContext(ctx, sqlCountFleetAuthorizedKeyStatusAll).Scan(&unclassCount, &revokedCount)
+	} else {
+		err = s.db.QueryRowContext(ctx, sqlCountFleetAuthorizedKeyStatusScoped, filterServerIDs).Scan(&unclassCount, &revokedCount)
+	}
+	if err != nil {
+		return FleetSecurityPosture{}, err
+	}
+	result.Summary.UnclassifiedAuthorizedKeys = unclassCount
+	result.Summary.RevokedKeysPresent = revokedCount
 	return result, nil
 }
 
@@ -544,7 +710,6 @@ func UpsertServerSecurityWaiverTx(ctx context.Context, tx *sql.Tx, w Waiver, now
 		now = now.UTC()
 	}
 
-	// Ensure server exists and serialize concurrent score updates.
 	var dummy sql.NullTime
 	if err := tx.QueryRowContext(ctx, sqlLockServerRebootSince, clean.ServerID).Scan(&dummy); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -684,6 +849,11 @@ func recomputeSnapshotWithWaiversTx(ctx context.Context, tx *sql.Tx, serverID in
 		return nil, err
 	}
 
+	keys, err := listServerAuthorizedKeysTx(ctx, tx, serverID)
+	if err != nil {
+		return nil, err
+	}
+	snap.AuthorizedKeys = keys
 	snap.UpdatedAt = updatedAt.UTC()
 	return &snap, nil
 }
@@ -699,6 +869,21 @@ func syncRebootFindingSeverity(findings []secposture.Finding, rebootDays int) {
 			findings[i].Severity = secposture.SeverityMedium
 		}
 	}
+}
+
+func reconcileRevokedKeyFinding(findings []secposture.Finding, revokedFPs []string) []secposture.Finding {
+	out := make([]secposture.Finding, 0, len(findings)+1)
+	for _, f := range findings {
+		if f.Code == CodeSSHRevokedAuthorizedKey {
+			continue
+		}
+		out = append(out, f)
+	}
+	if len(revokedFPs) > 0 {
+		out = append(out, buildRevokedKeyFinding(revokedFPs))
+	}
+	secposture.SortFindings(out)
+	return out
 }
 
 func listActiveWaiversTx(ctx context.Context, tx *sql.Tx, serverID int64, now time.Time) ([]Waiver, error) {
@@ -753,13 +938,18 @@ type hardeningRowScanner interface {
 
 func scanServerSecuritySnapshot(row hardeningRowScanner) (ServerSecuritySnapshot, error) {
 	var (
-		snap        ServerSecuritySnapshot
-		checksRaw   []byte
-		findingsRaw []byte
-		patchRaw    []byte
-		factsRaw    []byte
-		auditedAt   time.Time
-		updatedAt   time.Time
+		snap            ServerSecuritySnapshot
+		checksRaw       []byte
+		findingsRaw     []byte
+		patchRaw        []byte
+		factsRaw        []byte
+		baseFactsRaw    []byte
+		driftSummaryRaw []byte
+		persistItemsRaw []byte
+		persistBaseRaw  []byte
+		persistDriftRaw []byte
+		auditedAt       time.Time
+		updatedAt       time.Time
 	)
 
 	if err := row.Scan(
@@ -776,6 +966,16 @@ func scanServerSecuritySnapshot(row hardeningRowScanner) (ServerSecuritySnapshot
 		&patchRaw,
 		&snap.PostureHash,
 		&factsRaw,
+		&snap.BaselineHash,
+		&baseFactsRaw,
+		&snap.DriftDetected,
+		&driftSummaryRaw,
+		&persistItemsRaw,
+		&persistBaseRaw,
+		&snap.PersistenceDriftDetected,
+		&persistDriftRaw,
+		&snap.PersistenceRestricted,
+		&snap.AuthorizedKeysRestricted,
 		&auditedAt,
 		&updatedAt,
 	); err != nil {
@@ -802,12 +1002,52 @@ func scanServerSecuritySnapshot(row hardeningRowScanner) (ServerSecuritySnapshot
 			return ServerSecuritySnapshot{}, fmt.Errorf("unmarshal posture_facts: %w", err)
 		}
 	}
+	if len(baseFactsRaw) > 0 {
+		if err := json.Unmarshal(baseFactsRaw, &snap.BaselineFacts); err != nil {
+			return ServerSecuritySnapshot{}, fmt.Errorf("unmarshal baseline_facts: %w", err)
+		}
+	}
+	if len(driftSummaryRaw) > 0 {
+		if err := json.Unmarshal(driftSummaryRaw, &snap.DriftSummary); err != nil {
+			return ServerSecuritySnapshot{}, fmt.Errorf("unmarshal drift_summary: %w", err)
+		}
+	}
+	if len(persistItemsRaw) > 0 {
+		if err := json.Unmarshal(persistItemsRaw, &snap.PersistenceItems); err != nil {
+			return ServerSecuritySnapshot{}, fmt.Errorf("unmarshal persistence_items: %w", err)
+		}
+	}
+	if len(persistBaseRaw) > 0 {
+		if err := json.Unmarshal(persistBaseRaw, &snap.PersistenceBaseline); err != nil {
+			return ServerSecuritySnapshot{}, fmt.Errorf("unmarshal persistence_baseline: %w", err)
+		}
+	}
+	if len(persistDriftRaw) > 0 {
+		if err := json.Unmarshal(persistDriftRaw, &snap.PersistenceDriftSummary); err != nil {
+			return ServerSecuritySnapshot{}, fmt.Errorf("unmarshal persistence_drift_summary: %w", err)
+		}
+	}
 
 	if snap.Checks == nil {
 		snap.Checks = []CheckResult{}
 	}
 	if snap.Findings == nil {
 		snap.Findings = []secposture.Finding{}
+	}
+	if snap.DriftSummary == nil {
+		snap.DriftSummary = []PostureDriftEntry{}
+	}
+	if snap.PersistenceItems == nil {
+		snap.PersistenceItems = []PersistenceItem{}
+	}
+	if snap.PersistenceBaseline == nil {
+		snap.PersistenceBaseline = []PersistenceItem{}
+	}
+	if snap.PersistenceDriftSummary == nil {
+		snap.PersistenceDriftSummary = []PersistenceDriftEntry{}
+	}
+	if snap.AuthorizedKeys == nil {
+		snap.AuthorizedKeys = []AuthorizedKeyEntry{}
 	}
 	snap.OpenCritical, snap.OpenHigh = secposture.CountOpenBySeverity(snap.Findings)
 	snap.AuditedAt = auditedAt.UTC()

@@ -15,6 +15,8 @@ export type AlertCondition =
 	| 'firewall_inactive'
 	| 'server_security_posture_low'
 	| 'server_security_patches_overdue'
+	| 'server_security_drift'
+	| 'server_persistence_changed'
 	| 'cpu_high'
 	| 'memory_high'
 	| 'disk_high'

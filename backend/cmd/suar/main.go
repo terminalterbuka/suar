@@ -414,11 +414,12 @@ func serve() error {
 
 	hardeningStore := hardening.NewStore(db)
 	hardeningRunner := hardening.NewRunner(hardening.RunnerOptions{
-		Store:    hardeningStore,
-		Exec:     sshHardeningRunner{servers: serverSvc, mgr: sshMgr},
-		Fallback: hardening.SQLMonitoringFallbackReader{DB: db},
-		OnResult: alertsSvc.NotifyServerSecuritySnapshot,
-		Log:      log,
+		Store:          hardeningStore,
+		Exec:           sshHardeningRunner{servers: serverSvc, mgr: sshMgr},
+		Fallback:       hardening.SQLMonitoringFallbackReader{DB: db},
+		ListeningPorts: hardening.SQLListeningPortsReader{DB: db},
+		OnResult:       alertsSvc.NotifyServerSecuritySnapshot,
+		Log:            log,
 	})
 	hardeningScheduler := hardening.NewScheduler(hardening.SchedulerOptions{
 		DueLister: hardening.SQLDueServerLister{DB: db},

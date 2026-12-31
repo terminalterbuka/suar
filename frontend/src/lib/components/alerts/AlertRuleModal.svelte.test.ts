@@ -17,7 +17,7 @@ describe('AlertRuleModal network conditions', () => {
 		vi.clearAllMocks();
 	});
 
-	it('exposes all 21 conditions and treats network, probe security, and server security rules as binary rules', async () => {
+	it('exposes all 23 conditions and treats network, probe security, and server security rules as binary rules', async () => {
 		vi.mocked(createAlertRule).mockResolvedValue({
 			id: 10,
 			name: 'Port drift watch',
@@ -50,9 +50,21 @@ describe('AlertRuleModal network conditions', () => {
 		const condCombo = screen.getByRole('combobox', { name: 'Condition' });
 		await fireEvent.click(condCombo);
 		const options = await screen.findAllByRole('option');
-		expect(options).toHaveLength(21);
+		expect(options).toHaveLength(23);
+
+		// Select server_security_drift -> threshold hidden & hint shown
+		await fireEvent.click(screen.getByRole('option', { name: 'Server Security Drift' }));
+		expect(screen.queryByLabelText(/Threshold/)).not.toBeInTheDocument();
+		expect(screen.getByTestId('alert-rule-condition-hint')).toHaveTextContent('accepted baseline');
+
+		// Select server_persistence_changed -> threshold hidden & hint shown
+		await fireEvent.click(condCombo);
+		await fireEvent.click(screen.getByRole('option', { name: 'Server Persistence Watch Changed' }));
+		expect(screen.queryByLabelText(/Threshold/)).not.toBeInTheDocument();
+		expect(screen.getByTestId('alert-rule-condition-hint')).toHaveTextContent('ld.so.preload');
 
 		// Select server_security_posture_low -> threshold hidden & hint shown
+		await fireEvent.click(condCombo);
 		await fireEvent.click(screen.getByRole('option', { name: 'Server Security Posture Low' }));
 		expect(screen.queryByLabelText(/Threshold/)).not.toBeInTheDocument();
 		expect(screen.getByTestId('alert-rule-condition-hint')).toHaveTextContent('grade D or F');

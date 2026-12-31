@@ -35,5 +35,11 @@ describe('service_down alert condition helpers', () => {
 			'Security Patches / Reboot Overdue'
 		);
 		expect(conditionUsesThreshold('server_security_patches_overdue')).toBe(false);
+		expect(formatAlertCondition('server_security_drift')).toBe('Server Security Drift');
+		expect(conditionUsesThreshold('server_security_drift')).toBe(false);
+		expect(formatAlertCondition('server_persistence_changed')).toBe(
+			'Server Persistence Watch Changed'
+		);
+		expect(conditionUsesThreshold('server_persistence_changed')).toBe(false);
 	});
 });

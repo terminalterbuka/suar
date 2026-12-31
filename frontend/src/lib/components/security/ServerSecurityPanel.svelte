@@ -1,10 +1,15 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import {
+		Activity,
 		AlertCircle,
 		AlertTriangle,
+		Check,
 		CheckCircle2,
 		ChevronDown,
 		ChevronRight,
+		Copy,
+		KeyRound,
 		Loader2,
 		RefreshCw,
 		RotateCcw,
@@ -13,11 +18,16 @@
 		ShieldOff
 	} from '@lucide/svelte';
 	import {
+		acceptServerSecurityBaseline,
 		deleteServerSecurityWaiver,
 		formatSecurityApiError,
 		getServerSecurity,
+		shortSha256,
 		triggerServerSecurityAudit,
+		truncateFingerprint,
 		upsertServerSecurityWaiver,
+		type AuthorizedKeyStatus,
+		type SecurityBaselineScope,
 		type SecurityCheckStatus,
 		type SecurityFindingSeverity,
 		type SecurityPostureGrade,
@@ -59,17 +69,37 @@
 	let waiverFormError = $state<string | null>(null);
 	let waiverBusy = $state(false);
 	let revokingCode = $state<string | null>(null);
+	let baselineBusyScope = $state<SecurityBaselineScope | null>(null);
+	let copiedFp = $state<string | null>(null);
+	let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
+	let showAuthorizedKeys = $state(true);
+	let showPersistence = $state(true);
 	let showAllChecks = $state(true);
 	let requestSeq = 0;
 
 	const snapshot = $derived(data?.snapshot ?? null);
+	const authorizedKeys = $derived(snapshot?.authorized_keys ?? []);
+	const persistenceItems = $derived(snapshot?.persistence_items ?? []);
+	const postureDriftEntries = $derived(snapshot?.drift_summary ?? []);
+	const persistenceDriftEntries = $derived(snapshot?.persistence_drift_summary ?? []);
 	const waiverMap = $derived.by(() => {
 		const map = new Map<string, ServerSecurityWaiver>();
 		for (const w of data?.waivers ?? snapshot?.waivers ?? []) {
 			map.set(w.finding_code, w);
 		}
 		return map;
+	});
+
+	function clearCopyTimer(): void {
+		if (copyTimer) {
+			clearTimeout(copyTimer);
+			copyTimer = null;
+		}
+	}
+
+	onDestroy(() => {
+		clearCopyTimer();
 	});
 
 	function gradeBadgeClass(grade: SecurityPostureGrade): string {
@@ -110,6 +140,28 @@
 		}
 	}
 
+	function keyStatusBadgeClass(status: AuthorizedKeyStatus | undefined): string {
+		switch (status) {
+			case 'trusted':
+				return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300';
+			case 'revoked':
+				return 'border-destructive/30 bg-destructive/10 text-destructive';
+			default:
+				return 'border-border bg-muted/40 text-muted-foreground';
+		}
+	}
+
+	function driftChangeBadgeClass(change: string): string {
+		switch (change) {
+			case 'added':
+				return 'border-destructive/30 bg-destructive/10 text-destructive';
+			case 'modified':
+				return 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300';
+			default:
+				return 'border-border bg-muted/40 text-muted-foreground';
+		}
+	}
+
 	async function loadSecurity(requestedId: number, signal?: AbortSignal): Promise<void> {
 		const seq = ++requestSeq;
 		loading = true;
@@ -142,6 +194,9 @@
 		waiverFormError = null;
 		waiverBusy = false;
 		revokingCode = null;
+		baselineBusyScope = null;
+		copiedFp = null;
+		clearCopyTimer();
 
 		if (!targetId || targetId <= 0) {
 			loading = false;
@@ -260,6 +315,50 @@
 			if (serverId === targetId) {
 				revokingCode = null;
 			}
+		}
+	}
+
+	async function handleAcceptBaseline(scope: SecurityBaselineScope): Promise<void> {
+		const targetId = serverId;
+		if (!targetId || !canManageWaivers || baselineBusyScope !== null) return;
+		baselineBusyScope = scope;
+		actionError = null;
+		actionNotice = null;
+		try {
+			const res = await acceptServerSecurityBaseline(targetId, scope);
+			if (serverId !== targetId) return;
+			data = res;
+			if (scope === 'posture') {
+				actionNotice = 'Security posture baseline accepted.';
+			} else if (scope === 'persistence') {
+				actionNotice = 'Persistence watch baseline accepted.';
+			} else {
+				actionNotice = 'All security baselines accepted.';
+			}
+			onUpdated?.(res);
+		} catch (err) {
+			if (serverId !== targetId) return;
+			actionError = formatSecurityApiError(err, 'Unable to accept security baseline.');
+		} finally {
+			if (serverId === targetId) {
+				baselineBusyScope = null;
+			}
+		}
+	}
+
+	async function handleCopyFingerprint(fp: string): Promise<void> {
+		try {
+			if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+				await navigator.clipboard.writeText(fp);
+				copiedFp = fp;
+				clearCopyTimer();
+				copyTimer = setTimeout(() => {
+					copiedFp = null;
+					copyTimer = null;
+				}, 2000);
+			}
+		} catch {
+			// Ignore clipboard permission errors in restricted contexts.
 		}
 	}
 </script>
@@ -398,6 +497,162 @@
 				</Button>
 			{/if}
 		</div>
+
+		<!-- Combined Accept All Baselines bar when both posture and persistence have drifted -->
+		{#if snapshot.drift_detected && snapshot.persistence_drift_detected && canManageWaivers}
+			<div
+				class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs"
+				data-testid="security-drift-combined-bar"
+			>
+				<div class="flex items-center gap-2 text-amber-900 dark:text-amber-200">
+					<AlertTriangle class="size-4 shrink-0" aria-hidden="true" />
+					<span>Both security posture and persistence watch drifted from their accepted baselines.</span>
+				</div>
+				<Button
+					type="button"
+					size="sm"
+					variant="outline"
+					disabled={baselineBusyScope !== null}
+					onclick={() => void handleAcceptBaseline('all')}
+					data-testid="accept-baseline-all-btn"
+					class="h-7 text-xs"
+				>
+					{#if baselineBusyScope === 'all'}
+						<Loader2 class="mr-1.5 size-3.5 animate-spin" aria-hidden="true" />
+						Accepting…
+					{:else}
+						<CheckCircle2 class="mr-1.5 size-3.5" aria-hidden="true" />
+						Accept All Baselines
+					{/if}
+				</Button>
+			</div>
+		{/if}
+
+		<!-- Posture Drift Banner -->
+		{#if snapshot.drift_detected}
+			<div
+				role="region"
+				aria-label="Security posture drift"
+				data-testid="security-posture-drift-banner"
+				class="space-y-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-4"
+			>
+				<div class="flex flex-wrap items-start justify-between gap-3">
+					<div class="space-y-0.5">
+						<div class="flex items-center gap-2 text-sm font-semibold text-amber-900 dark:text-amber-200">
+							<AlertTriangle class="size-4 shrink-0" aria-hidden="true" />
+							<span>Posture Drift Detected</span>
+							<Badge variant="outline" class="border-amber-500/40 bg-background/70 font-mono text-[11px] tabular-nums text-amber-900 dark:text-amber-200">
+								{postureDriftEntries.length} change{postureDriftEntries.length === 1 ? '' : 's'}
+							</Badge>
+						</div>
+						<p class="text-xs text-amber-900/90 dark:text-amber-200/90">
+							Security posture facts changed compared to the accepted baseline. Review each delta before accepting.
+						</p>
+					</div>
+					{#if canManageWaivers}
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={baselineBusyScope !== null}
+							onclick={() => void handleAcceptBaseline('posture')}
+							data-testid="accept-baseline-posture-btn"
+							class="h-8 bg-background/80 text-xs"
+						>
+							{#if baselineBusyScope === 'posture'}
+								<Loader2 class="mr-1.5 size-3.5 animate-spin" aria-hidden="true" />
+								Accepting…
+							{:else}
+								<CheckCircle2 class="mr-1.5 size-3.5" aria-hidden="true" />
+								Accept Posture Baseline
+							{/if}
+						</Button>
+					{/if}
+				</div>
+
+				{#if postureDriftEntries.length > 0}
+					<ul class="space-y-1.5">
+						{#each postureDriftEntries as entry, i (`${entry.field}-${i}`)}
+							<li class="flex flex-wrap items-center gap-2 rounded border border-border/70 bg-background/90 px-3 py-2 text-xs">
+								<Badge variant="outline" class={`text-[10px] uppercase ${severityBadgeClass(entry.severity)}`}>
+									{entry.severity}
+								</Badge>
+								<span class="font-mono font-medium text-foreground">{entry.field}</span>
+								<span class="font-mono text-muted-foreground">{entry.previous || '(none)'}</span>
+								<span class="text-muted-foreground" aria-hidden="true">→</span>
+								<span class="font-mono font-medium text-foreground">{entry.current || '(none)'}</span>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			</div>
+		{/if}
+
+		<!-- Persistence Drift Banner -->
+		{#if snapshot.persistence_drift_detected}
+			<div
+				role="region"
+				aria-label="Persistence watch drift"
+				data-testid="security-persistence-drift-banner"
+				class="space-y-3 rounded-lg border border-destructive/40 bg-destructive/10 p-4"
+			>
+				<div class="flex flex-wrap items-start justify-between gap-3">
+					<div class="space-y-0.5">
+						<div class="flex items-center gap-2 text-sm font-semibold text-destructive">
+							<Activity class="size-4 shrink-0" aria-hidden="true" />
+							<span>Persistence Watch Drift Detected</span>
+							<Badge variant="outline" class="border-destructive/40 bg-background/80 font-mono text-[11px] tabular-nums text-destructive">
+								{persistenceDriftEntries.length} change{persistenceDriftEntries.length === 1 ? '' : 's'}
+							</Badge>
+						</div>
+						<p class="text-xs text-destructive/90">
+							Tracked startup, cron, systemd, or ld.so.preload artifacts changed since the accepted persistence baseline.
+						</p>
+					</div>
+					{#if canManageWaivers}
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={baselineBusyScope !== null}
+							onclick={() => void handleAcceptBaseline('persistence')}
+							data-testid="accept-baseline-persistence-btn"
+							class="h-8 bg-background/80 text-xs"
+						>
+							{#if baselineBusyScope === 'persistence'}
+								<Loader2 class="mr-1.5 size-3.5 animate-spin" aria-hidden="true" />
+								Accepting…
+							{:else}
+								<CheckCircle2 class="mr-1.5 size-3.5" aria-hidden="true" />
+								Accept Persistence Baseline
+							{/if}
+						</Button>
+					{/if}
+				</div>
+
+				{#if persistenceDriftEntries.length > 0}
+					<ul class="space-y-1.5">
+						{#each persistenceDriftEntries as entry, i (`${entry.kind}-${entry.path}-${i}`)}
+							<li class="flex flex-wrap items-center gap-2 rounded border border-border/70 bg-background/90 px-3 py-2 text-xs">
+								<Badge variant="outline" class={`text-[10px] uppercase ${driftChangeBadgeClass(entry.change)}`}>
+									{entry.change}
+								</Badge>
+								<Badge variant="outline" class={`text-[10px] uppercase ${severityBadgeClass(entry.severity)}`}>
+									{entry.severity}
+								</Badge>
+								<span class="font-mono text-[11px] uppercase text-muted-foreground">{entry.kind}</span>
+								<span class="break-all font-mono font-medium text-foreground">{entry.path}</span>
+								{#if entry.previous_sha256 || entry.current_sha256}
+									<span class="font-mono text-[11px] tabular-nums text-muted-foreground">
+										{shortSha256(entry.previous_sha256)} → {shortSha256(entry.current_sha256)}
+									</span>
+								{/if}
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			</div>
+		{/if}
 
 		<!-- Patch & Kernel Reboot Exposure Card -->
 		<Card.Root data-testid="security-patch-exposure-card">
@@ -666,6 +921,252 @@
 					{/each}
 				{/if}
 			</Card.Content>
+		</Card.Root>
+
+		<!-- Authorized Keys on Server -->
+		<Card.Root data-testid="security-authorized-keys-card">
+			<Card.Header class={compact ? 'pb-3' : undefined}>
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<button
+						type="button"
+						class="inline-flex items-center gap-1.5 text-left text-sm font-semibold text-foreground hover:text-primary"
+						onclick={() => (showAuthorizedKeys = !showAuthorizedKeys)}
+						aria-expanded={showAuthorizedKeys}
+						data-testid="toggle-authorized-keys-btn"
+					>
+						{#if showAuthorizedKeys}
+							<ChevronDown class="size-4" aria-hidden="true" />
+						{:else}
+							<ChevronRight class="size-4" aria-hidden="true" />
+						{/if}
+						<KeyRound class="size-3.5 text-muted-foreground" aria-hidden="true" />
+						<span>Authorized Keys on Server ({authorizedKeys.length})</span>
+					</button>
+					<div class="flex flex-wrap items-center gap-1.5">
+						{#if snapshot.authorized_keys_restricted}
+							<Badge
+								variant="outline"
+								class="border-border bg-muted/50 text-[11px] text-muted-foreground"
+								data-testid="authorized-keys-restricted-badge"
+							>
+								Restricted (non-root)
+							</Badge>
+						{/if}
+						{#if snapshot.authorized_keys_truncated}
+							<Badge
+								variant="outline"
+								class="border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-300"
+							>
+								Truncated (200 cap)
+							</Badge>
+						{/if}
+					</div>
+				</div>
+			</Card.Header>
+			{#if showAuthorizedKeys}
+				<Card.Content class="p-0">
+					{#if authorizedKeys.length === 0}
+						<div class="px-4 py-6 text-center text-xs text-muted-foreground">
+							{#if snapshot.authorized_keys_restricted}
+								No readable authorized_keys entries were collected under the non-root SSH account.
+							{:else}
+								No SSH authorized_keys entries observed on this server.
+							{/if}
+						</div>
+					{:else}
+						<div class="overflow-x-auto">
+							<table class="w-full text-left text-xs">
+								<thead class="border-y border-border bg-muted/30 text-[11px] uppercase tracking-wide text-muted-foreground">
+									<tr>
+										<th class="px-4 py-2 font-medium">User / Path</th>
+										<th class="px-3 py-2 font-medium">Status</th>
+										<th class="px-3 py-2 font-medium">Fingerprint</th>
+										<th class="px-3 py-2 font-medium">Key</th>
+										<th class="px-4 py-2 font-medium">Options &amp; Comment</th>
+									</tr>
+								</thead>
+								<tbody class="divide-y divide-border">
+									{#each authorizedKeys as k, idx (`${k.os_user}-${k.source_path}-${k.fingerprint_sha256}-${idx}`)}
+										{@const keyStatus = k.status ?? 'unclassified'}
+										<tr>
+											<td class="px-4 py-2">
+												<div class="flex items-center gap-1.5 font-mono font-medium text-foreground">
+													<span>{k.os_user}</span>
+													{#if k.os_user === 'root'}
+														<Badge variant="outline" class="border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-800 dark:text-amber-300">
+															root
+														</Badge>
+													{/if}
+												</div>
+												<div class="max-w-[200px] truncate font-mono text-[11px] text-muted-foreground" title={k.source_path}>
+													{k.source_path}
+												</div>
+											</td>
+											<td class="px-3 py-2">
+												<div class="space-y-0.5">
+													<Badge variant="outline" class={`text-[11px] capitalize ${keyStatusBadgeClass(keyStatus)}`}>
+														{keyStatus}
+													</Badge>
+													{#if k.label}
+														<div class="text-[11px] font-medium text-foreground">{k.label}</div>
+													{/if}
+													{#if k.owner}
+														<div class="text-[11px] text-muted-foreground">{k.owner}</div>
+													{/if}
+												</div>
+											</td>
+											<td class="px-3 py-2">
+												<div class="flex items-center gap-1">
+													<span class="font-mono text-[11px] text-foreground" title={k.fingerprint_sha256}>
+														{truncateFingerprint(k.fingerprint_sha256, 22)}
+													</span>
+													<button
+														type="button"
+														onclick={() => void handleCopyFingerprint(k.fingerprint_sha256)}
+														aria-label={`Copy fingerprint ${k.fingerprint_sha256}`}
+														class="inline-flex size-6 items-center justify-center rounded border border-border/70 bg-background text-muted-foreground hover:bg-muted hover:text-foreground"
+													>
+														{#if copiedFp === k.fingerprint_sha256}
+															<Check class="size-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+														{:else}
+															<Copy class="size-3" aria-hidden="true" />
+														{/if}
+													</button>
+												</div>
+											</td>
+											<td class="px-3 py-2 font-mono tabular-nums">
+												<div class="flex flex-wrap items-center gap-1">
+													<span class="text-foreground">{k.key_type}</span>
+													{#if k.key_bits > 0}
+														<span class="text-muted-foreground">{k.key_bits}b</span>
+													{/if}
+													{#if k.is_weak}
+														<Badge variant="outline" class="border-destructive/30 bg-destructive/10 text-[10px] text-destructive">
+															Weak
+														</Badge>
+													{/if}
+												</div>
+											</td>
+											<td class="max-w-[240px] px-4 py-2">
+												{#if k.options_flags}
+													<div class="truncate font-mono text-[11px] text-amber-800 dark:text-amber-300" title={k.options_flags}>
+														{k.options_flags}
+													</div>
+												{/if}
+												<div class="truncate text-foreground" title={k.comment || '—'}>
+													{k.comment || '—'}
+												</div>
+											</td>
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+						</div>
+					{/if}
+				</Card.Content>
+			{/if}
+		</Card.Root>
+
+		<!-- Persistence Inventory -->
+		<Card.Root data-testid="security-persistence-card">
+			<Card.Header class={compact ? 'pb-3' : undefined}>
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<button
+						type="button"
+						class="inline-flex items-center gap-1.5 text-left text-sm font-semibold text-foreground hover:text-primary"
+						onclick={() => (showPersistence = !showPersistence)}
+						aria-expanded={showPersistence}
+						data-testid="toggle-persistence-btn"
+					>
+						{#if showPersistence}
+							<ChevronDown class="size-4" aria-hidden="true" />
+						{:else}
+							<ChevronRight class="size-4" aria-hidden="true" />
+						{/if}
+						<Activity class="size-3.5 text-muted-foreground" aria-hidden="true" />
+						<span>Persistence Inventory ({persistenceItems.length})</span>
+					</button>
+					<div class="flex flex-wrap items-center gap-1.5">
+						{#if snapshot.persistence_restricted}
+							<Badge
+								variant="outline"
+								class="border-border bg-muted/50 text-[11px] text-muted-foreground"
+								data-testid="persistence-restricted-badge"
+							>
+								Restricted (non-root)
+							</Badge>
+						{/if}
+						{#if snapshot.persistence_truncated}
+							<Badge
+								variant="outline"
+								class="border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-300"
+							>
+								Truncated (150 cap)
+							</Badge>
+						{/if}
+					</div>
+				</div>
+			</Card.Header>
+			{#if showPersistence}
+				<Card.Content class="p-0">
+					{#if persistenceItems.length === 0}
+						<div class="px-4 py-6 text-center text-xs text-muted-foreground">
+							{#if snapshot.persistence_restricted}
+								No readable persistence entries were collected under the non-root SSH account.
+							{:else}
+								No tracked persistence artifacts observed on this server.
+							{/if}
+						</div>
+					{:else}
+						<div class="overflow-x-auto">
+							<table class="w-full text-left text-xs">
+								<thead class="border-y border-border bg-muted/30 text-[11px] uppercase tracking-wide text-muted-foreground">
+									<tr>
+										<th class="px-4 py-2 font-medium">Kind</th>
+										<th class="px-3 py-2 font-medium">Path</th>
+										<th class="px-3 py-2 font-medium">Owner</th>
+										<th class="px-3 py-2 font-medium">Summary</th>
+										<th class="px-4 py-2 font-medium">SHA-256</th>
+									</tr>
+								</thead>
+								<tbody class="divide-y divide-border">
+									{#each persistenceItems as item, idx (`${item.kind}-${item.path}-${idx}`)}
+										<tr class={item.kind === 'preload' ? 'bg-destructive/5' : undefined}>
+											<td class="px-4 py-2">
+												{#if item.kind === 'preload'}
+													<Badge
+														variant="outline"
+														class="border-destructive/40 bg-destructive/10 font-mono text-[11px] uppercase text-destructive"
+														data-testid="persistence-preload-badge"
+													>
+														preload · critical
+													</Badge>
+												{:else}
+													<Badge variant="outline" class="border-border bg-muted/40 font-mono text-[11px] uppercase text-muted-foreground">
+														{item.kind}
+													</Badge>
+												{/if}
+											</td>
+											<td class="max-w-[240px] truncate px-3 py-2 font-mono text-foreground" title={item.path}>
+												{item.path}
+											</td>
+											<td class="px-3 py-2 font-mono text-muted-foreground">
+												{item.owner || '—'}
+											</td>
+											<td class="max-w-[260px] truncate px-3 py-2 font-mono text-foreground" title={item.exec_summary || '—'}>
+												{item.exec_summary || '—'}
+											</td>
+											<td class="px-4 py-2 font-mono text-[11px] tabular-nums text-muted-foreground" title={item.sha256}>
+												{shortSha256(item.sha256)}
+											</td>
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+						</div>
+					{/if}
+				</Card.Content>
+			{/if}
 		</Card.Root>
 
 		<!-- All 16 Hardening Checks -->

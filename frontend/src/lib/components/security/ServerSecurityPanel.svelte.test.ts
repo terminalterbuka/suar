@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	SecurityApiError,
+	acceptServerSecurityBaseline,
 	deleteServerSecurityWaiver,
 	getServerSecurity,
 	triggerServerSecurityAudit,
@@ -17,7 +18,8 @@ vi.mock('$lib/api/security', async (importOriginal) => {
 		getServerSecurity: vi.fn(),
 		triggerServerSecurityAudit: vi.fn(),
 		upsertServerSecurityWaiver: vi.fn(),
-		deleteServerSecurityWaiver: vi.fn()
+		deleteServerSecurityWaiver: vi.fn(),
+		acceptServerSecurityBaseline: vi.fn()
 	};
 });
 
@@ -99,6 +101,39 @@ function makeAuditedResponse(overrides: Partial<ServerSecurityResponse> = {}): S
 			},
 			posture_hash: 'a'.repeat(64),
 			posture_facts: {},
+			baseline_hash: 'b'.repeat(64),
+			baseline_facts: {},
+			drift_detected: false,
+			drift_summary: [],
+			persistence_items: [
+				{
+					kind: 'cron',
+					path: '/etc/cron.d/backup',
+					owner: 'root',
+					sha256: '11223344556677889900aabbccddeeff',
+					exec_summary: '/usr/local/bin/backup.sh'
+				}
+			],
+			persistence_baseline: [],
+			persistence_drift_detected: false,
+			persistence_drift_summary: [],
+			persistence_restricted: false,
+			authorized_keys: [
+				{
+					os_user: 'deploy',
+					source_path: '/home/deploy/.ssh/authorized_keys',
+					fingerprint_sha256: 'SHA256:deployKeyFingerprint1234567890',
+					key_type: 'ssh-ed25519',
+					key_bits: 256,
+					is_weak: false,
+					comment: 'deploy@ci',
+					options_flags: 'no-port-forwarding',
+					status: 'trusted',
+					label: 'CI Runner',
+					owner: 'Platform'
+				}
+			],
+			authorized_keys_restricted: false,
 			waivers: [
 				{
 					server_id: 7,
@@ -205,6 +240,94 @@ describe('ServerSecurityPanel', () => {
 		expect(screen.queryByTestId('revoke-waiver-ssh.empty_passwords_allowed')).toBeNull();
 	});
 
+	it('renders Posture & Persistence Drift banners, accepts baselines by scope, and enforces viewer read-only', async () => {
+		const drifted = makeAuditedResponse();
+		drifted.snapshot!.drift_detected = true;
+		drifted.snapshot!.drift_summary = [
+			{
+				field: 'firewall_state',
+				previous: 'pass',
+				current: 'fail',
+				severity: 'high'
+			}
+		];
+		drifted.snapshot!.persistence_drift_detected = true;
+		drifted.snapshot!.persistence_drift_summary = [
+			{
+				kind: 'preload',
+				path: '/etc/ld.so.preload',
+				change: 'added',
+				current_sha256: 'deadbeef0123456789abcdef',
+				severity: 'critical'
+			}
+		];
+		drifted.snapshot!.persistence_items = [
+			{
+				kind: 'preload',
+				path: '/etc/ld.so.preload',
+				owner: 'root',
+				sha256: 'deadbeef0123456789abcdef',
+				exec_summary: '/lib/evil.so'
+			}
+		];
+		drifted.snapshot!.authorized_keys_restricted = true;
+		drifted.snapshot!.persistence_restricted = true;
+
+		vi.mocked(getServerSecurity).mockResolvedValue(drifted);
+
+		const afterPostureAccept = makeAuditedResponse();
+		afterPostureAccept.snapshot!.drift_detected = false;
+		afterPostureAccept.snapshot!.persistence_drift_detected = true;
+		afterPostureAccept.snapshot!.persistence_drift_summary = drifted.snapshot!.persistence_drift_summary;
+
+		const afterAllAccept = makeAuditedResponse();
+		afterAllAccept.snapshot!.drift_detected = false;
+		afterAllAccept.snapshot!.persistence_drift_detected = false;
+
+		vi.mocked(acceptServerSecurityBaseline)
+			.mockResolvedValueOnce(afterPostureAccept)
+			.mockResolvedValueOnce(afterAllAccept);
+
+		const onUpdated = vi.fn();
+		const { unmount } = render(ServerSecurityPanel, {
+			props: { serverId: 7, serverName: 'app-01', canAudit: true, canManageWaivers: true, onUpdated }
+		});
+
+		expect(await screen.findByTestId('security-posture-drift-banner')).toHaveTextContent('firewall_state');
+		expect(screen.getByTestId('security-persistence-drift-banner')).toHaveTextContent('/etc/ld.so.preload');
+		expect(screen.getByTestId('security-drift-combined-bar')).toBeTruthy();
+		expect(screen.getByTestId('authorized-keys-restricted-badge')).toHaveTextContent('Restricted (non-root)');
+		expect(screen.getByTestId('persistence-restricted-badge')).toHaveTextContent('Restricted (non-root)');
+		expect(screen.getByTestId('persistence-preload-badge')).toHaveTextContent('preload · critical');
+
+		// Accept posture baseline
+		await fireEvent.click(screen.getByTestId('accept-baseline-posture-btn'));
+		await waitFor(() => {
+			expect(acceptServerSecurityBaseline).toHaveBeenCalledWith(7, 'posture');
+		});
+		expect(screen.queryByTestId('security-posture-drift-banner')).toBeNull();
+		expect(screen.getByTestId('security-persistence-drift-banner')).toBeTruthy();
+
+		// Accept persistence baseline
+		await fireEvent.click(screen.getByTestId('accept-baseline-persistence-btn'));
+		await waitFor(() => {
+			expect(acceptServerSecurityBaseline).toHaveBeenCalledWith(7, 'persistence');
+		});
+		expect(screen.queryByTestId('security-persistence-drift-banner')).toBeNull();
+		expect(onUpdated).toHaveBeenCalledTimes(2);
+		unmount();
+
+		// Viewer sees drift banners read-only with NO Accept Baseline buttons
+		render(ServerSecurityPanel, {
+			props: { serverId: 7, serverName: 'app-01', canAudit: false, canManageWaivers: false }
+		});
+		expect(await screen.findByTestId('security-posture-drift-banner')).toBeTruthy();
+		expect(screen.getByTestId('security-persistence-drift-banner')).toBeTruthy();
+		expect(screen.queryByTestId('accept-baseline-posture-btn')).toBeNull();
+		expect(screen.queryByTestId('accept-baseline-persistence-btn')).toBeNull();
+		expect(screen.queryByTestId('accept-baseline-all-btn')).toBeNull();
+	});
+
 	it('validates waiver reason length, submits waiver, and revokes waiver', async () => {
 		const initial = makeAuditedResponse();
 		vi.mocked(getServerSecurity).mockResolvedValue(initial);
@@ -254,12 +377,17 @@ describe('ServerSecurityPanel', () => {
 		expect(screen.getByTestId('security-grade-badge')).toHaveTextContent('F');
 	});
 
-	it('escapes untrusted XSS payloads as literal text with zero injected <img> elements', async () => {
+	it('escapes untrusted XSS payloads across posture, drift, keys, and persistence with zero injected <img> elements', async () => {
 		const xss = '<img src=x onerror=alert(1)>';
 		const resp = makeAuditedResponse();
 		resp.snapshot!.patch_exposure.os_pretty = xss;
 		resp.snapshot!.patch_exposure.running_kernel = xss;
 		resp.snapshot!.findings[0].detail = xss;
+		resp.snapshot!.drift_detected = true;
+		resp.snapshot!.drift_summary = [{ field: 'sshd', previous: 'a', current: xss, severity: 'high' }];
+		resp.snapshot!.authorized_keys[0].comment = xss;
+		resp.snapshot!.authorized_keys[0].options_flags = xss;
+		resp.snapshot!.persistence_items[0].exec_summary = xss;
 		resp.waivers[0].reason = xss;
 		vi.mocked(getServerSecurity).mockResolvedValue(resp);
 
@@ -269,6 +397,6 @@ describe('ServerSecurityPanel', () => {
 
 		await screen.findByTestId('security-summary-header');
 		expect(container.querySelectorAll('img').length).toBe(0);
-		expect(screen.getAllByText(xss).length).toBeGreaterThanOrEqual(3);
+		expect(screen.getAllByText(xss).length).toBeGreaterThanOrEqual(6);
 	});
 });

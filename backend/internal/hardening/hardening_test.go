@@ -300,9 +300,9 @@ func TestParseCollectorOutputGuardsSizeAndMalformedAndSanitizes(t *testing.T) {
 		t.Fatalf("err = %v, want ErrMalformedCollectorOutput", err)
 	}
 
-	// Oversized input (> 64 KiB) is safely capped without panic or OOM.
+	// Oversized input (> 128 KiB) is safely capped without panic or OOM.
 	oversized := "SUAR_SEC_BEGIN\nSUAR_SEC_OS_PRETTY=Debian 12\n" +
-		strings.Repeat("SUAR_SEC_NOISE=abcdefghij\n", 4000) +
+		strings.Repeat("SUAR_SEC_NOISE=abcdefghij\n", 6000) +
 		"SUAR_SEC_SSH_EMPTY_PASSWORDS=yes\nSUAR_SEC_END\n"
 	if len(oversized) <= MaxCollectorOutputBytes {
 		t.Fatalf("test fixture not oversized: %d", len(oversized))

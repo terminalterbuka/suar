@@ -79,6 +79,9 @@ type serverResponse struct {
 	SecurityUpdatesPending   int      `json:"security_updates_pending"`
 	RebootRequiredSince      *string  `json:"reboot_required_since"`
 	SecurityAuditedAt        *string  `json:"security_audited_at"`
+	SecurityDriftDetected    bool     `json:"security_drift_detected"`
+	SecurityPersistenceDrift bool     `json:"security_persistence_drift"`
+	AuthorizedKeysCount      int      `json:"authorized_keys_count"`
 	CreatedAt                string   `json:"createdAt"`
 	UpdatedAt                string   `json:"updatedAt"`
 }
@@ -136,6 +139,9 @@ func toServerResponse(s server.Server, credStatus string) serverResponse {
 		SecurityUpdatesPending:   s.SecurityUpdatesPending,
 		RebootRequiredSince:      timeOrNilPtr(s.RebootRequiredSince),
 		SecurityAuditedAt:        timeOrNilPtr(s.SecurityAuditedAt),
+		SecurityDriftDetected:    s.SecurityDriftDetected,
+		SecurityPersistenceDrift: s.SecurityPersistenceDrift,
+		AuthorizedKeysCount:      s.AuthorizedKeysCount,
 		CreatedAt:                s.CreatedAt.UTC().Format(time.RFC3339),
 		UpdatedAt:                s.UpdatedAt.UTC().Format(time.RFC3339),
 	}

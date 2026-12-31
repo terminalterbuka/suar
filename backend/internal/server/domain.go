@@ -67,6 +67,9 @@ type Server struct {
 	SecurityUpdatesPending   int
 	RebootRequiredSince      *time.Time
 	SecurityAuditedAt        *time.Time
+	SecurityDriftDetected    bool
+	SecurityPersistenceDrift bool
+	AuthorizedKeysCount      int
 	CreatedAt                time.Time
 	UpdatedAt                time.Time
 

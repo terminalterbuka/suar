@@ -678,7 +678,8 @@ func validateRuleFields(
 		ConditionProbeSecurityDrift, ConditionProbeTLSWeak,
 		ConditionZFSDegraded, ConditionRAIDDegraded, ConditionSMARTFailing,
 		ConditionPublicPortDrift, ConditionFirewallInactive,
-		ConditionServerSecurityPostureLow, ConditionServerSecurityPatchesDue:
+		ConditionServerSecurityPostureLow, ConditionServerSecurityPatchesDue,
+		ConditionServerSecurityDrift, ConditionServerPersistenceChanged:
 		if threshold != nil {
 			return "", "", "", "", fmt.Errorf("%w: threshold must be omitted for %s", ErrInvalidInput, condition)
 		}
@@ -1190,7 +1191,9 @@ func (s *Store) UpdateRule(ctx context.Context, actorID, id int64, in UpdateRule
 			strings.TrimSpace(condition) == ConditionPublicPortDrift ||
 			strings.TrimSpace(condition) == ConditionFirewallInactive ||
 			strings.TrimSpace(condition) == ConditionServerSecurityPostureLow ||
-			strings.TrimSpace(condition) == ConditionServerSecurityPatchesDue) {
+			strings.TrimSpace(condition) == ConditionServerSecurityPatchesDue ||
+			strings.TrimSpace(condition) == ConditionServerSecurityDrift ||
+			strings.TrimSpace(condition) == ConditionServerPersistenceChanged) {
 			threshold = nil
 		}
 

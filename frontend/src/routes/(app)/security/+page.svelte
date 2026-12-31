@@ -1,61 +1,116 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { page } from '$app/state';
 	import {
+		Activity,
 		AlertCircle,
 		AlertTriangle,
+		Check,
+		CheckCircle2,
+		ChevronDown,
+		ChevronRight,
+		Copy,
+		KeyRound,
 		Loader2,
 		Package,
 		RefreshCw,
-		RotateCw,
 		Search,
 		ShieldAlert,
-		ShieldCheck
+		ShieldCheck,
+		X
 	} from '@lucide/svelte';
 	import type { CurrentUserWithPermissions } from '$lib/api/client';
 	import {
 		computeRebootPendingDays,
 		formatSecurityApiError,
+		getFleetAuthorizedKeys,
 		getFleetSecurityPosture,
+		isRowDrifted,
 		isRowNeedsAttention,
+		truncateFingerprint,
+		type AuthorizedKeyStatus,
+		type FleetAuthorizedKey,
+		type FleetAuthorizedKeysResponse,
 		type FleetSecurityPostureResponse,
 		type FleetServerPostureRow,
 		type SecurityPostureGrade
 	} from '$lib/api/security';
 	import { hasPermission } from '$lib/auth/permissions';
+	import KnownSSHKeyModal from '$lib/components/security/KnownSSHKeyModal.svelte';
 	import ServerSecurityModal from '$lib/components/security/ServerSecurityModal.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
 	import { formatAbsoluteTime } from '$lib/fleet/format';
 
-	type SecurityTab = 'hardening' | 'patches';
+	type SecurityTab = 'hardening' | 'patches' | 'keys' | 'persistence';
 
 	const currentUser = $derived(
 		(page.data?.user as CurrentUserWithPermissions | null | undefined) ?? null
 	);
 	const canAudit = $derived(hasPermission(currentUser, 'servers.connect'));
 	const canManageWaivers = $derived(hasPermission(currentUser, 'servers.update'));
+	const isUnrestricted = $derived(
+		!currentUser?.accessScope || currentUser.accessScope === 'all'
+	);
+	const canClassifyGlobalKeys = $derived(canManageWaivers && isUnrestricted);
+	const isScopedOperator = $derived(canManageWaivers && !isUnrestricted);
 
 	let activeTab = $state<SecurityTab>('hardening');
 	let loading = $state(false);
 	let error = $state<string | null>(null);
+	let pageNotice = $state<string | null>(null);
 	let posture = $state<FleetSecurityPostureResponse | null>(null);
 
 	let searchQuery = $state('');
 	let needsAttentionOnly = $state(false);
+	let driftOnly = $state(false);
 	let inspectTarget = $state<{ id: number; name: string; hostname: string } | null>(null);
 
+	// Authorized Keys (Tab 3) state
+	let keysLoading = $state(false);
+	let keysError = $state<string | null>(null);
+	let keysData = $state<FleetAuthorizedKeysResponse | null>(null);
+	let keyStatusFilter = $state<AuthorizedKeyStatus | ''>('');
+	let keyRootOnly = $state(false);
+	let keyWeakOnly = $state(false);
+	let keySearchQuery = $state('');
+	let expandedKeyFingerprints = $state<string[]>([]);
+	let classifyTarget = $state<FleetAuthorizedKey | null>(null);
+	let copiedFp = $state<string | null>(null);
+	let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
 	let loadSeq = 0;
+	let keysLoadSeq = 0;
 
 	const GRADES: readonly SecurityPostureGrade[] = ['A', 'B', 'C', 'D', 'F'];
 
 	const allRows = $derived<FleetServerPostureRow[]>(posture?.servers ?? []);
 	const needsAttentionCount = $derived(allRows.filter(isRowNeedsAttention).length);
+	const driftCount = $derived(allRows.filter(isRowDrifted).length);
+	const persistenceDriftCount = $derived(
+		allRows.filter((row) => row.security_persistence_drift).length
+	);
+	const hasActiveKeyFilters = $derived(
+		keyStatusFilter !== '' || keyRootOnly || keyWeakOnly || keySearchQuery.trim() !== ''
+	);
+
+	function clearCopyTimer(): void {
+		if (copyTimer) {
+			clearTimeout(copyTimer);
+			copyTimer = null;
+		}
+	}
+
+	onDestroy(() => {
+		clearCopyTimer();
+	});
 
 	const filteredHardeningRows = $derived.by(() => {
 		const q = searchQuery.trim().toLowerCase();
 		return allRows.filter((row) => {
 			if (needsAttentionOnly && !isRowNeedsAttention(row)) return false;
+			if (driftOnly && !isRowDrifted(row)) return false;
 			if (!q) return true;
 			return (
 				row.server_name.toLowerCase().includes(q) ||
@@ -92,6 +147,28 @@
 		});
 	});
 
+	const sortedPersistenceRows = $derived.by(() => {
+		const q = searchQuery.trim().toLowerCase();
+		const filtered = allRows.filter((row) => {
+			if (!q) return true;
+			return (
+				row.server_name.toLowerCase().includes(q) ||
+				row.hostname.toLowerCase().includes(q) ||
+				row.os.toLowerCase().includes(q)
+			);
+		});
+
+		return [...filtered].sort((a, b) => {
+			if (a.security_persistence_drift !== b.security_persistence_drift) {
+				return a.security_persistence_drift ? -1 : 1;
+			}
+			if (a.security_drift_detected !== b.security_drift_detected) {
+				return a.security_drift_detected ? -1 : 1;
+			}
+			return a.server_name.localeCompare(b.server_name);
+		});
+	});
+
 	function gradeBadgeClass(grade: SecurityPostureGrade): string {
 		switch (grade) {
 			case 'A':
@@ -102,6 +179,17 @@
 			case 'D':
 			case 'F':
 				return 'border-destructive/30 bg-destructive/10 text-destructive';
+		}
+	}
+
+	function keyStatusBadgeClass(status: AuthorizedKeyStatus): string {
+		switch (status) {
+			case 'trusted':
+				return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300';
+			case 'revoked':
+				return 'border-destructive/30 bg-destructive/10 text-destructive';
+			default:
+				return 'border-border bg-muted/40 text-muted-foreground';
 		}
 	}
 
@@ -124,12 +212,43 @@
 		}
 	}
 
+	async function loadAuthorizedKeys(signal?: AbortSignal): Promise<void> {
+		const seq = ++keysLoadSeq;
+		keysLoading = true;
+		keysError = null;
+		try {
+			const res = await getFleetAuthorizedKeys(
+				{
+					status: keyStatusFilter,
+					root_only: keyRootOnly,
+					weak_only: keyWeakOnly,
+					q: keySearchQuery
+				},
+				fetch,
+				signal ? { signal } : undefined
+			);
+			if (signal?.aborted || seq !== keysLoadSeq) return;
+			keysData = res;
+		} catch (err) {
+			if (signal?.aborted || seq !== keysLoadSeq) return;
+			if (err instanceof DOMException && err.name === 'AbortError') return;
+			keysError = formatSecurityApiError(err, 'Unable to load fleet authorized keys.');
+		} finally {
+			if (!signal?.aborted && seq === keysLoadSeq) {
+				keysLoading = false;
+			}
+		}
+	}
+
 	$effect(() => {
 		const tabParam = page.url?.searchParams?.get('tab');
-		if (tabParam === 'patches') {
-			activeTab = 'patches';
-		} else if (tabParam === 'hardening') {
-			activeTab = 'hardening';
+		if (
+			tabParam === 'hardening' ||
+			tabParam === 'patches' ||
+			tabParam === 'keys' ||
+			tabParam === 'persistence'
+		) {
+			activeTab = tabParam;
 		}
 	});
 
@@ -138,6 +257,26 @@
 		void loadPosture(controller.signal);
 		return () => {
 			loadSeq++;
+			controller.abort();
+		};
+	});
+
+	$effect(() => {
+		if (activeTab !== 'keys') return;
+		// Track reactive filter dependencies explicitly.
+		const _status = keyStatusFilter;
+		const _root = keyRootOnly;
+		const _weak = keyWeakOnly;
+		const _q = keySearchQuery;
+		void _status;
+		void _root;
+		void _weak;
+		void _q;
+
+		const controller = new AbortController();
+		void loadAuthorizedKeys(controller.signal);
+		return () => {
+			keysLoadSeq++;
 			controller.abort();
 		};
 	});
@@ -152,6 +291,57 @@
 
 	function handleModalUpdated(): void {
 		void loadPosture();
+		if (activeTab === 'keys') {
+			void loadAuthorizedKeys();
+		}
+	}
+
+	function handleRefreshAll(): void {
+		pageNotice = null;
+		void loadPosture();
+		if (activeTab === 'keys') {
+			void loadAuthorizedKeys();
+		}
+	}
+
+	function toggleKeyStatusFilter(status: AuthorizedKeyStatus): void {
+		keyStatusFilter = keyStatusFilter === status ? '' : status;
+	}
+
+	function resetKeyFilters(): void {
+		keyStatusFilter = '';
+		keyRootOnly = false;
+		keyWeakOnly = false;
+		keySearchQuery = '';
+	}
+
+	function toggleLocations(fp: string): void {
+		if (expandedKeyFingerprints.includes(fp)) {
+			expandedKeyFingerprints = expandedKeyFingerprints.filter((item) => item !== fp);
+		} else {
+			expandedKeyFingerprints = [...expandedKeyFingerprints, fp];
+		}
+	}
+
+	async function handleCopyFingerprint(fp: string): Promise<void> {
+		try {
+			if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+				await navigator.clipboard.writeText(fp);
+				copiedFp = fp;
+				clearCopyTimer();
+				copyTimer = setTimeout(() => {
+					copiedFp = null;
+					copyTimer = null;
+				}, 2000);
+			}
+		} catch {
+			// Ignore clipboard permission errors in restricted contexts.
+		}
+	}
+
+	async function handleKeyClassified(notice: string): Promise<void> {
+		pageNotice = notice;
+		await Promise.all([loadAuthorizedKeys(), loadPosture()]);
 	}
 </script>
 
@@ -165,7 +355,7 @@
 		<div>
 			<h1 class="text-xl font-semibold tracking-tight text-foreground">Security Posture</h1>
 			<p class="mt-0.5 text-sm text-muted-foreground">
-				Agentless Linux hardening posture, active waivers, and patch/kernel reboot exposure across your fleet.
+				Agentless Linux hardening posture, security drift detection, fleet SSH authorized keys, and persistence watch.
 			</p>
 		</div>
 		<Button
@@ -173,11 +363,11 @@
 			variant="outline"
 			size="sm"
 			class="h-8"
-			disabled={loading}
-			onclick={() => void loadPosture()}
+			disabled={loading || keysLoading}
+			onclick={handleRefreshAll}
 			data-testid="security-refresh-btn"
 		>
-			{#if loading}
+			{#if loading || keysLoading}
 				<Loader2 class="mr-1.5 size-3.5 animate-spin" aria-hidden="true" />
 				Refreshing…
 			{:else}
@@ -186,6 +376,27 @@
 			{/if}
 		</Button>
 	</div>
+
+	{#if pageNotice}
+		<div
+			role="status"
+			data-testid="security-page-notice"
+			class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-sm text-emerald-700 dark:text-emerald-300"
+		>
+			<div class="flex items-center gap-2">
+				<CheckCircle2 class="size-4 shrink-0" aria-hidden="true" />
+				<span>{pageNotice}</span>
+			</div>
+			<button
+				type="button"
+				onclick={() => (pageNotice = null)}
+				aria-label="Dismiss notice"
+				class="rounded p-1 hover:bg-emerald-500/20"
+			>
+				<X class="size-3.5" aria-hidden="true" />
+			</button>
+		</div>
+	{/if}
 
 	{#if error}
 		<div
@@ -232,56 +443,73 @@
 			</Card.Content>
 		</Card.Root>
 
-		<!-- KPI 2: Open Findings -->
+		<!-- KPI 2: Open Findings & Drift -->
 		<Card.Root data-testid="kpi-open-findings">
 			<Card.Content class="space-y-2 pt-5">
 				<div class="flex items-center justify-between">
-					<span class="text-xs font-medium text-muted-foreground">Open Findings</span>
+					<span class="text-xs font-medium text-muted-foreground">Open Findings &amp; Drift</span>
 					<ShieldAlert class="size-4 text-muted-foreground" aria-hidden="true" />
 				</div>
 				<div class="flex items-baseline gap-2">
 					<span class="font-mono text-2xl font-bold tabular-nums text-foreground">
 						{posture?.summary.servers_with_open_critical ?? 0}
 					</span>
-					<span class="text-xs text-muted-foreground">servers with critical</span>
+					<span class="text-xs text-muted-foreground">critical · {posture?.summary.servers_with_open_high ?? 0} high</span>
 				</div>
-				<p class="font-mono text-xs text-muted-foreground tabular-nums">
-					{posture?.summary.servers_with_open_high ?? 0} servers with open high
-				</p>
+				<div class="flex flex-wrap items-center gap-1.5 font-mono text-[11px] tabular-nums">
+					<span class={(posture?.summary.servers_with_security_drift ?? 0) > 0 ? 'text-amber-800 dark:text-amber-300' : 'text-muted-foreground'}>
+						{posture?.summary.servers_with_security_drift ?? 0} posture drift
+					</span>
+					<span class="text-muted-foreground">·</span>
+					<span class={(posture?.summary.servers_with_persistence_drift ?? 0) > 0 ? 'text-destructive' : 'text-muted-foreground'}>
+						{posture?.summary.servers_with_persistence_drift ?? 0} persistence drift
+					</span>
+				</div>
 			</Card.Content>
 		</Card.Root>
 
-		<!-- KPI 3: Security Patches -->
+		<!-- KPI 3: Patches & Reboots -->
 		<Card.Root data-testid="kpi-security-patches">
 			<Card.Content class="space-y-2 pt-5">
 				<div class="flex items-center justify-between">
-					<span class="text-xs font-medium text-muted-foreground">Security Patches</span>
+					<span class="text-xs font-medium text-muted-foreground">Patches &amp; Reboots</span>
 					<Package class="size-4 text-muted-foreground" aria-hidden="true" />
 				</div>
 				<div class="flex items-baseline gap-2">
 					<span class="font-mono text-2xl font-bold tabular-nums text-foreground">
 						{posture?.summary.total_security_updates_pending ?? 0}
 					</span>
-					<span class="text-xs text-muted-foreground">pending packages</span>
+					<span class="text-xs text-muted-foreground">security updates</span>
 				</div>
-				<p class="text-xs text-muted-foreground">OS security updates awaiting install</p>
+				<p class="font-mono text-xs text-muted-foreground tabular-nums">
+					{posture?.summary.servers_reboot_required ?? 0} servers pending reboot
+				</p>
 			</Card.Content>
 		</Card.Root>
 
-		<!-- KPI 4: Reboot Exposure -->
-		<Card.Root data-testid="kpi-reboot-exposure">
+		<!-- KPI 4: Authorized Keys -->
+		<Card.Root data-testid="kpi-authorized-keys">
 			<Card.Content class="space-y-2 pt-5">
 				<div class="flex items-center justify-between">
-					<span class="text-xs font-medium text-muted-foreground">Reboot Exposure</span>
-					<RotateCw class="size-4 text-muted-foreground" aria-hidden="true" />
+					<span class="text-xs font-medium text-muted-foreground">Authorized Keys</span>
+					<KeyRound class="size-4 text-muted-foreground" aria-hidden="true" />
 				</div>
 				<div class="flex items-baseline gap-2">
 					<span class="font-mono text-2xl font-bold tabular-nums text-foreground">
-						{posture?.summary.servers_reboot_required ?? 0}
+						{posture?.summary.unclassified_authorized_keys ?? 0}
 					</span>
-					<span class="text-xs text-muted-foreground">servers pending reboot</span>
+					<span class="text-xs text-muted-foreground">unclassified keys</span>
 				</div>
-				<p class="text-xs text-muted-foreground">Hosts awaiting kernel/security restart</p>
+				{#if (posture?.summary.revoked_keys_present ?? 0) > 0}
+					<div class="flex items-center gap-1.5 font-mono text-xs font-medium tabular-nums text-destructive" data-testid="kpi-revoked-keys-warning">
+						<AlertTriangle class="size-3.5 shrink-0" aria-hidden="true" />
+						<span>{posture?.summary.revoked_keys_present} revoked key{posture?.summary.revoked_keys_present === 1 ? '' : 's'} present</span>
+					</div>
+				{:else}
+					<p class="font-mono text-xs text-muted-foreground tabular-nums">
+						0 revoked keys present
+					</p>
+				{/if}
 			</Card.Content>
 		</Card.Root>
 	</div>
@@ -289,7 +517,7 @@
 	<!-- Tabs & Filter Toolbar -->
 	<div class="space-y-4">
 		<div class="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-2">
-			<div role="tablist" aria-label="Security views" class="flex items-center gap-1">
+			<div role="tablist" aria-label="Security views" class="flex flex-wrap items-center gap-1">
 				<button
 					type="button"
 					role="tab"
@@ -318,43 +546,420 @@
 				>
 					Patch &amp; Reboot Exposure
 				</button>
-			</div>
-
-			<div class="flex flex-wrap items-center gap-2">
-				<div class="relative">
-					<Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-					<input
-						type="search"
-						aria-label="Filter servers"
-						placeholder="Filter by server, host, or OS…"
-						bind:value={searchQuery}
-						class="h-8 w-56 rounded-md border border-input bg-background pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-					/>
-				</div>
-
-				{#if activeTab === 'hardening'}
-					<button
-						type="button"
-						aria-pressed={needsAttentionOnly}
-						onclick={() => (needsAttentionOnly = !needsAttentionOnly)}
-						data-testid="filter-needs-attention"
-						class={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
-							needsAttentionOnly
-								? 'border-destructive/40 bg-destructive/10 text-destructive'
-								: 'border-input bg-background text-foreground hover:bg-accent'
-						}`}
-					>
-						<AlertTriangle class="size-3.5" aria-hidden="true" />
-						<span>Needs Attention</span>
-						<span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-foreground">
-							{needsAttentionCount}
+				<button
+					type="button"
+					role="tab"
+					aria-selected={activeTab === 'keys'}
+					data-testid="security-tab-keys"
+					onclick={() => (activeTab = 'keys')}
+					class={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+						activeTab === 'keys'
+							? 'bg-primary text-primary-foreground'
+							: 'text-muted-foreground hover:bg-muted hover:text-foreground'
+					}`}
+				>
+					<span>Authorized Keys</span>
+					{#if (posture?.summary.revoked_keys_present ?? 0) > 0}
+						<span class="rounded-full bg-destructive px-1.5 py-0.2 font-mono text-[10px] font-semibold tabular-nums text-destructive-foreground">
+							{posture?.summary.revoked_keys_present}
 						</span>
-					</button>
-				{/if}
+					{/if}
+				</button>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={activeTab === 'persistence'}
+					data-testid="security-tab-persistence"
+					onclick={() => (activeTab = 'persistence')}
+					class={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+						activeTab === 'persistence'
+							? 'bg-primary text-primary-foreground'
+							: 'text-muted-foreground hover:bg-muted hover:text-foreground'
+					}`}
+				>
+					<span>Persistence Watch</span>
+					{#if persistenceDriftCount > 0}
+						<span class="rounded-full bg-destructive px-1.5 py-0.2 font-mono text-[10px] font-semibold tabular-nums text-destructive-foreground">
+							{persistenceDriftCount}
+						</span>
+					{/if}
+				</button>
 			</div>
+
+			{#if activeTab !== 'keys'}
+				<div class="flex flex-wrap items-center gap-2">
+					<div class="relative">
+						<Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+						<input
+							type="search"
+							aria-label="Filter servers"
+							placeholder="Filter by server, host, or OS…"
+							bind:value={searchQuery}
+							class="h-8 w-56 rounded-md border border-input bg-background pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+						/>
+					</div>
+
+					{#if activeTab === 'hardening'}
+						<button
+							type="button"
+							aria-pressed={needsAttentionOnly}
+							onclick={() => (needsAttentionOnly = !needsAttentionOnly)}
+							data-testid="filter-needs-attention"
+							class={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+								needsAttentionOnly
+									? 'border-destructive/40 bg-destructive/10 text-destructive'
+									: 'border-input bg-background text-foreground hover:bg-accent'
+							}`}
+						>
+							<AlertTriangle class="size-3.5" aria-hidden="true" />
+							<span>Needs Attention</span>
+							<span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-foreground">
+								{needsAttentionCount}
+							</span>
+						</button>
+
+						<button
+							type="button"
+							aria-pressed={driftOnly}
+							onclick={() => (driftOnly = !driftOnly)}
+							data-testid="filter-drift"
+							class={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+								driftOnly
+									? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+									: 'border-input bg-background text-foreground hover:bg-accent'
+							}`}
+						>
+							<Activity class="size-3.5" aria-hidden="true" />
+							<span>Drift</span>
+							<span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-foreground">
+								{driftCount}
+							</span>
+						</button>
+					{/if}
+				</div>
+			{/if}
 		</div>
 
-		{#if loading && !posture}
+		{#if activeTab === 'keys'}
+			<!-- Tab 3: Authorized Keys Fleet Map -->
+			<div class="space-y-4" data-testid="security-keys-panel">
+				{#if isScopedOperator}
+					<div
+						role="status"
+						data-testid="keys-scoped-operator-note"
+						class="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+					>
+						<KeyRound class="size-3.5 shrink-0" aria-hidden="true" />
+						<span>
+							Showing authorized keys for your scoped servers. Global SSH key classification (Trusted / Revoked) requires unrestricted server scope.
+						</span>
+					</div>
+				{/if}
+
+				{#if keysError}
+					<div
+						role="alert"
+						class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+					>
+						<div class="flex items-center gap-2">
+							<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+							<span>{keysError}</span>
+						</div>
+						<Button type="button" variant="outline" size="sm" onclick={() => void loadAuthorizedKeys()}>
+							Retry
+						</Button>
+					</div>
+				{/if}
+
+				<!-- Keys Summary & Filter Toolbar -->
+				<div class="flex flex-wrap items-center justify-between gap-3">
+					<div class="flex flex-wrap items-center gap-1.5" data-testid="authorized-keys-summary">
+						<Badge variant="outline" class="font-mono text-[11px] tabular-nums">
+							{keysData?.summary.total_unique_keys ?? 0} unique
+						</Badge>
+
+						<button
+							type="button"
+							aria-pressed={keyStatusFilter === 'unclassified'}
+							onclick={() => toggleKeyStatusFilter('unclassified')}
+							data-testid="keys-filter-unclassified"
+							class={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+								keyStatusFilter === 'unclassified'
+									? 'border-primary/50 bg-primary/10 text-primary'
+									: 'border-input bg-background text-foreground hover:bg-accent'
+							}`}
+						>
+							<span>Unclassified</span>
+							<span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-foreground">
+								{keysData?.summary.unclassified_count ?? 0}
+							</span>
+						</button>
+
+						<button
+							type="button"
+							aria-pressed={keyStatusFilter === 'revoked'}
+							onclick={() => toggleKeyStatusFilter('revoked')}
+							data-testid="keys-filter-revoked"
+							class={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+								keyStatusFilter === 'revoked'
+									? 'border-destructive/40 bg-destructive/10 text-destructive'
+									: 'border-input bg-background text-foreground hover:bg-accent'
+							}`}
+						>
+							<span>Revoked</span>
+							<span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-foreground">
+								{keysData?.summary.revoked_count ?? 0}
+							</span>
+						</button>
+
+						<button
+							type="button"
+							aria-pressed={keyStatusFilter === 'trusted'}
+							onclick={() => toggleKeyStatusFilter('trusted')}
+							data-testid="keys-filter-trusted"
+							class={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+								keyStatusFilter === 'trusted'
+									? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+									: 'border-input bg-background text-foreground hover:bg-accent'
+							}`}
+						>
+							<span>Trusted</span>
+						</button>
+
+						<button
+							type="button"
+							aria-pressed={keyRootOnly}
+							onclick={() => (keyRootOnly = !keyRootOnly)}
+							data-testid="keys-filter-root"
+							class={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+								keyRootOnly
+									? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+									: 'border-input bg-background text-foreground hover:bg-accent'
+							}`}
+						>
+							<span>Root Access</span>
+							<span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-foreground">
+								{keysData?.summary.root_access_count ?? 0}
+							</span>
+						</button>
+
+						<button
+							type="button"
+							aria-pressed={keyWeakOnly}
+							onclick={() => (keyWeakOnly = !keyWeakOnly)}
+							data-testid="keys-filter-weak"
+							class={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+								keyWeakOnly
+									? 'border-destructive/40 bg-destructive/10 text-destructive'
+									: 'border-input bg-background text-foreground hover:bg-accent'
+							}`}
+						>
+							<span>Weak Keys</span>
+							<span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-foreground">
+								{keysData?.summary.weak_count ?? 0}
+							</span>
+						</button>
+
+						{#if hasActiveKeyFilters}
+							<Button
+								type="button"
+								variant="ghost"
+								size="sm"
+								class="h-8 px-2 text-xs text-muted-foreground"
+								onclick={resetKeyFilters}
+								data-testid="keys-filter-reset"
+							>
+								Reset
+							</Button>
+						{/if}
+					</div>
+
+					<div class="relative">
+						<Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+						<input
+							type="search"
+							aria-label="Search authorized keys"
+							placeholder="Search fingerprint, label, owner, or comment…"
+							bind:value={keySearchQuery}
+							data-testid="keys-search-input"
+							class="h-8 w-64 rounded-md border border-input bg-background pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+						/>
+					</div>
+				</div>
+
+				<Card.Root data-testid="security-keys-table-card">
+					<Card.Content class="p-0">
+						{#if keysLoading && !keysData}
+							<div class="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
+								<Loader2 class="size-4 animate-spin" aria-hidden="true" />
+								<span>Loading fleet authorized keys…</span>
+							</div>
+						{:else if !keysData || keysData.keys.length === 0}
+							<div class="py-12 text-center text-sm text-muted-foreground">
+								{hasActiveKeyFilters
+									? 'No SSH public keys match the active filters.'
+									: 'No SSH authorized_keys entries have been observed yet.'}
+							</div>
+						{:else}
+							<div class="overflow-x-auto">
+								<table class="w-full text-left text-xs">
+									<thead class="border-b border-border bg-muted/30 text-[11px] uppercase tracking-wide text-muted-foreground">
+										<tr>
+											<th class="px-4 py-2.5 font-medium">Status &amp; Label</th>
+											<th class="px-3 py-2.5 font-medium">Fingerprint</th>
+											<th class="px-3 py-2.5 font-medium">Key Type</th>
+											<th class="px-3 py-2.5 font-medium">Blast Radius</th>
+											{#if canClassifyGlobalKeys}
+												<th class="px-4 py-2.5 text-right font-medium">Action</th>
+											{/if}
+										</tr>
+									</thead>
+									<tbody class="divide-y divide-border">
+										{#each keysData.keys as key, idx (key.fingerprint_sha256)}
+											{@const isExpanded = expandedKeyFingerprints.includes(key.fingerprint_sha256)}
+											<tr data-testid={`fleet-key-row-${idx}`}>
+												<td class="px-4 py-2.5">
+													<div class="flex flex-wrap items-center gap-1.5">
+														<Badge variant="outline" class={`text-[11px] capitalize ${keyStatusBadgeClass(key.status)}`}>
+															{key.status}
+														</Badge>
+														{#if key.label}
+															<span class="font-medium text-foreground">{key.label}</span>
+														{:else}
+															<span class="text-muted-foreground">Unlabeled key</span>
+														{/if}
+													</div>
+													{#if key.owner}
+														<div class="mt-0.5 text-[11px] text-muted-foreground">{key.owner}</div>
+													{/if}
+												</td>
+												<td class="px-3 py-2.5">
+													<div class="flex items-center gap-1.5">
+														<span class="font-mono text-[11px] text-foreground" title={key.fingerprint_sha256}>
+															{truncateFingerprint(key.fingerprint_sha256, 22)}
+														</span>
+														<button
+															type="button"
+															onclick={() => void handleCopyFingerprint(key.fingerprint_sha256)}
+															aria-label={`Copy fingerprint ${key.fingerprint_sha256}`}
+															class="inline-flex size-6 items-center justify-center rounded border border-border/70 bg-background text-muted-foreground hover:bg-muted hover:text-foreground"
+														>
+															{#if copiedFp === key.fingerprint_sha256}
+																<Check class="size-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+															{:else}
+																<Copy class="size-3" aria-hidden="true" />
+															{/if}
+														</button>
+													</div>
+												</td>
+												<td class="px-3 py-2.5 font-mono tabular-nums">
+													<div class="flex flex-wrap items-center gap-1.5">
+														<span class="text-foreground">{key.key_type}</span>
+														{#if key.key_bits > 0}
+															<span class="text-muted-foreground">{key.key_bits}b</span>
+														{/if}
+														{#if key.is_weak}
+															<Badge variant="outline" class="border-destructive/30 bg-destructive/10 text-[10px] text-destructive">
+																Weak
+															</Badge>
+														{/if}
+													</div>
+												</td>
+												<td class="px-3 py-2.5">
+													<div class="flex flex-wrap items-center gap-1.5 font-mono tabular-nums">
+														<span class="font-medium text-foreground">
+															{key.server_count} server{key.server_count === 1 ? '' : 's'}
+														</span>
+														{#if key.has_root_access}
+															<Badge variant="outline" class="border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-800 dark:text-amber-300">
+																root
+															</Badge>
+														{/if}
+														<button
+															type="button"
+															onclick={() => toggleLocations(key.fingerprint_sha256)}
+															aria-expanded={isExpanded}
+															data-testid={`toggle-key-locations-${idx}`}
+															class="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[11px] font-sans text-muted-foreground hover:bg-muted hover:text-foreground"
+														>
+															{#if isExpanded}
+																<ChevronDown class="size-3" aria-hidden="true" />
+															{:else}
+																<ChevronRight class="size-3" aria-hidden="true" />
+															{/if}
+															<span>Locations ({key.locations.length})</span>
+														</button>
+													</div>
+												</td>
+												{#if canClassifyGlobalKeys}
+													<td class="px-4 py-2.5 text-right">
+														<Button
+															type="button"
+															variant="outline"
+															size="sm"
+															class="h-7 px-2.5 text-xs"
+															onclick={() => (classifyTarget = key)}
+															data-testid={`classify-key-btn-${idx}`}
+														>
+															{key.status === 'unclassified' ? 'Classify' : 'Edit'}
+														</Button>
+													</td>
+												{/if}
+											</tr>
+											{#if isExpanded}
+												<tr class="bg-muted/20" data-testid={`fleet-key-locations-${idx}`}>
+													<td colspan={canClassifyGlobalKeys ? 5 : 4} class="px-6 py-3">
+														<div class="space-y-1.5">
+															<div class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+																Observed Placements ({key.locations.length})
+															</div>
+															<div class="divide-y divide-border/60 rounded-md border border-border bg-background">
+																{#each key.locations as loc, lIdx (`${loc.server_id}-${loc.os_user}-${loc.source_path}-${lIdx}`)}
+																	<div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+																		<div class="flex flex-wrap items-center gap-2">
+																			<a
+																				href={`/servers/${loc.server_id}?tab=security`}
+																				class="font-medium text-foreground hover:text-primary hover:underline"
+																			>
+																				{loc.server_name}
+																			</a>
+																			<span class="font-mono text-muted-foreground">{loc.os_user}</span>
+																			{#if loc.os_user === 'root'}
+																				<Badge variant="outline" class="border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-800 dark:text-amber-300">
+																					root
+																				</Badge>
+																			{/if}
+																			<span class="font-mono text-[11px] text-muted-foreground">{loc.source_path}</span>
+																		</div>
+																		<div class="flex flex-wrap items-center gap-2">
+																			{#if loc.options_flags}
+																				<span class="font-mono text-[11px] text-amber-800 dark:text-amber-300">
+																					{loc.options_flags}
+																				</span>
+																			{/if}
+																			{#if loc.comment}
+																				<span class="text-foreground">{loc.comment}</span>
+																			{/if}
+																			<span class="font-mono text-[11px] tabular-nums text-muted-foreground">
+																				Last seen {formatAbsoluteTime(loc.last_seen_at)}
+																			</span>
+																		</div>
+																	</div>
+																{/each}
+															</div>
+														</div>
+													</td>
+												</tr>
+											{/if}
+										{/each}
+									</tbody>
+								</table>
+							</div>
+						{/if}
+					</Card.Content>
+				</Card.Root>
+			</div>
+		{:else if loading && !posture}
 			<Card.Root>
 				<Card.Content class="flex items-center justify-center gap-2 py-14 text-sm text-muted-foreground">
 					<Loader2 class="size-4 animate-spin" aria-hidden="true" />
@@ -362,6 +967,7 @@
 				</Card.Content>
 			</Card.Root>
 		{:else if activeTab === 'hardening'}
+			<!-- Tab 1: Hardening Posture -->
 			<Card.Root data-testid="security-hardening-table-card">
 				<Card.Content class="p-0">
 					{#if filteredHardeningRows.length === 0}
@@ -376,7 +982,7 @@
 								<thead class="border-b border-border bg-muted/30 text-[11px] uppercase tracking-wide text-muted-foreground">
 									<tr>
 										<th class="px-4 py-2.5 font-medium">Server</th>
-										<th class="px-3 py-2.5 font-medium">Grade</th>
+										<th class="px-3 py-2.5 font-medium">Grade &amp; Drift</th>
 										<th class="px-3 py-2.5 font-medium">Score</th>
 										<th class="px-3 py-2.5 font-medium">Open Findings</th>
 										<th class="px-3 py-2.5 font-medium">Coverage</th>
@@ -397,15 +1003,35 @@
 												<div class="font-mono text-[11px] text-muted-foreground">{row.hostname}</div>
 											</td>
 											<td class="px-3 py-2.5">
-												{#if row.security_grade}
-													<Badge variant="outline" class={`font-mono font-semibold ${gradeBadgeClass(row.security_grade)}`}>
-														{row.security_grade}
-													</Badge>
-												{:else}
-													<Badge variant="outline" class="border-border bg-muted/40 text-muted-foreground">
-														Pending
-													</Badge>
-												{/if}
+												<div class="flex flex-wrap items-center gap-1.5">
+													{#if row.security_grade}
+														<Badge variant="outline" class={`font-mono font-semibold ${gradeBadgeClass(row.security_grade)}`}>
+															{row.security_grade}
+														</Badge>
+													{:else}
+														<Badge variant="outline" class="border-border bg-muted/40 text-muted-foreground">
+															Pending
+														</Badge>
+													{/if}
+													{#if row.security_drift_detected}
+														<Badge
+															variant="outline"
+															class="border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-300"
+															data-testid={`drift-pill-${row.server_id}`}
+														>
+															Drift
+														</Badge>
+													{/if}
+													{#if row.security_persistence_drift}
+														<Badge
+															variant="outline"
+															class="border-destructive/40 bg-destructive/10 text-[11px] text-destructive"
+															data-testid={`persistence-pill-${row.server_id}`}
+														>
+															Persistence
+														</Badge>
+													{/if}
+												</div>
 											</td>
 											<td class="px-3 py-2.5 font-mono tabular-nums">
 												{#if row.security_score !== null}
@@ -471,7 +1097,8 @@
 					{/if}
 				</Card.Content>
 			</Card.Root>
-		{:else}
+		{:else if activeTab === 'patches'}
+			<!-- Tab 2: Patch & Reboot Exposure -->
 			<Card.Root data-testid="security-patches-table-card">
 				<Card.Content class="p-0">
 					{#if sortedPatchExposureRows.length === 0}
@@ -571,6 +1198,103 @@
 					{/if}
 				</Card.Content>
 			</Card.Root>
+		{:else}
+			<!-- Tab 4: Persistence Watch -->
+			<Card.Root data-testid="security-persistence-table-card">
+				<Card.Content class="p-0">
+					{#if sortedPersistenceRows.length === 0}
+						<div class="py-12 text-center text-sm text-muted-foreground">
+							{allRows.length === 0
+								? 'No servers in scope yet.'
+								: 'No servers match the active search filter.'}
+						</div>
+					{:else}
+						<div class="overflow-x-auto">
+							<table class="w-full text-left text-xs">
+								<thead class="border-b border-border bg-muted/30 text-[11px] uppercase tracking-wide text-muted-foreground">
+									<tr>
+										<th class="px-4 py-2.5 font-medium">Server</th>
+										<th class="px-3 py-2.5 font-medium">Persistence Status</th>
+										<th class="px-3 py-2.5 font-medium">Posture Drift</th>
+										<th class="px-3 py-2.5 font-medium">Authorized Keys</th>
+										<th class="px-3 py-2.5 font-medium">Grade</th>
+										<th class="px-3 py-2.5 font-medium">Audited</th>
+										<th class="px-4 py-2.5 text-right font-medium">Action</th>
+									</tr>
+								</thead>
+								<tbody class="divide-y divide-border">
+									{#each sortedPersistenceRows as row (row.server_id)}
+										<tr data-testid={`persistence-row-${row.server_id}`}>
+											<td class="px-4 py-2.5">
+												<a
+													href={`/servers/${row.server_id}?tab=security`}
+													class="font-medium text-foreground hover:text-primary hover:underline"
+												>
+													{row.server_name}
+												</a>
+												<div class="font-mono text-[11px] text-muted-foreground">{row.hostname}</div>
+											</td>
+											<td class="px-3 py-2.5">
+												{#if row.security_persistence_drift}
+													<Badge variant="outline" class="border-destructive/40 bg-destructive/10 text-destructive">
+														Changed
+													</Badge>
+												{:else if row.security_audited_at}
+													<Badge variant="outline" class="border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+														Baseline clean
+													</Badge>
+												{:else}
+													<Badge variant="outline" class="border-border bg-muted/40 text-muted-foreground">
+														Pending
+													</Badge>
+												{/if}
+											</td>
+											<td class="px-3 py-2.5">
+												{#if row.security_drift_detected}
+													<Badge variant="outline" class="border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300">
+														Drifted
+													</Badge>
+												{:else if row.security_audited_at}
+													<span class="text-muted-foreground">Clean</span>
+												{:else}
+													<span class="text-muted-foreground">—</span>
+												{/if}
+											</td>
+											<td class="px-3 py-2.5 font-mono tabular-nums text-foreground">
+												{row.authorized_keys_count}
+											</td>
+											<td class="px-3 py-2.5">
+												{#if row.security_grade}
+													<Badge variant="outline" class={`font-mono font-semibold ${gradeBadgeClass(row.security_grade)}`}>
+														{row.security_grade}
+													</Badge>
+												{:else}
+													<span class="text-muted-foreground">Pending</span>
+												{/if}
+											</td>
+											<td class="px-3 py-2.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+												{row.security_audited_at ? formatAbsoluteTime(row.security_audited_at) : 'Never'}
+											</td>
+											<td class="px-4 py-2.5 text-right">
+												<Button
+													type="button"
+													variant="outline"
+													size="sm"
+													class="h-7 px-2.5 text-xs"
+													onclick={() => openInspect(row)}
+													data-testid={`inspect-persistence-${row.server_id}`}
+												>
+													Inspect
+												</Button>
+											</td>
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+						</div>
+					{/if}
+				</Card.Content>
+			</Card.Root>
 		{/if}
 	</div>
 </div>
@@ -581,4 +1305,10 @@
 	{canManageWaivers}
 	onClose={() => (inspectTarget = null)}
 	onUpdated={handleModalUpdated}
+/>
+
+<KnownSSHKeyModal
+	sshKey={classifyTarget}
+	onClose={() => (classifyTarget = null)}
+	onSaved={handleKeyClassified}
 />
