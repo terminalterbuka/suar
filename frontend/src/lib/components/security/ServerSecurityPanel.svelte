@@ -19,10 +19,14 @@
 	} from '@lucide/svelte';
 	import {
 		acceptServerSecurityBaseline,
+		acknowledgeServerAuthWatch,
 		deleteServerSecurityWaiver,
+		formatGuardEngineLabel,
 		formatSecurityApiError,
+		getServerAuthWatch,
 		getServerSecurity,
 		shortSha256,
+		triggerServerAuthWatchScan,
 		triggerServerSecurityAudit,
 		truncateFingerprint,
 		upsertServerSecurityWaiver,
@@ -31,6 +35,7 @@
 		type SecurityCheckStatus,
 		type SecurityFindingSeverity,
 		type SecurityPostureGrade,
+		type ServerAuthWatchResponse,
 		type ServerSecurityResponse,
 		type ServerSecurityWaiver
 	} from '$lib/api/security';
@@ -45,7 +50,8 @@
 		canAudit = false,
 		canManageWaivers = false,
 		compact = false,
-		onUpdated
+		onUpdated,
+		onAuthWatchUpdated
 	}: {
 		serverId: number;
 		serverName?: string;
@@ -53,6 +59,7 @@
 		canManageWaivers?: boolean;
 		compact?: boolean;
 		onUpdated?: (res: ServerSecurityResponse) => void;
+		onAuthWatchUpdated?: (res: ServerAuthWatchResponse) => void;
 	} = $props();
 
 	let loading = $state(false);
@@ -78,7 +85,19 @@
 	let showAllChecks = $state(true);
 	let requestSeq = 0;
 
+	// Auth & Login Watch state (v3.5.0).
+	let authLoading = $state(false);
+	let authError = $state<string | null>(null);
+	let authActionError = $state<string | null>(null);
+	let authActionNotice = $state<string | null>(null);
+	let authWatch = $state<ServerAuthWatchResponse | null>(null);
+	let authScanBusy = $state(false);
+	let authAckBusy = $state(false);
+	let showAuthWatch = $state(true);
+	let authRequestSeq = 0;
+
 	const snapshot = $derived(data?.snapshot ?? null);
+	const authSnapshot = $derived(authWatch?.snapshot ?? null);
 	const authorizedKeys = $derived(snapshot?.authorized_keys ?? []);
 	const persistenceItems = $derived(snapshot?.persistence_items ?? []);
 	const postureDriftEntries = $derived(snapshot?.drift_summary ?? []);
@@ -181,6 +200,25 @@
 		}
 	}
 
+	async function loadAuthWatch(requestedId: number, signal?: AbortSignal): Promise<void> {
+		const seq = ++authRequestSeq;
+		authLoading = true;
+		authError = null;
+		try {
+			const res = await getServerAuthWatch(requestedId, fetch, signal ? { signal } : undefined);
+			if (signal?.aborted || seq !== authRequestSeq || serverId !== requestedId) return;
+			authWatch = res;
+		} catch (err) {
+			if (signal?.aborted || seq !== authRequestSeq || serverId !== requestedId) return;
+			if (err instanceof DOMException && err.name === 'AbortError') return;
+			authError = formatSecurityApiError(err, 'Unable to load auth & login watch telemetry.');
+		} finally {
+			if (!signal?.aborted && seq === authRequestSeq && serverId === requestedId) {
+				authLoading = false;
+			}
+		}
+	}
+
 	$effect(() => {
 		const targetId = serverId;
 		data = null;
@@ -197,16 +235,25 @@
 		baselineBusyScope = null;
 		copiedFp = null;
 		clearCopyTimer();
+		authWatch = null;
+		authError = null;
+		authActionError = null;
+		authActionNotice = null;
+		authScanBusy = false;
+		authAckBusy = false;
 
 		if (!targetId || targetId <= 0) {
 			loading = false;
+			authLoading = false;
 			return;
 		}
 
 		const controller = new AbortController();
 		void loadSecurity(targetId, controller.signal);
+		void loadAuthWatch(targetId, controller.signal);
 		return () => {
 			requestSeq++;
+			authRequestSeq++;
 			controller.abort();
 		};
 	});
@@ -359,6 +406,52 @@
 			}
 		} catch {
 			// Ignore clipboard permission errors in restricted contexts.
+		}
+	}
+
+	async function handleAuthWatchScan(): Promise<void> {
+		const targetId = serverId;
+		if (!targetId || !canAudit || authScanBusy) return;
+		authScanBusy = true;
+		authActionError = null;
+		authActionNotice = null;
+		try {
+			const res = await triggerServerAuthWatchScan(targetId);
+			if (serverId !== targetId) return;
+			authWatch = res;
+			authActionNotice = 'Auth & login watch scan completed.';
+			onAuthWatchUpdated?.(res);
+			if (data) onUpdated?.(data);
+		} catch (err) {
+			if (serverId !== targetId) return;
+			authActionError = formatSecurityApiError(err, 'Unable to run auth watch scan.');
+		} finally {
+			if (serverId === targetId) {
+				authScanBusy = false;
+			}
+		}
+	}
+
+	async function handleAcknowledgeAuthWatch(): Promise<void> {
+		const targetId = serverId;
+		if (!targetId || !canManageWaivers || authAckBusy) return;
+		authAckBusy = true;
+		authActionError = null;
+		authActionNotice = null;
+		try {
+			const res = await acknowledgeServerAuthWatch(targetId);
+			if (serverId !== targetId) return;
+			authWatch = res;
+			authActionNotice = 'Auth anomalies acknowledged and current login baseline trusted.';
+			onAuthWatchUpdated?.(res);
+			if (data) onUpdated?.(data);
+		} catch (err) {
+			if (serverId !== targetId) return;
+			authActionError = formatSecurityApiError(err, 'Unable to acknowledge auth watch anomalies.');
+		} finally {
+			if (serverId === targetId) {
+				authAckBusy = false;
+			}
 		}
 	}
 </script>
@@ -921,6 +1014,381 @@
 					{/each}
 				{/if}
 			</Card.Content>
+		</Card.Root>
+
+		<!-- Auth & Login Watch (v3.5.0) -->
+		<Card.Root data-testid="security-auth-watch-card">
+			<Card.Header class={compact ? 'pb-3' : undefined}>
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<button
+						type="button"
+						class="inline-flex items-center gap-1.5 text-left text-sm font-semibold text-foreground hover:text-primary"
+						onclick={() => (showAuthWatch = !showAuthWatch)}
+						aria-expanded={showAuthWatch}
+						data-testid="toggle-auth-watch-btn"
+					>
+						{#if showAuthWatch}
+							<ChevronDown class="size-4" aria-hidden="true" />
+						{:else}
+							<ChevronRight class="size-4" aria-hidden="true" />
+						{/if}
+						<ShieldAlert class="size-3.5 text-muted-foreground" aria-hidden="true" />
+						<span>Auth &amp; Login Watch</span>
+					</button>
+					<div class="flex flex-wrap items-center gap-1.5">
+						{#if authSnapshot?.anomaly_detected}
+							<Badge
+								variant="outline"
+								class="border-destructive/40 bg-destructive/10 font-mono text-[11px] tabular-nums text-destructive"
+								data-testid="auth-watch-anomaly-count-badge"
+							>
+								{authSnapshot.anomalies.length} anomal{authSnapshot.anomalies.length === 1 ? 'y' : 'ies'}
+							</Badge>
+						{:else if authWatch?.audited}
+							<Badge
+								variant="outline"
+								class="border-emerald-500/30 bg-emerald-500/10 text-[11px] text-emerald-700 dark:text-emerald-300"
+							>
+								Clean
+							</Badge>
+						{/if}
+						{#if authSnapshot?.log_source_restricted}
+							<Badge
+								variant="outline"
+								class="border-border bg-muted/50 text-[11px] text-muted-foreground"
+								data-testid="auth-log-restricted-badge"
+							>
+								Restricted (non-root)
+							</Badge>
+						{/if}
+						{#if canAudit}
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								class="h-7 px-2.5 text-xs"
+								disabled={authScanBusy}
+								onclick={() => void handleAuthWatchScan()}
+								data-testid="auth-watch-scan-now-btn"
+							>
+								{#if authScanBusy}
+									<Loader2 class="mr-1.5 size-3 animate-spin" aria-hidden="true" />
+									Scanning…
+								{:else}
+									<RefreshCw class="mr-1.5 size-3" aria-hidden="true" />
+									Scan Now
+								{/if}
+							</Button>
+						{/if}
+					</div>
+				</div>
+			</Card.Header>
+
+			{#if showAuthWatch}
+				<Card.Content class="space-y-4">
+					{#if authActionError}
+						<div
+							role="alert"
+							data-testid="auth-watch-action-error"
+							class="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+						>
+							<AlertCircle class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+							<span>{authActionError}</span>
+						</div>
+					{/if}
+
+					{#if authActionNotice}
+						<div
+							role="status"
+							data-testid="auth-watch-action-notice"
+							class="flex items-start gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300"
+						>
+							<CheckCircle2 class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+							<span>{authActionNotice}</span>
+						</div>
+					{/if}
+
+					{#if authLoading && !authWatch}
+						<div class="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground">
+							<Loader2 class="size-4 animate-spin" aria-hidden="true" />
+							<span>Loading auth &amp; login watch telemetry…</span>
+						</div>
+					{:else if authError && !authWatch}
+						<div
+							role="alert"
+							class="flex items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+						>
+							<span>{authError}</span>
+							<Button type="button" variant="outline" size="sm" class="h-7 text-xs" onclick={() => void loadAuthWatch(serverId)}>
+								Retry
+							</Button>
+						</div>
+					{:else if authWatch && !authWatch.audited}
+						<div class="flex flex-col items-center justify-center gap-2 py-6 text-center" data-testid="auth-watch-unaudited">
+							<p class="text-xs text-muted-foreground">
+								No auth &amp; login watch scan recorded yet. Suar scans automatically every 15 minutes.
+							</p>
+						</div>
+					{:else if authSnapshot}
+						<!-- Anomaly Banner -->
+						{#if authSnapshot.anomaly_detected}
+							<div
+								role="region"
+								aria-label="Auth watch anomalies"
+								data-testid="auth-watch-anomaly-banner"
+								class="space-y-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3.5"
+							>
+								<div class="flex flex-wrap items-start justify-between gap-3">
+									<div class="space-y-0.5">
+										<div class="flex items-center gap-2 text-sm font-semibold text-destructive">
+											<AlertTriangle class="size-4 shrink-0" aria-hidden="true" />
+											<span>Authentication Anomalies Detected</span>
+										</div>
+										<p class="text-xs text-destructive/90">
+											Review unfamiliar login source IPs, new Linux accounts, or guard status drops before trusting the baseline.
+										</p>
+									</div>
+									{#if canManageWaivers}
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											disabled={authAckBusy}
+											onclick={() => void handleAcknowledgeAuthWatch()}
+											data-testid="auth-watch-ack-btn"
+											class="h-8 bg-background/80 text-xs"
+										>
+											{#if authAckBusy}
+												<Loader2 class="mr-1.5 size-3.5 animate-spin" aria-hidden="true" />
+												Acknowledging…
+											{:else}
+												<CheckCircle2 class="mr-1.5 size-3.5" aria-hidden="true" />
+												Acknowledge &amp; Trust
+											{/if}
+										</Button>
+									{/if}
+								</div>
+
+								<ul class="space-y-2">
+									{#each authSnapshot.anomalies as anom, idx (`${anom.code}-${anom.subject ?? ''}-${idx}`)}
+										<li class="space-y-1 rounded border border-border/70 bg-background/90 p-2.5 text-xs">
+											<div class="flex flex-wrap items-center gap-1.5">
+												<Badge variant="outline" class={`text-[10px] uppercase ${severityBadgeClass(anom.severity)}`}>
+													{anom.severity}
+												</Badge>
+												<span class="font-medium text-foreground">{anom.title}</span>
+												{#if anom.subject}
+													<span class="font-mono text-[11px] text-muted-foreground">{anom.subject}</span>
+												{/if}
+											</div>
+											<p class="text-foreground">{anom.detail}</p>
+											<p class="font-mono text-[11px] text-muted-foreground">{anom.remediation}</p>
+										</li>
+									{/each}
+								</ul>
+							</div>
+						{/if}
+
+						<!-- Traffic & Guard Summary -->
+						<dl class="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+							<div class="rounded-md border border-border/70 bg-muted/20 p-2.5">
+								<dt class="text-muted-foreground">Failed Logins (1h / 24h)</dt>
+								<dd class="mt-0.5 font-mono font-medium tabular-nums text-foreground">
+									{#if authSnapshot.log_source_restricted}
+										<span class="text-muted-foreground">Restricted (wtmp only)</span>
+									{:else}
+										{authSnapshot.failed_logins_1h} / {authSnapshot.failed_logins_24h}
+									{/if}
+								</dd>
+							</div>
+							<div class="rounded-md border border-border/70 bg-muted/20 p-2.5">
+								<dt class="text-muted-foreground">Accepted Logins (24h)</dt>
+								<dd class="mt-0.5 font-mono font-medium tabular-nums text-foreground">
+									{authSnapshot.accepted_logins_24h}
+								</dd>
+							</div>
+							<div class="rounded-md border border-border/70 bg-muted/20 p-2.5">
+								<dt class="text-muted-foreground">Log Source</dt>
+								<dd class="mt-0.5 font-mono text-foreground">
+									{authSnapshot.log_source || 'wtmp_only'}
+								</dd>
+							</div>
+							<div class="rounded-md border border-border/70 bg-muted/20 p-2.5">
+								<dt class="text-muted-foreground">Brute-Force Guard</dt>
+								<dd class="mt-0.5 space-y-1">
+									<div class="flex flex-wrap items-center gap-1.5 font-mono tabular-nums">
+										<span class="font-medium text-foreground">
+											{formatGuardEngineLabel(authSnapshot.guard_status.engine)}
+										</span>
+										{#if authSnapshot.guard_status.restricted}
+											<Badge
+												variant="outline"
+												class="border-border bg-muted/50 text-[10px] text-muted-foreground"
+												data-testid="auth-guard-restricted-badge"
+											>
+												Restricted
+											</Badge>
+										{:else if authSnapshot.guard_status.active}
+											<Badge variant="outline" class="border-emerald-500/30 bg-emerald-500/10 text-[10px] text-emerald-700 dark:text-emerald-300">
+												Active · {authSnapshot.guard_status.banned_count} banned
+											</Badge>
+										{:else}
+											<Badge variant="outline" class="border-border bg-muted/40 text-[10px] text-muted-foreground">
+												Inactive
+											</Badge>
+										{/if}
+									</div>
+									{#if authSnapshot.guard_status.jails && authSnapshot.guard_status.jails.length > 0}
+										<div class="truncate font-mono text-[11px] text-muted-foreground" title={authSnapshot.guard_status.jails.join(', ')}>
+											Jails: {authSnapshot.guard_status.jails.join(', ')}
+										</div>
+									{/if}
+									{#if authSnapshot.guard_status.note}
+										<div class="text-[11px] text-muted-foreground">{authSnapshot.guard_status.note}</div>
+									{/if}
+								</dd>
+							</div>
+						</dl>
+
+						<!-- New Linux Users Detected -->
+						{#if authSnapshot.new_users_detected.length > 0}
+							<div class="space-y-2 rounded-md border border-destructive/30 bg-destructive/5 p-3" data-testid="auth-watch-new-users">
+								<div class="text-xs font-semibold text-destructive">
+									New Linux Users Detected ({authSnapshot.new_users_detected.length})
+								</div>
+								<div class="overflow-x-auto">
+									<table class="w-full text-left text-xs">
+										<thead class="border-b border-border text-[11px] uppercase tracking-wide text-muted-foreground">
+											<tr>
+												<th class="py-1.5 pr-3 font-medium">Username</th>
+												<th class="py-1.5 pr-3 font-medium">UID</th>
+												<th class="py-1.5 pr-3 font-medium">Shell</th>
+												<th class="py-1.5 font-medium">Source</th>
+											</tr>
+										</thead>
+										<tbody class="divide-y divide-border/60">
+											{#each authSnapshot.new_users_detected as nu (`${nu.username}-${nu.uid}`)}
+												<tr>
+													<td class="py-1.5 pr-3 font-mono font-medium text-foreground">{nu.username}</td>
+													<td class="py-1.5 pr-3 font-mono tabular-nums">
+														{#if nu.uid === 0}
+															<Badge
+																variant="outline"
+																class="border-destructive/40 bg-destructive/10 text-[10px] text-destructive"
+																data-testid="auth-new-user-uid0-badge"
+															>
+																UID 0 · critical
+															</Badge>
+														{:else}
+															<span class="text-foreground">{nu.uid}</span>
+														{/if}
+													</td>
+													<td class="py-1.5 pr-3 font-mono text-muted-foreground">{nu.shell || '—'}</td>
+													<td class="py-1.5 font-mono text-muted-foreground">{nu.source}</td>
+												</tr>
+											{/each}
+										</tbody>
+									</table>
+								</div>
+							</div>
+						{/if}
+
+						<div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+							<!-- Recent Accepted Logins -->
+							<div class="rounded-md border border-border" data-testid="auth-watch-recent-logins">
+								<div class="border-b border-border bg-muted/30 px-3 py-2 text-xs font-medium text-foreground">
+									Recent Accepted Logins ({authSnapshot.recent_logins.length})
+								</div>
+								{#if authSnapshot.recent_logins.length === 0}
+									<div class="px-3 py-5 text-center text-xs text-muted-foreground">
+										No accepted logins observed in the last 24 hours.
+									</div>
+								{:else}
+									<div class="overflow-x-auto">
+										<table class="w-full text-left text-xs">
+											<thead class="border-b border-border/70 text-[11px] uppercase tracking-wide text-muted-foreground">
+												<tr>
+													<th class="px-3 py-1.5 font-medium">User</th>
+													<th class="px-2 py-1.5 font-medium">Source IP</th>
+													<th class="px-2 py-1.5 font-medium">Method</th>
+													<th class="px-3 py-1.5 font-medium">Observed</th>
+												</tr>
+											</thead>
+											<tbody class="divide-y divide-border/60">
+												{#each authSnapshot.recent_logins as login, idx (`${login.os_user}-${login.source_ip}-${idx}`)}
+													<tr>
+														<td class="px-3 py-1.5 font-mono font-medium text-foreground">{login.os_user}</td>
+														<td class="px-2 py-1.5 font-mono">
+															<div class="flex flex-wrap items-center gap-1">
+																<span class="text-foreground">{login.source_ip}</span>
+																{#if login.is_new_ip}
+																	<Badge variant="outline" class="border-destructive/40 bg-destructive/10 text-[10px] text-destructive">
+																		New IP
+																	</Badge>
+																{/if}
+																{#if login.is_trusted}
+																	<Badge variant="outline" class="border-emerald-500/30 bg-emerald-500/10 text-[10px] text-emerald-700 dark:text-emerald-300">
+																		Trusted CIDR
+																	</Badge>
+																{/if}
+															</div>
+														</td>
+														<td class="px-2 py-1.5 font-mono text-muted-foreground">{login.auth_method || 'ssh'}</td>
+														<td class="px-3 py-1.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+															{login.observed_at || '—'}
+														</td>
+													</tr>
+												{/each}
+											</tbody>
+										</table>
+									</div>
+								{/if}
+							</div>
+
+							<!-- Top Failed Source IPs -->
+							<div class="rounded-md border border-border" data-testid="auth-watch-top-failed-ips">
+								<div class="border-b border-border bg-muted/30 px-3 py-2 text-xs font-medium text-foreground">
+									Top Failed Source IPs ({authSnapshot.top_failed_ips.length})
+								</div>
+								{#if authSnapshot.log_source_restricted}
+									<div class="px-3 py-5 text-center text-xs text-muted-foreground">
+										Auth logs are unreadable under the non-root SSH account; failed login IP counters are unavailable.
+									</div>
+								{:else if authSnapshot.top_failed_ips.length === 0}
+									<div class="px-3 py-5 text-center text-xs text-muted-foreground">
+										No failed SSH login attempts observed in the last 24 hours.
+									</div>
+								{:else}
+									<div class="overflow-x-auto">
+										<table class="w-full text-left text-xs">
+											<thead class="border-b border-border/70 text-[11px] uppercase tracking-wide text-muted-foreground">
+												<tr>
+													<th class="px-3 py-1.5 font-medium">Source IP</th>
+													<th class="px-2 py-1.5 text-right font-medium">1h</th>
+													<th class="px-3 py-1.5 text-right font-medium">24h</th>
+												</tr>
+											</thead>
+											<tbody class="divide-y divide-border/60">
+												{#each authSnapshot.top_failed_ips as item (item.ip)}
+													<tr>
+														<td class="px-3 py-1.5 font-mono text-foreground">{item.ip}</td>
+														<td class="px-2 py-1.5 text-right font-mono tabular-nums text-foreground">{item.count_1h}</td>
+														<td class="px-3 py-1.5 text-right font-mono tabular-nums text-muted-foreground">{item.count_24h}</td>
+													</tr>
+												{/each}
+											</tbody>
+										</table>
+									</div>
+								{/if}
+							</div>
+						</div>
+
+						<p class="font-mono text-[11px] tabular-nums text-muted-foreground">
+							Auth watch scanned {formatAbsoluteTime(authSnapshot.audited_at)}
+						</p>
+					{/if}
+				</Card.Content>
+			{/if}
 		</Card.Root>
 
 		<!-- Authorized Keys on Server -->

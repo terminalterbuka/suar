@@ -1,11 +1,17 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+	createTrustedCIDR,
 	deleteKnownSSHKey,
+	deleteTrustedCIDR,
+	getFleetAuthWatch,
 	getFleetAuthorizedKeys,
 	getFleetSecurityPosture,
+	getServerAuthWatch,
 	getServerSecurity,
+	listTrustedCIDRs,
 	upsertKnownSSHKey,
+	type FleetAuthWatchResponse,
 	type FleetAuthorizedKeysResponse,
 	type FleetSecurityPostureResponse
 } from '$lib/api/security';
@@ -36,11 +42,81 @@ vi.mock('$lib/api/security', async (importOriginal) => {
 		...actual,
 		getFleetSecurityPosture: vi.fn(),
 		getServerSecurity: vi.fn(),
+		getServerAuthWatch: vi.fn(),
 		getFleetAuthorizedKeys: vi.fn(),
 		upsertKnownSSHKey: vi.fn(),
-		deleteKnownSSHKey: vi.fn()
+		deleteKnownSSHKey: vi.fn(),
+		getFleetAuthWatch: vi.fn(),
+		listTrustedCIDRs: vi.fn(),
+		createTrustedCIDR: vi.fn(),
+		deleteTrustedCIDR: vi.fn()
 	};
 });
+
+const sampleFleetAuthWatch: FleetAuthWatchResponse = {
+	summary: {
+		total_servers: 3,
+		scanned_servers: 3,
+		servers_with_anomalies: 1,
+		total_failed_logins_1h: 72,
+		total_accepted_logins_24h: 8,
+		servers_without_guard: 1,
+		trusted_cidrs_count: 1
+	},
+	servers: [
+		{
+			server_id: 10,
+			server_name: 'db-01',
+			hostname: '10.0.0.10',
+			auth_anomaly_detected: true,
+			auth_failed_logins_1h: 70,
+			failed_logins_24h: 180,
+			accepted_logins_24h: 3,
+			log_source: 'journalctl',
+			log_source_restricted: false,
+			auth_guard_engine: 'fail2ban',
+			guard_active: true,
+			guard_restricted: false,
+			guard_banned_count: 12,
+			anomalies_count: 2,
+			auth_audited_at: '2026-12-31T08:00:00Z'
+		},
+		{
+			server_id: 20,
+			server_name: 'web-01',
+			hostname: '10.0.0.20',
+			auth_anomaly_detected: false,
+			auth_failed_logins_1h: 2,
+			failed_logins_24h: 5,
+			accepted_logins_24h: 4,
+			log_source: 'auth.log',
+			log_source_restricted: false,
+			auth_guard_engine: 'none',
+			guard_active: false,
+			guard_restricted: false,
+			guard_banned_count: 0,
+			anomalies_count: 0,
+			auth_audited_at: '2026-12-31T08:05:00Z'
+		},
+		{
+			server_id: 30,
+			server_name: 'edge-01',
+			hostname: '10.0.0.30',
+			auth_anomaly_detected: false,
+			auth_failed_logins_1h: 0,
+			failed_logins_24h: 0,
+			accepted_logins_24h: 1,
+			log_source: 'wtmp_only',
+			log_source_restricted: true,
+			auth_guard_engine: 'lfd',
+			guard_active: true,
+			guard_restricted: true,
+			guard_banned_count: 0,
+			anomalies_count: 0,
+			auth_audited_at: '2026-12-31T08:10:00Z'
+		}
+	]
+};
 
 const sampleFleetPosture: FleetSecurityPostureResponse = {
 	summary: {
@@ -192,6 +268,12 @@ describe('/security page', () => {
 			audited: false,
 			snapshot: null,
 			waivers: []
+		});
+		vi.mocked(getServerAuthWatch).mockResolvedValue({
+			server_id: 10,
+			audited: false,
+			snapshot: null,
+			known_login_ips: []
 		});
 
 		render(SecurityPage);
@@ -359,5 +441,115 @@ describe('/security page', () => {
 		await screen.findByTestId('fleet-key-row-0');
 		expect(screen.queryByTestId('classify-key-btn-0')).toBeNull();
 		expect(screen.getByTestId('keys-scoped-operator-note')).toHaveTextContent('unrestricted server scope');
+	});
+
+	it('renders Tab 5 Auth Watch with filters and TrustedCIDRsModal (create, delete, anti-XSS, and RBAC/scope guards)', async () => {
+		const xssLabel = '<img src=x onerror=alert(1)>';
+		vi.mocked(getFleetSecurityPosture).mockResolvedValue(sampleFleetPosture);
+		vi.mocked(getFleetAuthWatch).mockResolvedValue(sampleFleetAuthWatch);
+		vi.mocked(listTrustedCIDRs).mockResolvedValue({
+			cidrs: [
+				{
+					id: 1,
+					cidr: '100.64.0.0/10',
+					label: xssLabel,
+					created_at: '2026-12-30T10:00:00Z'
+				}
+			]
+		});
+		vi.mocked(createTrustedCIDR).mockResolvedValue({
+			cidr: {
+				id: 2,
+				cidr: '203.0.113.0/24',
+				label: 'Office NAT',
+				created_at: '2026-12-31T10:00:00Z'
+			},
+			affected_server_ids: [10]
+		});
+		vi.mocked(deleteTrustedCIDR).mockResolvedValue({ id: 1, deleted: true });
+
+		const { container, unmount } = render(SecurityPage);
+		await screen.findByTestId('kpi-fleet-posture');
+
+		// Switch to Tab 5 Auth Watch
+		await fireEvent.click(screen.getByTestId('security-tab-auth'));
+		expect(await screen.findByTestId('auth-row-10')).toHaveTextContent('Anomaly (2)');
+		expect(screen.getByTestId('auth-row-10')).toHaveTextContent('Fail2ban · 12 banned');
+		expect(screen.getByTestId('auth-row-20')).toHaveTextContent('Clean');
+		expect(screen.getByTestId('auth-row-30')).toHaveTextContent('Restricted');
+
+		// Filter chip: Anomalies -> db-01 only
+		await fireEvent.click(screen.getByTestId('auth-filter-anomalies'));
+		expect(screen.getByTestId('auth-row-10')).toBeTruthy();
+		expect(screen.queryByTestId('auth-row-20')).toBeNull();
+		await fireEvent.click(screen.getByTestId('auth-filter-anomalies'));
+
+		// Filter chip: No Guard -> web-01 only
+		await fireEvent.click(screen.getByTestId('auth-filter-no-guard'));
+		expect(screen.getByTestId('auth-row-20')).toBeTruthy();
+		expect(screen.queryByTestId('auth-row-10')).toBeNull();
+		await fireEvent.click(screen.getByTestId('auth-filter-no-guard'));
+
+		// Open TrustedCIDRsModal as admin: anti-XSS check + create + delete
+		await fireEvent.click(screen.getByTestId('open-trusted-cidrs-btn'));
+		expect(await screen.findByTestId('trusted-cidrs-modal')).toBeTruthy();
+		expect(await screen.findByTestId('trusted-cidr-row-1')).toHaveTextContent(xssLabel);
+		expect(container.querySelectorAll('img').length).toBe(0);
+
+		await fireEvent.input(screen.getByLabelText(/CIDR Prefix/i), {
+			target: { value: '203.0.113.0/24' }
+		});
+		await fireEvent.input(screen.getByLabelText(/Label/i), {
+			target: { value: 'Office NAT' }
+		});
+		await fireEvent.click(screen.getByTestId('trusted-cidr-add-btn'));
+		await waitFor(() => {
+			expect(createTrustedCIDR).toHaveBeenCalledWith({
+				cidr: '203.0.113.0/24',
+				label: 'Office NAT'
+			});
+		});
+
+		await fireEvent.click(screen.getByTestId('remove-trusted-cidr-1'));
+		await waitFor(() => {
+			expect(deleteTrustedCIDR).toHaveBeenCalledWith(1);
+		});
+		unmount();
+
+		// Viewer: TrustedCIDRsModal is strictly read-only
+		mockUserState.user = {
+			id: 2,
+			username: 'viewer',
+			role: 'viewer',
+			accessScope: 'all',
+			permissions: ['servers.read']
+		};
+		const { unmount: unmountViewer } = render(SecurityPage);
+		await screen.findByTestId('kpi-fleet-posture');
+		await fireEvent.click(screen.getByTestId('security-tab-auth'));
+		await screen.findByTestId('auth-row-10');
+		await fireEvent.click(screen.getByTestId('open-trusted-cidrs-btn'));
+		await screen.findByTestId('trusted-cidr-row-1');
+		expect(screen.queryByTestId('trusted-cidrs-add-form')).toBeNull();
+		expect(screen.queryByTestId('remove-trusted-cidr-1')).toBeNull();
+		unmountViewer();
+
+		// Scoped operator: TrustedCIDRsModal is read-only with scoped note
+		mockUserState.user = {
+			id: 3,
+			username: 'ops-scoped',
+			role: 'operator',
+			accessScope: 'restricted',
+			permissions: ['servers.read', 'servers.connect', 'servers.update']
+		};
+		render(SecurityPage);
+		await screen.findByTestId('kpi-fleet-posture');
+		await fireEvent.click(screen.getByTestId('security-tab-auth'));
+		await screen.findByTestId('auth-row-10');
+		await fireEvent.click(screen.getByTestId('open-trusted-cidrs-btn'));
+		await screen.findByTestId('trusted-cidr-row-1');
+		expect(screen.queryByTestId('trusted-cidrs-add-form')).toBeNull();
+		expect(screen.queryByTestId('remove-trusted-cidr-1')).toBeNull();
+		expect(screen.getByTestId('trusted-cidrs-scoped-note')).toHaveTextContent('unrestricted server scope');
 	});
 });

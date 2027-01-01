@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { ServerSecurityResponse } from '$lib/api/security';
+	import type { ServerAuthWatchResponse, ServerSecurityResponse } from '$lib/api/security';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
 	import ModalShell from '$lib/components/ui/ModalShell.svelte';
@@ -10,13 +10,15 @@
 		canAudit = false,
 		canManageWaivers = false,
 		onClose,
-		onUpdated
+		onUpdated,
+		onAuthWatchUpdated
 	}: {
 		server: { id: number; name: string; hostname: string } | null;
 		canAudit?: boolean;
 		canManageWaivers?: boolean;
 		onClose: () => void;
 		onUpdated?: (res: ServerSecurityResponse) => void;
+		onAuthWatchUpdated?: (res: ServerAuthWatchResponse) => void;
 	} = $props();
 </script>
 
@@ -38,6 +40,7 @@
 				{canManageWaivers}
 				compact={true}
 				{onUpdated}
+				{onAuthWatchUpdated}
 			/>
 		</Card.Content>
 		<Card.Footer class="flex justify-end gap-2 border-t border-border pt-3">

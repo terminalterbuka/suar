@@ -3,10 +3,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	SecurityApiError,
 	acceptServerSecurityBaseline,
+	acknowledgeServerAuthWatch,
 	deleteServerSecurityWaiver,
+	getServerAuthWatch,
 	getServerSecurity,
+	triggerServerAuthWatchScan,
 	triggerServerSecurityAudit,
 	upsertServerSecurityWaiver,
+	type ServerAuthWatchResponse,
 	type ServerSecurityResponse
 } from '$lib/api/security';
 import ServerSecurityPanel from './ServerSecurityPanel.svelte';
@@ -19,9 +23,81 @@ vi.mock('$lib/api/security', async (importOriginal) => {
 		triggerServerSecurityAudit: vi.fn(),
 		upsertServerSecurityWaiver: vi.fn(),
 		deleteServerSecurityWaiver: vi.fn(),
-		acceptServerSecurityBaseline: vi.fn()
+		acceptServerSecurityBaseline: vi.fn(),
+		getServerAuthWatch: vi.fn(),
+		triggerServerAuthWatchScan: vi.fn(),
+		acknowledgeServerAuthWatch: vi.fn()
 	};
 });
+
+function makeAuthWatchResponse(overrides: Partial<ServerAuthWatchResponse> = {}): ServerAuthWatchResponse {
+	return {
+		server_id: 7,
+		audited: true,
+		snapshot: {
+			server_id: 7,
+			log_source: 'journalctl',
+			log_source_restricted: false,
+			failed_logins_1h: 62,
+			failed_logins_24h: 145,
+			accepted_logins_24h: 3,
+			top_failed_ips: [{ ip: '198.51.100.77', count_1h: 40, count_24h: 90 }],
+			recent_logins: [
+				{
+					os_user: 'root',
+					source_ip: '203.0.113.99',
+					auth_method: 'publickey',
+					observed_at: '2026-12-31T08:00:00Z',
+					is_new_ip: true,
+					is_trusted: false
+				},
+				{
+					os_user: 'ops',
+					source_ip: '100.64.0.10',
+					auth_method: 'publickey',
+					observed_at: '2026-12-31T07:30:00Z',
+					is_new_ip: false,
+					is_trusted: true
+				}
+			],
+			new_users_detected: [
+				{ username: 'shadowroot', uid: 0, shell: '/bin/sh', source: 'passwd_diff' }
+			],
+			guard_status: {
+				engine: 'fail2ban',
+				active: true,
+				restricted: false,
+				banned_count: 8,
+				jails: ['sshd'],
+				note: ''
+			},
+			anomalies: [
+				{
+					code: 'auth.new_login_ip',
+					severity: 'critical',
+					title: 'Root login from new IP 203.0.113.99',
+					detail: 'Successful publickey login for root from unseen IP.',
+					subject: '203.0.113.99',
+					remediation: 'Verify and acknowledge or block the IP.'
+				},
+				{
+					code: 'auth.new_linux_user',
+					severity: 'critical',
+					title: 'New UID 0 account detected: shadowroot',
+					detail: 'Account shadowroot (UID 0) added outside baseline.',
+					subject: 'shadowroot',
+					remediation: 'Remove unexpected UID 0 account.'
+				}
+			],
+			anomaly_detected: true,
+			baseline_initialized: true,
+			audited_at: '2026-12-31T08:05:00Z',
+			updated_at: '2026-12-31T08:05:00Z'
+		},
+		known_login_ips: [],
+		...overrides
+	};
+}
 
 function makeAuditedResponse(overrides: Partial<ServerSecurityResponse> = {}): ServerSecurityResponse {
 	return {
@@ -163,6 +239,12 @@ describe('ServerSecurityPanel', () => {
 	});
 
 	it('renders unaudited state with Run First Audit for operator and read-only for viewer', async () => {
+		vi.mocked(getServerAuthWatch).mockResolvedValue({
+			server_id: 7,
+			audited: false,
+			snapshot: null,
+			known_login_ips: []
+		});
 		vi.mocked(getServerSecurity).mockResolvedValue({
 			server_id: 7,
 			audited: false,
@@ -185,6 +267,12 @@ describe('ServerSecurityPanel', () => {
 	});
 
 	it('renders full posture, handles Audit Now (success, 429 cooldown, 502 preservation), and enforces viewer RBAC', async () => {
+		vi.mocked(getServerAuthWatch).mockResolvedValue({
+			server_id: 7,
+			audited: false,
+			snapshot: null,
+			known_login_ips: []
+		});
 		const initial = makeAuditedResponse();
 		vi.mocked(getServerSecurity).mockResolvedValue(initial);
 
@@ -241,6 +329,12 @@ describe('ServerSecurityPanel', () => {
 	});
 
 	it('renders Posture & Persistence Drift banners, accepts baselines by scope, and enforces viewer read-only', async () => {
+		vi.mocked(getServerAuthWatch).mockResolvedValue({
+			server_id: 7,
+			audited: false,
+			snapshot: null,
+			known_login_ips: []
+		});
 		const drifted = makeAuditedResponse();
 		drifted.snapshot!.drift_detected = true;
 		drifted.snapshot!.drift_summary = [
@@ -329,6 +423,12 @@ describe('ServerSecurityPanel', () => {
 	});
 
 	it('validates waiver reason length, submits waiver, and revokes waiver', async () => {
+		vi.mocked(getServerAuthWatch).mockResolvedValue({
+			server_id: 7,
+			audited: false,
+			snapshot: null,
+			known_login_ips: []
+		});
 		const initial = makeAuditedResponse();
 		vi.mocked(getServerSecurity).mockResolvedValue(initial);
 
@@ -377,7 +477,7 @@ describe('ServerSecurityPanel', () => {
 		expect(screen.getByTestId('security-grade-badge')).toHaveTextContent('F');
 	});
 
-	it('escapes untrusted XSS payloads across posture, drift, keys, and persistence with zero injected <img> elements', async () => {
+	it('escapes untrusted XSS payloads across posture, drift, keys, persistence, and auth watch with zero injected <img> elements', async () => {
 		const xss = '<img src=x onerror=alert(1)>';
 		const resp = makeAuditedResponse();
 		resp.snapshot!.patch_exposure.os_pretty = xss;
@@ -391,12 +491,79 @@ describe('ServerSecurityPanel', () => {
 		resp.waivers[0].reason = xss;
 		vi.mocked(getServerSecurity).mockResolvedValue(resp);
 
+		const authResp = makeAuthWatchResponse();
+		authResp.snapshot!.recent_logins[0].os_user = xss;
+		authResp.snapshot!.anomalies[0].detail = xss;
+		authResp.snapshot!.guard_status.note = xss;
+		authResp.snapshot!.new_users_detected[0].username = xss;
+		vi.mocked(getServerAuthWatch).mockResolvedValue(authResp);
+
 		const { container } = render(ServerSecurityPanel, {
 			props: { serverId: 7, canAudit: false, canManageWaivers: false }
 		});
 
 		await screen.findByTestId('security-summary-header');
+		await screen.findByTestId('auth-watch-anomaly-banner');
 		expect(container.querySelectorAll('img').length).toBe(0);
-		expect(screen.getAllByText(xss).length).toBeGreaterThanOrEqual(6);
+		expect(screen.getAllByText(xss).length).toBeGreaterThanOrEqual(10);
+	});
+
+	it('renders Auth & Login Watch anomalies, restricted badges, Scan Now (429/502/success), Acknowledge & Trust, and viewer RBAC', async () => {
+		vi.mocked(getServerSecurity).mockResolvedValue(makeAuditedResponse());
+		const authInitial = makeAuthWatchResponse();
+		authInitial.snapshot!.log_source_restricted = true;
+		authInitial.snapshot!.guard_status.restricted = true;
+		vi.mocked(getServerAuthWatch).mockResolvedValue(authInitial);
+
+		const onUpdated = vi.fn();
+		const { unmount } = render(ServerSecurityPanel, {
+			props: { serverId: 7, serverName: 'app-01', canAudit: true, canManageWaivers: true, onUpdated }
+		});
+
+		expect(await screen.findByTestId('auth-watch-anomaly-banner')).toHaveTextContent('203.0.113.99');
+		expect(screen.getByTestId('auth-log-restricted-badge')).toHaveTextContent('Restricted (non-root)');
+		expect(screen.getByTestId('auth-guard-restricted-badge')).toHaveTextContent('Restricted');
+		expect(screen.getByTestId('auth-new-user-uid0-badge')).toHaveTextContent('UID 0 · critical');
+		expect(screen.getByTestId('auth-watch-recent-logins')).toHaveTextContent('New IP');
+		expect(screen.getByTestId('auth-watch-recent-logins')).toHaveTextContent('Trusted CIDR');
+
+		// 429 cooldown preserves snapshot
+		vi.mocked(triggerServerAuthWatchScan).mockRejectedValueOnce(
+			new SecurityApiError(429, 'rate_limited', 'cooldown', 38)
+		);
+		await fireEvent.click(screen.getByTestId('auth-watch-scan-now-btn'));
+		expect(await screen.findByTestId('auth-watch-action-error')).toHaveTextContent('38s');
+		expect(screen.getByTestId('auth-watch-anomaly-banner')).toBeTruthy();
+
+		// 502 preserves snapshot
+		vi.mocked(triggerServerAuthWatchScan).mockRejectedValueOnce(
+			new SecurityApiError(502, 'ssh_audit_failed', 'ssh failed')
+		);
+		await fireEvent.click(screen.getByTestId('auth-watch-scan-now-btn'));
+		expect(await screen.findByTestId('auth-watch-action-error')).toHaveTextContent('Previous snapshot was preserved');
+		expect(screen.getByTestId('auth-watch-anomaly-banner')).toBeTruthy();
+
+		// Acknowledge & Trust clears anomalies and invokes onUpdated
+		const acked = makeAuthWatchResponse();
+		acked.snapshot!.anomaly_detected = false;
+		acked.snapshot!.anomalies = [];
+		acked.snapshot!.new_users_detected = [];
+		vi.mocked(acknowledgeServerAuthWatch).mockResolvedValueOnce(acked);
+
+		await fireEvent.click(screen.getByTestId('auth-watch-ack-btn'));
+		await waitFor(() => {
+			expect(acknowledgeServerAuthWatch).toHaveBeenCalledWith(7);
+		});
+		expect(screen.queryByTestId('auth-watch-anomaly-banner')).toBeNull();
+		expect(onUpdated).toHaveBeenCalledTimes(1);
+		unmount();
+
+		// Viewer sees Auth Watch read-only with ZERO Scan Now or Acknowledge buttons
+		render(ServerSecurityPanel, {
+			props: { serverId: 7, serverName: 'app-01', canAudit: false, canManageWaivers: false }
+		});
+		expect(await screen.findByTestId('auth-watch-anomaly-banner')).toBeTruthy();
+		expect(screen.queryByTestId('auth-watch-scan-now-btn')).toBeNull();
+		expect(screen.queryByTestId('auth-watch-ack-btn')).toBeNull();
 	});
 });

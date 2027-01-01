@@ -124,6 +124,10 @@ const (
 	ActionServerSecurityBaselineAccepted = "server.security_baseline_accepted"
 	ActionSecuritySSHKeyClassified       = "security.ssh_key_classified"
 	ActionSecuritySSHKeyUnclassified     = "security.ssh_key_unclassified"
+	ActionServerAuthWatchScanned         = "server.auth_watch_scanned"
+	ActionServerAuthWatchAcknowledged    = "server.auth_watch_acknowledged"
+	ActionSecurityTrustedCIDRCreated     = "security.trusted_cidr_created"
+	ActionSecurityTrustedCIDRDeleted     = "security.trusted_cidr_deleted"
 
 	ActionTriageRunStarted       = "triage.run.started"
 	ActionTriageRunCompleted     = "triage.run.completed"
@@ -178,6 +182,7 @@ const (
 	ResourceTypeMaintenanceWindow  = "maintenance_window"
 	ResourceTypeIncidentPostmortem = "incident_postmortem"
 	ResourceTypeOIDC               = "oidc"
+	ResourceTypeTrustedCIDR        = "auth_trusted_cidr"
 
 	// CloseReasonServerRestart is the close reason written by startup
 	// recovery.

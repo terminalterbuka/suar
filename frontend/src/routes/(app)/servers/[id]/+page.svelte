@@ -386,7 +386,8 @@ import type {
 		if (
 			server.security_grade === 'D' ||
 			server.security_grade === 'F' ||
-			(server.security_open_critical ?? 0) > 0
+			(server.security_open_critical ?? 0) > 0 ||
+			server.auth_anomaly_detected === true
 		) {
 			return 'critical';
 		}
@@ -1203,6 +1204,16 @@ import type {
 							security_drift_detected: res.snapshot.drift_detected,
 							security_persistence_drift: res.snapshot.persistence_drift_detected,
 							authorized_keys_count: res.snapshot.authorized_keys?.length ?? 0
+						};
+					}}
+					onAuthWatchUpdated={(res) => {
+						if (!server || !res.snapshot) return;
+						server = {
+							...server,
+							auth_anomaly_detected: res.snapshot.anomaly_detected,
+							auth_failed_logins_1h: res.snapshot.failed_logins_1h,
+							auth_guard_engine: res.snapshot.guard_status.engine,
+							auth_audited_at: res.snapshot.audited_at
 						};
 					}}
 				/>

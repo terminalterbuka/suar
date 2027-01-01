@@ -98,6 +98,8 @@ type Deps struct {
 	Network *NetworkDeps
 	// Security, if non-nil (and Auth is set), enables server security posture & waiver endpoints.
 	Security *SecurityDeps
+	// AuthWatch, if non-nil (and Auth is set), enables server auth & login anomaly watch endpoints.
+	AuthWatch *AuthWatchDeps
 	// ServerBulk, if non-nil (and Auth is set), enables atomic bulk server actions.
 	ServerBulk *ServerBulkDeps
 	// Triage, if non-nil (and Auth is set), enables diagnostics triage endpoints.
@@ -206,6 +208,9 @@ func NewHandler(d Deps) http.Handler {
 	}
 	if d.Security != nil && d.Auth != nil {
 		registerSecurityRoutes(mux, d)
+	}
+	if d.AuthWatch != nil && d.Auth != nil {
+		registerAuthWatchRoutes(mux, d)
 	}
 	if d.ServerBulk != nil && d.Auth != nil {
 		registerServerBulkRoutes(mux, d)

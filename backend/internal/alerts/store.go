@@ -679,9 +679,14 @@ func validateRuleFields(
 		ConditionZFSDegraded, ConditionRAIDDegraded, ConditionSMARTFailing,
 		ConditionPublicPortDrift, ConditionFirewallInactive,
 		ConditionServerSecurityPostureLow, ConditionServerSecurityPatchesDue,
-		ConditionServerSecurityDrift, ConditionServerPersistenceChanged:
+		ConditionServerSecurityDrift, ConditionServerPersistenceChanged,
+		ConditionServerAuthAnomaly:
 		if threshold != nil {
 			return "", "", "", "", fmt.Errorf("%w: threshold must be omitted for %s", ErrInvalidInput, condition)
+		}
+	case ConditionServerAuthFailedSpike:
+		if threshold == nil || math.IsNaN(*threshold) || math.IsInf(*threshold, 0) || *threshold <= 0 || *threshold > 1000000 {
+			return "", "", "", "", fmt.Errorf("%w: threshold must be > 0 and <= 1000000 failed logins/hour for %s", ErrInvalidInput, condition)
 		}
 	case ConditionTLSExpiring:
 		if threshold != nil && (math.IsNaN(*threshold) || math.IsInf(*threshold, 0) || *threshold < 0 || *threshold > 365) {
@@ -1193,7 +1198,8 @@ func (s *Store) UpdateRule(ctx context.Context, actorID, id int64, in UpdateRule
 			strings.TrimSpace(condition) == ConditionServerSecurityPostureLow ||
 			strings.TrimSpace(condition) == ConditionServerSecurityPatchesDue ||
 			strings.TrimSpace(condition) == ConditionServerSecurityDrift ||
-			strings.TrimSpace(condition) == ConditionServerPersistenceChanged) {
+			strings.TrimSpace(condition) == ConditionServerPersistenceChanged ||
+			strings.TrimSpace(condition) == ConditionServerAuthAnomaly) {
 			threshold = nil
 		}
 

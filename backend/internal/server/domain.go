@@ -70,6 +70,10 @@ type Server struct {
 	SecurityDriftDetected    bool
 	SecurityPersistenceDrift bool
 	AuthorizedKeysCount      int
+	AuthAnomalyDetected      bool
+	AuthFailedLogins1h       int
+	AuthGuardEngine          string
+	AuthAuditedAt            *time.Time
 	CreatedAt                time.Time
 	UpdatedAt                time.Time
 

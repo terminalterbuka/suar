@@ -82,6 +82,10 @@ type serverResponse struct {
 	SecurityDriftDetected    bool     `json:"security_drift_detected"`
 	SecurityPersistenceDrift bool     `json:"security_persistence_drift"`
 	AuthorizedKeysCount      int      `json:"authorized_keys_count"`
+	AuthAnomalyDetected      bool     `json:"auth_anomaly_detected"`
+	AuthFailedLogins1h       int      `json:"auth_failed_logins_1h"`
+	AuthGuardEngine          string   `json:"auth_guard_engine"`
+	AuthAuditedAt            *string  `json:"auth_audited_at"`
 	CreatedAt                string   `json:"createdAt"`
 	UpdatedAt                string   `json:"updatedAt"`
 }
@@ -142,6 +146,10 @@ func toServerResponse(s server.Server, credStatus string) serverResponse {
 		SecurityDriftDetected:    s.SecurityDriftDetected,
 		SecurityPersistenceDrift: s.SecurityPersistenceDrift,
 		AuthorizedKeysCount:      s.AuthorizedKeysCount,
+		AuthAnomalyDetected:      s.AuthAnomalyDetected,
+		AuthFailedLogins1h:       s.AuthFailedLogins1h,
+		AuthGuardEngine:          s.AuthGuardEngine,
+		AuthAuditedAt:            timeOrNilPtr(s.AuthAuditedAt),
 		CreatedAt:                s.CreatedAt.UTC().Format(time.RFC3339),
 		UpdatedAt:                s.UpdatedAt.UTC().Format(time.RFC3339),
 	}
@@ -525,6 +533,9 @@ func handleDeleteServer(d Deps) http.HandlerFunc {
 		if !writeServiceError(w, d.Log, err) {
 			if d.Security != nil && d.Security.Runner != nil {
 				d.Security.Runner.PruneServerState(id)
+			}
+			if d.AuthWatch != nil && d.AuthWatch.Runner != nil {
+				d.AuthWatch.Runner.PruneServerState(id)
 			}
 			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		}

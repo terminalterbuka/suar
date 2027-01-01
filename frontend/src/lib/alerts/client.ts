@@ -191,12 +191,17 @@ export function conditionUsesThreshold(condition: AlertCondition): boolean {
 		condition === 'net_rx_high' ||
 		condition === 'net_tx_high' ||
 		condition === 'temp_high' ||
-		condition === 'tls_expiring'
+		condition === 'tls_expiring' ||
+		condition === 'server_auth_failed_spike'
 	);
 }
 
 export function conditionIsTlsDays(condition: AlertCondition): boolean {
 	return condition === 'tls_expiring';
+}
+
+export function conditionIsAuthFailedSpike(condition: AlertCondition): boolean {
+	return condition === 'server_auth_failed_spike';
 }
 
 export function conditionIsNetwork(condition: AlertCondition): boolean {
@@ -245,6 +250,12 @@ export function formatAlertCondition(
 			return 'Server Security Drift';
 		case 'server_persistence_changed':
 			return 'Server Persistence Watch Changed';
+		case 'server_auth_anomaly':
+			return 'Server Auth / Login Anomaly';
+		case 'server_auth_failed_spike':
+			return hasThreshold
+				? `Server SSH Failed Login Spike >= ${threshold}/h`
+				: 'Server SSH Failed Login Spike';
 		case 'cpu_high':
 			return hasThreshold ? `CPU usage >= ${threshold}%` : 'High CPU usage';
 		case 'memory_high':

@@ -1,5 +1,24 @@
 [
   {
+    "version": "3.5.0",
+    "date": "2027-01-01",
+    "title": "Auth & Login Anomaly Watch, Brute-Force Guard Visibility & Trusted CIDRs",
+    "highlights": [
+      {
+        "category": "Auth & Login Watch",
+        "text": "Added a 15-minute read-only POSIX SSH auth watch scanner (journalctl, auth.log, secure, messages, wtmp fallback, and Fail2ban, CrowdSec, or CSF/LFD guard detection) via migration 0043 with zero mistyped-password leaks (aggregate counts and validated Top 10 source IPs only), 60s manual Scan Now cooldown, and safe auto-baselining on first scan."
+      },
+      {
+        "category": "Anomalies & Trusted CIDRs",
+        "text": "Added automatic detection of new login IPs (critical for root), new Linux accounts (critical for UID 0), and brute-force guard degradation, paired with Acknowledge & Trust baseline promotion and a fleet-wide Trusted CIDRs allowlist that immediately re-evaluates affected servers."
+      },
+      {
+        "category": "Security Console & 25 Alerts",
+        "text": "Expanded /security with Tab 5 Auth Watch, TrustedCIDRsModal, and an Auth & Login Watch section inside ServerSecurityPanel, and increased alert conditions from 23 to 25 with server_auth_anomaly and server_auth_failed_spike (default 50 failed/h, respecting Maintenance Windows and non-root log restrictions) with zero new SUAR_* env vars."
+      }
+    ]
+  },
+  {
     "version": "3.4.0",
     "date": "2026-12-31",
     "title": "Security Drift Detection, Fleet-Wide authorized_keys Map & Persistence Watch",

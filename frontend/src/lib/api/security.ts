@@ -459,6 +459,230 @@ export function deleteKnownSSHKey(
 	);
 }
 
+// --- Auth & Login Anomaly Watch (v3.5.0) ---
+
+export interface FleetAuthWatchSummary {
+	total_servers: number;
+	scanned_servers: number;
+	servers_with_anomalies: number;
+	total_failed_logins_1h: number;
+	total_accepted_logins_24h: number;
+	servers_without_guard: number;
+	trusted_cidrs_count: number;
+}
+
+export interface FleetAuthWatchRow {
+	server_id: number;
+	server_name: string;
+	hostname: string;
+	auth_anomaly_detected: boolean;
+	auth_failed_logins_1h: number;
+	failed_logins_24h: number;
+	accepted_logins_24h: number;
+	log_source: string;
+	log_source_restricted: boolean;
+	auth_guard_engine: string;
+	guard_active: boolean;
+	guard_restricted: boolean;
+	guard_banned_count: number;
+	anomalies_count: number;
+	auth_audited_at: string | null;
+}
+
+export interface FleetAuthWatchResponse {
+	summary: FleetAuthWatchSummary;
+	servers: FleetAuthWatchRow[];
+}
+
+export interface TopFailedIP {
+	ip: string;
+	count_1h: number;
+	count_24h: number;
+}
+
+export interface AcceptedLogin {
+	os_user: string;
+	source_ip: string;
+	auth_method?: string;
+	observed_at?: string;
+	is_new_ip: boolean;
+	is_trusted: boolean;
+}
+
+export interface NewLinuxUser {
+	username: string;
+	uid: number;
+	shell?: string;
+	source: string;
+}
+
+export interface AuthGuardStatus {
+	engine: 'fail2ban' | 'crowdsec' | 'lfd' | 'none' | string;
+	active: boolean;
+	restricted: boolean;
+	banned_count: number;
+	jails?: string[];
+	note?: string;
+}
+
+export interface AuthAnomaly {
+	code: 'auth.new_login_ip' | 'auth.new_linux_user' | 'auth.guard_degraded' | string;
+	severity: 'critical' | 'high' | 'medium';
+	title: string;
+	detail: string;
+	subject?: string;
+	remediation: string;
+}
+
+export interface KnownLoginIP {
+	server_id: number;
+	source_ip: string;
+	first_seen_at: string;
+	last_seen_at: string;
+}
+
+export interface ServerAuthSnapshot {
+	server_id: number;
+	log_source: string;
+	log_source_restricted: boolean;
+	failed_logins_1h: number;
+	failed_logins_24h: number;
+	accepted_logins_24h: number;
+	top_failed_ips: TopFailedIP[];
+	recent_logins: AcceptedLogin[];
+	new_users_detected: NewLinuxUser[];
+	known_passwd_users?: Array<{ username: string; uid: number; shell?: string }>;
+	guard_status: AuthGuardStatus;
+	anomalies: AuthAnomaly[];
+	anomaly_detected: boolean;
+	baseline_initialized: boolean;
+	audited_at: string;
+	updated_at: string;
+}
+
+export interface ServerAuthWatchResponse {
+	server_id: number;
+	audited: boolean;
+	snapshot: ServerAuthSnapshot | null;
+	known_login_ips: KnownLoginIP[];
+}
+
+export interface TrustedCIDR {
+	id: number;
+	cidr: string;
+	label: string;
+	created_by?: number | null;
+	created_at: string;
+}
+
+export interface TrustedCIDRsResponse {
+	cidrs: TrustedCIDR[];
+}
+
+export interface CreateTrustedCIDRInput {
+	cidr: string;
+	label: string;
+}
+
+export interface CreateTrustedCIDRResponse {
+	cidr: TrustedCIDR;
+	affected_server_ids: number[];
+}
+
+export interface DeleteTrustedCIDRResponse {
+	id: number;
+	deleted: boolean;
+}
+
+export function getFleetAuthWatch(
+	fetchFn: FetchFn = fetch,
+	init?: RequestInit
+): Promise<FleetAuthWatchResponse> {
+	return securityRequest<FleetAuthWatchResponse>('/security/auth-watch', init, fetchFn);
+}
+
+export function getServerAuthWatch(
+	serverId: number,
+	fetchFn: FetchFn = fetch,
+	init?: RequestInit
+): Promise<ServerAuthWatchResponse> {
+	return securityRequest<ServerAuthWatchResponse>(
+		`/servers/${encodeURIComponent(String(serverId))}/security/auth-watch`,
+		init,
+		fetchFn
+	);
+}
+
+export function triggerServerAuthWatchScan(
+	serverId: number,
+	fetchFn: FetchFn = fetch
+): Promise<ServerAuthWatchResponse> {
+	return securityRequest<ServerAuthWatchResponse>(
+		`/servers/${encodeURIComponent(String(serverId))}/security/auth-watch/scan`,
+		{ method: 'POST', body: JSON.stringify({}) },
+		fetchFn
+	);
+}
+
+export function acknowledgeServerAuthWatch(
+	serverId: number,
+	fetchFn: FetchFn = fetch
+): Promise<ServerAuthWatchResponse> {
+	return securityRequest<ServerAuthWatchResponse>(
+		`/servers/${encodeURIComponent(String(serverId))}/security/auth-watch/ack`,
+		{ method: 'POST', body: JSON.stringify({}) },
+		fetchFn
+	);
+}
+
+export function listTrustedCIDRs(
+	fetchFn: FetchFn = fetch,
+	init?: RequestInit
+): Promise<TrustedCIDRsResponse> {
+	return securityRequest<TrustedCIDRsResponse>('/security/trusted-cidrs', init, fetchFn);
+}
+
+export function createTrustedCIDR(
+	input: CreateTrustedCIDRInput,
+	fetchFn: FetchFn = fetch
+): Promise<CreateTrustedCIDRResponse> {
+	return securityRequest<CreateTrustedCIDRResponse>(
+		'/security/trusted-cidrs',
+		{
+			method: 'POST',
+			body: JSON.stringify({
+				cidr: input.cidr,
+				label: input.label
+			})
+		},
+		fetchFn
+	);
+}
+
+export function deleteTrustedCIDR(
+	id: number,
+	fetchFn: FetchFn = fetch
+): Promise<DeleteTrustedCIDRResponse> {
+	return securityRequest<DeleteTrustedCIDRResponse>(
+		`/security/trusted-cidrs/${encodeURIComponent(String(id))}`,
+		{ method: 'DELETE' },
+		fetchFn
+	);
+}
+
+export function formatGuardEngineLabel(engine: string | null | undefined): string {
+	switch ((engine ?? '').toLowerCase()) {
+		case 'fail2ban':
+			return 'Fail2ban';
+		case 'crowdsec':
+			return 'CrowdSec';
+		case 'lfd':
+			return 'CSF / LFD';
+		default:
+			return 'None';
+	}
+}
+
 export function formatSecurityApiError(
 	err: unknown,
 	fallback = 'Security posture request failed.'
@@ -471,6 +695,9 @@ export function formatSecurityApiError(
 		}
 		if (err.status === 502 || err.code === 'ssh_audit_failed') {
 			return 'Unable to reach target server over SSH for security audit. Previous snapshot was preserved.';
+		}
+		if (err.status === 409 && err.code === 'duplicate_cidr') {
+			return 'This CIDR prefix is already in the Trusted CIDRs list.';
 		}
 		if (err.status === 403 || err.code === 'forbidden') {
 			return err.message || 'You do not have permission for this security action.';

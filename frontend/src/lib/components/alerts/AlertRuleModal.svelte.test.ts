@@ -17,7 +17,7 @@ describe('AlertRuleModal network conditions', () => {
 		vi.clearAllMocks();
 	});
 
-	it('exposes all 23 conditions and treats network, probe security, and server security rules as binary rules', async () => {
+	it('exposes all 25 conditions, treats auth anomaly as binary and failed spike as numeric (default 50)', async () => {
 		vi.mocked(createAlertRule).mockResolvedValue({
 			id: 10,
 			name: 'Port drift watch',
@@ -50,9 +50,23 @@ describe('AlertRuleModal network conditions', () => {
 		const condCombo = screen.getByRole('combobox', { name: 'Condition' });
 		await fireEvent.click(condCombo);
 		const options = await screen.findAllByRole('option');
-		expect(options).toHaveLength(23);
+		expect(options).toHaveLength(25);
+
+		// Select server_auth_failed_spike -> numeric threshold shown with default 50 failed/h
+		await fireEvent.click(screen.getByRole('option', { name: 'Server SSH Failed Login Spike (failed/h)' }));
+		const spikeThreshold = screen.getByLabelText('Threshold (failed/h)') as HTMLInputElement;
+		expect(spikeThreshold).toBeInTheDocument();
+		expect(spikeThreshold.value).toBe('50');
+		expect(screen.getByTestId('alert-rule-condition-hint')).toHaveTextContent('default 50/h');
+
+		// Select server_auth_anomaly -> binary rule (threshold hidden)
+		await fireEvent.click(condCombo);
+		await fireEvent.click(screen.getByRole('option', { name: 'Server Auth / Login Anomaly' }));
+		expect(screen.queryByLabelText(/Threshold/)).not.toBeInTheDocument();
+		expect(screen.getByTestId('alert-rule-condition-hint')).toHaveTextContent('new untrusted IP');
 
 		// Select server_security_drift -> threshold hidden & hint shown
+		await fireEvent.click(condCombo);
 		await fireEvent.click(screen.getByRole('option', { name: 'Server Security Drift' }));
 		expect(screen.queryByLabelText(/Threshold/)).not.toBeInTheDocument();
 		expect(screen.getByTestId('alert-rule-condition-hint')).toHaveTextContent('accepted baseline');

@@ -12,6 +12,7 @@
 		Copy,
 		KeyRound,
 		Loader2,
+		Network,
 		Package,
 		RefreshCw,
 		Search,
@@ -22,13 +23,17 @@
 	import type { CurrentUserWithPermissions } from '$lib/api/client';
 	import {
 		computeRebootPendingDays,
+		formatGuardEngineLabel,
 		formatSecurityApiError,
+		getFleetAuthWatch,
 		getFleetAuthorizedKeys,
 		getFleetSecurityPosture,
 		isRowDrifted,
 		isRowNeedsAttention,
 		truncateFingerprint,
 		type AuthorizedKeyStatus,
+		type FleetAuthWatchResponse,
+		type FleetAuthWatchRow,
 		type FleetAuthorizedKey,
 		type FleetAuthorizedKeysResponse,
 		type FleetSecurityPostureResponse,
@@ -38,12 +43,13 @@
 	import { hasPermission } from '$lib/auth/permissions';
 	import KnownSSHKeyModal from '$lib/components/security/KnownSSHKeyModal.svelte';
 	import ServerSecurityModal from '$lib/components/security/ServerSecurityModal.svelte';
+	import TrustedCIDRsModal from '$lib/components/security/TrustedCIDRsModal.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
 	import { formatAbsoluteTime } from '$lib/fleet/format';
 
-	type SecurityTab = 'hardening' | 'patches' | 'keys' | 'persistence';
+	type SecurityTab = 'hardening' | 'patches' | 'keys' | 'persistence' | 'auth';
 
 	const currentUser = $derived(
 		(page.data?.user as CurrentUserWithPermissions | null | undefined) ?? null
@@ -80,12 +86,44 @@
 	let copiedFp = $state<string | null>(null);
 	let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
+	// Auth Watch (Tab 5) state
+	let authLoading = $state(false);
+	let authError = $state<string | null>(null);
+	let authWatch = $state<FleetAuthWatchResponse | null>(null);
+	let authSearchQuery = $state('');
+	let authAnomaliesOnly = $state(false);
+	let authNoGuardOnly = $state(false);
+	let trustedCIDRsOpen = $state(false);
+
 	let loadSeq = 0;
 	let keysLoadSeq = 0;
+	let authLoadSeq = 0;
 
 	const GRADES: readonly SecurityPostureGrade[] = ['A', 'B', 'C', 'D', 'F'];
 
 	const allRows = $derived<FleetServerPostureRow[]>(posture?.servers ?? []);
+	const allAuthRows = $derived<FleetAuthWatchRow[]>(authWatch?.servers ?? []);
+	const authAnomalyCount = $derived(
+		allAuthRows.filter((row) => row.auth_anomaly_detected).length
+	);
+	const authNoGuardCount = $derived(
+		allAuthRows.filter((row) => row.auth_audited_at !== null && !row.guard_active && !row.guard_restricted).length
+	);
+	const filteredAuthRows = $derived.by(() => {
+		const q = authSearchQuery.trim().toLowerCase();
+		return allAuthRows.filter((row) => {
+			if (authAnomaliesOnly && !row.auth_anomaly_detected) return false;
+			if (authNoGuardOnly && !(row.auth_audited_at !== null && !row.guard_active && !row.guard_restricted)) {
+				return false;
+			}
+			if (!q) return true;
+			return (
+				row.server_name.toLowerCase().includes(q) ||
+				row.hostname.toLowerCase().includes(q) ||
+				row.auth_guard_engine.toLowerCase().includes(q)
+			);
+		});
+	});
 	const needsAttentionCount = $derived(allRows.filter(isRowNeedsAttention).length);
 	const driftCount = $derived(allRows.filter(isRowDrifted).length);
 	const persistenceDriftCount = $derived(
@@ -240,13 +278,33 @@
 		}
 	}
 
+	async function loadAuthWatch(signal?: AbortSignal): Promise<void> {
+		const seq = ++authLoadSeq;
+		authLoading = true;
+		authError = null;
+		try {
+			const res = await getFleetAuthWatch(fetch, signal ? { signal } : undefined);
+			if (signal?.aborted || seq !== authLoadSeq) return;
+			authWatch = res;
+		} catch (err) {
+			if (signal?.aborted || seq !== authLoadSeq) return;
+			if (err instanceof DOMException && err.name === 'AbortError') return;
+			authError = formatSecurityApiError(err, 'Unable to load fleet auth watch.');
+		} finally {
+			if (!signal?.aborted && seq === authLoadSeq) {
+				authLoading = false;
+			}
+		}
+	}
+
 	$effect(() => {
 		const tabParam = page.url?.searchParams?.get('tab');
 		if (
 			tabParam === 'hardening' ||
 			tabParam === 'patches' ||
 			tabParam === 'keys' ||
-			tabParam === 'persistence'
+			tabParam === 'persistence' ||
+			tabParam === 'auth'
 		) {
 			activeTab = tabParam;
 		}
@@ -257,6 +315,16 @@
 		void loadPosture(controller.signal);
 		return () => {
 			loadSeq++;
+			controller.abort();
+		};
+	});
+
+	$effect(() => {
+		if (activeTab !== 'auth') return;
+		const controller = new AbortController();
+		void loadAuthWatch(controller.signal);
+		return () => {
+			authLoadSeq++;
 			controller.abort();
 		};
 	});
@@ -281,7 +349,7 @@
 		};
 	});
 
-	function openInspect(row: FleetServerPostureRow): void {
+	function openInspect(row: { server_id: number; server_name: string; hostname: string }): void {
 		inspectTarget = {
 			id: row.server_id,
 			name: row.server_name,
@@ -294,6 +362,9 @@
 		if (activeTab === 'keys') {
 			void loadAuthorizedKeys();
 		}
+		if (activeTab === 'auth') {
+			void loadAuthWatch();
+		}
 	}
 
 	function handleRefreshAll(): void {
@@ -302,6 +373,14 @@
 		if (activeTab === 'keys') {
 			void loadAuthorizedKeys();
 		}
+		if (activeTab === 'auth') {
+			void loadAuthWatch();
+		}
+	}
+
+	async function handleTrustedCIDRsChanged(notice: string): Promise<void> {
+		pageNotice = notice;
+		await loadAuthWatch();
 	}
 
 	function toggleKeyStatusFilter(status: AuthorizedKeyStatus): void {
@@ -363,11 +442,11 @@
 			variant="outline"
 			size="sm"
 			class="h-8"
-			disabled={loading || keysLoading}
+			disabled={loading || keysLoading || authLoading}
 			onclick={handleRefreshAll}
 			data-testid="security-refresh-btn"
 		>
-			{#if loading || keysLoading}
+			{#if loading || keysLoading || authLoading}
 				<Loader2 class="mr-1.5 size-3.5 animate-spin" aria-hidden="true" />
 				Refreshing…
 			{:else}
@@ -584,9 +663,28 @@
 						</span>
 					{/if}
 				</button>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={activeTab === 'auth'}
+					data-testid="security-tab-auth"
+					onclick={() => (activeTab = 'auth')}
+					class={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+						activeTab === 'auth'
+							? 'bg-primary text-primary-foreground'
+							: 'text-muted-foreground hover:bg-muted hover:text-foreground'
+					}`}
+				>
+					<span>Auth Watch</span>
+					{#if (authWatch?.summary.servers_with_anomalies ?? 0) > 0}
+						<span class="rounded-full bg-destructive px-1.5 py-0.2 font-mono text-[10px] font-semibold tabular-nums text-destructive-foreground">
+							{authWatch?.summary.servers_with_anomalies}
+						</span>
+					{/if}
+				</button>
 			</div>
 
-			{#if activeTab !== 'keys'}
+			{#if activeTab !== 'keys' && activeTab !== 'auth'}
 				<div class="flex flex-wrap items-center gap-2">
 					<div class="relative">
 						<Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
@@ -640,7 +738,206 @@
 			{/if}
 		</div>
 
-		{#if activeTab === 'keys'}
+		{#if activeTab === 'auth'}
+			<!-- Tab 5: Auth & Login Anomaly Watch -->
+			<div class="space-y-4" data-testid="security-auth-panel">
+				{#if authError}
+					<div
+						role="alert"
+						class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+					>
+						<div class="flex items-center gap-2">
+							<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+							<span>{authError}</span>
+						</div>
+						<Button type="button" variant="outline" size="sm" onclick={() => void loadAuthWatch()}>
+							Retry
+						</Button>
+					</div>
+				{/if}
+
+				<div class="flex flex-wrap items-center justify-between gap-3" data-testid="security-auth-toolbar">
+					<div class="flex flex-wrap items-center gap-2">
+						<div class="relative">
+							<Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+							<input
+								type="search"
+								aria-label="Filter auth watch servers"
+								placeholder="Filter by server, host, or guard…"
+								bind:value={authSearchQuery}
+								data-testid="auth-search-input"
+								class="h-8 w-56 rounded-md border border-input bg-background pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+							/>
+						</div>
+
+						<button
+							type="button"
+							aria-pressed={authAnomaliesOnly}
+							onclick={() => (authAnomaliesOnly = !authAnomaliesOnly)}
+							data-testid="auth-filter-anomalies"
+							class={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+								authAnomaliesOnly
+									? 'border-destructive/40 bg-destructive/10 text-destructive'
+									: 'border-input bg-background text-foreground hover:bg-accent'
+							}`}
+						>
+							<AlertTriangle class="size-3.5" aria-hidden="true" />
+							<span>Anomalies</span>
+							<span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-foreground">
+								{authAnomalyCount}
+							</span>
+						</button>
+
+						<button
+							type="button"
+							aria-pressed={authNoGuardOnly}
+							onclick={() => (authNoGuardOnly = !authNoGuardOnly)}
+							data-testid="auth-filter-no-guard"
+							class={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+								authNoGuardOnly
+									? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+									: 'border-input bg-background text-foreground hover:bg-accent'
+							}`}
+						>
+							<ShieldAlert class="size-3.5" aria-hidden="true" />
+							<span>No Guard</span>
+							<span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-foreground">
+								{authNoGuardCount}
+							</span>
+						</button>
+					</div>
+
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						class="h-8 text-xs"
+						onclick={() => (trustedCIDRsOpen = true)}
+						data-testid="open-trusted-cidrs-btn"
+					>
+						<Network class="mr-1.5 size-3.5" aria-hidden="true" />
+						<span>Trusted CIDRs ({authWatch?.summary.trusted_cidrs_count ?? 0})</span>
+					</Button>
+				</div>
+
+				<Card.Root data-testid="security-auth-table-card">
+					<Card.Content class="p-0">
+						{#if authLoading && !authWatch}
+							<div class="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
+								<Loader2 class="size-4 animate-spin" aria-hidden="true" />
+								<span>Loading fleet auth &amp; login watch…</span>
+							</div>
+						{:else if filteredAuthRows.length === 0}
+							<div class="py-12 text-center text-sm text-muted-foreground">
+								{allAuthRows.length === 0
+									? 'No servers in scope yet.'
+									: 'No servers match the active auth watch filters.'}
+							</div>
+						{:else}
+							<div class="overflow-x-auto">
+								<table class="w-full text-left text-xs">
+									<thead class="border-b border-border bg-muted/30 text-[11px] uppercase tracking-wide text-muted-foreground">
+										<tr>
+											<th class="px-4 py-2.5 font-medium">Server</th>
+											<th class="px-3 py-2.5 font-medium">Status</th>
+											<th class="px-3 py-2.5 font-medium">Failed (1h / 24h)</th>
+											<th class="px-3 py-2.5 font-medium">Accepted (24h)</th>
+											<th class="px-3 py-2.5 font-medium">Brute-Force Guard</th>
+											<th class="px-3 py-2.5 font-medium">Scanned</th>
+											<th class="px-4 py-2.5 text-right font-medium">Action</th>
+										</tr>
+									</thead>
+									<tbody class="divide-y divide-border">
+										{#each filteredAuthRows as row (row.server_id)}
+											<tr data-testid={`auth-row-${row.server_id}`}>
+												<td class="px-4 py-2.5">
+													<a
+														href={`/servers/${row.server_id}?tab=security`}
+														class="font-medium text-foreground hover:text-primary hover:underline"
+													>
+														{row.server_name}
+													</a>
+													<div class="font-mono text-[11px] text-muted-foreground">{row.hostname}</div>
+												</td>
+												<td class="px-3 py-2.5">
+													<div class="flex flex-wrap items-center gap-1">
+														{#if row.auth_anomaly_detected}
+															<Badge variant="outline" class="border-destructive/40 bg-destructive/10 text-destructive">
+																Anomaly{row.anomalies_count > 0 ? ` (${row.anomalies_count})` : ''}
+															</Badge>
+														{:else if row.auth_audited_at === null}
+															<Badge variant="outline" class="border-border bg-muted/40 text-muted-foreground">
+																Pending
+															</Badge>
+														{:else if row.log_source_restricted}
+															<Badge variant="outline" class="border-border bg-muted/50 text-muted-foreground">
+																Restricted
+															</Badge>
+														{:else}
+															<Badge variant="outline" class="border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+																Clean
+															</Badge>
+														{/if}
+													</div>
+												</td>
+												<td class="px-3 py-2.5 font-mono tabular-nums">
+													{#if row.auth_audited_at === null}
+														<span class="text-muted-foreground">—</span>
+													{:else if row.log_source_restricted}
+														<span class="text-muted-foreground">Restricted</span>
+													{:else}
+														<span class={row.auth_failed_logins_1h >= 50 ? 'font-semibold text-destructive' : 'text-foreground'}>
+															{row.auth_failed_logins_1h}
+														</span>
+														<span class="text-muted-foreground"> / {row.failed_logins_24h}</span>
+													{/if}
+												</td>
+												<td class="px-3 py-2.5 font-mono tabular-nums text-foreground">
+													{row.auth_audited_at !== null ? row.accepted_logins_24h : '—'}
+												</td>
+												<td class="px-3 py-2.5">
+													{#if row.auth_audited_at === null}
+														<span class="text-muted-foreground">—</span>
+													{:else if row.guard_restricted}
+														<div class="flex flex-wrap items-center gap-1">
+															<span class="font-medium text-foreground">{formatGuardEngineLabel(row.auth_guard_engine)}</span>
+															<Badge variant="outline" class="border-border bg-muted/50 text-[10px] text-muted-foreground">
+																Restricted
+															</Badge>
+														</div>
+													{:else if row.guard_active}
+														<Badge variant="outline" class="border-emerald-500/30 bg-emerald-500/10 font-mono text-[11px] tabular-nums text-emerald-700 dark:text-emerald-300">
+															{formatGuardEngineLabel(row.auth_guard_engine)} · {row.guard_banned_count} banned
+														</Badge>
+													{:else}
+														<span class="text-muted-foreground">None</span>
+													{/if}
+												</td>
+												<td class="px-3 py-2.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+													{row.auth_audited_at ? formatAbsoluteTime(row.auth_audited_at) : 'Never'}
+												</td>
+												<td class="px-4 py-2.5 text-right">
+													<Button
+														type="button"
+														variant="outline"
+														size="sm"
+														class="h-7 px-2.5 text-xs"
+														onclick={() => openInspect(row)}
+														data-testid={`inspect-auth-${row.server_id}`}
+													>
+														Inspect
+													</Button>
+												</td>
+											</tr>
+										{/each}
+									</tbody>
+								</table>
+							</div>
+						{/if}
+					</Card.Content>
+				</Card.Root>
+			</div>
+		{:else if activeTab === 'keys'}
 			<!-- Tab 3: Authorized Keys Fleet Map -->
 			<div class="space-y-4" data-testid="security-keys-panel">
 				{#if isScopedOperator}
@@ -1305,10 +1602,19 @@
 	{canManageWaivers}
 	onClose={() => (inspectTarget = null)}
 	onUpdated={handleModalUpdated}
+	onAuthWatchUpdated={handleModalUpdated}
 />
 
 <KnownSSHKeyModal
 	sshKey={classifyTarget}
 	onClose={() => (classifyTarget = null)}
 	onSaved={handleKeyClassified}
+/>
+
+<TrustedCIDRsModal
+	open={trustedCIDRsOpen}
+	canManage={canClassifyGlobalKeys}
+	{isScopedOperator}
+	onClose={() => (trustedCIDRsOpen = false)}
+	onChanged={handleTrustedCIDRsChanged}
 />

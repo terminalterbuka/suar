@@ -9,6 +9,7 @@
 <script lang="ts">
 	import { AlertCircle, Loader2 } from '@lucide/svelte';
 	import {
+		conditionIsAuthFailedSpike,
 		conditionIsNetwork,
 		conditionIsTemperature,
 		conditionIsTlsDays,
@@ -61,6 +62,8 @@
 		{ value: 'server_security_patches_overdue', label: 'Security Patches / Reboot Overdue' },
 		{ value: 'server_security_drift', label: 'Server Security Drift' },
 		{ value: 'server_persistence_changed', label: 'Server Persistence Watch Changed' },
+		{ value: 'server_auth_anomaly', label: 'Server Auth / Login Anomaly' },
+		{ value: 'server_auth_failed_spike', label: 'Server SSH Failed Login Spike (failed/h)' },
 		{ value: 'cpu_high', label: 'CPU usage high (%)' },
 		{ value: 'memory_high', label: 'Memory usage high (%)' },
 		{ value: 'disk_high', label: 'Disk usage high (%)' },
@@ -182,6 +185,7 @@
 	const isNetworkThreshold = $derived(conditionIsNetwork(condition));
 	const isTemperatureThreshold = $derived(conditionIsTemperature(condition));
 	const isTlsDaysThreshold = $derived(conditionIsTlsDays(condition));
+	const isAuthFailedSpikeThreshold = $derived(conditionIsAuthFailedSpike(condition));
 	const title = $derived(isEdit ? 'Edit alert rule' : 'Create alert rule');
 
 	const scopeTargetLabel = $derived(
@@ -196,15 +200,22 @@
 	function handleConditionChange(next: string) {
 		const nextCond = next as AlertCondition;
 		condition = nextCond;
-		if (conditionUsesThreshold(nextCond) && toTrimmedString(thresholdValue) === '') {
-			if (conditionIsTlsDays(nextCond)) {
-				thresholdValue = '';
-			} else if (conditionIsNetwork(nextCond)) {
-				thresholdValue = '100';
-			} else if (conditionIsTemperature(nextCond)) {
-				thresholdValue = '80';
-			} else {
-				thresholdValue = '90';
+		if (conditionUsesThreshold(nextCond)) {
+			const cur = toTrimmedString(thresholdValue);
+			if (conditionIsAuthFailedSpike(nextCond)) {
+				if (cur === '' || cur === '90' || cur === '100' || cur === '80') {
+					thresholdValue = '50';
+				}
+			} else if (cur === '' || cur === '50') {
+				if (conditionIsTlsDays(nextCond)) {
+					thresholdValue = '';
+				} else if (conditionIsNetwork(nextCond)) {
+					thresholdValue = '100';
+				} else if (conditionIsTemperature(nextCond)) {
+					thresholdValue = '80';
+				} else {
+					thresholdValue = '90';
+				}
 			}
 		}
 	}
@@ -258,6 +269,11 @@
 				} else if (isTemperatureThreshold) {
 					if (!raw || !Number.isFinite(num) || num <= 0 || num > 150) {
 						errorMsg = 'Threshold must be greater than 0 and at most 150 °C.';
+						return;
+					}
+				} else if (isAuthFailedSpikeThreshold) {
+					if (!raw || !Number.isFinite(num) || num <= 0 || num > 1000000) {
+						errorMsg = 'Threshold must be greater than 0 and at most 1000000 failed logins/hour.';
 						return;
 					}
 				} else if (!raw || !Number.isFinite(num) || num < 0 || num > 100) {
@@ -404,27 +420,31 @@
 										? 'Threshold (MB/s)'
 										: isTemperatureThreshold
 											? 'Threshold (°C)'
-											: 'Threshold (%)'}
+											: isAuthFailedSpikeThreshold
+												? 'Threshold (failed/h)'
+												: 'Threshold (%)'}
 							</label>
 							<input
 								id="rule-threshold"
 								type="number"
-								min={isTlsDaysThreshold ? '0' : isNetworkThreshold ? '0.01' : isTemperatureThreshold ? '0.5' : '0'}
-								max={isTlsDaysThreshold ? '365' : isNetworkThreshold ? '100000' : isTemperatureThreshold ? '150' : '100'}
-								step={isTlsDaysThreshold ? '1' : isTemperatureThreshold ? '0.5' : 'any'}
-								placeholder={isTlsDaysThreshold ? 'Default: probe TLS warn days' : isNetworkThreshold ? '100' : isTemperatureThreshold ? '80' : '90'}
+								min={isTlsDaysThreshold ? '0' : isNetworkThreshold ? '0.01' : isTemperatureThreshold ? '0.5' : isAuthFailedSpikeThreshold ? '1' : '0'}
+								max={isTlsDaysThreshold ? '365' : isNetworkThreshold ? '100000' : isTemperatureThreshold ? '150' : isAuthFailedSpikeThreshold ? '1000000' : '100'}
+								step={isTlsDaysThreshold || isAuthFailedSpikeThreshold ? '1' : isTemperatureThreshold ? '0.5' : 'any'}
+								placeholder={isTlsDaysThreshold ? 'Default: probe TLS warn days' : isNetworkThreshold ? '100' : isTemperatureThreshold ? '80' : isAuthFailedSpikeThreshold ? '50' : '90'}
 								bind:value={thresholdValue}
 								disabled={busy}
 								class={inputClass}
 							/>
-							<p class="text-[11px] text-muted-foreground">
+							<p class="text-[11px] text-muted-foreground" data-testid="alert-rule-condition-hint">
 								{isTlsDaysThreshold
 									? 'Optional override (0–365 days). Leave blank to use each probe’s configured TLS warning days.'
 									: isNetworkThreshold
 										? 'Triggers when primary-interface throughput reaches or exceeds this MB/s rate.'
 										: isTemperatureThreshold
 											? 'Triggers when max or CPU sensor temperature reaches or exceeds this °C threshold (0–150).'
-											: 'Triggers when metric reaches or exceeds this percentage (0–100).'}
+											: isAuthFailedSpikeThreshold
+												? 'Triggers when failed SSH logins in the last hour reach or exceed this count (default 50/h; skipped automatically when auth logs are restricted).'
+												: 'Triggers when metric reaches or exceeds this percentage (0–100).'}
 							</p>
 						</div>
 					{:else if condition === 'public_port_drift'}
@@ -458,6 +478,10 @@
 					{:else if condition === 'server_persistence_changed'}
 						<p class="text-[11px] text-muted-foreground" data-testid="alert-rule-condition-hint">
 							Fires when a tracked Linux persistence entry (ld.so.preload, cron, systemd unit, or startup hook) is added, modified, or removed outside the accepted baseline.
+						</p>
+					{:else if condition === 'server_auth_anomaly'}
+						<p class="text-[11px] text-muted-foreground" data-testid="alert-rule-condition-hint">
+							Fires when a server records a login from a new untrusted IP, a newly created Linux user account, or a brute-force guard degradation.
 						</p>
 					{/if}
 

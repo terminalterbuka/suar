@@ -2,16 +2,24 @@ import { describe, expect, it, vi } from 'vitest';
 import {
 	SecurityApiError,
 	acceptServerSecurityBaseline,
+	acknowledgeServerAuthWatch,
 	computeRebootPendingDays,
+	createTrustedCIDR,
 	deleteKnownSSHKey,
 	deleteServerSecurityWaiver,
+	deleteTrustedCIDR,
+	formatGuardEngineLabel,
 	formatSecurityApiError,
+	getFleetAuthWatch,
 	getFleetAuthorizedKeys,
 	getFleetSecurityPosture,
+	getServerAuthWatch,
 	getServerSecurity,
 	isRowDrifted,
 	isRowNeedsAttention,
+	listTrustedCIDRs,
 	shortSha256,
+	triggerServerAuthWatchScan,
 	triggerServerSecurityAudit,
 	truncateFingerprint,
 	upsertKnownSSHKey,
@@ -266,5 +274,112 @@ describe('security posture API client', () => {
 		);
 		expect(shortSha256('abcdef1234567890')).toBe('abcdef123456');
 		expect(shortSha256('')).toBe('—');
+	});
+
+	it('calls Auth Watch and Trusted CIDRs endpoints and parses 429, 502, and 409 errors', async () => {
+		const fetchMock = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(
+				jsonResponse({
+					summary: {
+						total_servers: 2,
+						scanned_servers: 2,
+						servers_with_anomalies: 1,
+						total_failed_logins_1h: 64,
+						total_accepted_logins_24h: 5,
+						servers_without_guard: 1,
+						trusted_cidrs_count: 1
+					},
+					servers: []
+				})
+			)
+			.mockResolvedValueOnce(
+				jsonResponse({
+					server_id: 7,
+					audited: false,
+					snapshot: null,
+					known_login_ips: []
+				})
+			)
+			.mockResolvedValueOnce(
+				jsonResponse(
+					{ error: { code: 'rate_limited', message: 'cooldown' } },
+					429,
+					{ 'Retry-After': '55' }
+				)
+			)
+			.mockResolvedValueOnce(
+				jsonResponse({
+					server_id: 7,
+					audited: true,
+					snapshot: null,
+					known_login_ips: []
+				})
+			)
+			.mockResolvedValueOnce(jsonResponse({ cidrs: [] }))
+			.mockResolvedValueOnce(
+				jsonResponse(
+					{
+						cidr: {
+							id: 3,
+							cidr: '100.64.0.0/10',
+							label: 'NetBird Mesh',
+							created_at: '2026-12-31T10:00:00Z'
+						},
+						affected_server_ids: [7]
+					},
+					201
+				)
+			)
+			.mockResolvedValueOnce(
+				jsonResponse({ error: { code: 'duplicate_cidr', message: 'already exists' } }, 409)
+			)
+			.mockResolvedValueOnce(jsonResponse({ id: 3, deleted: true }));
+
+		const fleet = await getFleetAuthWatch(fetchMock);
+		expect(fleet.summary.servers_with_anomalies).toBe(1);
+		expect(fetchMock.mock.calls[0]?.[0]).toContain('/security/auth-watch');
+
+		const srv = await getServerAuthWatch(7, fetchMock);
+		expect(srv.audited).toBe(false);
+		expect(fetchMock.mock.calls[1]?.[0]).toContain('/servers/7/security/auth-watch');
+
+		await expect(triggerServerAuthWatchScan(7, fetchMock)).rejects.toMatchObject({
+			status: 429,
+			retryAfterSeconds: 55
+		});
+		expect(fetchMock.mock.calls[2]?.[0]).toContain('/servers/7/security/auth-watch/scan');
+
+		await acknowledgeServerAuthWatch(7, fetchMock);
+		expect(fetchMock.mock.calls[3]?.[0]).toContain('/servers/7/security/auth-watch/ack');
+		expect(fetchMock.mock.calls[3]?.[1]?.method).toBe('POST');
+
+		const list = await listTrustedCIDRs(fetchMock);
+		expect(list.cidrs).toEqual([]);
+		expect(fetchMock.mock.calls[4]?.[0]).toContain('/security/trusted-cidrs');
+
+		const created = await createTrustedCIDR(
+			{ cidr: '100.64.0.0/10', label: 'NetBird Mesh' },
+			fetchMock
+		);
+		expect(created.cidr.id).toBe(3);
+		expect(created.affected_server_ids).toEqual([7]);
+
+		await expect(
+			createTrustedCIDR({ cidr: '100.64.0.0/10', label: 'Dup' }, fetchMock)
+		).rejects.toMatchObject({ status: 409, code: 'duplicate_cidr' });
+
+		const del = await deleteTrustedCIDR(3, fetchMock);
+		expect(del.deleted).toBe(true);
+		expect(fetchMock.mock.calls[7]?.[0]).toContain('/security/trusted-cidrs/3');
+		expect(fetchMock.mock.calls[7]?.[1]?.method).toBe('DELETE');
+
+		expect(
+			formatSecurityApiError(new SecurityApiError(409, 'duplicate_cidr', 'dup'))
+		).toContain('already in the Trusted CIDRs');
+		expect(formatGuardEngineLabel('fail2ban')).toBe('Fail2ban');
+		expect(formatGuardEngineLabel('crowdsec')).toBe('CrowdSec');
+		expect(formatGuardEngineLabel('lfd')).toBe('CSF / LFD');
+		expect(formatGuardEngineLabel('none')).toBe('None');
 	});
 });

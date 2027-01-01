@@ -45,6 +45,10 @@ const (
 	ConditionServerSecurityPatchesDue = "server_security_patches_overdue"
 	ConditionServerSecurityDrift      = "server_security_drift"
 	ConditionServerPersistenceChanged = "server_persistence_changed"
+	ConditionServerAuthAnomaly        = "server_auth_anomaly"
+	ConditionServerAuthFailedSpike    = "server_auth_failed_spike"
+
+	DefaultAuthFailedSpikeThreshold = 50.0
 
 	ScopeAll    = "all"
 	ScopeGroup  = "group"

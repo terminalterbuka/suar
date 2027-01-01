@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+	conditionIsAuthFailedSpike,
 	conditionIsTlsDays,
 	conditionUsesThreshold,
 	formatAlertCondition
@@ -41,5 +42,13 @@ describe('service_down alert condition helpers', () => {
 			'Server Persistence Watch Changed'
 		);
 		expect(conditionUsesThreshold('server_persistence_changed')).toBe(false);
+		expect(formatAlertCondition('server_auth_anomaly')).toBe('Server Auth / Login Anomaly');
+		expect(conditionUsesThreshold('server_auth_anomaly')).toBe(false);
+		expect(conditionIsAuthFailedSpike('server_auth_failed_spike')).toBe(true);
+		expect(conditionUsesThreshold('server_auth_failed_spike')).toBe(true);
+		expect(formatAlertCondition('server_auth_failed_spike')).toBe('Server SSH Failed Login Spike');
+		expect(formatAlertCondition('server_auth_failed_spike', 50)).toBe(
+			'Server SSH Failed Login Spike >= 50/h'
+		);
 	});
 });

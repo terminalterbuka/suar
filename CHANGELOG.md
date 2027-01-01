@@ -1,5 +1,29 @@
 # Changelog
 
+## [v3.5.0] — 2027-01-01 — Auth & Login Anomaly Watch, Brute-Force Guard Visibility & Trusted CIDRs
+
+Minor feature release delivering Phase 4 of the Suar Security Roadmap: agentless, read-only **Auth & Login Anomaly Watch** (`/security` Tab 5 `Auth Watch` and `/servers/{id}?tab=security`), fleet-wide **Trusted CIDRs**, and brute-force guard monitoring (**Fail2ban**, **CrowdSec**, **CSF/LFD**) — backed by additive PostgreSQL migration `0043_server_auth_watch.sql`, 25 total alert conditions, zero new `SUAR_*` environment variables (total remains `70`), and zero new Go dependencies.
+
+### Added
+- **Auth & Login Anomaly Watch (Read-Only, 15-Minute Schedule):**
+  - Added new package `internal/authwatch` with static read-only POSIX `sh` collector (`AuthWatchCollectorScript`: `10s` timeout, `64 KiB` stdout cap, bounded 24h / 1,500-line tail reads, zero `sudo`, zero temp files, MOTD-tolerant framing) supporting `journalctl` → `/var/log/auth.log` → `/var/log/secure` → `/var/log/messages` → `wtmp_only` (`last`), `/etc/passwd`, and brute-force guard detection (**Fail2ban**, **CrowdSec**, and **CSF/LFD**).
+  - **Zero Mistyped-Password Leak:** Failed authentication attempts are emitted and stored strictly as aggregate counters (`failed_logins_1h` / `failed_logins_24h`) and validated **Top 10 Source IPs** (`netip.ParseAddr` + `Unmap()`) — never storing raw log lines or failed usernames.
+  - Enforced least-privilege visibility flags (`log_source_restricted` and `guard_status.restricted`) distinguishing non-root permission boundaries from genuine zero counts.
+  - Added a 15-minute background SSH scan scheduler with `crypto/rand` jitter (zero `math/rand`) and a 4-goroutine concurrency semaphore, plus manual **`Scan Now`** with a `60s` per-server cooldown (`429 Retry-After`) preserving valid prior snapshots on SSH/parse errors (`502`).
+- **Anomaly Detection, Auto-Baseline & Fleet Trusted CIDRs:**
+  - Safe silent **auto-baseline** on the first scan after upgrade (zero upgrade alert storms); subsequent scans detect **`auth.new_login_ip`** (`critical` for `root`, `high` otherwise), **`auth.new_linux_user`** (`critical` for UID `0`, `high` otherwise), and **`auth.guard_degraded`** (`high` when a previously active guard stops).
+  - Added **`Acknowledge & Trust`** promoting observed login IPs into `server_known_login_ips` (preserving `first_seen_at`), merging new accounts into `known_passwd_users`, and auto-resolving active alerts.
+  - Added global **`auth_trusted_cidrs`** allowlist (canonicalized via `netip.ParsePrefix`, e.g. NetBird/WireGuard/office ranges) that atomically re-evaluates `auth.new_login_ip` anomalies across affected servers on creation.
+- **Database, HTTP API, RBAC & Alerting (Migration `0043`, 23 → 25 Conditions):**
+  - Added additive, idempotent migration `0043_server_auth_watch.sql`: 4 summary columns on `servers` (`auth_anomaly_detected`, `auth_failed_logins_1h`, `auth_guard_engine`, `auth_audited_at`), 1-row-per-server upsert table `server_auth_snapshots`, `server_known_login_ips`, `auth_trusted_cidrs`, and `alert_rules_condition_check` expanded to **25 conditions**.
+  - Added 6 endpoints: `GET /api/v1/security/auth-watch` (`ScopeFilter`-scoped), `GET /api/v1/servers/{id}/security/auth-watch`, `POST /api/v1/servers/{id}/security/auth-watch/scan`, `POST /api/v1/servers/{id}/security/auth-watch/ack`, `GET /api/v1/security/trusted-cidrs`, and `POST` / `DELETE /api/v1/security/trusted-cidrs*` (restricted strictly to `admin` and unrestricted `operator`; `403` for `viewer` and scoped operators, with fail-closed `audit_events`).
+  - Added **`server_auth_anomaly`** (binary) and **`server_auth_failed_spike`** (numeric threshold, default `50` failed/hour, automatically suppressed when `log_source_restricted`) honoring Maintenance Windows, `alert_snoozes`, in-app deep-linking to `/servers/{id}?tab=security`, and safe per-channel escaping (Telegram/SMTP HTML vs plain-text `ntfy`/Webhook JSON).
+- **Frontend `/security` (Tab 5 `Auth Watch`) & `/servers/[id]?tab=security`:**
+  - Added Tab 5 **`Auth Watch`** in `/security` (with `Anomalies` & `No Guard` filters and **`TrustedCIDRsModal`**), expanded **`ServerSecurityPanel`** with the **Auth & Login Watch** section (Anomaly Banner + `Acknowledge & Trust`, `Scan Now`, Guard & Traffic cards, Recent Accepted Logins, Top Failed Source IPs, New Linux Users), and mapped all **25** alert conditions in `AlertRuleModal`.
+
+### Changed
+- Updated `scripts/check-guardrails.sh` migration cap through `0043`, embedded `backend/internal/updates/release_notes.json` for `v3.5.0`, `VERSION`, `frontend/package.json`, `frontend/package-lock.json`, `README.md`, `README.id.md`, and `docs/DEPLOYMENT.md` release tag examples (`3.5.0`).
+
 ## [v3.4.0] — 2026-12-31 — Security Drift Detection, Fleet-Wide authorized_keys Map & Persistence Watch
 
 Minor feature release delivering Phase 3 of the Suar Security Roadmap: **Security Drift Detection**, a **Fleet-Wide `authorized_keys` Map & Orphan Key Audit**, and read-only **Persistence Watch** inside `/security` and `/servers/{id}?tab=security` — backed by additive PostgreSQL migration `0042_server_security_drift_persistence.sql`, 23 total alert conditions, zero new `SUAR_*` environment variables (total remains `70`), and zero new Go dependencies.

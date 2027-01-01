@@ -17,6 +17,8 @@ export type AlertCondition =
 	| 'server_security_patches_overdue'
 	| 'server_security_drift'
 	| 'server_persistence_changed'
+	| 'server_auth_anomaly'
+	| 'server_auth_failed_spike'
 	| 'cpu_high'
 	| 'memory_high'
 	| 'disk_high'

@@ -323,6 +323,10 @@ export interface ServerResponse {
 	security_drift_detected?: boolean;
 	security_persistence_drift?: boolean;
 	authorized_keys_count?: number;
+	auth_anomaly_detected?: boolean;
+	auth_failed_logins_1h?: number;
+	auth_guard_engine?: string;
+	auth_audited_at?: string | null;
 	createdAt: string;
 	updatedAt: string;
 }

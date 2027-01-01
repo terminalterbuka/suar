@@ -46,8 +46,8 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 42 || applied[0] != 1 || applied[41] != 42 {
-		t.Fatalf("applied = %v, want [1..42]", applied)
+	if len(applied) != 43 || applied[0] != 1 || applied[42] != 43 {
+		t.Fatalf("applied = %v, want [1..43]", applied)
 	}
 
 	var roleIdx int
@@ -418,6 +418,28 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 		  AND table_name IN ('server_authorized_keys', 'ssh_known_keys')`).Scan(&v340Tables); err != nil || v340Tables != 2 {
 		t.Fatalf("v340 drift/keys table count = %d, err = %v, want 2", v340Tables, err)
 	}
+
+	// Verify 0043 auth watch columns & tables exist.
+	var v350SrvCols int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.columns
+		WHERE table_schema = current_schema()
+		  AND table_name = 'servers'
+		  AND column_name IN (
+			'auth_anomaly_detected',
+			'auth_failed_logins_1h',
+			'auth_guard_engine',
+			'auth_audited_at'
+		  )`).Scan(&v350SrvCols); err != nil || v350SrvCols != 4 {
+		t.Fatalf("v350 servers auth watch column count = %d, err = %v, want 4", v350SrvCols, err)
+	}
+	var v350Tables int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.tables
+		WHERE table_schema = current_schema()
+		  AND table_name IN ('server_auth_snapshots', 'server_known_login_ips', 'auth_trusted_cidrs')`).Scan(&v350Tables); err != nil || v350Tables != 3 {
+		t.Fatalf("v350 auth watch table count = %d, err = %v, want 3", v350Tables, err)
+	}
 }
 
 func TestMigrateAppliesInOrderAndRollsBackFailures(t *testing.T) {
@@ -501,8 +523,8 @@ func TestMigrateConcurrentAdvisoryLock(t *testing.T) {
 	for n := range appliedCounts {
 		totalApplied += n
 	}
-	if totalApplied != 42 {
-		t.Fatalf("total applied across concurrent runners = %d, want 42", totalApplied)
+	if totalApplied != 43 {
+		t.Fatalf("total applied across concurrent runners = %d, want 43", totalApplied)
 	}
 }
 
@@ -522,8 +544,8 @@ func TestUpgradeFromV012Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 41 || applied[0] != 2 || applied[40] != 42 {
-		t.Fatalf("applied = %v, want [2..42]", applied)
+	if len(applied) != 42 || applied[0] != 2 || applied[41] != 43 {
+		t.Fatalf("applied = %v, want [2..43]", applied)
 	}
 
 	if _, err := db.Exec(`INSERT INTO users (username, password_hash, role, created_at, updated_at)
@@ -576,11 +598,11 @@ func TestUpgradeFromV021Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 40 || applied[0] != 3 || applied[39] != 42 {
-		t.Fatalf("applied = %v, want [3..42]", applied)
+	if len(applied) != 41 || applied[0] != 3 || applied[40] != 43 {
+		t.Fatalf("applied = %v, want [3..43]", applied)
 	}
-	if v, _ := CurrentVersion(ctx, db); v != 42 {
-		t.Fatalf("current version = %d, want 42", v)
+	if v, _ := CurrentVersion(ctx, db); v != 43 {
+		t.Fatalf("current version = %d, want 43", v)
 	}
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil || n != 1 {

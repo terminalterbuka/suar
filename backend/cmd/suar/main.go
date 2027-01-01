@@ -23,6 +23,7 @@ import (
 	"suar/internal/alerts"
 	"suar/internal/audit"
 	"suar/internal/auth"
+	"suar/internal/authwatch"
 	"suar/internal/backup"
 	"suar/internal/cert"
 	"suar/internal/config"
@@ -428,6 +429,20 @@ func serve() error {
 	})
 	hardeningScheduler.Start(cleanupCtx)
 
+	authWatchStore := authwatch.NewStore(db)
+	authWatchRunner := authwatch.NewRunner(authwatch.RunnerOptions{
+		Store:    authWatchStore,
+		Exec:     sshAuthWatchRunner{servers: serverSvc, mgr: sshMgr},
+		OnResult: alertsSvc.NotifyServerAuthWatchResult,
+		Log:      log,
+	})
+	authWatchScheduler := authwatch.NewScheduler(authwatch.SchedulerOptions{
+		DueLister: authwatch.SQLDueServerLister{DB: db},
+		Runner:    authWatchRunner,
+		Log:       log,
+	})
+	authWatchScheduler.Start(cleanupCtx)
+
 	certSvc := cert.NewService(cert.ServiceOptions{
 		DB:            db,
 		Audit:         auditStore,
@@ -549,6 +564,13 @@ func serve() error {
 			Audit:            auditStore,
 			OnSecurityResult: alertsSvc.NotifyServerSecuritySnapshot,
 		},
+		AuthWatch: &httpapi.AuthWatchDeps{
+			DB:                db,
+			Store:             authWatchStore,
+			Runner:            authWatchRunner,
+			Audit:             auditStore,
+			OnAuthWatchResult: alertsSvc.NotifyServerAuthWatchResult,
+		},
 		ServerBulk: &httpapi.ServerBulkDeps{
 			DB:    db,
 			Audit: auditStore,
@@ -608,6 +630,7 @@ func serve() error {
 		StopStorage:        storageScheduler.Stop,
 		StopNetwork:        networkScheduler.Stop,
 		StopHardening:      hardeningScheduler.Stop,
+		StopAuthWatch:      authWatchScheduler.Stop,
 		StopTriage:         triageSvc.Stop,
 		StopAlerts:         alertsSvc.Stop,
 		StopForensics:      forensicsCollector.Stop,
@@ -697,6 +720,31 @@ func (r sshHardeningRunner) Run(ctx context.Context, serverID int64, command str
 	defer func() { _ = sess.Close() }()
 	res, err := sess.Run(ctx, command, ssh.RuntimeCommandOptions{
 		Timeout:  hardening.DefaultAuditTimeout,
+		MaxBytes: maxBytes,
+	})
+	if err != nil {
+		return string(res.Stdout), err
+	}
+	return string(res.Stdout), nil
+}
+
+type sshAuthWatchRunner struct {
+	servers *server.Service
+	mgr     *ssh.Manager
+}
+
+func (r sshAuthWatchRunner) Run(ctx context.Context, serverID int64, command string, maxBytes int) (string, error) {
+	dialReq, _, err := r.servers.TerminalDialRequest(ctx, serverID)
+	if err != nil {
+		return "", err
+	}
+	sess, err := r.mgr.OpenRuntimeSession(ctx, dialReq)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = sess.Close() }()
+	res, err := sess.Run(ctx, command, ssh.RuntimeCommandOptions{
+		Timeout:  authwatch.DefaultScanTimeout,
 		MaxBytes: maxBytes,
 	})
 	if err != nil {
