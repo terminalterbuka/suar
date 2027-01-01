@@ -34,6 +34,9 @@ var (
 	ErrSelfActionForbidden = errors.New("cannot perform this action on your own account")
 	// ErrLastAdminProtected protects the last active administrator account.
 	ErrLastAdminProtected = errors.New("cannot demote or disable the last active administrator")
+	// ErrSoloAdminLockout prevents reducing active administrators below 2 when
+	// any server enforces JIT approvals for administrators.
+	ErrSoloAdminLockout = errors.New("cannot demote, disable, or delete an administrator while JIT approval is enforced for admins")
 	// ErrPrimaryAdminProtected protects the bootstrap/primary administrator from deletion.
 	ErrPrimaryAdminProtected = errors.New("primary administrator account cannot be deleted")
 	// ErrPrimaryAdminRoleProtected protects the bootstrap/primary administrator from role demotion.
@@ -709,6 +712,15 @@ func (s *UserService) UpdateRole(ctx context.Context, actorID, targetID int64, r
 			if !target.Disabled() && len(activeAdminIDs) <= 1 {
 				return ErrLastAdminProtected
 			}
+			if !target.Disabled() && len(activeAdminIDs) <= 2 {
+				hasJIT, err := hasJITEnforcedAdminServerTx(ctx, tx)
+				if err != nil {
+					return err
+				}
+				if hasJIT {
+					return ErrSoloAdminLockout
+				}
+			}
 		}
 
 		var updated User
@@ -932,6 +944,15 @@ func (s *UserService) DisableUser(ctx context.Context, actorID, targetID int64) 
 		if target.Role == RoleAdmin && len(activeAdminIDs) <= 1 {
 			return ErrLastAdminProtected
 		}
+		if target.Role == RoleAdmin && len(activeAdminIDs) <= 2 {
+			hasJIT, err := hasJITEnforcedAdminServerTx(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if hasJIT {
+				return ErrSoloAdminLockout
+			}
+		}
 
 		updated, err := scanSafeUser(tx.QueryRowContext(ctx,
 			`UPDATE users SET disabled_at = COALESCE(disabled_at, $1), updated_at = $1 WHERE id = $2 RETURNING `+safeUserColumns,
@@ -994,6 +1015,15 @@ func (s *UserService) DeleteUser(ctx context.Context, actorID, targetID int64) e
 		if target.Role == RoleAdmin && !target.Disabled() && len(activeAdminIDs) <= 1 {
 			return ErrLastAdminProtected
 		}
+		if target.Role == RoleAdmin && !target.Disabled() && len(activeAdminIDs) <= 2 {
+			hasJIT, err := hasJITEnforcedAdminServerTx(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if hasJIT {
+				return ErrSoloAdminLockout
+			}
+		}
 
 		if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = $1`, targetID); err != nil {
 			return err
@@ -1012,6 +1042,16 @@ func (s *UserService) DeleteUser(ctx context.Context, actorID, targetID int64) e
 }
 
 // EnableUser clears disabled_at for targetID and writes an audit event.
+func hasJITEnforcedAdminServerTx(ctx context.Context, tx *sql.Tx) (bool, error) {
+	var exists bool
+	if err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM servers WHERE jit_enforce_for_admins = TRUE)`,
+	).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists, nil
+}
+
 func (s *UserService) EnableUser(ctx context.Context, actorID, targetID int64) (UserRecord, error) {
 	if actorID <= 0 || targetID <= 0 {
 		return UserRecord{}, fmt.Errorf("%w: invalid user id", ErrInvalidUserInput)

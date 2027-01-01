@@ -1,5 +1,24 @@
 [
   {
+    "version": "3.6.0",
+    "date": "2027-01-02",
+    "title": "Just-in-Time Access, HITL Approvals & MCP Guardrails",
+    "highlights": [
+      {
+        "category": "Just-in-Time Access",
+        "text": "Added per-server JIT break-glass access policies (jit_approval_required, 5-480m max duration, optional jit_enforce_for_admins with Solo-Admin Anti-Lockout protection) enforcing active grants on WebSSH, SFTP write operations, and Runbooks, paired with instant WebSSH disconnection on grant revocation via migration 0044."
+      },
+      {
+        "category": "HITL Runbooks & MCP Guardrails",
+        "text": "Added require_approval on Runbooks (202 Accepted pending_approval queue with canonical SHA-256 anti-TOCTOU payload_digest verification) and per-token MCP v2 guardrails (approval_mode none/mutating_only/all_exec, max_blast_radius 1-500, PATCH /api/mcp/tokens/{id}, and token-isolated get_approval_status bringing MCP to 28 tools)."
+      },
+      {
+        "category": "Approvals Queue & Four-Eyes",
+        "text": "Added 7 /api/v1/approvals endpoints enforcing human-session-only approval decisions, Four-Eyes review, and real-time SSE NotificationBell deep-links to /security?tab=approvals&request={id}, plus Tab 6 Approvals, ApprovalDecisionModal, RequestJITModal, and policy toggles across Server, Runbook, and MCP settings with zero new SUAR_* env vars."
+      }
+    ]
+  },
+  {
     "version": "3.5.0",
     "date": "2027-01-01",
     "title": "Auth & Login Anomaly Watch, Brute-Force Guard Visibility & Trusted CIDRs",

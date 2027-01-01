@@ -34,7 +34,14 @@
 	} from '$lib/api/snooze';
 	import ServerProbesCard from '$lib/components/probes/ServerProbesCard.svelte';
 	import ServerNetworkCard from '$lib/components/network/ServerNetworkCard.svelte';
+	import RequestJITModal from '$lib/components/security/RequestJITModal.svelte';
 	import ServerSecurityPanel from '$lib/components/security/ServerSecurityPanel.svelte';
+	import {
+		formatRemainingTime,
+		isActiveJITGrant,
+		listApprovals,
+		type ApprovalRequest
+	} from '$lib/api/approvals';
 	import ServerStorageCard from '$lib/components/storage/ServerStorageCard.svelte';
 	import ServerWatchlistCard from '$lib/components/watchlist/ServerWatchlistCard.svelte';
 	import ServerPostureStrip, { type ServerDetailTab } from '$lib/components/servers/ServerPostureStrip.svelte';
@@ -116,10 +123,16 @@ import type {
 	const canDelete = $derived(hasPermission(page.data?.user, 'servers.delete'));
 	const canReadAlerts = $derived(hasPermission(page.data?.user, 'alerts.read'));
 	const canManageAlerts = $derived(hasPermission(page.data?.user, 'alerts.manage'));
+	const currentUser = $derived(page.data?.user ?? null);
+	const canRequestJIT = $derived(
+		Boolean(currentUser && (currentUser.role === 'admin' || currentUser.role === 'operator'))
+	);
 
 	let activeSnoozes = $state<AlertSnooze[]>([]);
 	let snoozeModalOpen = $state(false);
 	let snoozeBusy = $state(false);
+	let serverActiveJITGrants = $state<ApprovalRequest[]>([]);
+	let requestJITModalOpen = $state(false);
 	let watchlist = $state<ServerWatchlistResponse | null>(null);
 	let watchlistLoading = $state(false);
 	let watchlistSaving = $state(false);
@@ -261,6 +274,31 @@ import type {
 		} catch {
 			if (signal?.aborted || deactivated) return;
 			activeSnoozes = [];
+		}
+	}
+
+	const activeUserJITGrant = $derived.by(() => {
+		if (!currentUser) return null;
+		return (
+			serverActiveJITGrants.find(
+				(g) => isActiveJITGrant(g) && g.requester_user_id === currentUser.id
+			) ?? null
+		);
+	});
+
+	async function loadServerActiveJITGrants(requestedId: number, signal?: AbortSignal) {
+		if (!requestedId || !currentUser) return;
+		try {
+			const res = await listApprovals(
+				{ active_grants: true, server_id: requestedId },
+				fetch,
+				signal ? { signal } : undefined
+			);
+			if (signal?.aborted || requestedId !== serverId || deactivated) return;
+			serverActiveJITGrants = res.requests ?? [];
+		} catch {
+			if (signal?.aborted || requestedId !== serverId || deactivated) return;
+			serverActiveJITGrants = [];
 		}
 	}
 
@@ -770,6 +808,7 @@ import type {
 		void loadWatchlist(id, controller.signal);
 		void loadActiveSnoozes(controller.signal);
 		void loadDomainPostureBatch(id, controller.signal);
+		void loadServerActiveJITGrants(id, controller.signal);
 		return () => {
 			controller.abort();
 		};
@@ -825,6 +864,35 @@ import type {
 						>
 							In Maintenance
 						</Badge>
+					{/if}
+					{#if server.jit_approval_required}
+						{#if activeUserJITGrant}
+							<Badge
+								variant="outline"
+								data-testid="server-jit-active-badge"
+								class="border-emerald-500/30 bg-emerald-500/10 font-mono text-[11px] tabular-nums text-emerald-700 dark:text-emerald-300"
+							>
+								JIT Active · {formatRemainingTime(activeUserJITGrant.grant_expires_at)}
+							</Badge>
+						{:else}
+							<Badge
+								variant="outline"
+								data-testid="server-jit-required-badge"
+								class="border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+							>
+								JIT Required
+							</Badge>
+							{#if canRequestJIT}
+								<Button
+									variant="outline"
+									size="sm"
+									data-testid="server-request-jit-btn"
+									onclick={() => (requestJITModalOpen = true)}
+								>
+									Request JIT
+								</Button>
+							{/if}
+						{/if}
 					{/if}
 					{#if serverActiveSnooze}
 						<Badge
@@ -1779,6 +1847,17 @@ import type {
 		busy={snoozeBusy}
 		onClose={() => (snoozeModalOpen = false)}
 		onSubmit={handleDetailSnoozeSubmit}
+	/>
+{/if}
+{#if requestJITModalOpen && server}
+	<RequestJITModal
+		open={true}
+		serverId={server.id}
+		serverName={server.name}
+		defaultCapability="webssh"
+		maxDurationMinutes={server.jit_max_duration_minutes ?? 60}
+		onClose={() => (requestJITModalOpen = false)}
+		onCreated={() => void loadServerActiveJITGrants(server!.id)}
 	/>
 {/if}
 {#if showDeleteConfirm && server}

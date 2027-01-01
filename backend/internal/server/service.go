@@ -53,6 +53,15 @@ var (
 	// ErrJumpHostNotReady reports that a configured jump host lacks a
 	// trusted host key or usable credential.
 	ErrJumpHostNotReady = errors.New("jump host is not ready")
+	// ErrSoloAdminLockout rejects enabling jit_enforce_for_admins when fewer
+	// than 2 active administrator accounts exist.
+	ErrSoloAdminLockout = errors.New("cannot enforce JIT approvals for admins with fewer than 2 active administrators")
+)
+
+const (
+	DefaultJITMaxDurationMinutes = 60
+	MinJITMaxDurationMinutes     = 5
+	MaxJITMaxDurationMinutes     = 480
 )
 
 // MaxJumpHops is the maximum number of jump hosts in an explicit flat chain.
@@ -295,42 +304,48 @@ func ValidatePowerConfig(mode string, idleWatts, maxWatts *float64) (string, err
 
 // CreateInput is the registration form.
 type CreateInput struct {
-	Name            string
-	Hostname        string
-	Port            int // zero means DefaultPort
-	Username        string
-	AuthMethod      string
-	JumpHostID      *int64
-	JumpHostIDs     []int64
-	GroupIDs        []int64
-	TagIDs          []int64
-	PowerMode       string
-	IdleWatts       *float64
-	MaxWatts        *float64
-	HiddenFromFleet bool
-	ActorUserID     *int64
-	Credential      CredentialInput
+	Name                  string
+	Hostname              string
+	Port                  int // zero means DefaultPort
+	Username              string
+	AuthMethod            string
+	JumpHostID            *int64
+	JumpHostIDs           []int64
+	GroupIDs              []int64
+	TagIDs                []int64
+	PowerMode             string
+	IdleWatts             *float64
+	MaxWatts              *float64
+	HiddenFromFleet       bool
+	JITApprovalRequired   bool
+	JITMaxDurationMinutes int
+	JITEnforceForAdmins   bool
+	ActorUserID           *int64
+	Credential            CredentialInput
 }
 
 // UpdateInput is the PATCH form. nil pointer fields are left unchanged.
 type UpdateInput struct {
-	Name            *string
-	Hostname        *string
-	Port            *int
-	Username        *string
-	AuthMethod      *string
-	JumpHostIDSet   bool
-	JumpHostID      *int64
-	JumpHostIDsSet  bool
-	JumpHostIDs     []int64
-	PowerMode       *string
-	IdleWattsSet    bool
-	IdleWatts       *float64
-	MaxWattsSet     bool
-	MaxWatts        *float64
-	HiddenFromFleet *bool
-	ActorUserID     *int64
-	Credential      *CredentialInput
+	Name                  *string
+	Hostname              *string
+	Port                  *int
+	Username              *string
+	AuthMethod            *string
+	JumpHostIDSet         bool
+	JumpHostID            *int64
+	JumpHostIDsSet        bool
+	JumpHostIDs           []int64
+	PowerMode             *string
+	IdleWattsSet          bool
+	IdleWatts             *float64
+	MaxWattsSet           bool
+	MaxWatts              *float64
+	HiddenFromFleet       *bool
+	JITApprovalRequired   *bool
+	JITMaxDurationMinutes *int
+	JITEnforceForAdmins   *bool
+	ActorUserID           *int64
+	Credential            *CredentialInput
 }
 
 // AuditRecorder persists server configuration audit events.
@@ -429,6 +444,26 @@ func (svc *Service) Create(ctx context.Context, in CreateInput) (Server, error) 
 	base.IdleWatts = in.IdleWatts
 	base.MaxWatts = in.MaxWatts
 	base.HiddenFromFleet = in.HiddenFromFleet
+
+	jitMaxMins := in.JITMaxDurationMinutes
+	if jitMaxMins == 0 {
+		jitMaxMins = DefaultJITMaxDurationMinutes
+	}
+	if jitMaxMins < MinJITMaxDurationMinutes || jitMaxMins > MaxJITMaxDurationMinutes {
+		return Server{}, fmt.Errorf("%w: jit_max_duration_minutes must be between %d and %d", ErrInvalid, MinJITMaxDurationMinutes, MaxJITMaxDurationMinutes)
+	}
+	if in.JITEnforceForAdmins {
+		activeAdmins, err := svc.store.CountActiveAdmins(ctx)
+		if err != nil {
+			return Server{}, err
+		}
+		if activeAdmins < 2 {
+			return Server{}, ErrSoloAdminLockout
+		}
+	}
+	base.JITApprovalRequired = in.JITApprovalRequired
+	base.JITMaxDurationMinutes = jitMaxMins
+	base.JITEnforceForAdmins = in.JITEnforceForAdmins
 
 	// Resolve the credential material first so no database work happens
 	// when the credential or vault key is invalid.
@@ -748,6 +783,31 @@ func (svc *Service) Update(ctx context.Context, id int64, in UpdateInput) (Serve
 	}
 	if in.HiddenFromFleet != nil && *in.HiddenFromFleet != current.HiddenFromFleet {
 		fields.HiddenFromFleet = in.HiddenFromFleet
+	}
+	if in.JITApprovalRequired != nil && *in.JITApprovalRequired != current.JITApprovalRequired {
+		fields.JITApprovalRequired = in.JITApprovalRequired
+	}
+	if in.JITMaxDurationMinutes != nil {
+		if *in.JITMaxDurationMinutes < MinJITMaxDurationMinutes || *in.JITMaxDurationMinutes > MaxJITMaxDurationMinutes {
+			return Server{}, fmt.Errorf("%w: jit_max_duration_minutes must be between %d and %d", ErrInvalid, MinJITMaxDurationMinutes, MaxJITMaxDurationMinutes)
+		}
+		if *in.JITMaxDurationMinutes != current.JITMaxDurationMinutes {
+			fields.JITMaxDurationMinutes = in.JITMaxDurationMinutes
+		}
+	}
+	if in.JITEnforceForAdmins != nil {
+		if *in.JITEnforceForAdmins {
+			activeAdmins, err := svc.store.CountActiveAdmins(ctx)
+			if err != nil {
+				return Server{}, err
+			}
+			if activeAdmins < 2 {
+				return Server{}, ErrSoloAdminLockout
+			}
+		}
+		if *in.JITEnforceForAdmins != current.JITEnforceForAdmins {
+			fields.JITEnforceForAdmins = in.JITEnforceForAdmins
+		}
 	}
 
 	if in.Credential != nil && in.Credential.has() {

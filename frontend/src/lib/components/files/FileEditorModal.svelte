@@ -12,6 +12,10 @@
 		X
 	} from '@lucide/svelte';
 	import { ApiError } from '$lib/api/client';
+	import {
+		isJITApprovalRequiredError,
+		type JITApprovalRequiredDetail
+	} from '$lib/api/approvals';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
@@ -27,7 +31,8 @@
 		filePath,
 		canWrite = false,
 		onclose,
-		onsaved
+		onsaved,
+		onjitrequired
 	}: {
 		open: boolean;
 		serverId: number;
@@ -35,6 +40,7 @@
 		canWrite?: boolean;
 		onclose: () => void;
 		onsaved?: (result: FileContentSaveResponse) => void;
+		onjitrequired?: (detail: JITApprovalRequiredDetail) => void;
 	} = $props();
 
 	let loading = $state(false);
@@ -160,6 +166,15 @@
 			if (err instanceof ApiError && err.code === 'aborted') return;
 			if (err instanceof ApiError && err.status === 401) {
 				await goto('/login?reason=expired');
+				return;
+			}
+			const jitErr = isJITApprovalRequiredError(err);
+			if (jitErr) {
+				if (onjitrequired) {
+					onjitrequired(jitErr);
+					return;
+				}
+				saveError = 'Just-in-Time approval is required for SFTP write operations on this server.';
 				return;
 			}
 			if (err instanceof ApiError && (err.status === 409 || err.code === 'file_conflict')) {

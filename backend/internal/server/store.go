@@ -55,6 +55,7 @@ const serverColumns = `s.id, s.name, s.hostname, s.port, s.username, s.auth_meth
 	s.security_restricted_checks, s.security_updates_pending, s.reboot_required_since, s.security_audited_at,
 	s.security_drift_detected, s.security_persistence_drift, s.authorized_keys_count,
 	s.auth_anomaly_detected, s.auth_failed_logins_1h, s.auth_guard_engine, s.auth_audited_at,
+	s.jit_approval_required, s.jit_max_duration_minutes, s.jit_enforce_for_admins,
 	s.created_at, s.updated_at`
 
 const serverFrom = ` FROM servers s LEFT JOIN ssh_keys k ON k.id = s.ssh_key_id LEFT JOIN servers jh ON jh.id = s.jump_host_id`
@@ -83,6 +84,7 @@ func scanServer(row interface{ Scan(...any) error }) (Server, error) {
 		&s.SecurityRestrictedChecks, &s.SecurityUpdatesPending, &rebootSince, &secAuditedAt,
 		&s.SecurityDriftDetected, &s.SecurityPersistenceDrift, &s.AuthorizedKeysCount,
 		&s.AuthAnomalyDetected, &s.AuthFailedLogins1h, &s.AuthGuardEngine, &authAuditedAt,
+		&s.JITApprovalRequired, &s.JITMaxDurationMinutes, &s.JITEnforceForAdmins,
 		&createdAt, &updatedAt)
 	if err != nil {
 		return Server{}, err
@@ -208,19 +210,24 @@ func (s *Store) Create(ctx context.Context, tx *sql.Tx, in Server) (Server, erro
 	if in.PowerMode == "" {
 		in.PowerMode = PowerModeAuto
 	}
+	if in.JITMaxDurationMinutes == 0 {
+		in.JITMaxDurationMinutes = DefaultJITMaxDurationMinutes
+	}
 
 	err := exec.QueryRowContext(ctx,
 		`INSERT INTO servers (name, hostname, port, username, auth_method,
 			credential_ciphertext, ssh_key_id, jump_host_id, power_mode, idle_watts, max_watts,
 			hidden_from_fleet,
+			jit_approval_required, jit_max_duration_minutes, jit_enforce_for_admins,
 			host_key, host_key_added_at,
 			os, kernel, architecture, remote_hostname, status, last_tested_at,
 			created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
 		RETURNING id`,
 		in.Name, in.Hostname, in.Port, in.Username, in.AuthMethod,
 		nullString(in.Credential), in.SSHKeyID, in.JumpHostID, in.PowerMode, in.IdleWatts, in.MaxWatts,
 		in.HiddenFromFleet,
+		in.JITApprovalRequired, in.JITMaxDurationMinutes, in.JITEnforceForAdmins,
 		nullString(in.HostKey), nullTime(in.HostKeyAdded),
 		nullString(in.OS), nullString(in.Kernel), nullString(in.Architecture),
 		nullString(in.RemoteHostname), in.Status, nullTime(in.LastTested),
@@ -558,6 +565,15 @@ func (s *Store) Update(ctx context.Context, id int64, f UpdateFields) error {
 	if f.HiddenFromFleet != nil {
 		addSet("hidden_from_fleet", *f.HiddenFromFleet)
 	}
+	if f.JITApprovalRequired != nil {
+		addSet("jit_approval_required", *f.JITApprovalRequired)
+	}
+	if f.JITMaxDurationMinutes != nil {
+		addSet("jit_max_duration_minutes", *f.JITMaxDurationMinutes)
+	}
+	if f.JITEnforceForAdmins != nil {
+		addSet("jit_enforce_for_admins", *f.JITEnforceForAdmins)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -595,24 +611,38 @@ func (s *Store) Update(ctx context.Context, id int64, f UpdateFields) error {
 
 // UpdateFields carries optional field updates for Update.
 type UpdateFields struct {
-	Name            *string
-	Hostname        *string
-	Port            *int
-	Username        *string
-	AuthMethod      *string
-	Credential      *string
-	SSHKeyIDSet     bool
-	SSHKeyID        *int64
-	JumpHostIDSet   bool
-	JumpHostID      *int64
-	JumpHostIDsSet  bool
-	JumpHostIDs     []int64
-	PowerMode       *string
-	IdleWattsSet    bool
-	IdleWatts       *float64
-	MaxWattsSet     bool
-	MaxWatts        *float64
-	HiddenFromFleet *bool
+	Name                  *string
+	Hostname              *string
+	Port                  *int
+	Username              *string
+	AuthMethod            *string
+	Credential            *string
+	SSHKeyIDSet           bool
+	SSHKeyID              *int64
+	JumpHostIDSet         bool
+	JumpHostID            *int64
+	JumpHostIDsSet        bool
+	JumpHostIDs           []int64
+	PowerMode             *string
+	IdleWattsSet          bool
+	IdleWatts             *float64
+	MaxWattsSet           bool
+	MaxWatts              *float64
+	HiddenFromFleet       *bool
+	JITApprovalRequired   *bool
+	JITMaxDurationMinutes *int
+	JITEnforceForAdmins   *bool
+}
+
+// CountActiveAdmins returns the number of enabled administrator accounts.
+func (s *Store) CountActiveAdmins(ctx context.Context) (int, error) {
+	var count int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM users WHERE role = 'admin' AND disabled_at IS NULL`,
+	).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
 // SetConnectivityResult stores the outcome of the latest connectivity

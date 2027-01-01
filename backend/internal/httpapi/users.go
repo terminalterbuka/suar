@@ -159,6 +159,8 @@ func writeUsersError(w http.ResponseWriter, log *slog.Logger, err error) bool {
 		writeError(w, http.StatusConflict, "primary_admin_protected", "Primary administrator role cannot be changed")
 	case errors.Is(err, auth.ErrLastAdminProtected):
 		writeError(w, http.StatusConflict, "last_admin_protected", "cannot demote or disable the last active admin account")
+	case errors.Is(err, auth.ErrSoloAdminLockout):
+		writeError(w, http.StatusConflict, "solo_admin_lockout", "cannot demote, disable, or delete administrator while JIT approval is enforced for admins")
 	case errors.Is(err, auth.ErrDuplicateUsername):
 		writeError(w, http.StatusConflict, "already_exists", "username already exists")
 	case errors.Is(err, auth.ErrNoUser):

@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { AlertCircle, Loader2, Play } from '@lucide/svelte';
+	import { AlertCircle, CheckCircle2, Loader2, Play } from '@lucide/svelte';
+	import type { ApprovalRequest } from '$lib/api/approvals';
 	import { listGroups, listServers, listTags, type ServerResponse } from '$lib/api/client';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -8,21 +9,24 @@
 	import TargetScopePicker from '$lib/components/shared/TargetScopePicker.svelte';
 	import { type SelectOption } from '$lib/components/ui/select';
 	import { executeRunbook, formatRunbookApiError } from '$lib/runbooks/client';
-	import type {
-		ExecuteRunbookInput,
-		RunDetail,
-		Runbook,
-		RunbookExecuteScopeType
+	import {
+		isRunbookPendingApproval,
+		type ExecuteRunbookInput,
+		type RunDetail,
+		type Runbook,
+		type RunbookExecuteScopeType
 	} from '$lib/runbooks/types';
 
 	let {
 		runbook,
 		onClose,
-		onExecuted
+		onExecuted,
+		onPendingApproval
 	}: {
 		runbook: Runbook | null;
 		onClose: () => void;
 		onExecuted: (detail: RunDetail) => Promise<void> | void;
+		onPendingApproval?: (approval: ApprovalRequest) => Promise<void> | void;
 	} = $props();
 
 	const EXECUTE_SCOPE_OPTIONS: SelectOption[] = [
@@ -35,6 +39,8 @@
 
 	let busy = $state(false);
 	let errorMsg = $state<string | null>(null);
+	let approvalReason = $state('');
+	let pendingApproval = $state<ApprovalRequest | null>(null);
 
 	let scopeType = $state<RunbookExecuteScopeType>('all');
 	let scopeIdValue = $state('');
@@ -94,6 +100,8 @@
 		if (!runbook) return;
 		errorMsg = null;
 		busy = false;
+		approvalReason = '';
+		pendingApproval = null;
 		scopeType = runbook.defaultScopeType;
 		scopeIdValue =
 			runbook.defaultScopeId !== null && runbook.defaultScopeId !== undefined
@@ -172,10 +180,22 @@
 			payload.parameters = resolved;
 		}
 
+		if (approvalReason.trim()) {
+			payload.approval_reason = approvalReason.trim();
+		}
+
 		busy = true;
 		try {
-			const detail = await executeRunbook(runbook.id, payload);
-			await onExecuted(detail);
+			const res = await executeRunbook(runbook.id, payload);
+			if (isRunbookPendingApproval(res)) {
+				if (onPendingApproval) {
+					await onPendingApproval(res.approval);
+				} else {
+					pendingApproval = res.approval;
+				}
+				return;
+			}
+			await onExecuted(res);
 		} catch (err) {
 			errorMsg = formatRunbookApiError(err, 'Unable to execute runbook.');
 		} finally {
@@ -303,6 +323,26 @@
 						{/if}
 					</div>
 
+					{#if pendingApproval}
+						<div
+							role="status"
+							data-testid="runbook-pending-approval-inline"
+							class="space-y-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200"
+						>
+							<div class="flex items-center gap-2 font-medium">
+								<CheckCircle2 class="size-4 shrink-0" aria-hidden="true" />
+								<span>Approval required — request #{pendingApproval.id} has been queued.</span>
+							</div>
+							<a
+								href={`/security?tab=approvals&request=${pendingApproval.id}`}
+								data-testid="runbook-pending-approval-link"
+								class="inline-block font-medium underline hover:opacity-80"
+							>
+								Review approval request #{pendingApproval.id}
+							</a>
+						</div>
+					{/if}
+
 					{#if (runbook.parameters ?? []).length > 0}
 						<div class="space-y-2.5 border-t border-border pt-3">
 							<span class="block text-xs font-medium text-foreground">Parameters</span>
@@ -341,6 +381,27 @@
 									</div>
 								{/each}
 							</div>
+						</div>
+					{/if}
+
+					{#if runbook.require_approval}
+						<div class="space-y-1.5 border-t border-border pt-3">
+							<label for="runbook-approval-reason" class="block text-xs font-medium text-foreground">
+								Approval Reason (optional)
+							</label>
+							<input
+								id="runbook-approval-reason"
+								type="text"
+								maxlength="500"
+								bind:value={approvalReason}
+								disabled={busy}
+								data-testid="runbook-approval-reason"
+								placeholder="Explain why this runbook execution is needed (min 10 chars if provided)…"
+								class={inputClass}
+							/>
+							<p class="text-[11px] text-muted-foreground">
+								This runbook requires administrator approval before executing on target servers.
+							</p>
 						</div>
 					{/if}
 				</Card.Content>

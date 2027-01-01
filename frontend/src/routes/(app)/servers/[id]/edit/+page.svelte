@@ -25,6 +25,7 @@
 		type Tag,
 		type UpdateServerInput
 	} from '$lib/api/client';
+	import { isSoloAdminLockoutError } from '$lib/api/approvals';
 	import {
 		POWER_MODE_OPTIONS,
 		parseOptionalWatts,
@@ -68,6 +69,12 @@
 	let powerMode = $state<PowerMode>('auto');
 	let hiddenFromFleet = $state(false);
 	let originalHiddenFromFleet = $state(false);
+	let jitApprovalRequired = $state(false);
+	let originalJitApprovalRequired = $state(false);
+	let jitMaxDurationMinutes = $state(60);
+	let originalJitMaxDurationMinutes = $state(60);
+	let jitEnforceForAdmins = $state(false);
+	let originalJitEnforceForAdmins = $state(false);
 	let originalPowerMode = $state<PowerMode>('auto');
 	let idleWattsInput = $state('');
 	let originalIdleWatts = $state<number | null>(null);
@@ -194,6 +201,12 @@
 			originalPowerMode = s.powerMode ?? 'auto';
 			hiddenFromFleet = s.hiddenFromFleet ?? false;
 			originalHiddenFromFleet = s.hiddenFromFleet ?? false;
+			jitApprovalRequired = s.jit_approval_required ?? false;
+			originalJitApprovalRequired = s.jit_approval_required ?? false;
+			jitMaxDurationMinutes = s.jit_max_duration_minutes ?? 60;
+			originalJitMaxDurationMinutes = s.jit_max_duration_minutes ?? 60;
+			jitEnforceForAdmins = s.jit_enforce_for_admins ?? false;
+			originalJitEnforceForAdmins = s.jit_enforce_for_admins ?? false;
 			idleWattsInput = s.idleWatts != null ? String(s.idleWatts) : '';
 			originalIdleWatts = s.idleWatts ?? null;
 			maxWattsInput = s.maxWatts != null ? String(s.maxWatts) : '';
@@ -251,6 +264,13 @@
 			}
 		}
 
+		if (jitApprovalRequired || jitEnforceForAdmins || Number(jitMaxDurationMinutes) !== originalJitMaxDurationMinutes) {
+			const dur = Number(jitMaxDurationMinutes);
+			if (!Number.isInteger(dur) || dur < 5 || dur > 480) {
+				errors.jitMaxDurationMinutes = 'Max JIT duration must be between 5 and 480 minutes.';
+			}
+		}
+
 		fieldErrors = { ...errors, ...validatePowerForm(idleWattsInput, maxWattsInput) };
 		return Object.keys(fieldErrors).length === 0;
 	}
@@ -280,6 +300,14 @@
 			jumpHostIds: chainChanged ? nextChain : undefined,
 			powerMode: powerMode !== originalPowerMode ? powerMode : undefined,
 			hiddenFromFleet: hiddenFromFleet !== originalHiddenFromFleet ? hiddenFromFleet : undefined,
+			jit_approval_required:
+				jitApprovalRequired !== originalJitApprovalRequired ? jitApprovalRequired : undefined,
+			jit_max_duration_minutes:
+				Number(jitMaxDurationMinutes) !== originalJitMaxDurationMinutes
+					? Number(jitMaxDurationMinutes)
+					: undefined,
+			jit_enforce_for_admins:
+				jitEnforceForAdmins !== originalJitEnforceForAdmins ? jitEnforceForAdmins : undefined,
 			idleWatts: nextIdleWatts !== originalIdleWatts ? nextIdleWatts : undefined,
 			maxWatts: nextMaxWatts !== originalMaxWatts ? nextMaxWatts : undefined
 		};
@@ -318,7 +346,10 @@
 			}
 			await goto(`/servers/${serverId}`);
 		} catch (e) {
-			if (e instanceof ApiError) {
+			if (isSoloAdminLockoutError(e)) {
+				formError =
+					'Cannot enable "Enforce for Admins": at least 2 active administrators are required to prevent lockout.';
+			} else if (e instanceof ApiError) {
 				formError = e.message;
 			} else {
 				formError = 'Failed to update server.';
@@ -712,6 +743,63 @@
 							</div>
 						</div>
 					{/if}
+
+					<div class="space-y-3 rounded-md border border-border bg-muted/20 p-4" data-testid="server-jit-policy-section">
+						<div class="space-y-0.5">
+							<p class="text-sm font-medium text-foreground">Just-in-Time Access Policy</p>
+							<p class="text-xs text-muted-foreground">
+								Require time-bounded administrator approval before WebSSH, SFTP write, or runbook execution on this server.
+							</p>
+						</div>
+
+						<label class="flex items-center gap-2 text-sm text-foreground">
+							<input
+								type="checkbox"
+								bind:checked={jitApprovalRequired}
+								disabled={submitting}
+								data-testid="server-jit-required-toggle"
+								class="size-4 rounded border border-input accent-primary"
+							/>
+							<span>Require JIT Approval</span>
+						</label>
+
+						<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+							<div class="space-y-1.5">
+								<label for="edit-jit-max-duration" class="text-xs font-medium text-foreground">
+									Max JIT Duration (minutes)
+								</label>
+								<input
+									id="edit-jit-max-duration"
+									type="number"
+									min={5}
+									max={480}
+									bind:value={jitMaxDurationMinutes}
+									disabled={submitting}
+									data-testid="server-jit-max-duration"
+									class="flex h-8 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs tabular-nums text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+								/>
+								{#if fieldErrors.jitMaxDurationMinutes}
+									<p class="text-xs text-destructive">{fieldErrors.jitMaxDurationMinutes}</p>
+								{/if}
+							</div>
+
+							<div class="space-y-1.5 pt-1">
+								<label class="flex items-center gap-2 text-xs font-medium text-foreground">
+									<input
+										type="checkbox"
+										bind:checked={jitEnforceForAdmins}
+										disabled={submitting}
+										data-testid="server-jit-enforce-admins-toggle"
+										class="size-3.5 rounded border border-input accent-primary"
+									/>
+									<span>Enforce for Admins</span>
+								</label>
+								<p class="text-[11px] text-muted-foreground">
+									Requires at least 2 active administrators to avoid locking out the instance.
+								</p>
+							</div>
+						</div>
+					</div>
 				</Card.Content>
 				<Card.Footer class="flex items-center justify-between border-t border-border px-6 py-4">
 					<Button type="button" variant="outline" size="sm" onclick={() => goto(`/servers/${serverId}`)} disabled={submitting}>

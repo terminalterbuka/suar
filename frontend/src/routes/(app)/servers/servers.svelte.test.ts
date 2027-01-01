@@ -884,4 +884,34 @@ describe('edit server page', () => {
 			expect(screen.getAllByText('edge-fleet').length).toBeGreaterThanOrEqual(1);
 		});
 	});
+
+	it('submits JIT policy toggles on edit server and handles 409 solo_admin_lockout gracefully', async () => {
+		vi.mocked(getServer).mockResolvedValue({
+			...sampleServer,
+			jit_approval_required: false,
+			jit_max_duration_minutes: 60,
+			jit_enforce_for_admins: false
+		});
+		vi.mocked(updateServer).mockRejectedValueOnce(
+			new ApiError(409, 'solo_admin_lockout', 'cannot enforce JIT approvals for admins')
+		);
+
+		render(EditServer);
+		await waitFor(() => expect(screen.getByDisplayValue('web-prod-01')).toBeTruthy());
+
+		await fireEvent.click(screen.getByTestId('server-jit-required-toggle'));
+		await fireEvent.click(screen.getByTestId('server-jit-enforce-admins-toggle'));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+		await waitFor(() => {
+			expect(vi.mocked(updateServer)).toHaveBeenCalledWith(
+				42,
+				expect.objectContaining({
+					jit_approval_required: true,
+					jit_enforce_for_admins: true
+				})
+			);
+			expect(screen.getByRole('alert')).toHaveTextContent('at least 2 active administrators');
+		});
+	});
 });

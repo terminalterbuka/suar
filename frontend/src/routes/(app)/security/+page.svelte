@@ -22,6 +22,18 @@
 	} from '@lucide/svelte';
 	import type { CurrentUserWithPermissions } from '$lib/api/client';
 	import {
+		formatApprovalApiError,
+		formatApprovalKind,
+		formatCapabilityLabel,
+		formatRemainingTime,
+		getApproval,
+		listApprovals,
+		type ApprovalKind,
+		type ApprovalRequest,
+		type ApprovalsListResponse,
+		type ApprovalStatus
+	} from '$lib/api/approvals';
+	import {
 		computeRebootPendingDays,
 		formatGuardEngineLabel,
 		formatSecurityApiError,
@@ -41,6 +53,7 @@
 		type SecurityPostureGrade
 	} from '$lib/api/security';
 	import { hasPermission } from '$lib/auth/permissions';
+	import ApprovalDecisionModal from '$lib/components/security/ApprovalDecisionModal.svelte';
 	import KnownSSHKeyModal from '$lib/components/security/KnownSSHKeyModal.svelte';
 	import ServerSecurityModal from '$lib/components/security/ServerSecurityModal.svelte';
 	import TrustedCIDRsModal from '$lib/components/security/TrustedCIDRsModal.svelte';
@@ -49,7 +62,8 @@
 	import * as Card from '$lib/components/ui/card';
 	import { formatAbsoluteTime } from '$lib/fleet/format';
 
-	type SecurityTab = 'hardening' | 'patches' | 'keys' | 'persistence' | 'auth';
+	type SecurityTab = 'hardening' | 'patches' | 'keys' | 'persistence' | 'auth' | 'approvals';
+	type ApprovalViewFilter = 'pending' | 'active_grants' | 'all';
 
 	const currentUser = $derived(
 		(page.data?.user as CurrentUserWithPermissions | null | undefined) ?? null
@@ -95,9 +109,19 @@
 	let authNoGuardOnly = $state(false);
 	let trustedCIDRsOpen = $state(false);
 
+	// Approvals (Tab 6) state
+	let approvalsLoading = $state(false);
+	let approvalsError = $state<string | null>(null);
+	let approvalsData = $state<ApprovalsListResponse | null>(null);
+	let approvalViewFilter = $state<ApprovalViewFilter>('pending');
+	let approvalKindFilter = $state<ApprovalKind | ''>('');
+	let selectedApproval = $state<ApprovalRequest | null>(null);
+
 	let loadSeq = 0;
 	let keysLoadSeq = 0;
 	let authLoadSeq = 0;
+	let approvalsLoadSeq = 0;
+	let deepLinkSeq = 0;
 
 	const GRADES: readonly SecurityPostureGrade[] = ['A', 'B', 'C', 'D', 'F'];
 
@@ -297,16 +321,98 @@
 		}
 	}
 
+	function approvalStatusBadgeClass(status: ApprovalStatus): string {
+		switch (status) {
+			case 'approved':
+				return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300';
+			case 'pending':
+				return 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300';
+			case 'rejected':
+			case 'revoked':
+				return 'border-destructive/30 bg-destructive/10 text-destructive';
+			default:
+				return 'border-border bg-muted/40 text-muted-foreground';
+		}
+	}
+
+	function approvalActionSummary(req: ApprovalRequest): string {
+		if (req.kind === 'jit_access') {
+			const caps = req.capabilities.map(formatCapabilityLabel).join(', ');
+			return caps ? `${caps} (${req.requested_duration_minutes}m)` : `${req.requested_duration_minutes}m JIT`;
+		}
+		if (req.kind === 'runbook_exec') {
+			const rbName = typeof req.payload_summary?.runbook_name === 'string' ? req.payload_summary.runbook_name : '';
+			return rbName ? `Runbook: ${rbName}` : 'Runbook execution';
+		}
+		const toolName = typeof req.payload_summary?.tool_name === 'string' ? req.payload_summary.tool_name : '';
+		return toolName ? `MCP: ${toolName}` : 'MCP tool action';
+	}
+
+	async function loadApprovals(signal?: AbortSignal): Promise<void> {
+		const seq = ++approvalsLoadSeq;
+		approvalsLoading = true;
+		approvalsError = null;
+		try {
+			const params: {
+				status?: ApprovalStatus | '';
+				kind?: ApprovalKind | '';
+				active_grants?: boolean;
+				limit?: number;
+			} = {
+				kind: approvalKindFilter,
+				limit: 100
+			};
+			if (approvalViewFilter === 'pending') {
+				params.status = 'pending';
+			} else if (approvalViewFilter === 'active_grants') {
+				params.active_grants = true;
+			}
+			const res = await listApprovals(params, fetch, signal ? { signal } : undefined);
+			if (signal?.aborted || seq !== approvalsLoadSeq) return;
+			approvalsData = res;
+		} catch (err) {
+			if (signal?.aborted || seq !== approvalsLoadSeq) return;
+			if (err instanceof DOMException && err.name === 'AbortError') return;
+			approvalsError = formatApprovalApiError(err, 'Unable to load approval queue.');
+		} finally {
+			if (!signal?.aborted && seq === approvalsLoadSeq) {
+				approvalsLoading = false;
+			}
+		}
+	}
+
 	$effect(() => {
 		const tabParam = page.url?.searchParams?.get('tab');
+		const reqParam = page.url?.searchParams?.get('request');
 		if (
 			tabParam === 'hardening' ||
 			tabParam === 'patches' ||
 			tabParam === 'keys' ||
 			tabParam === 'persistence' ||
-			tabParam === 'auth'
+			tabParam === 'auth' ||
+			tabParam === 'approvals'
 		) {
 			activeTab = tabParam;
+		}
+		if (tabParam === 'approvals' && reqParam) {
+			const parsedId = Number(reqParam);
+			if (Number.isInteger(parsedId) && parsedId > 0) {
+				const seq = ++deepLinkSeq;
+				const controller = new AbortController();
+				void getApproval(parsedId, fetch, { signal: controller.signal })
+					.then((res) => {
+						if (!controller.signal.aborted && seq === deepLinkSeq) {
+							selectedApproval = res.request;
+						}
+					})
+					.catch(() => {
+						// Ignore deep-link errors; user still sees the approvals tab.
+					});
+				return () => {
+					deepLinkSeq++;
+					controller.abort();
+				};
+			}
 		}
 	});
 
@@ -325,6 +431,21 @@
 		void loadAuthWatch(controller.signal);
 		return () => {
 			authLoadSeq++;
+			controller.abort();
+		};
+	});
+
+	$effect(() => {
+		if (activeTab !== 'approvals') return;
+		const _view = approvalViewFilter;
+		const _kind = approvalKindFilter;
+		void _view;
+		void _kind;
+
+		const controller = new AbortController();
+		void loadApprovals(controller.signal);
+		return () => {
+			approvalsLoadSeq++;
 			controller.abort();
 		};
 	});
@@ -376,6 +497,15 @@
 		if (activeTab === 'auth') {
 			void loadAuthWatch();
 		}
+		if (activeTab === 'approvals') {
+			void loadApprovals();
+		}
+	}
+
+	async function handleApprovalUpdated(updated: ApprovalRequest, notice: string): Promise<void> {
+		selectedApproval = updated;
+		pageNotice = notice;
+		await loadApprovals();
 	}
 
 	async function handleTrustedCIDRsChanged(notice: string): Promise<void> {
@@ -442,11 +572,11 @@
 			variant="outline"
 			size="sm"
 			class="h-8"
-			disabled={loading || keysLoading || authLoading}
+			disabled={loading || keysLoading || authLoading || approvalsLoading}
 			onclick={handleRefreshAll}
 			data-testid="security-refresh-btn"
 		>
-			{#if loading || keysLoading || authLoading}
+			{#if loading || keysLoading || authLoading || approvalsLoading}
 				<Loader2 class="mr-1.5 size-3.5 animate-spin" aria-hidden="true" />
 				Refreshing…
 			{:else}
@@ -682,9 +812,31 @@
 						</span>
 					{/if}
 				</button>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={activeTab === 'approvals'}
+					data-testid="security-tab-approvals"
+					onclick={() => (activeTab = 'approvals')}
+					class={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+						activeTab === 'approvals'
+							? 'bg-primary text-primary-foreground'
+							: 'text-muted-foreground hover:bg-muted hover:text-foreground'
+					}`}
+				>
+					<span>Approvals</span>
+					{#if (approvalsData?.summary.pending_count ?? 0) > 0}
+						<span
+							data-testid="approvals-tab-pending-badge"
+							class="rounded-full bg-amber-500 px-1.5 py-0.2 font-mono text-[10px] font-semibold tabular-nums text-amber-950"
+						>
+							{approvalsData?.summary.pending_count}
+						</span>
+					{/if}
+				</button>
 			</div>
 
-			{#if activeTab !== 'keys' && activeTab !== 'auth'}
+			{#if activeTab !== 'keys' && activeTab !== 'auth' && activeTab !== 'approvals'}
 				<div class="flex flex-wrap items-center gap-2">
 					<div class="relative">
 						<Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
@@ -738,7 +890,186 @@
 			{/if}
 		</div>
 
-		{#if activeTab === 'auth'}
+		{#if activeTab === 'approvals'}
+			<!-- Tab 6: JIT & HITL Approvals Queue -->
+			<div class="space-y-4" data-testid="security-approvals-panel">
+				{#if approvalsError}
+					<div
+						role="alert"
+						class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+					>
+						<div class="flex items-center gap-2">
+							<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+							<span>{approvalsError}</span>
+						</div>
+						<Button type="button" variant="outline" size="sm" onclick={() => void loadApprovals()}>
+							Retry
+						</Button>
+					</div>
+				{/if}
+
+				<div class="flex flex-wrap items-center justify-between gap-3" data-testid="security-approvals-toolbar">
+					<div class="flex flex-wrap items-center gap-2">
+						<button
+							type="button"
+							aria-pressed={approvalViewFilter === 'pending'}
+							onclick={() => (approvalViewFilter = 'pending')}
+							data-testid="approvals-filter-pending"
+							class={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+								approvalViewFilter === 'pending'
+									? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+									: 'border-input bg-background text-foreground hover:bg-accent'
+							}`}
+						>
+							<span>Pending</span>
+							<span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-foreground">
+								{approvalsData?.summary.pending_count ?? 0}
+							</span>
+						</button>
+						<button
+							type="button"
+							aria-pressed={approvalViewFilter === 'active_grants'}
+							onclick={() => (approvalViewFilter = 'active_grants')}
+							data-testid="approvals-filter-active-grants"
+							class={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+								approvalViewFilter === 'active_grants'
+									? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+									: 'border-input bg-background text-foreground hover:bg-accent'
+							}`}
+						>
+							<span>Active Grants</span>
+							<span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-foreground">
+								{approvalsData?.summary.active_grants_count ?? 0}
+							</span>
+						</button>
+						<button
+							type="button"
+							aria-pressed={approvalViewFilter === 'all'}
+							onclick={() => (approvalViewFilter = 'all')}
+							data-testid="approvals-filter-all"
+							class={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+								approvalViewFilter === 'all'
+									? 'border-primary/40 bg-primary/10 text-primary'
+									: 'border-input bg-background text-foreground hover:bg-accent'
+							}`}
+						>
+							<span>History / All</span>
+						</button>
+					</div>
+
+					<div class="flex flex-wrap items-center gap-1.5">
+						{#each [
+							{ value: '', label: 'All' },
+							{ value: 'jit_access', label: 'JIT Access' },
+							{ value: 'runbook_exec', label: 'Runbook' },
+							{ value: 'mcp_action', label: 'MCP Action' }
+						] as opt (opt.value)}
+							<button
+								type="button"
+								aria-pressed={approvalKindFilter === opt.value}
+								onclick={() => (approvalKindFilter = opt.value as ApprovalKind | '')}
+								data-testid={`approvals-kind-${opt.value || 'all'}`}
+								class={`inline-flex h-8 items-center rounded-md border px-2.5 text-xs font-medium transition-colors ${
+									approvalKindFilter === opt.value
+										? 'border-primary/40 bg-primary/10 text-primary'
+										: 'border-input bg-background text-muted-foreground hover:bg-accent hover:text-foreground'
+								}`}
+							>
+								{opt.label}
+							</button>
+						{/each}
+					</div>
+				</div>
+
+				<Card.Root>
+					<Card.Content class="p-0">
+						{#if approvalsLoading && !approvalsData}
+							<div class="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
+								<Loader2 class="size-4 animate-spin" aria-hidden="true" />
+								<span>Loading approval queue…</span>
+							</div>
+						{:else if (approvalsData?.requests.length ?? 0) === 0}
+							<div class="py-12 text-center text-sm text-muted-foreground" data-testid="approvals-empty-state">
+								No approval requests match the current filter.
+							</div>
+						{:else}
+							<div class="overflow-x-auto">
+								<table class="w-full text-left text-xs" data-testid="approvals-table">
+									<thead class="border-b border-border bg-muted/30 text-[11px] uppercase tracking-wide text-muted-foreground">
+										<tr>
+											<th class="px-4 py-2.5 font-medium">ID</th>
+											<th class="px-3 py-2.5 font-medium">Kind</th>
+											<th class="px-3 py-2.5 font-medium">Status</th>
+											<th class="px-3 py-2.5 font-medium">Targets</th>
+											<th class="px-3 py-2.5 font-medium">Action / Scope</th>
+											<th class="px-3 py-2.5 font-medium">Reason</th>
+											<th class="px-3 py-2.5 font-medium">Time</th>
+											<th class="px-4 py-2.5 text-right font-medium">Review</th>
+										</tr>
+									</thead>
+									<tbody class="divide-y divide-border">
+										{#each approvalsData?.requests ?? [] as req (req.id)}
+											<tr data-testid={`approval-row-${req.id}`}>
+												<td class="px-4 py-2.5 font-mono font-semibold tabular-nums text-foreground">
+													#{req.id}
+												</td>
+												<td class="px-3 py-2.5">
+													<Badge variant="secondary" class="text-[11px]">
+														{formatApprovalKind(req.kind)}
+													</Badge>
+												</td>
+												<td class="px-3 py-2.5">
+													<Badge
+														variant="outline"
+														class={`text-[11px] capitalize ${approvalStatusBadgeClass(req.status)}`}
+													>
+														{req.status}
+													</Badge>
+												</td>
+												<td class="px-3 py-2.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+													{#if req.target_server_ids.length > 0}
+														{req.target_server_ids.map((id) => `#${id}`).join(', ')}
+													{:else}
+														Global
+													{/if}
+												</td>
+												<td class="px-3 py-2.5 font-medium text-foreground">
+													{approvalActionSummary(req)}
+												</td>
+												<td class="max-w-xs truncate px-3 py-2.5 text-muted-foreground" title={req.reason}>
+													{req.reason}
+												</td>
+												<td class="px-3 py-2.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+													{#if req.status === 'pending'}
+														{formatRemainingTime(req.pending_expires_at)}
+													{:else if req.grant_expires_at}
+														{formatRemainingTime(req.grant_expires_at)}
+													{:else}
+														{formatAbsoluteTime(req.created_at) ?? req.created_at}
+													{/if}
+												</td>
+												<td class="px-4 py-2.5 text-right">
+													<Button
+														type="button"
+														variant="outline"
+														size="sm"
+														class="h-7 px-2.5 text-xs"
+														onclick={() => (selectedApproval = req)}
+														data-testid={`inspect-approval-${req.id}`}
+													>
+														Inspect
+													</Button>
+												</td>
+											</tr>
+										{/each}
+									</tbody>
+								</table>
+							</div>
+						{/if}
+					</Card.Content>
+				</Card.Root>
+			</div>
+		{:else if activeTab === 'auth'}
 			<!-- Tab 5: Auth & Login Anomaly Watch -->
 			<div class="space-y-4" data-testid="security-auth-panel">
 				{#if authError}
@@ -1617,4 +1948,11 @@
 	{isScopedOperator}
 	onClose={() => (trustedCIDRsOpen = false)}
 	onChanged={handleTrustedCIDRsChanged}
+/>
+
+<ApprovalDecisionModal
+	request={selectedApproval}
+	{currentUser}
+	onClose={() => (selectedApproval = null)}
+	onUpdated={handleApprovalUpdated}
 />

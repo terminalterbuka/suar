@@ -5,7 +5,8 @@ import {
 	createMCPToken,
 	getMCPStatus,
 	listMCPTokens,
-	revokeMCPToken
+	revokeMCPToken,
+	updateMCPTokenPolicy
 } from '$lib/mcp/client';
 import type { MCPStatusResponse, MCPTokenRecord } from '$lib/mcp/types';
 
@@ -16,7 +17,8 @@ vi.mock('$lib/mcp/client', async (importOriginal) => {
 		getMCPStatus: vi.fn(),
 		listMCPTokens: vi.fn(),
 		createMCPToken: vi.fn(),
-		revokeMCPToken: vi.fn()
+		revokeMCPToken: vi.fn(),
+		updateMCPTokenPolicy: vi.fn()
 	};
 });
 
@@ -94,6 +96,7 @@ beforeEach(() => {
 	vi.mocked(listMCPTokens).mockReset().mockResolvedValue(existingTokens);
 	vi.mocked(createMCPToken).mockReset();
 	vi.mocked(revokeMCPToken).mockReset().mockResolvedValue(undefined);
+	vi.mocked(updateMCPTokenPolicy).mockReset();
 });
 
 describe('McpAccessCard — v2 Granular Scope Matrix', () => {
@@ -167,6 +170,8 @@ describe('McpAccessCard — v2 Granular Scope Matrix', () => {
 			expect(vi.mocked(createMCPToken)).toHaveBeenCalledWith({
 				name: 'AI Ops',
 				expires_in_days: 30,
+				approval_mode: 'mutating_only',
+				max_blast_radius: 5,
 				scopes: ['observability:read', 'logs:read', 'runbooks:execute']
 			});
 		});
@@ -180,5 +185,36 @@ describe('McpAccessCard — v2 Granular Scope Matrix', () => {
 		expect(docsLink).toHaveAttribute('href', 'https://suar.terminalterbuka.com/docs/mcp/');
 		expect(docsLink).toHaveAttribute('target', '_blank');
 		expect(docsLink).toHaveAttribute('rel', 'noopener noreferrer');
+	});
+
+	it('edits an existing token guardrail policy via PATCH /api/mcp/tokens/{id}', async () => {
+		vi.mocked(updateMCPTokenPolicy).mockResolvedValueOnce({
+			...existingTokens[1],
+			approval_mode: 'all_exec',
+			max_blast_radius: 3
+		});
+
+		render(McpAccessCard);
+		await screen.findByTestId('mcp-token-row-6');
+
+		await fireEvent.click(screen.getByTestId('mcp-edit-policy-6'));
+		expect(await screen.findByTestId('mcp-policy-modal')).toBeTruthy();
+
+		await fireEvent.change(screen.getByTestId('mcp-edit-approval-mode'), {
+			target: { value: 'all_exec' }
+		});
+		await fireEvent.input(screen.getByTestId('mcp-edit-blast-radius'), {
+			target: { value: '3' }
+		});
+		await fireEvent.click(screen.getByTestId('mcp-policy-save-btn'));
+
+		await waitFor(() => {
+			expect(updateMCPTokenPolicy).toHaveBeenCalledWith(6, {
+				approval_mode: 'all_exec',
+				max_blast_radius: 3
+			});
+		});
+		expect(screen.getByTestId('mcp-token-guardrails-6')).toHaveTextContent('HITL: All Executions');
+		expect(screen.getByTestId('mcp-token-guardrails-6')).toHaveTextContent('Max 3 servers');
 	});
 });

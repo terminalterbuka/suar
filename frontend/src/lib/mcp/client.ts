@@ -3,7 +3,8 @@ import type {
 	CreateMCPTokenInput,
 	CreateMCPTokenResponse,
 	MCPStatusResponse,
-	MCPTokenRecord
+	MCPTokenRecord,
+	UpdateMCPTokenPolicyInput
 } from './types';
 
 type Fetch = typeof fetch;
@@ -78,6 +79,23 @@ export function createMCPToken(
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify(input)
 	});
+}
+
+export async function updateMCPTokenPolicy(
+	id: number,
+	input: UpdateMCPTokenPolicyInput,
+	fetchFn: Fetch = fetch
+): Promise<MCPTokenRecord> {
+	const res = await fetchMCP<{ token: MCPTokenRecord }>(
+		`/api/mcp/tokens/${encodeURIComponent(id)}`,
+		fetchFn,
+		{
+			method: 'PATCH',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(input)
+		}
+	);
+	return res.token;
 }
 
 export async function revokeMCPToken(id: number, fetchFn: Fetch = fetch): Promise<void> {

@@ -96,6 +96,13 @@ func (s *Service) CallTool(ctx context.Context, authTok AuthenticatedToken, tool
 	}
 
 	scopedCtx := auth.WithScopeFilter(ctx, authTok.Identity.ScopeFilter())
+
+	if def.Name != "get_approval_status" {
+		if queuedRes, handled, guardErr := s.evaluateAndEnforceGuardrail(scopedCtx, authTok, def, rawArgs, remoteIP, recordAudit); handled {
+			return queuedRes, guardErr
+		}
+	}
+
 	result, serverIDUsed, execErr := s.executeTool(scopedCtx, authTok, def.Name, rawArgs)
 	if serverIDUsed != nil {
 		serverIDForAudit = serverIDUsed
@@ -229,6 +236,9 @@ func (s *Service) executeTool(ctx context.Context, authTok AuthenticatedToken, n
 		return res, nil, err
 	case "execute_runbook":
 		res, err := s.execExecuteRunbook(ctx, authTok, rawArgs)
+		return res, nil, err
+	case "get_approval_status":
+		res, err := s.execGetApprovalStatus(ctx, authTok, rawArgs)
 		return res, nil, err
 	default:
 		return nil, nil, fmt.Errorf("%w: unknown tool %q", ErrInvalidInput, name)

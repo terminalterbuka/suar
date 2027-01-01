@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"suar/internal/alerts"
+	"suar/internal/approvals"
 	"suar/internal/audit"
 	"suar/internal/auth"
 	"suar/internal/authwatch"
@@ -464,6 +465,18 @@ func serve() error {
 	})
 	triageSvc.Start()
 	runbooksSvc.StartScheduler()
+	approvalsStore := approvals.NewStore(db)
+	approvalsSessions := approvals.NewSessionRegistry()
+	approvalsSweeper := approvals.NewSweeper(approvals.SweeperOptions{
+		Store: approvalsStore,
+		Log:   log,
+	})
+	approvalsSweeper.Start(cleanupCtx)
+	approvalNotifDeps := &httpapi.NotificationsDeps{
+		DB:    db,
+		Store: notifStore,
+		Hub:   notifHub,
+	}
 	mcpSvc := mcp.NewService(mcp.Options{
 		DB:            db,
 		AuthStore:     authStore,
@@ -478,6 +491,13 @@ func serve() error {
 		Forensics:     forensicsCollector,
 		Runbooks:      runbooksSvc,
 		Uptime:        serverStore,
+		Approvals:     approvalsStore,
+		OnApprovalRequested: func(ctx context.Context, req approvals.ApprovalRequest) {
+			httpapi.PublishApprovalNotification(ctx, httpapi.Deps{
+				Log:           log,
+				Notifications: approvalNotifDeps,
+			}, req)
+		},
 	})
 	// Build the monitoring runtime and activate it before the HTTP server
 	// accepts requests. StartMonitoring starts workers first, then the
@@ -571,6 +591,12 @@ func serve() error {
 			Audit:             auditStore,
 			OnAuthWatchResult: alertsSvc.NotifyServerAuthWatchResult,
 		},
+		Approvals: &httpapi.ApprovalsDeps{
+			DB:       db,
+			Store:    approvalsStore,
+			Sessions: approvalsSessions,
+			Audit:    auditStore,
+		},
 		ServerBulk: &httpapi.ServerBulkDeps{
 			DB:    db,
 			Audit: auditStore,
@@ -631,6 +657,7 @@ func serve() error {
 		StopNetwork:        networkScheduler.Stop,
 		StopHardening:      hardeningScheduler.Stop,
 		StopAuthWatch:      authWatchScheduler.Stop,
+		StopApprovals:      approvalsSweeper.Stop,
 		StopTriage:         triageSvc.Stop,
 		StopAlerts:         alertsSvc.Stop,
 		StopForensics:      forensicsCollector.Stop,

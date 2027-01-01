@@ -85,7 +85,8 @@ export class ApiError extends Error {
 		readonly status: number,
 		readonly code: string,
 		message: string,
-		readonly retryAfterSeconds?: number
+		readonly retryAfterSeconds?: number,
+		readonly details?: Record<string, unknown>
 	) {
 		super(message);
 		this.name = 'ApiError';
@@ -178,12 +179,25 @@ export async function fetchApi<T>(
 	const body: unknown = await res.json().catch(() => null);
 
 	if (!res.ok && !acceptStatus.includes(res.status)) {
-		const envelope =
-			typeof body === 'object' && body !== null && 'error' in body ? body.error : undefined;
-		const err = typeof envelope === 'object' && envelope !== null ? envelope : undefined;
-		const code = err && 'code' in err && typeof err.code === 'string' ? err.code : 'http_error';
+		const bodyObj =
+			typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : undefined;
+		const envelope = bodyObj && 'error' in bodyObj ? bodyObj.error : undefined;
+		const err =
+			typeof envelope === 'object' && envelope !== null
+				? (envelope as Record<string, unknown>)
+				: undefined;
+		const code =
+			err && typeof err.code === 'string'
+				? err.code
+				: bodyObj && typeof bodyObj.code === 'string'
+					? bodyObj.code
+					: 'http_error';
 		const message =
-			err && 'message' in err && typeof err.message === 'string' ? err.message : `HTTP ${res.status}`;
+			err && typeof err.message === 'string'
+				? err.message
+				: typeof envelope === 'string' && envelope.trim() !== ''
+					? envelope
+					: `HTTP ${res.status}`;
 		const retry =
 			err && 'retryAfterSeconds' in err ? parseRetryAfter(err.retryAfterSeconds) : undefined;
 		if (res.status === 401) {
@@ -191,7 +205,7 @@ export async function fetchApi<T>(
 			pendingCurrentUser = null;
 		}
 		notifyUnauthorizedIfSessionExpired(path, res.status, code);
-		throw new ApiError(res.status, code, message, retry);
+		throw new ApiError(res.status, code, message, retry, bodyObj);
 	}
 	if (res.ok && !isBackground && !path.startsWith('/auth/login')) {
 		activityHandler?.();
@@ -327,6 +341,9 @@ export interface ServerResponse {
 	auth_failed_logins_1h?: number;
 	auth_guard_engine?: string;
 	auth_audited_at?: string | null;
+	jit_approval_required?: boolean;
+	jit_max_duration_minutes?: number;
+	jit_enforce_for_admins?: boolean;
 	createdAt: string;
 	updatedAt: string;
 }
@@ -352,6 +369,9 @@ export interface CreateServerInput {
 	idleWatts?: number | null;
 	maxWatts?: number | null;
 	hiddenFromFleet?: boolean;
+	jit_approval_required?: boolean;
+	jit_max_duration_minutes?: number;
+	jit_enforce_for_admins?: boolean;
 	credential?: CredentialInput;
 }
 
@@ -367,6 +387,9 @@ export interface UpdateServerInput {
 	idleWatts?: number | null;
 	maxWatts?: number | null;
 	hiddenFromFleet?: boolean;
+	jit_approval_required?: boolean;
+	jit_max_duration_minutes?: number;
+	jit_enforce_for_admins?: boolean;
 	credential?: CredentialInput;
 }
 

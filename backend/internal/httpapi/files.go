@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"suar/internal/approvals"
 	"suar/internal/authz"
 	"suar/internal/files"
 	"suar/internal/server"
@@ -244,6 +245,9 @@ func handleFilesUpload(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if _, allowed := checkServerJITAccess(w, r, d, id, approvals.CapabilitySFTPWrite); !allowed {
+			return
+		}
 
 		r.Body = http.MaxBytesReader(w, r.Body, files.MaxTransferBytes+maxUploadHeaderOverhd)
 		mr, err := r.MultipartReader()
@@ -432,6 +436,9 @@ func handleFilesEditContent(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if _, allowed := checkServerJITAccess(w, r, d, id, approvals.CapabilitySFTPWrite); !allowed {
+			return
+		}
 		var req editContentRequest
 		if !decodeFilesJSON(w, r, maxFilesJSONBody, &req) {
 			return
@@ -460,6 +467,9 @@ func handleFilesMkdir(d Deps) http.HandlerFunc {
 		}
 		uid, ok := requireFilesIdentity(w, r)
 		if !ok {
+			return
+		}
+		if _, allowed := checkServerJITAccess(w, r, d, id, approvals.CapabilitySFTPWrite); !allowed {
 			return
 		}
 		var req mkdirRequest
@@ -494,6 +504,9 @@ func handleFilesRename(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if _, allowed := checkServerJITAccess(w, r, d, id, approvals.CapabilitySFTPWrite); !allowed {
+			return
+		}
 		var req renameRequest
 		if !decodeFilesJSON(w, r, maxFilesSmallJSONBody, &req) {
 			return
@@ -518,6 +531,9 @@ func handleFilesDelete(d Deps) http.HandlerFunc {
 		}
 		uid, ok := requireFilesIdentity(w, r)
 		if !ok {
+			return
+		}
+		if _, allowed := checkServerJITAccess(w, r, d, id, approvals.CapabilitySFTPWrite); !allowed {
 			return
 		}
 		q := r.URL.Query()

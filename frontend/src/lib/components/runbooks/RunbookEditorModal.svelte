@@ -64,6 +64,7 @@
 	let parameters = $state<ParamDraft[]>([]);
 	let script = $state('');
 	let mcpAllowed = $state(false);
+	let requireApproval = $state(false);
 
 	let scopeOptions = $state<SelectOption[]>([]);
 	let scopeLoading = $state(false);
@@ -123,6 +124,7 @@
 			parameters = [];
 			script = '';
 			mcpAllowed = false;
+			requireApproval = false;
 			scopeOptions = [];
 			scopeLoading = false;
 			scopeError = null;
@@ -148,6 +150,7 @@
 			}));
 			script = rb.script;
 			mcpAllowed = Boolean(rb.mcp_allowed);
+			requireApproval = Boolean(rb.require_approval);
 			void loadScopeTargets(rb.defaultScopeType);
 		}
 	});
@@ -271,6 +274,7 @@
 			defaultScopeType,
 			defaultScopeId: parsedScopeId,
 			parameters: cleanedParams,
+			require_approval: requireApproval,
 			...(isAdmin ? { mcp_allowed: mcpAllowed } : {})
 		};
 
@@ -605,6 +609,22 @@
 							spellcheck="false"
 							class="w-full rounded-md border border-input bg-surface-code p-3 font-mono text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 						></textarea>
+					</div>
+
+					<div class="space-y-1 rounded-md border border-border bg-muted/20 p-3">
+						<label class="flex items-center gap-2 text-xs font-medium text-foreground">
+							<input
+								type="checkbox"
+								bind:checked={requireApproval}
+								disabled={busy}
+								data-testid="runbook-require-approval"
+								class="size-3.5 rounded border border-input accent-primary"
+							/>
+							<span>Require Human Approval</span>
+						</label>
+						<p class="text-[11px] text-muted-foreground">
+							Queues an approval request locked to this script's SHA-256 digest before executing over SSH. Another administrator must approve before any server runs it.
+						</p>
 					</div>
 
 					{#if isAdmin}

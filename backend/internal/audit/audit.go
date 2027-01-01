@@ -151,6 +151,13 @@ const (
 	ActionMCPTokenRevoke = "mcp.token.revoke"
 	ActionMCPToolCall    = "mcp.tool.call"
 
+	ActionApprovalRequested = "approval.requested"
+	ActionApprovalApproved  = "approval.approved"
+	ActionApprovalRejected  = "approval.rejected"
+	ActionApprovalCancelled = "approval.cancelled"
+	ActionApprovalRevoked   = "approval.revoked"
+	ActionJITAccessDenied   = "jit.access_denied"
+
 	SourceWeb = "web"
 	SourceMCP = "mcp"
 
@@ -183,6 +190,7 @@ const (
 	ResourceTypeIncidentPostmortem = "incident_postmortem"
 	ResourceTypeOIDC               = "oidc"
 	ResourceTypeTrustedCIDR        = "auth_trusted_cidr"
+	ResourceTypeApprovalRequest    = "approval_request"
 
 	// CloseReasonServerRestart is the close reason written by startup
 	// recovery.

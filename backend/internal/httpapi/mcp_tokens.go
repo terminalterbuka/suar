@@ -21,17 +21,29 @@ type MCPService interface {
 
 const maxMCPTokenBody = 8 << 10
 
+type mcpTokenPolicyUpdater interface {
+	UpdateTokenPolicy(ctx context.Context, actor auth.Identity, tokenID int64, in mcp.UpdateTokenPolicyInput) (mcp.Token, error)
+}
+
 type createMCPTokenRequest struct {
-	Name          string   `json:"name"`
-	ExpiresInDays int      `json:"expires_in_days"`
-	Scopes        []string `json:"scopes"`
-	AllowedTools  []string `json:"allowed_tools"`
+	Name           string   `json:"name"`
+	ExpiresInDays  int      `json:"expires_in_days"`
+	Scopes         []string `json:"scopes"`
+	AllowedTools   []string `json:"allowed_tools"`
+	ApprovalMode   string   `json:"approval_mode"`
+	MaxBlastRadius *int     `json:"max_blast_radius"`
+}
+
+type updateMCPTokenPolicyRequest struct {
+	ApprovalMode   *string `json:"approval_mode"`
+	MaxBlastRadius *int    `json:"max_blast_radius"`
 }
 
 func registerMCPTokenRoutes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("GET /api/mcp/status", requireAuth(d.Auth, handleMCPStatus(d)))
 	mux.HandleFunc("GET /api/mcp/tokens", requireAuth(d.Auth, handleListMCPTokens(d)))
 	mux.HandleFunc("POST /api/mcp/tokens", requireAuth(d.Auth, handleCreateMCPToken(d)))
+	mux.HandleFunc("PATCH /api/mcp/tokens/{id}", requireAuth(d.Auth, handleUpdateMCPTokenPolicy(d)))
 	mux.HandleFunc("DELETE /api/mcp/tokens/{id}", requireAuth(d.Auth, handleRevokeMCPToken(d)))
 }
 
@@ -73,15 +85,49 @@ func handleCreateMCPToken(d Deps) http.HandlerFunc {
 			return
 		}
 		res, err := d.MCP.CreateToken(r.Context(), id, mcp.CreateTokenInput{
-			Name:          req.Name,
-			ExpiresInDays: req.ExpiresInDays,
-			Scopes:        req.Scopes,
-			AllowedTools:  req.AllowedTools,
+			Name:           req.Name,
+			ExpiresInDays:  req.ExpiresInDays,
+			Scopes:         req.Scopes,
+			AllowedTools:   req.AllowedTools,
+			ApprovalMode:   req.ApprovalMode,
+			MaxBlastRadius: req.MaxBlastRadius,
 		})
 		if writeMCPTokenError(w, d, err) {
 			return
 		}
 		writeJSON(w, http.StatusCreated, res)
+	}
+}
+
+func handleUpdateMCPTokenPolicy(d Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := IdentityFrom(r.Context())
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+			return
+		}
+		updater, ok := d.MCP.(mcpTokenPolicyUpdater)
+		if !ok {
+			writeError(w, http.StatusServiceUnavailable, "service_unavailable", "mcp token policy updates unavailable")
+			return
+		}
+		tokenID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil || tokenID <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid_request", "invalid token id")
+			return
+		}
+		var req updateMCPTokenPolicyRequest
+		if !decodeBody(w, r, maxMCPTokenBody, &req) {
+			return
+		}
+		tok, err := updater.UpdateTokenPolicy(r.Context(), id, tokenID, mcp.UpdateTokenPolicyInput{
+			ApprovalMode:   req.ApprovalMode,
+			MaxBlastRadius: req.MaxBlastRadius,
+		})
+		if writeMCPTokenError(w, d, err) {
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"token": tok})
 	}
 }
 

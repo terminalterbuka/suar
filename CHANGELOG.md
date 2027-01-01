@@ -1,5 +1,26 @@
 # Changelog
 
+## [v3.6.0] — 2027-01-02 — Just-in-Time Access, HITL Approvals & MCP Guardrails
+
+Minor feature release delivering Phase 5 of the Suar Security Roadmap: **Just-in-Time (JIT) Break-Glass Access & Instant Session Revocation** plus **Human-in-the-Loop (HITL) Approvals & Guardrails for Runbooks and MCP Server v2** (`/security` Tab 6 `Approvals`) — backed by additive PostgreSQL migration `0044_jit_approvals_mcp_guardrails.sql`, zero new `SUAR_*` environment variables (total remains `70`), zero new Go dependencies, zero new RBAC roles, and 25 total alert conditions.
+
+### Added
+- **Just-in-Time (JIT) Break-Glass Access & Instant Session Revocation:**
+  - Added per-server JIT policies (`jit_approval_required`, `jit_max_duration_minutes` `5..480` default `60`, `jit_enforce_for_admins`) with **Solo-Admin Anti-Lockout** protection (`409 solo_admin_lockout` on both server policy updates and user disable/demote/delete whenever active admins would drop below `2`).
+  - Enforced backend JIT checks (`403 jit_approval_required` with fail-closed `audit_events` action `jit.access_denied`) across **WebSSH**, **SFTP Write** (write/upload/mkdir/rename/delete/chmod while read/list/download continue under normal RBAC), and **Runbooks**.
+  - Added thread-safe `approvals.SessionRegistry` that immediately terminates active WebSSH sessions when a grant is revoked via `POST /api/v1/approvals/{id}/revoke` (returning `disconnected_sessions`) and enforces automatic session deadlines tied to `grant_expires_at`.
+- **Human-in-the-Loop (HITL) Approvals for Runbooks & MCP Server v2:**
+  - Added `require_approval` on Runbooks (or automatic escalation whenever an effective target requires JIT for the caller) queuing `runbook_exec` requests with **`202 Accepted`** `{ status: "pending_approval", approval }` and locking canonical SHA-256 **`payload_digest`**; editing a runbook script while pending causes approval to fail closed with **anti-TOCTOU `409 payload_modified`**.
+  - Added per-token MCP guardrails on `mcp_tokens` (`approval_mode`: `'none' | 'mutating_only' | 'all_exec'`, DB default `'none'` for zero breaking changes on existing tokens, application default `'mutating_only'` for new write/exec tokens; `max_blast_radius` `1..500`, default `5`), policy endpoint **`PATCH /api/mcp/tokens/{id}`**, and read-only MCP tool **`get_approval_status`** (28 total tools) strictly isolated to the calling `requester_mcp_token_id`.
+- **Database, 7 `/api/v1/approvals*` Endpoints, Four-Eyes & SSE Notifications (Migration `0044`):**
+  - Added additive, idempotent migration `0044_jit_approvals_mcp_guardrails.sql` extending `servers`, `runbooks`, and `mcp_tokens`, creating the unified `approval_requests` table, and adding background expiration `Sweeper` (`30m` pending TTL).
+  - Added 7 endpoints (`GET /api/v1/approvals`, `GET /api/v1/approvals/{id}`, `POST /api/v1/approvals/jit`, `POST .../approve`, `POST .../reject`, `POST .../cancel`, `POST .../revoke`) protected by `SELECT ... FOR UPDATE` row locking, **Four-Eyes Principle** (`403 self_approval_forbidden`), **`requireHumanSessionOnly`** middleware (`403 human_session_required` rejecting MCP/Bearer/API tokens), `ScopeFilter`, fail-closed `audit_events`, and real-time `NotificationBell` SSE alerts deep-linking to `/security?tab=approvals&request={id}`.
+- **Frontend `/security` (Tab 6 `Approvals`), Modals & Policy Toggles:**
+  - Added Tab 6 **`Approvals`** in `/security` (live `Pending` & `Active Grants` counters, status/kind filters, deep-link `?tab=approvals&request={id}` auto-opening **`ApprovalDecisionModal`** with Four-Eyes UX guard and `Revoke Grant`), reusable **`RequestJITModal`**, `JIT Active` / `JIT Required` header pills on `/servers/[id]`, `403 jit_approval_required` banners in WebSSH & SFTP, `202 pending_approval` banners in Runbooks, and policy controls in Server forms, Runbook Editor, and `McpAccessCard`.
+
+### Changed
+- Updated `scripts/check-guardrails.sh` migration cap through `0044`, embedded `backend/internal/updates/release_notes.json` for `v3.6.0`, `VERSION`, `frontend/package.json`, `frontend/package-lock.json`, `README.md`, `README.id.md`, `docs/MCP.md`, and `docs/DEPLOYMENT.md` release tag examples (`3.6.0`).
+
 ## [v3.5.0] — 2027-01-01 — Auth & Login Anomaly Watch, Brute-Force Guard Visibility & Trusted CIDRs
 
 Minor feature release delivering Phase 4 of the Suar Security Roadmap: agentless, read-only **Auth & Login Anomaly Watch** (`/security` Tab 5 `Auth Watch` and `/servers/{id}?tab=security`), fleet-wide **Trusted CIDRs**, and brute-force guard monitoring (**Fail2ban**, **CrowdSec**, **CSF/LFD**) — backed by additive PostgreSQL migration `0043_server_auth_watch.sql`, 25 total alert conditions, zero new `SUAR_*` environment variables (total remains `70`), and zero new Go dependencies.

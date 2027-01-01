@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"suar/internal/approvals"
 	"suar/internal/audit"
 	"suar/internal/auth"
 	"suar/internal/authz"
@@ -38,6 +39,8 @@ type Service struct {
 	forensics   ForensicsProvider
 	runbooks    RunbooksProvider
 	uptime      UptimeProvider
+	approvals   *approvals.Store
+	onApproval  func(ctx context.Context, req approvals.ApprovalRequest)
 }
 
 // NewService constructs the MCP application service.
@@ -75,6 +78,8 @@ func NewService(opts Options) *Service {
 		forensics:     opts.Forensics,
 		runbooks:      opts.Runbooks,
 		uptime:        opts.Uptime,
+		approvals:     opts.Approvals,
+		onApproval:    opts.OnApprovalRequested,
 	}
 }
 
@@ -160,6 +165,23 @@ func (s *Service) CreateToken(ctx context.Context, actor auth.Identity, in Creat
 		return CreateTokenResult{}, err
 	}
 
+	rawMode := strings.TrimSpace(in.ApprovalMode)
+	if rawMode == "" {
+		if scopesRequireApprovalDefault(scopes) {
+			rawMode = approvals.ApprovalModeMutatingOnly
+		} else {
+			rawMode = approvals.ApprovalModeNone
+		}
+	}
+	rawBlast := approvals.DefaultMaxBlastRadius
+	if in.MaxBlastRadius != nil {
+		rawBlast = *in.MaxBlastRadius
+	}
+	approvalMode, maxBlastRadius, err := approvals.ValidateMCPPolicy(rawMode, rawBlast)
+	if err != nil {
+		return CreateTokenResult{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+
 	rawToken, prefix, tokenHash, err := generateMCPToken()
 	if err != nil {
 		return CreateTokenResult{}, err
@@ -182,12 +204,13 @@ func (s *Service) CreateToken(ctx context.Context, actor auth.Identity, in Creat
 		var rawAllowed sql.NullString
 		var scannedScopes []string
 		if err := tx.QueryRowContext(ctx, `
-			INSERT INTO mcp_tokens (user_id, name, token_prefix, token_hash, scopes, allowed_tools, expires_at, created_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-			RETURNING id, user_id, name, token_prefix, scopes, allowed_tools, expires_at, last_used_at, last_used_ip, revoked_at, created_at`,
-			actor.ID, name, prefix, tokenHash, scopes, allowedJSON, expiresAt, now,
+			INSERT INTO mcp_tokens (user_id, name, token_prefix, token_hash, scopes, allowed_tools, approval_mode, max_blast_radius, expires_at, created_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			RETURNING id, user_id, name, token_prefix, scopes, allowed_tools, approval_mode, max_blast_radius, expires_at, last_used_at, last_used_ip, revoked_at, created_at`,
+			actor.ID, name, prefix, tokenHash, scopes, allowedJSON, approvalMode, maxBlastRadius, expiresAt, now,
 		).Scan(
 			&tok.ID, &tok.UserID, &tok.Name, &tok.TokenPrefix, &scannedScopes, &rawAllowed,
+			&tok.ApprovalMode, &tok.MaxBlastRadius,
 			&tok.ExpiresAt, new(sql.NullTime), new(sql.NullString), new(sql.NullTime), &tok.CreatedAt,
 		); err != nil {
 			return fmt.Errorf("insert mcp token: %w", err)
@@ -204,6 +227,8 @@ func (s *Service) CreateToken(ctx context.Context, actor auth.Identity, in Creat
 			"mcp_token_prefix": tok.TokenPrefix,
 			"token_name":       tok.Name,
 			"scopes":           tok.Scopes,
+			"approval_mode":    tok.ApprovalMode,
+			"max_blast_radius": tok.MaxBlastRadius,
 			"expires_at":       tok.ExpiresAt.Format(time.RFC3339),
 		}
 		if len(tok.AllowedTools) > 0 {
@@ -229,7 +254,7 @@ func (s *Service) ListTokens(ctx context.Context, actor auth.Identity) ([]Token,
 		return nil, ErrUnauthorized
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, user_id, name, token_prefix, scopes, allowed_tools, expires_at, last_used_at, last_used_ip, revoked_at, created_at
+		SELECT id, user_id, name, token_prefix, scopes, allowed_tools, approval_mode, max_blast_radius, expires_at, last_used_at, last_used_ip, revoked_at, created_at
 		FROM mcp_tokens
 		WHERE user_id = $1 AND revoked_at IS NULL
 		ORDER BY created_at DESC, id DESC`,
@@ -252,6 +277,77 @@ func (s *Service) ListTokens(ctx context.Context, actor auth.Identity) ([]Token,
 		return nil, fmt.Errorf("iterate mcp tokens: %w", err)
 	}
 	return tokens, nil
+}
+
+// UpdateTokenPolicy updates approval_mode and max_blast_radius on an active token.
+func (s *Service) UpdateTokenPolicy(ctx context.Context, actor auth.Identity, tokenID int64, in UpdateTokenPolicyInput) (Token, error) {
+	if actor.ID <= 0 {
+		return Token{}, ErrUnauthorized
+	}
+	if tokenID <= 0 {
+		return Token{}, fmt.Errorf("%w: invalid token id", ErrInvalidInput)
+	}
+	if in.ApprovalMode == nil && in.MaxBlastRadius == nil {
+		return Token{}, fmt.Errorf("%w: no policy fields to update", ErrInvalidInput)
+	}
+
+	var updated Token
+	err := s.runTx(ctx, func(tx *sql.Tx) error {
+		cur, err := scanToken(tx.QueryRowContext(ctx, `
+			SELECT id, user_id, name, token_prefix, scopes, allowed_tools, approval_mode, max_blast_radius, expires_at, last_used_at, last_used_ip, revoked_at, created_at
+			FROM mcp_tokens
+			WHERE id = $1
+			FOR UPDATE`, tokenID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrTokenNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("load mcp token for policy update: %w", err)
+		}
+		if cur.UserID != actor.ID && !authz.HasPermission(actor.Role, authz.UsersManage) {
+			return ErrForbidden
+		}
+		if cur.RevokedAt != nil {
+			return ErrTokenNotFound
+		}
+
+		mode := cur.ApprovalMode
+		if in.ApprovalMode != nil {
+			mode = *in.ApprovalMode
+		}
+		blast := cur.MaxBlastRadius
+		if in.MaxBlastRadius != nil {
+			blast = *in.MaxBlastRadius
+		}
+		cleanMode, cleanBlast, err := approvals.ValidateMCPPolicy(mode, blast)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+
+		tok, err := scanToken(tx.QueryRowContext(ctx, `
+			UPDATE mcp_tokens
+			SET approval_mode = $2, max_blast_radius = $3
+			WHERE id = $1 AND revoked_at IS NULL
+			RETURNING id, user_id, name, token_prefix, scopes, allowed_tools, approval_mode, max_blast_radius, expires_at, last_used_at, last_used_ip, revoked_at, created_at`,
+			tokenID, cleanMode, cleanBlast,
+		))
+		if err != nil {
+			return fmt.Errorf("update mcp token policy: %w", err)
+		}
+		updated = tok
+		return s.writeAuditTx(ctx, tx, actor.ID, audit.ActionMCPTokenCreate, &tok.ID, audit.OutcomeSuccess, audit.SourceWeb, map[string]any{
+			"mcp_token_id":     tok.ID,
+			"mcp_token_prefix": tok.TokenPrefix,
+			"token_name":       tok.Name,
+			"policy_updated":   true,
+			"approval_mode":    tok.ApprovalMode,
+			"max_blast_radius": tok.MaxBlastRadius,
+		})
+	})
+	if err != nil {
+		return Token{}, err
+	}
+	return updated, nil
 }
 
 // RevokeToken revokes an active MCP token even when SUAR_MCP_ENABLED=false.
@@ -330,12 +426,13 @@ func (s *Service) AuthenticateToken(ctx context.Context, rawToken string) (Authe
 	var lastUsedAt, revokedAt sql.NullTime
 	var lastUsedIP sql.NullString
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, user_id, name, token_prefix, scopes, allowed_tools, expires_at, last_used_at, last_used_ip, revoked_at, created_at
+		SELECT id, user_id, name, token_prefix, scopes, allowed_tools, approval_mode, max_blast_radius, expires_at, last_used_at, last_used_ip, revoked_at, created_at
 		FROM mcp_tokens
 		WHERE token_hash = $1`,
 		hash,
 	).Scan(
 		&tok.ID, &tok.UserID, &tok.Name, &tok.TokenPrefix, &scannedScopes, &rawAllowed,
+		&tok.ApprovalMode, &tok.MaxBlastRadius,
 		&tok.ExpiresAt, &lastUsedAt, &lastUsedIP, &revokedAt, &tok.CreatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -482,6 +579,7 @@ func scanToken(row interface{ Scan(...any) error }) (Token, error) {
 	var lastUsedIP sql.NullString
 	if err := row.Scan(
 		&tok.ID, &tok.UserID, &tok.Name, &tok.TokenPrefix, &scannedScopes, &rawAllowed,
+		&tok.ApprovalMode, &tok.MaxBlastRadius,
 		&tok.ExpiresAt, &lastUsedAt, &lastUsedIP, &revokedAt, &tok.CreatedAt,
 	); err != nil {
 		return Token{}, err

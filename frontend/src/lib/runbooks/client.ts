@@ -1,6 +1,7 @@
 import { ApiError, fetchApi, initForOptions, type RequestOptions } from '$lib/api/client';
 import type {
 	ExecuteRunbookInput,
+	ExecuteRunbookResult,
 	RunDetail,
 	Runbook,
 	RunbookExecuteScopeType,
@@ -96,8 +97,8 @@ export function executeRunbook(
 	id: number,
 	input: ExecuteRunbookInput,
 	fetchFn: Fetch = fetch
-): Promise<RunDetail> {
-	return fetchApi<RunDetail>(`/runbooks/${encodeURIComponent(id)}/execute`, fetchFn, {
+): Promise<ExecuteRunbookResult> {
+	return fetchApi<ExecuteRunbookResult>(`/runbooks/${encodeURIComponent(id)}/execute`, fetchFn, {
 		init: {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },

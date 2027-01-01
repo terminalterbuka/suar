@@ -17,6 +17,7 @@
 		X
 	} from '@lucide/svelte';
 	import { ApiError, type CurrentUserWithPermissions } from '$lib/api/client';
+	import type { ApprovalRequest } from '$lib/api/approvals';
 	import { hasPermission } from '$lib/auth/permissions';
 	import RunbookEditorModal, {
 		type RunbookEditorModalState
@@ -135,6 +136,7 @@
 	let loadingRuns = $state(false);
 	let error = $state<string | null>(null);
 	let statusNotice = $state<string | null>(null);
+	let pendingApprovalBanner = $state<ApprovalRequest | null>(null);
 	let now = $state(new Date());
 
 	let editorModal = $state<RunbookEditorModalState | null>(null);
@@ -339,11 +341,18 @@
 
 	async function handleExecuted(detail: RunDetail): Promise<void> {
 		executeTarget = null;
+		pendingApprovalBanner = null;
 		activeTab = 'history';
 		selectedRunDetail = detail;
 		selectedRunId = detail.run.id;
 		statusNotice = `Started run #${detail.run.id} for "${detail.run.runbookName}".`;
 		await loadWorkspace();
+	}
+
+	function handlePendingApproval(approval: ApprovalRequest): void {
+		executeTarget = null;
+		statusNotice = null;
+		pendingApprovalBanner = approval;
 	}
 
 	async function confirmDelete(): Promise<void> {
@@ -520,6 +529,37 @@
 					size="icon-xs"
 					aria-label="Dismiss notice"
 					onclick={() => (statusNotice = null)}
+				>
+					<X class="size-3.5" aria-hidden="true" />
+				</Button>
+			</div>
+		{/if}
+
+		{#if pendingApprovalBanner}
+			<div
+				role="status"
+				data-testid="runbooks-pending-approval-banner"
+				class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-900 dark:text-amber-200"
+			>
+				<div class="flex flex-wrap items-center gap-2">
+					<ShieldAlert class="size-4 shrink-0" aria-hidden="true" />
+					<span>
+						Runbook execution queued for human approval (request #{pendingApprovalBanner.id}).
+					</span>
+					<a
+						href={`/security?tab=approvals&request=${pendingApprovalBanner.id}`}
+						data-testid="runbooks-pending-approval-link"
+						class="font-medium underline hover:opacity-80"
+					>
+						Review in Security Approvals
+					</a>
+				</div>
+				<Button
+					type="button"
+					variant="ghost"
+					size="icon-xs"
+					aria-label="Dismiss approval notice"
+					onclick={() => (pendingApprovalBanner = null)}
 				>
 					<X class="size-3.5" aria-hidden="true" />
 				</Button>
@@ -1059,6 +1099,7 @@
 	runbook={executeTarget}
 	onClose={() => (executeTarget = null)}
 	onExecuted={handleExecuted}
+	onPendingApproval={handlePendingApproval}
 />
 
 {#if deleteTarget}

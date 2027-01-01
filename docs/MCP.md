@@ -52,11 +52,11 @@ When creating a token in **Settings → MCP Access**, only `observability:read` 
 
 ---
 
-## Complete 27-Tool Reference
+## Complete 28-Tool Reference
 
-All 27 canonical tools enforce strict closed input schemas (`additionalProperties: false`) and publish standard MCP safety annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
+All 28 canonical tools enforce strict closed input schemas (`additionalProperties: false`) and publish standard MCP safety annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
 
-### `observability:read` (18 Read-Only Tools — Default Scope)
+### `observability:read` (19 Read-Only Tools — Default Scope)
 
 | Tool | Required RBAC | Parameters | Description |
 |---|---|---|---|
@@ -78,6 +78,7 @@ All 27 canonical tools enforce strict closed input schemas (`additionalPropertie
 | `get_incident_forensics` | `alerts.read` | `event_id` (required) | Auto-forensics snapshot and incident postmortem for an in-scope alert event ID |
 | `list_runbooks` | `runbooks.read` | `mcp_allowed_only?` | Available fleet runbooks including their `mcp_allowed` execution eligibility flag |
 | `list_runbook_executions` | `runbooks.read` | `runbook_id?`, `limit?` (`1..50`) | Recent fleet runbook execution history visible to caller scope |
+| `get_approval_status` | *(owning MCP token)* | `request_id` (required) | Read-only status lookup for a HITL approval request created by the calling MCP token |
 
 ### Opt-In Scoped Tools (9 Tools Across 5 Opt-In Scopes)
 
@@ -144,7 +145,8 @@ Dashboard sessions manage MCP tokens via the authenticated REST endpoints:
 
 - **`GET /api/mcp/status`** — Returns `enabled`, `rate_limit_rpm`, `available_scopes` (array of `{ scope, label, description, default, mutating }`), and `tool_details` (array of `{ name, scope, description, mutating }`) filtered to the authenticated caller's RBAC role.
 - **`GET /api/mcp/tokens`** — Lists the caller's issued tokens including granted `scopes`, `allowed_tools`, prefix, expiry, and last-used timestamps.
-- **`POST /api/mcp/tokens`** — Creates a new `suar_mcp_` token accepting `{ name, expires_in_days, scopes, allowed_tools }` (`scopes` defaults to `["observability:read"]` when omitted; at least one valid scope permitted by the caller's role is required). Plaintext tokens are shown **once** in the Copy-Once Modal; only the SHA-256 digest is stored.
+- **`POST /api/mcp/tokens`** — Creates a new `suar_mcp_` token accepting `{ name, expires_in_days, scopes, allowed_tools, approval_mode, max_blast_radius }` (`scopes` defaults to `["observability:read"]` when omitted; write/exec tokens default to `approval_mode: "mutating_only"` and `max_blast_radius: 5`). Plaintext tokens are shown **once** in the Copy-Once Modal; only the SHA-256 digest is stored.
+- **`PATCH /api/mcp/tokens/{id}`** — Updates per-token HITL guardrail policy (`approval_mode`: `none` | `mutating_only` | `all_exec`, and `max_blast_radius`: `1..500`).
 - **`DELETE /api/mcp/tokens/{id}`** — Revokes an existing token immediately (remains available even when `SUAR_MCP_ENABLED=false`).
 
 ---

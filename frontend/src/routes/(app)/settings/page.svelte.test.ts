@@ -600,6 +600,8 @@ describe('settings page', () => {
 			expect(vi.mocked(createMCPToken)).toHaveBeenCalledWith({
 				name: 'Ops Assistant',
 				expires_in_days: 90,
+				approval_mode: 'none',
+				max_blast_radius: 5,
 				allowed_tools: ['list_servers']
 			});
 		});

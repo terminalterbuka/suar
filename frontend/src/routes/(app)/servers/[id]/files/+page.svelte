@@ -199,7 +199,7 @@
 				</Button>
 			</div>
 		{:else}
-			<FileManager {serverId} canWrite={canWriteFiles} />
+			<FileManager {serverId} serverName={server.name} canWrite={canWriteFiles} />
 		{/if}
 	{/if}
 </div>

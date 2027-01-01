@@ -86,6 +86,9 @@ type serverResponse struct {
 	AuthFailedLogins1h       int      `json:"auth_failed_logins_1h"`
 	AuthGuardEngine          string   `json:"auth_guard_engine"`
 	AuthAuditedAt            *string  `json:"auth_audited_at"`
+	JITApprovalRequired      bool     `json:"jit_approval_required"`
+	JITMaxDurationMinutes    int      `json:"jit_max_duration_minutes"`
+	JITEnforceForAdmins      bool     `json:"jit_enforce_for_admins"`
 	CreatedAt                string   `json:"createdAt"`
 	UpdatedAt                string   `json:"updatedAt"`
 }
@@ -150,6 +153,9 @@ func toServerResponse(s server.Server, credStatus string) serverResponse {
 		AuthFailedLogins1h:       s.AuthFailedLogins1h,
 		AuthGuardEngine:          s.AuthGuardEngine,
 		AuthAuditedAt:            timeOrNilPtr(s.AuthAuditedAt),
+		JITApprovalRequired:      s.JITApprovalRequired,
+		JITMaxDurationMinutes:    s.JITMaxDurationMinutes,
+		JITEnforceForAdmins:      s.JITEnforceForAdmins,
 		CreatedAt:                s.CreatedAt.UTC().Format(time.RFC3339),
 		UpdatedAt:                s.UpdatedAt.UTC().Format(time.RFC3339),
 	}
@@ -179,20 +185,23 @@ func (c credentialRequest) input() server.CredentialInput {
 }
 
 type createServerRequest struct {
-	Name            string             `json:"name"`
-	Hostname        string             `json:"hostname"`
-	Port            int                `json:"port"`
-	Username        string             `json:"username"`
-	AuthMethod      string             `json:"authMethod"`
-	JumpHostID      *int64             `json:"jumpHostId"`
-	JumpHostIDs     []int64            `json:"jumpHostIds"`
-	GroupIDs        []int64            `json:"groupIds"`
-	TagIDs          []int64            `json:"tagIds"`
-	PowerMode       string             `json:"powerMode"`
-	IdleWatts       *float64           `json:"idleWatts"`
-	MaxWatts        *float64           `json:"maxWatts"`
-	HiddenFromFleet bool               `json:"hiddenFromFleet"`
-	Credential      *credentialRequest `json:"credential"`
+	Name                  string             `json:"name"`
+	Hostname              string             `json:"hostname"`
+	Port                  int                `json:"port"`
+	Username              string             `json:"username"`
+	AuthMethod            string             `json:"authMethod"`
+	JumpHostID            *int64             `json:"jumpHostId"`
+	JumpHostIDs           []int64            `json:"jumpHostIds"`
+	GroupIDs              []int64            `json:"groupIds"`
+	TagIDs                []int64            `json:"tagIds"`
+	PowerMode             string             `json:"powerMode"`
+	IdleWatts             *float64           `json:"idleWatts"`
+	MaxWatts              *float64           `json:"maxWatts"`
+	HiddenFromFleet       bool               `json:"hiddenFromFleet"`
+	JITApprovalRequired   bool               `json:"jit_approval_required"`
+	JITMaxDurationMinutes int                `json:"jit_max_duration_minutes"`
+	JITEnforceForAdmins   bool               `json:"jit_enforce_for_admins"`
+	Credential            *credentialRequest `json:"credential"`
 }
 
 // jumpHostIDsOrEmpty renders the ordered chain as a JSON array, falling back
@@ -208,18 +217,21 @@ func jumpHostIDsOrEmpty(s server.Server) []int64 {
 }
 
 type updateServerRequest struct {
-	Name            *string            `json:"name"`
-	Hostname        *string            `json:"hostname"`
-	Port            *int               `json:"port"`
-	Username        *string            `json:"username"`
-	AuthMethod      *string            `json:"authMethod"`
-	JumpHostID      optionalInt64      `json:"jumpHostId"`
-	JumpHostIDs     optionalInt64Slice `json:"jumpHostIds"`
-	PowerMode       *string            `json:"powerMode"`
-	IdleWatts       optionalFloat64    `json:"idleWatts"`
-	MaxWatts        optionalFloat64    `json:"maxWatts"`
-	HiddenFromFleet *bool              `json:"hiddenFromFleet"`
-	Credential      *credentialRequest `json:"credential"`
+	Name                  *string            `json:"name"`
+	Hostname              *string            `json:"hostname"`
+	Port                  *int               `json:"port"`
+	Username              *string            `json:"username"`
+	AuthMethod            *string            `json:"authMethod"`
+	JumpHostID            optionalInt64      `json:"jumpHostId"`
+	JumpHostIDs           optionalInt64Slice `json:"jumpHostIds"`
+	PowerMode             *string            `json:"powerMode"`
+	IdleWatts             optionalFloat64    `json:"idleWatts"`
+	MaxWatts              optionalFloat64    `json:"maxWatts"`
+	HiddenFromFleet       *bool              `json:"hiddenFromFleet"`
+	JITApprovalRequired   *bool              `json:"jit_approval_required"`
+	JITMaxDurationMinutes *int               `json:"jit_max_duration_minutes"`
+	JITEnforceForAdmins   *bool              `json:"jit_enforce_for_admins"`
+	Credential            *credentialRequest `json:"credential"`
 }
 
 func derefInt64Slice(v []int64) []int64 { return v }
@@ -298,6 +310,8 @@ func writeServiceError(w http.ResponseWriter, log *slog.Logger, err error) bool 
 		writeError(w, http.StatusConflict, "jump_host_not_ready", "jump host must have a trusted host key and valid credential before connecting")
 	case errors.Is(err, server.ErrFingerprintConflict):
 		writeError(w, http.StatusConflict, "conflict", "host key fingerprint does not match the scanned key")
+	case errors.Is(err, server.ErrSoloAdminLockout):
+		writeError(w, http.StatusConflict, "solo_admin_lockout", "cannot enforce JIT approvals for admins with fewer than 2 active administrators")
 	case errors.As(err, &dup):
 		writeError(w, http.StatusConflict, "conflict", "duplicate "+dup.Constraint)
 	case errors.Is(err, server.ErrPayloadInvalid), errors.Is(err, server.ErrUnknownPayloadVersion), errors.Is(err, server.ErrInvalid):
@@ -385,14 +399,17 @@ func handleCreateServer(d Deps) http.HandlerFunc {
 		in := server.CreateInput{
 			Name: req.Name, Hostname: req.Hostname, Port: req.Port,
 			Username: req.Username, AuthMethod: req.AuthMethod,
-			JumpHostID:      legacy,
-			JumpHostIDs:     chain,
-			GroupIDs:        req.GroupIDs,
-			TagIDs:          req.TagIDs,
-			PowerMode:       req.PowerMode,
-			IdleWatts:       req.IdleWatts,
-			MaxWatts:        req.MaxWatts,
-			HiddenFromFleet: req.HiddenFromFleet,
+			JumpHostID:            legacy,
+			JumpHostIDs:           chain,
+			GroupIDs:              req.GroupIDs,
+			TagIDs:                req.TagIDs,
+			PowerMode:             req.PowerMode,
+			IdleWatts:             req.IdleWatts,
+			MaxWatts:              req.MaxWatts,
+			HiddenFromFleet:       req.HiddenFromFleet,
+			JITApprovalRequired:   req.JITApprovalRequired,
+			JITMaxDurationMinutes: req.JITMaxDurationMinutes,
+			JITEnforceForAdmins:   req.JITEnforceForAdmins,
 		}
 		if id, ok := IdentityFrom(r.Context()); ok {
 			uid := id.ID
@@ -438,16 +455,19 @@ func handleUpdateServer(d Deps) http.HandlerFunc {
 		in := server.UpdateInput{
 			Name: req.Name, Hostname: req.Hostname, Port: req.Port,
 			Username: req.Username, AuthMethod: req.AuthMethod,
-			JumpHostIDSet:   req.JumpHostID.Set,
-			JumpHostID:      req.JumpHostID.Value,
-			JumpHostIDsSet:  req.JumpHostIDs.Set,
-			JumpHostIDs:     derefInt64Slice(req.JumpHostIDs.Value),
-			PowerMode:       req.PowerMode,
-			IdleWattsSet:    req.IdleWatts.Set,
-			IdleWatts:       req.IdleWatts.Value,
-			MaxWattsSet:     req.MaxWatts.Set,
-			MaxWatts:        req.MaxWatts.Value,
-			HiddenFromFleet: req.HiddenFromFleet,
+			JumpHostIDSet:         req.JumpHostID.Set,
+			JumpHostID:            req.JumpHostID.Value,
+			JumpHostIDsSet:        req.JumpHostIDs.Set,
+			JumpHostIDs:           derefInt64Slice(req.JumpHostIDs.Value),
+			PowerMode:             req.PowerMode,
+			IdleWattsSet:          req.IdleWatts.Set,
+			IdleWatts:             req.IdleWatts.Value,
+			MaxWattsSet:           req.MaxWatts.Set,
+			MaxWatts:              req.MaxWatts.Value,
+			HiddenFromFleet:       req.HiddenFromFleet,
+			JITApprovalRequired:   req.JITApprovalRequired,
+			JITMaxDurationMinutes: req.JITMaxDurationMinutes,
+			JITEnforceForAdmins:   req.JITEnforceForAdmins,
 		}
 		if identity, ok := IdentityFrom(r.Context()); ok {
 			uid := identity.ID

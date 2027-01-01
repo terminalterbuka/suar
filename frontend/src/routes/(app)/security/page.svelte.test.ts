@@ -1,6 +1,11 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+	getApproval,
+	listApprovals,
+	type ApprovalRequest
+} from '$lib/api/approvals';
+import {
 	createTrustedCIDR,
 	deleteKnownSSHKey,
 	deleteTrustedCIDR,
@@ -18,6 +23,7 @@ import {
 import SecurityPage from './+page.svelte';
 
 const mockUserState = vi.hoisted(() => ({
+	url: new URL('https://suar.local/security'),
 	user: {
 		id: 1,
 		username: 'admin',
@@ -29,12 +35,23 @@ const mockUserState = vi.hoisted(() => ({
 
 vi.mock('$app/state', () => ({
 	page: {
-		url: new URL('https://suar.local/security'),
+		get url() {
+			return mockUserState.url;
+		},
 		get data() {
 			return { user: mockUserState.user };
 		}
 	}
 }));
+
+vi.mock('$lib/api/approvals', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/api/approvals')>();
+	return {
+		...actual,
+		listApprovals: vi.fn(),
+		getApproval: vi.fn()
+	};
+});
 
 vi.mock('$lib/api/security', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/api/security')>();
@@ -551,5 +568,79 @@ describe('/security page', () => {
 		expect(screen.queryByTestId('trusted-cidrs-add-form')).toBeNull();
 		expect(screen.queryByTestId('remove-trusted-cidr-1')).toBeNull();
 		expect(screen.getByTestId('trusted-cidrs-scoped-note')).toHaveTextContent('unrestricted server scope');
+	});
+
+	it('renders 6th Approvals tab, supports status/kind filters, and opens ApprovalDecisionModal via ?tab=approvals&request=42 deep-link', async () => {
+		const sampleApproval: ApprovalRequest = {
+			id: 42,
+			kind: 'jit_access',
+			status: 'pending',
+			requester_user_id: 2,
+			target_server_ids: [10],
+			capabilities: ['webssh'],
+			reason: 'Investigate db-01 high latency incident',
+			payload_summary: { server_name: 'db-01' },
+			payload_digest: '',
+			requested_duration_minutes: 30,
+			pending_expires_at: new Date(Date.now() + 25 * 60_000).toISOString(),
+			created_at: new Date().toISOString(),
+			updated_at: new Date().toISOString()
+		};
+
+		mockUserState.url = new URL('https://suar.local/security?tab=approvals&request=42');
+		mockUserState.user = {
+			id: 1,
+			username: 'admin',
+			role: 'admin',
+			accessScope: 'all',
+			permissions: ['servers.read', 'servers.connect', 'servers.update']
+		};
+
+		vi.mocked(getFleetSecurityPosture).mockResolvedValue(sampleFleetPosture);
+		vi.mocked(listApprovals).mockResolvedValue({
+			requests: [sampleApproval],
+			summary: { pending_count: 1, active_grants_count: 0 }
+		});
+		vi.mocked(getApproval).mockResolvedValue({ request: sampleApproval });
+
+		render(SecurityPage);
+
+		// Confirm all 6 tabs exist
+		expect(screen.getByTestId('security-tab-hardening')).toBeTruthy();
+		expect(screen.getByTestId('security-tab-patches')).toBeTruthy();
+		expect(screen.getByTestId('security-tab-keys')).toBeTruthy();
+		expect(screen.getByTestId('security-tab-persistence')).toBeTruthy();
+		expect(screen.getByTestId('security-tab-auth')).toBeTruthy();
+		expect(screen.getByTestId('security-tab-approvals')).toBeTruthy();
+
+		// Deep-link auto-selects Approvals tab and opens ApprovalDecisionModal for #42
+		expect(await screen.findByTestId('approval-row-42')).toHaveTextContent(
+			'Investigate db-01 high latency incident'
+		);
+		expect(await screen.findByTestId('approval-decision-modal')).toHaveTextContent(
+			'Approval Request #42'
+		);
+		expect(getApproval).toHaveBeenCalledWith(42, expect.anything(), expect.anything());
+
+		// Filter status & kind chips trigger scoped listApprovals calls
+		await fireEvent.click(screen.getByTestId('approvals-filter-active-grants'));
+		await waitFor(() => {
+			expect(listApprovals).toHaveBeenCalledWith(
+				expect.objectContaining({ active_grants: true }),
+				expect.anything(),
+				expect.anything()
+			);
+		});
+
+		await fireEvent.click(screen.getByTestId('approvals-kind-mcp_action'));
+		await waitFor(() => {
+			expect(listApprovals).toHaveBeenCalledWith(
+				expect.objectContaining({ kind: 'mcp_action' }),
+				expect.anything(),
+				expect.anything()
+			);
+		});
+
+		mockUserState.url = new URL('https://suar.local/security');
 	});
 });

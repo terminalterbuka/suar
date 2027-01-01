@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"suar/internal/alerts"
+	"suar/internal/approvals"
 	"suar/internal/audit"
 	"suar/internal/auth"
 	"suar/internal/database"
@@ -74,8 +75,8 @@ func (s *stubRunbooksProvider) Execute(_ context.Context, actor runbooks.Actor, 
 
 func TestMCPv2CatalogRedLinesAndScopes(t *testing.T) {
 	tools := CanonicalTools()
-	if len(tools) != 27 {
-		t.Fatalf("CanonicalTools len = %d, want 27", len(tools))
+	if len(tools) != 28 {
+		t.Fatalf("CanonicalTools len = %d, want 28", len(tools))
 	}
 
 	forbiddenFragments := []string{
@@ -346,6 +347,7 @@ func TestMCPv2ReadToolsAndOptInScopesAndDoubleLock(t *testing.T) {
 	fullRes, err := svc.CreateToken(ctx, adminID, CreateTokenInput{
 		Name:          "full-admin",
 		ExpiresInDays: 7,
+		ApprovalMode:  approvals.ApprovalModeNone,
 		Scopes: []string{
 			ScopeObservabilityRead, ScopeLogsRead, ScopeTriageRun,
 			ScopeAlertsManage, ScopeMaintenanceManage, ScopeRunbooksExecute,
@@ -566,7 +568,7 @@ func TestMCPv2EdgeCasesValidationAndScopedFiltering(t *testing.T) {
 
 	scopedUser, _ := authStore.UserByID(ctx, scopedOp.ID)
 	opRes, err := svc.CreateToken(ctx, scopedUser.ToIdentity(), CreateTokenInput{
-		Name: "op-all", ExpiresInDays: 7,
+		Name: "op-all", ExpiresInDays: 7, ApprovalMode: approvals.ApprovalModeNone,
 		Scopes: []string{ScopeObservabilityRead, ScopeLogsRead, ScopeTriageRun, ScopeRunbooksExecute},
 	})
 	if err != nil {
@@ -575,7 +577,7 @@ func TestMCPv2EdgeCasesValidationAndScopedFiltering(t *testing.T) {
 	opAuth, _ := svc.AuthenticateToken(ctx, opRes.Token)
 
 	adminRes, _ := svc.CreateToken(ctx, admin.ToIdentity(), CreateTokenInput{
-		Name: "adm-all", ExpiresInDays: 7,
+		Name: "adm-all", ExpiresInDays: 7, ApprovalMode: approvals.ApprovalModeNone,
 		Scopes: []string{ScopeObservabilityRead, ScopeLogsRead, ScopeTriageRun, ScopeAlertsManage, ScopeMaintenanceManage, ScopeRunbooksExecute},
 	})
 	adminAuth, _ := svc.AuthenticateToken(ctx, adminRes.Token)

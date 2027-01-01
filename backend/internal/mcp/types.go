@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"suar/internal/alerts"
+	"suar/internal/approvals"
 	"suar/internal/audit"
 	"suar/internal/auth"
 	"suar/internal/forensics"
@@ -111,30 +112,44 @@ type Options struct {
 	Forensics   ForensicsProvider
 	Runbooks    RunbooksProvider
 	Uptime      UptimeProvider
+	Approvals   *approvals.Store
+	// OnApprovalRequested is invoked asynchronously/non-blockingly after an
+	// MCP tool call is queued for human approval (e.g. in-app SSE notification).
+	OnApprovalRequested func(ctx context.Context, req approvals.ApprovalRequest)
 }
 
 // Token is the safe persisted representation of an MCP access token.
 // TokenHash and raw token values are intentionally absent from this struct.
 type Token struct {
-	ID           int64      `json:"id"`
-	UserID       int64      `json:"user_id"`
-	Name         string     `json:"name"`
-	TokenPrefix  string     `json:"token_prefix"`
-	Scopes       []string   `json:"scopes"`
-	AllowedTools []string   `json:"allowed_tools,omitempty"`
-	ExpiresAt    time.Time  `json:"expires_at"`
-	LastUsedAt   *time.Time `json:"last_used_at,omitempty"`
-	LastUsedIP   *string    `json:"last_used_ip,omitempty"`
-	RevokedAt    *time.Time `json:"revoked_at,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
+	ID             int64      `json:"id"`
+	UserID         int64      `json:"user_id"`
+	Name           string     `json:"name"`
+	TokenPrefix    string     `json:"token_prefix"`
+	Scopes         []string   `json:"scopes"`
+	AllowedTools   []string   `json:"allowed_tools,omitempty"`
+	ApprovalMode   string     `json:"approval_mode"`
+	MaxBlastRadius int        `json:"max_blast_radius"`
+	ExpiresAt      time.Time  `json:"expires_at"`
+	LastUsedAt     *time.Time `json:"last_used_at,omitempty"`
+	LastUsedIP     *string    `json:"last_used_ip,omitempty"`
+	RevokedAt      *time.Time `json:"revoked_at,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
 }
 
 // CreateTokenInput describes a request to issue a new MCP token.
 type CreateTokenInput struct {
-	Name          string
-	ExpiresInDays int
-	Scopes        []string
-	AllowedTools  []string
+	Name           string
+	ExpiresInDays  int
+	Scopes         []string
+	AllowedTools   []string
+	ApprovalMode   string
+	MaxBlastRadius *int
+}
+
+// UpdateTokenPolicyInput updates HITL guardrail policy fields on an existing MCP token.
+type UpdateTokenPolicyInput struct {
+	ApprovalMode   *string
+	MaxBlastRadius *int
 }
 
 // CreateTokenResult returns the newly minted token once along with its metadata.

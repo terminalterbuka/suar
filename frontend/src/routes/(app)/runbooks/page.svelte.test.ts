@@ -494,6 +494,7 @@ describe('runbooks page', () => {
 						secret: false
 					}
 				],
+				require_approval: false,
 				mcp_allowed: false
 			});
 		});

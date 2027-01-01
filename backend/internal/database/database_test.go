@@ -46,8 +46,8 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 43 || applied[0] != 1 || applied[42] != 43 {
-		t.Fatalf("applied = %v, want [1..43]", applied)
+	if len(applied) != 44 || applied[0] != 1 || applied[43] != 44 {
+		t.Fatalf("applied = %v, want [1..44]", applied)
 	}
 
 	var roleIdx int
@@ -440,6 +440,43 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 		  AND table_name IN ('server_auth_snapshots', 'server_known_login_ips', 'auth_trusted_cidrs')`).Scan(&v350Tables); err != nil || v350Tables != 3 {
 		t.Fatalf("v350 auth watch table count = %d, err = %v, want 3", v350Tables, err)
 	}
+
+	// Verify 0044 JIT access, HITL approvals, and MCP guardrail columns & table exist.
+	var v360SrvCols int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.columns
+		WHERE table_schema = current_schema()
+		  AND table_name = 'servers'
+		  AND column_name IN (
+			'jit_approval_required',
+			'jit_max_duration_minutes',
+			'jit_enforce_for_admins'
+		  )`).Scan(&v360SrvCols); err != nil || v360SrvCols != 3 {
+		t.Fatalf("v360 servers JIT column count = %d, err = %v, want 3", v360SrvCols, err)
+	}
+	var v360MCPCols int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.columns
+		WHERE table_schema = current_schema()
+		  AND table_name = 'mcp_tokens'
+		  AND column_name IN ('approval_mode', 'max_blast_radius')`).Scan(&v360MCPCols); err != nil || v360MCPCols != 2 {
+		t.Fatalf("v360 mcp_tokens guardrail column count = %d, err = %v, want 2", v360MCPCols, err)
+	}
+	var v360RunbookCols int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.columns
+		WHERE table_schema = current_schema()
+		  AND table_name = 'runbooks'
+		  AND column_name = 'require_approval'`).Scan(&v360RunbookCols); err != nil || v360RunbookCols != 1 {
+		t.Fatalf("v360 runbooks require_approval column count = %d, err = %v, want 1", v360RunbookCols, err)
+	}
+	var v360Table int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.tables
+		WHERE table_schema = current_schema()
+		  AND table_name = 'approval_requests'`).Scan(&v360Table); err != nil || v360Table != 1 {
+		t.Fatalf("v360 approval_requests table count = %d, err = %v, want 1", v360Table, err)
+	}
 }
 
 func TestMigrateAppliesInOrderAndRollsBackFailures(t *testing.T) {
@@ -523,8 +560,8 @@ func TestMigrateConcurrentAdvisoryLock(t *testing.T) {
 	for n := range appliedCounts {
 		totalApplied += n
 	}
-	if totalApplied != 43 {
-		t.Fatalf("total applied across concurrent runners = %d, want 43", totalApplied)
+	if totalApplied != 44 {
+		t.Fatalf("total applied across concurrent runners = %d, want 44", totalApplied)
 	}
 }
 
@@ -544,8 +581,8 @@ func TestUpgradeFromV012Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 42 || applied[0] != 2 || applied[41] != 43 {
-		t.Fatalf("applied = %v, want [2..43]", applied)
+	if len(applied) != 43 || applied[0] != 2 || applied[42] != 44 {
+		t.Fatalf("applied = %v, want [2..44]", applied)
 	}
 
 	if _, err := db.Exec(`INSERT INTO users (username, password_hash, role, created_at, updated_at)
@@ -598,11 +635,11 @@ func TestUpgradeFromV021Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 41 || applied[0] != 3 || applied[40] != 43 {
-		t.Fatalf("applied = %v, want [3..43]", applied)
+	if len(applied) != 42 || applied[0] != 3 || applied[41] != 44 {
+		t.Fatalf("applied = %v, want [3..44]", applied)
 	}
-	if v, _ := CurrentVersion(ctx, db); v != 43 {
-		t.Fatalf("current version = %d, want 43", v)
+	if v, _ := CurrentVersion(ctx, db); v != 44 {
+		t.Fatalf("current version = %d, want 44", v)
 	}
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil || n != 1 {

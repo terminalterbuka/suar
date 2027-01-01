@@ -100,6 +100,9 @@ type Deps struct {
 	Security *SecurityDeps
 	// AuthWatch, if non-nil (and Auth is set), enables server auth & login anomaly watch endpoints.
 	AuthWatch *AuthWatchDeps
+	// Approvals, if non-nil (and Auth is set), enables JIT access, HITL approvals,
+	// and WebSSH/SFTP/Runbooks/MCP guardrail enforcement.
+	Approvals *ApprovalsDeps
 	// ServerBulk, if non-nil (and Auth is set), enables atomic bulk server actions.
 	ServerBulk *ServerBulkDeps
 	// Triage, if non-nil (and Auth is set), enables diagnostics triage endpoints.
@@ -211,6 +214,9 @@ func NewHandler(d Deps) http.Handler {
 	}
 	if d.AuthWatch != nil && d.Auth != nil {
 		registerAuthWatchRoutes(mux, d)
+	}
+	if d.Approvals != nil && d.Auth != nil {
+		registerApprovalRoutes(mux, d)
 	}
 	if d.ServerBulk != nil && d.Auth != nil {
 		registerServerBulkRoutes(mux, d)

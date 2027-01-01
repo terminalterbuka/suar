@@ -11,6 +11,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"suar/internal/approvals"
 	"suar/internal/auth"
 	"suar/internal/server"
 	"suar/internal/terminal"
@@ -228,6 +229,10 @@ func handleTerminal(d Deps) http.HandlerFunc {
 		if !enforceServerScope(w, r, d, id) {
 			return
 		}
+		jitGrant, jitAllowed := checkServerJITAccess(w, r, d, id, approvals.CapabilityWebSSH)
+		if !jitAllowed {
+			return
+		}
 
 		// (4)–(6) Preconditions. The fingerprint anchors revalidation:
 		// the session closes if the trusted key stops being
@@ -357,6 +362,31 @@ func handleTerminal(d Deps) http.HandlerFunc {
 			// Activate released the freshly allocated resources; the
 			// session context is already cancelled.
 			return
+		}
+
+		// Track active WebSSH session in the JIT SessionRegistry so admin grant
+		// revocation or grant expiration terminates the session immediately.
+		if d.Approvals != nil && d.Approvals.Sessions != nil {
+			var (
+				jitCtx    context.Context
+				jitCancel context.CancelFunc
+			)
+			if jitGrant != nil && jitGrant.GrantExpiresAt != nil && !jitGrant.GrantExpiresAt.IsZero() {
+				jitCtx, jitCancel = context.WithDeadline(context.Background(), jitGrant.GrantExpiresAt.UTC())
+			} else {
+				jitCtx, jitCancel = context.WithCancel(context.Background())
+			}
+			d.Approvals.Sessions.Register(session.UserID(), session.ServerID(), session.CorrelationID(), jitCancel)
+			go func() {
+				defer d.Approvals.Sessions.Unregister(session.UserID(), session.ServerID(), session.CorrelationID())
+				defer jitCancel()
+				select {
+				case <-session.Done():
+					return
+				case <-jitCtx.Done():
+					session.RevokeJIT()
+				}
+			}()
 		}
 
 		// The handler returns; the session runtime lives on in its own

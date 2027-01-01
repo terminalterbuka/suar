@@ -238,6 +238,10 @@ func (s *Service) PreviewSchedule(ctx context.Context, req SchedulePreviewReques
 // Execute validates parameters and target scope, persists the running runbook
 // execution + pending targets + fail-closed audit event in one transaction, and
 // starts bounded concurrent SSH execution in the background.
+func (s *Service) PreflightExecute(ctx context.Context, runbookID int64, req ExecuteRequest) (ExecutePreflight, error) {
+	return s.store.preflightExecute(ctx, runbookID, req)
+}
+
 func (s *Service) Execute(ctx context.Context, actor Actor, runbookID int64, req ExecuteRequest) (RunDetail, error) {
 	s.mu.Lock()
 	if s.stopped {

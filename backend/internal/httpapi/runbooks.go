@@ -4,14 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
+	"suar/internal/approvals"
+	"suar/internal/audit"
 	"suar/internal/auth"
 	"suar/internal/authz"
 	"suar/internal/runbooks"
+	"suar/internal/secposture"
 )
 
 // RunbooksService is the API-facing contract for fleet runbooks and
@@ -48,6 +53,11 @@ type updateRunbookRequest struct {
 	DefaultScopeID   optionalInt64            `json:"defaultScopeId"`
 	Parameters       *[]runbooks.ParameterDef `json:"parameters"`
 	MCPAllowed       *bool                    `json:"mcp_allowed"`
+	RequireApproval  *bool                    `json:"require_approval"`
+}
+
+type runbookPreflighter interface {
+	PreflightExecute(ctx context.Context, runbookID int64, req runbooks.ExecuteRequest) (runbooks.ExecutePreflight, error)
 }
 
 func registerRunbookRoutes(mux *http.ServeMux, d Deps) {
@@ -230,6 +240,7 @@ func handleUpdateRunbook(d Deps) http.HandlerFunc {
 			DefaultScopeID:    req.DefaultScopeID.Value,
 			Parameters:        req.Parameters,
 			MCPAllowed:        req.MCPAllowed,
+			RequireApproval:   req.RequireApproval,
 		})
 		if writeRunbooksError(w, d.Log, err) {
 			return
@@ -268,12 +279,154 @@ func handleExecuteRunbook(d Deps) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if d.Approvals != nil && d.Approvals.DB != nil {
+			if preflighter, hasPreflight := d.Runbooks.(runbookPreflighter); hasPreflight {
+				if queued := maybeQueueRunbookApproval(w, r, d, preflighter, actor, id, req); queued {
+					return
+				}
+			}
+		}
 		run, err := d.Runbooks.Execute(r.Context(), actor, id, req)
 		if writeRunbooksError(w, d.Log, err) {
 			return
 		}
 		writeJSON(w, http.StatusAccepted, run)
 	}
+}
+
+// maybeQueueRunbookApproval checks whether runbook execution requires HITL
+// approval (via runbook.require_approval or target server JIT policy). When
+// approval is required (or an error response is written), it returns true.
+func maybeQueueRunbookApproval(
+	w http.ResponseWriter,
+	r *http.Request,
+	d Deps,
+	preflighter runbookPreflighter,
+	actor runbooks.Actor,
+	runbookID int64,
+	req runbooks.ExecuteRequest,
+) bool {
+	store := d.Approvals.store()
+	if store == nil {
+		return false
+	}
+	identity, ok := IdentityFrom(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return true
+	}
+
+	pre, err := preflighter.PreflightExecute(r.Context(), runbookID, req)
+	if writeRunbooksError(w, d.Log, err) {
+		return true
+	}
+
+	needsApproval := pre.Runbook.RequireApproval
+	if !needsApproval {
+		for _, tgt := range pre.Targets {
+			pol := approvals.ServerJITPolicy{
+				JITApprovalRequired:   tgt.JITApprovalRequired,
+				JITMaxDurationMinutes: tgt.JITMaxDurationMinutes,
+				JITEnforceForAdmins:   tgt.JITEnforceForAdmins,
+			}
+			if !approvals.RequiresJITForActor(pol, string(identity.Role)) {
+				continue
+			}
+			hasGrant, _, gErr := store.HasActiveJITGrant(r.Context(), identity.ID, tgt.ServerID, approvals.CapabilityRunbook)
+			if gErr != nil {
+				writeApprovalInternalError(w, d, "check runbook jit grant failed", gErr)
+				return true
+			}
+			if !hasGrant {
+				needsApproval = true
+				break
+			}
+		}
+	}
+	if !needsApproval {
+		return false
+	}
+
+	if d.Approvals.Audit == nil {
+		writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable")
+		return true
+	}
+
+	targetIDs := make([]int64, 0, len(pre.Targets))
+	targetNames := make([]string, 0, len(pre.Targets))
+	for _, tgt := range pre.Targets {
+		targetIDs = append(targetIDs, tgt.ServerID)
+		targetNames = append(targetNames, tgt.ServerName)
+	}
+	digest := approvals.ComputeRunbookDigest(pre.Runbook.ID, pre.Runbook.Script, targetIDs, pre.RedactedParams)
+
+	reason := strings.TrimSpace(req.ApprovalReason)
+	if reason == "" {
+		reason = fmt.Sprintf("Runbook execution requested: %s", secposture.SanitizeSingleLine(pre.Runbook.Name, 120))
+	} else {
+		reason = secposture.SanitizeSingleLine(reason, approvals.MaxReasonLength)
+	}
+	if _, err := approvals.ValidateReason(reason); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return true
+	}
+
+	uid := actor.ID
+	now := d.Approvals.clock()
+	tx, err := d.Approvals.DB.BeginTx(r.Context(), nil)
+	if err != nil {
+		writeApprovalInternalError(w, d, "begin runbook approval tx failed", err)
+		return true
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	created, err := approvals.CreateRequestTx(r.Context(), tx, approvals.CreateRequestInput{
+		Kind:            approvals.KindRunbookExec,
+		RequesterUserID: &uid,
+		TargetServerIDs: targetIDs,
+		Capabilities:    []string{approvals.CapabilityRunbook},
+		Reason:          reason,
+		PayloadDigest:   digest,
+		PayloadSummary: map[string]any{
+			"runbook_id":          pre.Runbook.ID,
+			"runbook_name":        pre.Runbook.Name,
+			"scope_type":          pre.ScopeType,
+			"scope_id":            pre.ScopeID,
+			"target_server_names": targetNames,
+			"parameters":          pre.RedactedParams,
+			"requester_username":  actor.Username,
+		},
+	}, now)
+	if err != nil {
+		if errors.Is(err, approvals.ErrInvalidInput) {
+			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return true
+		}
+		writeApprovalInternalError(w, d, "create runbook approval request failed", err)
+		return true
+	}
+
+	if err := writeApprovalAuditTx(r.Context(), d.Approvals.Audit, tx, uid, audit.ActionApprovalRequested, created.ID, audit.OutcomeSuccess, map[string]any{
+		"kind":              created.Kind,
+		"runbook_id":        pre.Runbook.ID,
+		"runbook_name":      pre.Runbook.Name,
+		"target_server_ids": targetIDs,
+	}, now); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable")
+		return true
+	}
+
+	if err := tx.Commit(); err != nil {
+		writeApprovalInternalError(w, d, "commit runbook approval tx failed", err)
+		return true
+	}
+
+	PublishApprovalNotification(r.Context(), d, created)
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"status":   "pending_approval",
+		"approval": created,
+	})
+	return true
 }
 
 var runQueryParams = map[string]struct{}{

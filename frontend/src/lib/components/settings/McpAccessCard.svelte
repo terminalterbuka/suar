@@ -7,6 +7,7 @@
 		ExternalLink,
 		KeyRound,
 		Loader2,
+		Pencil,
 		Plus,
 		ShieldAlert,
 		Terminal,
@@ -17,7 +18,8 @@
 		createMCPToken,
 		getMCPStatus,
 		listMCPTokens,
-		revokeMCPToken
+		revokeMCPToken,
+		updateMCPTokenPolicy
 	} from '$lib/mcp/client';
 	import {
 		formatMcpToolLabel,
@@ -26,6 +28,7 @@
 	} from '$lib/mcp/tools';
 	import type {
 		CreateMCPTokenResponse,
+		MCPApprovalMode,
 		MCPScopeDescriptor,
 		MCPStatusResponse,
 		MCPTokenRecord,
@@ -59,10 +62,29 @@
 	let expiresInDays = $state(30);
 	let selectedScopes = $state<string[]>(['observability:read']);
 	let selectedTools = $state<string[]>([]);
+	let approvalMode = $state<MCPApprovalMode>('none');
+	let approvalModeTouched = $state(false);
+	let maxBlastRadius = $state(5);
 	let creating = $state(false);
 	let revokingId = $state<number | null>(null);
 	let actionError = $state<string | null>(null);
 	let actionNotice = $state<string | null>(null);
+
+	let editingPolicyToken = $state<MCPTokenRecord | null>(null);
+	let editApprovalMode = $state<MCPApprovalMode>('mutating_only');
+	let editMaxBlastRadius = $state(5);
+	let savingPolicy = $state(false);
+	let editPolicyError = $state<string | null>(null);
+
+	const APPROVAL_MODE_LABELS: Record<MCPApprovalMode, string> = {
+		mutating_only: 'Mutating Only',
+		all_exec: 'All Executions',
+		none: 'None'
+	};
+
+	function formatApprovalMode(mode?: MCPApprovalMode): string {
+		return APPROVAL_MODE_LABELS[mode ?? 'none'] ?? 'None';
+	}
 
 	let createdSecret = $state<CreateMCPTokenResponse | null>(null);
 	let activeClientTab = $state<ClientTab>('claude');
@@ -216,6 +238,12 @@
 		} else {
 			selectedScopes = [...selectedScopes, scope];
 		}
+		if (!approvalModeTouched) {
+			const hasWriteOrExec = selectedScopes.some(
+				(sc) => sc === 'triage:run' || isMutatingMcpScope(sc)
+			);
+			approvalMode = hasWriteOrExec ? 'mutating_only' : 'none';
+		}
 		// Drop any explicitly selected allowed_tools that no longer belong to an active scope.
 		const nextSet = new Set(selectedScopes);
 		selectedTools = selectedTools.filter((tool) => {
@@ -252,12 +280,19 @@
 			actionError = 'Select at least one permission scope.';
 			return;
 		}
+		const blast = Number(maxBlastRadius);
+		if (!Number.isInteger(blast) || blast < 1 || blast > 500) {
+			actionError = 'Max blast radius must be between 1 and 500 servers.';
+			return;
+		}
 
 		creating = true;
 		try {
 			const res = await createMCPToken({
 				name,
 				expires_in_days: days,
+				approval_mode: approvalMode,
+				max_blast_radius: blast,
 				...(hasScopeMatrix ? { scopes: [...selectedScopes] } : {}),
 				...(selectedTools.length > 0 ? { allowed_tools: selectedTools } : {})
 			});
@@ -268,6 +303,9 @@
 			tokens = [res.token_info, ...tokens];
 			tokenName = '';
 			selectedTools = [];
+			approvalMode = 'none';
+			approvalModeTouched = false;
+			maxBlastRadius = 5;
 			if (availableScopes.length > 0) {
 				const defaults = availableScopes.filter((s) => s.default).map((s) => s.scope);
 				selectedScopes = defaults.length > 0 ? defaults : [availableScopes[0].scope];
@@ -280,6 +318,42 @@
 			actionError = errorMessage(err, 'Unable to create MCP token.');
 		} finally {
 			creating = false;
+		}
+	}
+
+	function openPolicyEditor(tok: MCPTokenRecord): void {
+		editingPolicyToken = tok;
+		editApprovalMode = tok.approval_mode ?? 'none';
+		editMaxBlastRadius = tok.max_blast_radius ?? 5;
+		editPolicyError = null;
+	}
+
+	async function handleSavePolicy(event: SubmitEvent): Promise<void> {
+		event.preventDefault();
+		if (!editingPolicyToken || savingPolicy) return;
+		editPolicyError = null;
+		const blast = Number(editMaxBlastRadius);
+		if (!Number.isInteger(blast) || blast < 1 || blast > 500) {
+			editPolicyError = 'Max blast radius must be between 1 and 500 servers.';
+			return;
+		}
+		savingPolicy = true;
+		try {
+			const updated = await updateMCPTokenPolicy(editingPolicyToken.id, {
+				approval_mode: editApprovalMode,
+				max_blast_radius: blast
+			});
+			tokens = tokens.map((t) => (t.id === updated.id ? updated : t));
+			actionNotice = `Updated guardrail policy for "${updated.name}".`;
+			editingPolicyToken = null;
+		} catch (err) {
+			if (err instanceof ApiError && err.status === 401) {
+				onUnauthorized?.();
+				return;
+			}
+			editPolicyError = errorMessage(err, 'Unable to update token guardrail policy.');
+		} finally {
+			savingPolicy = false;
 		}
 	}
 
@@ -586,6 +660,42 @@
 					</div>
 				{/if}
 
+				<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+					<div class="space-y-1.5">
+						<label for="mcp-approval-mode" class="block text-xs font-medium text-foreground">
+							Approval Mode
+						</label>
+						<select
+							id="mcp-approval-mode"
+							bind:value={approvalMode}
+							onchange={() => (approvalModeTouched = true)}
+							disabled={creating}
+							data-testid="mcp-create-approval-mode"
+							class="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+						>
+							<option value="mutating_only">Mutating Only</option>
+							<option value="all_exec">All Executions</option>
+							<option value="none">None</option>
+						</select>
+					</div>
+
+					<div class="space-y-1.5">
+						<label for="mcp-max-blast-radius" class="block text-xs font-medium text-foreground">
+							Max Blast Radius (servers)
+						</label>
+						<input
+							id="mcp-max-blast-radius"
+							type="number"
+							min={1}
+							max={500}
+							bind:value={maxBlastRadius}
+							disabled={creating}
+							data-testid="mcp-create-blast-radius"
+							class="h-8 w-28 rounded-md border border-input bg-background px-2.5 font-mono text-xs tabular-nums text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+						/>
+					</div>
+				</div>
+
 				<div class="flex justify-end">
 					<Button type="submit" size="sm" disabled={creating}>
 						{#if creating}
@@ -641,6 +751,19 @@
 												</Badge>
 											{/each}
 										</div>
+										<div class="mt-1 flex flex-wrap gap-1" data-testid={`mcp-token-guardrails-${tok.id}`}>
+											<Badge
+												variant="outline"
+												class="text-[10px] font-normal {tok.approval_mode && tok.approval_mode !== 'none'
+													? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+													: 'border-border bg-muted/40 text-muted-foreground'}"
+											>
+												HITL: {formatApprovalMode(tok.approval_mode)}
+											</Badge>
+											<Badge variant="outline" class="font-mono text-[10px] font-normal tabular-nums">
+												Max {tok.max_blast_radius ?? 5} servers
+											</Badge>
+										</div>
 										{#if tok.allowed_tools && tok.allowed_tools.length > 0}
 											<div class="mt-1 flex flex-wrap gap-1" data-testid={`mcp-token-tools-${tok.id}`}>
 												{#each tok.allowed_tools as tool (tool)}
@@ -673,21 +796,34 @@
 											: 'Never'}
 									</td>
 									<td class="px-3 py-2 text-right">
-										<Button
-											type="button"
-											variant="ghost"
-											size="xs"
-											class="text-destructive hover:bg-destructive/10 hover:text-destructive"
-											disabled={revokingId === tok.id}
-											onclick={() => handleRevoke(tok.id)}
-										>
-											{#if revokingId === tok.id}
-												<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
-											{:else}
-												<Trash2 class="size-3.5" aria-hidden="true" />
-											{/if}
-											<span>Revoke</span>
-										</Button>
+										<div class="inline-flex items-center gap-1">
+											<Button
+												type="button"
+												variant="ghost"
+												size="xs"
+												disabled={revokingId === tok.id}
+												onclick={() => openPolicyEditor(tok)}
+												data-testid={`mcp-edit-policy-${tok.id}`}
+											>
+												<Pencil class="size-3.5" aria-hidden="true" />
+												<span>Policy</span>
+											</Button>
+											<Button
+												type="button"
+												variant="ghost"
+												size="xs"
+												class="text-destructive hover:bg-destructive/10 hover:text-destructive"
+												disabled={revokingId === tok.id}
+												onclick={() => handleRevoke(tok.id)}
+											>
+												{#if revokingId === tok.id}
+													<Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
+												{:else}
+													<Trash2 class="size-3.5" aria-hidden="true" />
+												{/if}
+												<span>Revoke</span>
+											</Button>
+										</div>
 									</td>
 								</tr>
 							{/each}
@@ -848,5 +984,91 @@
 					</div>
 				</div>
 			</Card.Content>
+	</ModalShell>
+{/if}
+
+{#if editingPolicyToken}
+	<ModalShell
+		open={true}
+		title={`Edit Guardrail Policy · ${editingPolicyToken.name}`}
+		titleId="mcp-policy-modal-title"
+		descriptionText="Configure human-in-the-loop approval mode and maximum target blast radius for this MCP token."
+		size="md"
+		busy={savingPolicy}
+		testId="mcp-policy-modal"
+		onClose={() => {
+			if (!savingPolicy) editingPolicyToken = null;
+		}}
+	>
+		<form autocomplete="off" onsubmit={handleSavePolicy} novalidate>
+			<Card.Content class="space-y-4 px-5 py-4 text-xs">
+				{#if editPolicyError}
+					<div
+						role="alert"
+						data-testid="mcp-policy-error"
+						class="flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive"
+					>
+						<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+						<span>{editPolicyError}</span>
+					</div>
+				{/if}
+
+				<div class="space-y-1.5">
+					<label for="mcp-edit-approval-mode" class="block text-xs font-medium text-foreground">
+						Approval Mode
+					</label>
+					<select
+						id="mcp-edit-approval-mode"
+						bind:value={editApprovalMode}
+						disabled={savingPolicy}
+						data-testid="mcp-edit-approval-mode"
+						class="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+					>
+						<option value="mutating_only">Mutating Only</option>
+						<option value="all_exec">All Executions</option>
+						<option value="none">None</option>
+					</select>
+				</div>
+
+				<div class="space-y-1.5">
+					<label for="mcp-edit-blast-radius" class="block text-xs font-medium text-foreground">
+						Max Blast Radius (servers)
+					</label>
+					<input
+						id="mcp-edit-blast-radius"
+						type="number"
+						min={1}
+						max={500}
+						bind:value={editMaxBlastRadius}
+						disabled={savingPolicy}
+						data-testid="mcp-edit-blast-radius"
+						class="h-8 w-32 rounded-md border border-input bg-background px-2.5 font-mono text-xs tabular-nums text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+					/>
+					<p class="text-[11px] text-muted-foreground">
+						Tool calls targeting more servers than this limit are immediately rejected with blast_radius_exceeded.
+					</p>
+				</div>
+			</Card.Content>
+
+			<Card.Footer class="flex justify-end gap-2 border-t border-border px-5 py-3.5 [.border-t]:pt-3.5">
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					disabled={savingPolicy}
+					onclick={() => (editingPolicyToken = null)}
+				>
+					Cancel
+				</Button>
+				<Button type="submit" size="sm" disabled={savingPolicy} data-testid="mcp-policy-save-btn">
+					{#if savingPolicy}
+						<Loader2 class="mr-1.5 size-3.5 animate-spin" aria-hidden="true" />
+						Saving…
+					{:else}
+						Save Policy
+					{/if}
+				</Button>
+			</Card.Footer>
+		</form>
 	</ModalShell>
 {/if}

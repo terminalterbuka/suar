@@ -143,6 +143,7 @@ type Runbook struct {
 	DefaultScopeID   *int64          `json:"defaultScopeId"`
 	Parameters       []ParameterDef  `json:"parameters"`
 	MCPAllowed       bool            `json:"mcp_allowed"`
+	RequireApproval  bool            `json:"require_approval"`
 	CreatedBy        *int64          `json:"createdBy"`
 	UpdatedBy        *int64          `json:"updatedBy"`
 	CreatedAt        time.Time       `json:"createdAt"`
@@ -247,6 +248,7 @@ type CreateRequest struct {
 	DefaultScopeID   *int64         `json:"defaultScopeId"`
 	Parameters       []ParameterDef `json:"parameters"`
 	MCPAllowed       bool           `json:"mcp_allowed"`
+	RequireApproval  bool           `json:"require_approval"`
 }
 
 // UpdateRequest defines partial fields for updating a runbook.
@@ -262,6 +264,7 @@ type UpdateRequest struct {
 	DefaultScopeID    *int64
 	Parameters        *[]ParameterDef
 	MCPAllowed        *bool
+	RequireApproval   *bool
 }
 
 // ExecuteRequest configures a fleet execution of an existing runbook.
@@ -270,4 +273,25 @@ type ExecuteRequest struct {
 	ScopeID         *int64            `json:"scopeId"`
 	ServerIDs       []int64           `json:"serverIds"`
 	ParameterValues map[string]string `json:"parameters"`
+	ApprovalReason  string            `json:"approval_reason,omitempty"`
+}
+
+// ResolvedTarget captures one effective target server and its JIT policy for
+// pre-execution approval evaluation.
+type ResolvedTarget struct {
+	ServerID              int64
+	ServerName            string
+	JITApprovalRequired   bool
+	JITMaxDurationMinutes int
+	JITEnforceForAdmins   bool
+}
+
+// ExecutePreflight holds validated runbook execution inputs and resolved
+// targets before launching SSH work (used by HITL approval enforcement).
+type ExecutePreflight struct {
+	Runbook        Runbook
+	ScopeType      string
+	ScopeID        *int64
+	Targets        []ResolvedTarget
+	RedactedParams map[string]string
 }

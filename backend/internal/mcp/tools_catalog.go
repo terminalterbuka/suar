@@ -570,6 +570,21 @@ var canonicalTools = []ToolDefinition{
 			},
 		},
 	},
+	{
+		Name:               "get_approval_status",
+		Description:        "Check the approval status and execution outcome of an approval request submitted by this MCP token (read-only).",
+		RequiredScope:      ScopeObservabilityRead,
+		RequiredPermission: authz.ServersRead,
+		Annotations:        readOnlyAnnotations,
+		InputSchema: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"required":             []string{"request_id"},
+			"properties": map[string]any{
+				"request_id": map[string]any{"type": "integer", "minimum": 1},
+			},
+		},
+	},
 }
 
 var canonicalToolIndex = func() map[string]ToolDefinition {

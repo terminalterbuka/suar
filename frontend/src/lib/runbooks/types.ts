@@ -1,3 +1,5 @@
+import type { ApprovalRequest } from '$lib/api/approvals';
+
 export type RunbookInterpreter = 'sh' | 'bash';
 
 export type RunbookDefaultScopeType = 'all' | 'group' | 'tag' | 'server';
@@ -60,6 +62,7 @@ export interface Runbook {
 	defaultScopeId: number | null;
 	parameters: ParameterDef[];
 	mcp_allowed?: boolean;
+	require_approval?: boolean;
 	createdBy: number | null;
 	updatedBy: number | null;
 	createdAt: string;
@@ -78,6 +81,7 @@ export interface RunbookInput {
 	defaultScopeId: number | null;
 	parameters: ParameterDef[];
 	mcp_allowed?: boolean;
+	require_approval?: boolean;
 }
 
 export interface RunbooksSummary {
@@ -97,6 +101,26 @@ export interface ExecuteRunbookInput {
 	scopeId?: number | null;
 	serverIds?: number[];
 	parameters?: Record<string, string>;
+	approval_reason?: string;
+}
+
+export interface RunbookPendingApprovalResult {
+	status: 'pending_approval';
+	approval: ApprovalRequest;
+}
+
+export type ExecuteRunbookResult = RunDetail | RunbookPendingApprovalResult;
+
+export function isRunbookPendingApproval(
+	res: ExecuteRunbookResult
+): res is RunbookPendingApprovalResult {
+	return (
+		typeof res === 'object' &&
+		res !== null &&
+		'status' in res &&
+		res.status === 'pending_approval' &&
+		'approval' in res
+	);
 }
 
 export interface RunbookRun {

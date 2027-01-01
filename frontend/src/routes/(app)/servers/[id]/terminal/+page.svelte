@@ -6,15 +6,39 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import { ApiError, getServer, type ServerResponse } from '$lib/api/client';
+	import {
+		isActiveJITGrant,
+		listApprovals,
+		type ApprovalRequest
+	} from '$lib/api/approvals';
 	import { hasPermission } from '$lib/auth/permissions';
+	import RequestJITModal from '$lib/components/security/RequestJITModal.svelte';
 	import TerminalTabs from '$lib/terminal/TerminalTabs.svelte';
 
 	const serverId = $derived(Number(page.params.id));
-	const canConnect = $derived(hasPermission(page.data.user, 'servers.connect'));
+	const currentUser = $derived(page.data.user ?? null);
+	const canConnect = $derived(hasPermission(currentUser, 'servers.connect'));
+	const canRequestJIT = $derived(
+		Boolean(currentUser && (currentUser.role === 'admin' || currentUser.role === 'operator'))
+	);
 
 	let server = $state<ServerResponse | null>(null);
 	let loading = $state(true);
 	let pageError = $state<string | null>(null);
+	let activeGrants = $state<ApprovalRequest[]>([]);
+	let requestJITOpen = $state(false);
+
+	const requiresWebSSHJIT = $derived.by(() => {
+		if (!server?.jit_approval_required || !currentUser) return false;
+		if (currentUser.role === 'admin' && !server.jit_enforce_for_admins) return false;
+		const hasGrant = activeGrants.some(
+			(g) =>
+				isActiveJITGrant(g) &&
+				g.requester_user_id === currentUser.id &&
+				g.capabilities.includes('webssh')
+		);
+		return !hasGrant;
+	});
 
 	// Permission gating happens before any request so a viewer never
 	// even probes the endpoint; the backend remains the authority.
@@ -28,7 +52,18 @@
 		loading = true;
 		pageError = null;
 		try {
-			server = await getServer(serverId);
+			const srv = await getServer(serverId);
+			server = srv;
+			if (srv.jit_approval_required) {
+				try {
+					const grantsRes = await listApprovals({ active_grants: true, server_id: serverId });
+					activeGrants = grantsRes.requests ?? [];
+				} catch {
+					activeGrants = [];
+				}
+			} else {
+				activeGrants = [];
+			}
 		} catch (err) {
 			if (err instanceof ApiError && err.status === 401) {
 				goto('/login?reason=expired');
@@ -163,6 +198,37 @@
 					Go to server configuration
 				</Button>
 			</div>
+		{:else if requiresWebSSHJIT}
+			<div
+				role="alert"
+				data-testid="terminal-jit-required-banner"
+				class="flex flex-col items-start gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-5 text-sm"
+			>
+				<div class="flex items-start gap-2.5">
+					<ShieldAlert class="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-300" aria-hidden="true" />
+					<div class="space-y-1">
+						<p class="font-medium text-foreground">Just-in-Time approval required for WebSSH</p>
+						<p class="text-xs text-muted-foreground">
+							This server requires an active administrator-approved JIT grant (up to {server.jit_max_duration_minutes ?? 60} minutes) before opening an interactive terminal session.
+						</p>
+					</div>
+				</div>
+				<div class="flex flex-wrap items-center gap-2">
+					{#if canRequestJIT}
+						<Button
+							type="button"
+							size="sm"
+							data-testid="terminal-request-jit-btn"
+							onclick={() => (requestJITOpen = true)}
+						>
+							Request JIT Access
+						</Button>
+					{/if}
+					<Button variant="outline" size="sm" onclick={() => void load()}>
+						Re-check Grant
+					</Button>
+				</div>
+			</div>
 		{:else}
 			<div class="flex min-h-0 flex-1 flex-col">
 				<TerminalTabs {serverId} />
@@ -170,3 +236,14 @@
 		{/if}
 	{/if}
 </div>
+
+{#if requestJITOpen && server}
+	<RequestJITModal
+		open={true}
+		serverId={server.id}
+		serverName={server.name}
+		defaultCapability="webssh"
+		maxDurationMinutes={server.jit_max_duration_minutes ?? 60}
+		onClose={() => (requestJITOpen = false)}
+	/>
+{/if}

@@ -22,6 +22,11 @@
 		X
 	} from '@lucide/svelte';
 	import { ApiError } from '$lib/api/client';
+	import {
+		isJITApprovalRequiredError,
+		type JITApprovalRequiredDetail
+	} from '$lib/api/approvals';
+	import RequestJITModal from '$lib/components/security/RequestJITModal.svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
@@ -53,9 +58,11 @@
 
 	let {
 		serverId,
+		serverName = '',
 		canWrite = false
 	}: {
 		serverId: number;
+		serverName?: string;
 		canWrite?: boolean;
 	} = $props();
 
@@ -103,6 +110,17 @@
 	let editorPath = $state<string | null>(null);
 	let modalBusy = $state(false);
 	let uploading = $state(false);
+	let jitRequiredError = $state<JITApprovalRequiredDetail | null>(null);
+	let requestJITModalOpen = $state(false);
+
+	function captureJITError(err: unknown): boolean {
+		const jit = isJITApprovalRequiredError(err);
+		if (!jit) return false;
+		jitRequiredError = jit;
+		activeModal = null;
+		editorPath = null;
+		return true;
+	}
 
 	let fileInputEl = $state<HTMLInputElement | null>(null);
 
@@ -283,6 +301,7 @@
 		} catch (err) {
 			if (err instanceof ApiError && err.code === 'aborted') return;
 			if (await handleUnauthorized(err)) return;
+			if (captureJITError(err)) return;
 			saveError = formatFileError(err, 'Failed to save file.');
 		} finally {
 			if (actionController === controller) {
@@ -344,6 +363,7 @@
 		} catch (err) {
 			if (err instanceof ApiError && err.code === 'aborted') return;
 			if (await handleUnauthorized(err)) return;
+			if (captureJITError(err)) return;
 			if (!overwrite && err instanceof ApiError && err.code === 'already_exists') {
 				activeModal = {
 					kind: 'upload-overwrite',
@@ -440,6 +460,7 @@
 		} catch (err) {
 			if (err instanceof ApiError && err.code === 'aborted') return;
 			if (await handleUnauthorized(err)) return;
+			if (captureJITError(err)) return;
 			if (activeModal?.kind === 'mkdir') {
 				activeModal = {
 					...activeModal,
@@ -500,6 +521,7 @@
 		} catch (err) {
 			if (err instanceof ApiError && err.code === 'aborted') return;
 			if (await handleUnauthorized(err)) return;
+			if (captureJITError(err)) return;
 			if (!overwrite && err instanceof ApiError && err.code === 'already_exists') {
 				if (activeModal?.kind === 'rename') {
 					activeModal = { ...activeModal, confirmOverwrite: true, error: null };
@@ -561,6 +583,7 @@
 		} catch (err) {
 			if (err instanceof ApiError && err.code === 'aborted') return;
 			if (await handleUnauthorized(err)) return;
+			if (captureJITError(err)) return;
 			if (!recursive && err instanceof ApiError && err.code === 'directory_not_empty') {
 				if (activeModal?.kind === 'delete') {
 					activeModal = { ...activeModal, confirmRecursive: true, error: null };
@@ -822,6 +845,39 @@
 				>
 					<X class="size-3.5" aria-hidden="true" />
 				</button>
+			</div>
+		{/if}
+
+		{#if jitRequiredError}
+			<div
+				role="alert"
+				data-testid="files-jit-required-banner"
+				class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200"
+			>
+				<div class="flex items-start gap-2">
+					<AlertCircle class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+					<span>
+						Just-in-Time approval is required for SFTP write operations on this server (up to {jitRequiredError.max_duration_minutes} minutes).
+					</span>
+				</div>
+				<div class="flex items-center gap-2">
+					<Button
+						type="button"
+						size="xs"
+						data-testid="files-request-jit-btn"
+						onclick={() => (requestJITModalOpen = true)}
+					>
+						Request JIT Access
+					</Button>
+					<button
+						type="button"
+						aria-label="Dismiss JIT warning"
+						onclick={() => (jitRequiredError = null)}
+						class="rounded p-1 hover:bg-amber-500/20"
+					>
+						<X class="size-3.5" aria-hidden="true" />
+					</button>
+				</div>
 			</div>
 		{/if}
 
@@ -1399,4 +1455,19 @@
 	{canWrite}
 	onclose={() => (editorPath = null)}
 	onsaved={handleEditorSaved}
+	onjitrequired={(jit) => {
+		jitRequiredError = jit;
+		editorPath = null;
+	}}
 />
+
+{#if requestJITModalOpen && jitRequiredError}
+	<RequestJITModal
+		open={true}
+		serverId={jitRequiredError.server_id || serverId}
+		serverName={serverName || `Server #${serverId}`}
+		defaultCapability={jitRequiredError.capability}
+		maxDurationMinutes={jitRequiredError.max_duration_minutes}
+		onClose={() => (requestJITModalOpen = false)}
+	/>
+{/if}

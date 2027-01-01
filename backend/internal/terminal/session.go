@@ -163,6 +163,12 @@ func (s *Session) CorrelationID() string { return s.correlationID }
 // the PTY under it.
 func (s *Session) Context() context.Context { return s.ctx }
 
+// Done returns a channel that is closed once session teardown completes.
+func (s *Session) Done() <-chan struct{} { return s.teardownDone }
+
+// RevokeJIT terminates the session immediately due to JIT grant revocation or expiry.
+func (s *Session) RevokeJIT() { s.kill(CloseRevoked, ReasonRevoked) }
+
 // setClose records the first close decision; later triggers keep the
 // first. code and reason reach the WebSocket close and the audit close.
 func (s *Session) setClose(code int, reason string) {

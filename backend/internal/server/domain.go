@@ -74,6 +74,9 @@ type Server struct {
 	AuthFailedLogins1h       int
 	AuthGuardEngine          string
 	AuthAuditedAt            *time.Time
+	JITApprovalRequired      bool
+	JITMaxDurationMinutes    int
+	JITEnforceForAdmins      bool
 	CreatedAt                time.Time
 	UpdatedAt                time.Time
 

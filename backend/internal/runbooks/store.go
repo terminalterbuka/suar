@@ -125,7 +125,7 @@ func scanRunbook(row rowScanner) (Runbook, error) {
 	if err := row.Scan(
 		&rb.ID, &rb.Name, &rb.Description, &rb.Script, &rb.Interpreter,
 		&rb.TimeoutSeconds, &rb.MaxConcurrency, &rb.DefaultScopeType, &defaultScopeID,
-		&paramsRaw, &rb.MCPAllowed, &createdBy, &updatedBy, &createdAt, &updatedAt,
+		&paramsRaw, &rb.MCPAllowed, &rb.RequireApproval, &createdBy, &updatedBy, &createdAt, &updatedAt,
 	); err != nil {
 		return Runbook{}, err
 	}
@@ -306,7 +306,7 @@ func (s *Store) loadLastRunTx(ctx context.Context, exec dbExecer, runbookID int6
 const runbookSelectCols = `
 	id, name, description, script, interpreter,
 	timeout_seconds, max_concurrency, default_scope_type, default_scope_id,
-	parameters, mcp_allowed, created_by, updated_by, created_at, updated_at`
+	parameters, mcp_allowed, require_approval, created_by, updated_by, created_at, updated_at`
 
 const runSelectCols = `
 	id, runbook_id, runbook_name, script_snapshot, interpreter,
@@ -457,13 +457,13 @@ func (s *Store) Create(ctx context.Context, actor Actor, req CreateRequest) (Run
 			INSERT INTO runbooks (
 				name, description, script, interpreter,
 				timeout_seconds, max_concurrency, default_scope_type, default_scope_id,
-				parameters, mcp_allowed, created_by, updated_by, created_at, updated_at
+				parameters, mcp_allowed, require_approval, created_by, updated_by, created_at, updated_at
 			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 			RETURNING `+runbookSelectCols,
 			clean.Name, clean.Description, clean.Script, clean.Interpreter,
 			clean.TimeoutSeconds, clean.MaxConcurrency, clean.DefaultScopeType, clean.DefaultScopeID,
-			paramsJSON, clean.MCPAllowed, actorID, actorID, now, now,
+			paramsJSON, clean.MCPAllowed, clean.RequireApproval, actorID, actorID, now, now,
 		))
 		if err != nil {
 			return err
@@ -479,6 +479,7 @@ func (s *Store) Create(ctx context.Context, actor Actor, req CreateRequest) (Run
 			"default_scope_id":   rb.DefaultScopeID,
 			"parameter_count":    len(rb.Parameters),
 			"mcp_allowed":        rb.MCPAllowed,
+			"require_approval":   rb.RequireApproval,
 		}); err != nil {
 			return err
 		}
@@ -498,7 +499,8 @@ func (s *Store) Update(ctx context.Context, actor Actor, id int64, req UpdateReq
 	}
 	if req.Name == nil && req.Description == nil && req.Script == nil &&
 		req.Interpreter == nil && req.TimeoutSeconds == nil && req.MaxConcurrency == nil &&
-		req.DefaultScopeType == nil && !req.DefaultScopeIDSet && req.Parameters == nil {
+		req.DefaultScopeType == nil && !req.DefaultScopeIDSet && req.Parameters == nil &&
+		req.MCPAllowed == nil && req.RequireApproval == nil {
 		return Runbook{}, fmt.Errorf("%w: no fields to update", ErrInvalidInput)
 	}
 
@@ -533,6 +535,7 @@ func (s *Store) Update(ctx context.Context, actor Actor, id int64, req UpdateReq
 			DefaultScopeID:   cur.DefaultScopeID,
 			Parameters:       cur.Parameters,
 			MCPAllowed:       cur.MCPAllowed,
+			RequireApproval:  cur.RequireApproval,
 		}
 		if req.Name != nil {
 			merged.Name = *req.Name
@@ -567,6 +570,9 @@ func (s *Store) Update(ctx context.Context, actor Actor, id int64, req UpdateReq
 		if req.MCPAllowed != nil {
 			merged.MCPAllowed = *req.MCPAllowed
 		}
+		if req.RequireApproval != nil {
+			merged.RequireApproval = *req.RequireApproval
+		}
 
 		clean, err := validateRunbookCreate(merged)
 		if err != nil {
@@ -594,13 +600,14 @@ func (s *Store) Update(ctx context.Context, actor Actor, id int64, req UpdateReq
 			    default_scope_id = $8,
 			    parameters = $9,
 			    mcp_allowed = $10,
-			    updated_by = $11,
-			    updated_at = $12
-			WHERE id = $13
+			    require_approval = $11,
+			    updated_by = $12,
+			    updated_at = $13
+			WHERE id = $14
 			RETURNING `+runbookSelectCols,
 			clean.Name, clean.Description, clean.Script, clean.Interpreter,
 			clean.TimeoutSeconds, clean.MaxConcurrency, clean.DefaultScopeType, clean.DefaultScopeID,
-			paramsJSON, clean.MCPAllowed, actorID, now, id,
+			paramsJSON, clean.MCPAllowed, clean.RequireApproval, actorID, now, id,
 		))
 		if err != nil {
 			return err
@@ -615,6 +622,7 @@ func (s *Store) Update(ctx context.Context, actor Actor, id int64, req UpdateReq
 			"default_scope_type": rb.DefaultScopeType,
 			"default_scope_id":   rb.DefaultScopeID,
 			"mcp_allowed":        rb.MCPAllowed,
+			"require_approval":   rb.RequireApproval,
 			"parameter_count":    len(rb.Parameters),
 		}); err != nil {
 			return err
@@ -755,6 +763,75 @@ func resolveTargetsTx(ctx context.Context, exec dbExecer, v validatedExecute) ([
 		return nil, fmt.Errorf("%w: one or more target servers not found", ErrInvalidInput)
 	}
 	return targets, nil
+}
+
+// preflightExecute validates inputs and resolves effective targets alongside
+// each server's JIT approval policy without creating a run or starting SSH.
+func (s *Store) preflightExecute(ctx context.Context, runbookID int64, req ExecuteRequest) (ExecutePreflight, error) {
+	if runbookID <= 0 {
+		return ExecutePreflight{}, ErrNotFound
+	}
+	rb, err := s.Get(ctx, runbookID)
+	if err != nil {
+		return ExecutePreflight{}, err
+	}
+	v, err := validateExecuteRequest(rb, req)
+	if err != nil {
+		return ExecutePreflight{}, err
+	}
+	resolved, err := resolveTargetsTx(ctx, s.db, v)
+	if err != nil {
+		return ExecutePreflight{}, classifyDBError(err)
+	}
+	ids := make([]int64, len(resolved))
+	for i, r := range resolved {
+		ids[i] = r.ServerID
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, jit_approval_required, jit_max_duration_minutes, jit_enforce_for_admins
+		FROM servers
+		WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return ExecutePreflight{}, classifyDBError(err)
+	}
+	defer rows.Close()
+
+	type jitPol struct {
+		req     bool
+		maxMins int
+		admins  bool
+	}
+	polByID := make(map[int64]jitPol, len(ids))
+	for rows.Next() {
+		var sid int64
+		var p jitPol
+		if err := rows.Scan(&sid, &p.req, &p.maxMins, &p.admins); err != nil {
+			return ExecutePreflight{}, classifyDBError(err)
+		}
+		polByID[sid] = p
+	}
+	if err := rows.Err(); err != nil {
+		return ExecutePreflight{}, classifyDBError(err)
+	}
+
+	targets := make([]ResolvedTarget, 0, len(resolved))
+	for _, r := range resolved {
+		p := polByID[r.ServerID]
+		targets = append(targets, ResolvedTarget{
+			ServerID:              r.ServerID,
+			ServerName:            r.ServerName,
+			JITApprovalRequired:   p.req,
+			JITMaxDurationMinutes: p.maxMins,
+			JITEnforceForAdmins:   p.admins,
+		})
+	}
+	return ExecutePreflight{
+		Runbook:        rb,
+		ScopeType:      v.ScopeType,
+		ScopeID:        v.ScopeID,
+		Targets:        targets,
+		RedactedParams: v.RedactedParams,
+	}, nil
 }
 
 type runTargetInsert struct {
