@@ -327,18 +327,23 @@ func TestControlActionsAuditAndLogs(t *testing.T) {
 		if err != nil || !res.OK || res.Output != "restarted\n" {
 			t.Fatalf("ControlService = %+v, %v", res, err)
 		}
-		if len(aud.events) != 1 || aud.events[0].Action != audit.ActionRuntimeServiceAction || aud.events[0].Outcome != audit.OutcomeSuccess {
-			t.Fatalf("audit events = %+v", aud.events)
+		if len(aud.events) != 2 ||
+			aud.events[0].Action != audit.ActionRuntimeServiceAction || aud.events[0].Outcome != audit.OutcomeAttempted ||
+			aud.events[1].Action != audit.ActionRuntimeServiceAction || aud.events[1].Outcome != audit.OutcomeSuccess ||
+			aud.events[0].CorrelationID != aud.events[1].CorrelationID {
+			t.Fatalf("2-phase audit events = %+v", aud.events)
 		}
-		meta := aud.events[0].Metadata
+		meta := aud.events[1].Metadata
 		if meta["server_id"] != int64(5) || meta["server_name"] != "web-01" || meta["unit"] != "nginx.service" || meta["action"] != "restart" || meta["exit_code"] != 0 {
 			t.Fatalf("audit metadata = %+v", meta)
 		}
 
-		// Audit failure fails closed even if command succeeded.
+		// Audit failure fails closed BEFORE executing remote command.
+		var remoteExecuted bool
 		sess2 := &fakeSession{
 			replies: map[string]func(ssh.RuntimeCommandOptions) (ssh.RuntimeCommandResult, error){
 				"systemctl stop 'nginx.service'": func(ssh.RuntimeCommandOptions) (ssh.RuntimeCommandResult, error) {
+					remoteExecuted = true
 					return ssh.RuntimeCommandResult{ExitCode: 0}, nil
 				},
 			},
@@ -351,6 +356,21 @@ func TestControlActionsAuditAndLogs(t *testing.T) {
 		})
 		if _, err := svcFail.ControlService(context.Background(), 9, 5, ServiceActionRequest{Unit: "nginx.service", Action: "stop"}); !errors.Is(err, ErrAuditFailed) {
 			t.Fatalf("expected ErrAuditFailed, got %v", err)
+		}
+		if remoteExecuted {
+			t.Fatal("ControlService executed remote command despite pre-mutation audit failure")
+		}
+		// Nil audit fails closed BEFORE opening SSH session.
+		nilAuditSvc := NewService(ServiceOptions{
+			Resolver: &fakeResolver{name: "web-01"},
+			Opener:   &fakeOpener{sessions: []*fakeSession{sess2}},
+			Audit:    nil,
+		})
+		if _, err := nilAuditSvc.ControlService(context.Background(), 9, 5, ServiceActionRequest{Unit: "nginx.service", Action: "stop"}); !errors.Is(err, ErrAuditFailed) {
+			t.Fatalf("nil audit ControlService = %v, want ErrAuditFailed", err)
+		}
+		if remoteExecuted {
+			t.Fatal("ControlService executed remote command despite nil audit")
 		}
 	})
 
@@ -380,11 +400,23 @@ func TestControlActionsAuditAndLogs(t *testing.T) {
 		if !strings.Contains(actErr.Error(), "No such container") {
 			t.Fatalf("ActionError.Message = %q", actErr.Error())
 		}
-		if len(aud.events) != 1 || aud.events[0].Action != audit.ActionRuntimeContainerAction || aud.events[0].Outcome != audit.OutcomeFailed {
-			t.Fatalf("audit = %+v", aud.events)
+		if len(aud.events) != 2 ||
+			aud.events[0].Action != audit.ActionRuntimeContainerAction || aud.events[0].Outcome != audit.OutcomeAttempted ||
+			aud.events[1].Action != audit.ActionRuntimeContainerAction || aud.events[1].Outcome != audit.OutcomeFailed ||
+			aud.events[0].CorrelationID != aud.events[1].CorrelationID {
+			t.Fatalf("2-phase audit = %+v", aud.events)
 		}
-		if aud.events[0].Metadata["runtime"] != "docker" || aud.events[0].Metadata["exit_code"] != 1 {
-			t.Fatalf("metadata = %+v", aud.events[0].Metadata)
+		if aud.events[1].Metadata["runtime"] != "docker" || aud.events[1].Metadata["exit_code"] != 1 {
+			t.Fatalf("metadata = %+v", aud.events[1].Metadata)
+		}
+		// Nil audit fails closed BEFORE opening SSH session.
+		noAudSvc := NewService(ServiceOptions{
+			Resolver: &fakeResolver{name: "app-01"},
+			Opener:   &fakeOpener{sessions: []*fakeSession{sess}},
+			Audit:    nil,
+		})
+		if _, err := noAudSvc.ControlContainer(context.Background(), 3, 12, ContainerActionRequest{Runtime: "docker", Container: "api", Action: "restart"}); !errors.Is(err, ErrAuditFailed) {
+			t.Fatalf("nil audit ControlContainer = %v, want ErrAuditFailed", err)
 		}
 	})
 
@@ -403,18 +435,35 @@ func TestControlActionsAuditAndLogs(t *testing.T) {
 				},
 			},
 		}
+		aud := &fakeAudit{}
 		svc := NewService(ServiceOptions{
 			Resolver: &fakeResolver{name: "worker-01"},
 			Opener:   &fakeOpener{sessions: []*fakeSession{sess}},
-			Audit:    &fakeAudit{},
+			Audit:    aud,
 		})
 
-		res, err := svc.ContainerLogs(context.Background(), 8, "podman", "worker", 250)
+		res, err := svc.ContainerLogs(context.Background(), 7, 8, "podman", "worker", 250)
 		if err != nil {
 			t.Fatalf("ContainerLogs: %v", err)
 		}
 		if !res.Truncated || res.Tail != 250 || len(res.Lines) != 1 || len(res.Lines[0]) != MaxContainerLogsBytes {
 			t.Fatalf("ContainerLogs = %+v", res)
+		}
+		if len(aud.events) != 1 || aud.events[0].Action != audit.ActionLogsSnapshotRead || aud.events[0].Outcome != audit.OutcomeSuccess {
+			t.Fatalf("expected fail-closed logs.snapshot.read audit event, got %+v", aud.events)
+		}
+		if aud.events[0].UserID == nil || *aud.events[0].UserID != 7 {
+			t.Fatalf("unexpected audit user id: %+v", aud.events[0].UserID)
+		}
+
+		// Fail-closed when audit writer is nil.
+		noAuditSvc := NewService(ServiceOptions{
+			Resolver: &fakeResolver{name: "worker-01"},
+			Opener:   &fakeOpener{sessions: []*fakeSession{sess}},
+			Audit:    nil,
+		})
+		if _, err := noAuditSvc.ContainerLogs(context.Background(), 7, 8, "podman", "worker", 50); !errors.Is(err, ErrAuditFailed) {
+			t.Fatalf("ContainerLogs nil audit err = %v, want ErrAuditFailed", err)
 		}
 	})
 }

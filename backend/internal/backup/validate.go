@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"suar/internal/alerts"
 	"suar/internal/probes"
 	"suar/internal/watchlist"
 )
@@ -382,13 +383,7 @@ func validateAlertRules(rules []AlertRuleEntry, groupRefs, tagRefs, serverRefs, 
 		default:
 			return fmt.Errorf("%w: alert rule %q invalid severity %q", ErrInvalidPayload, r.Ref, r.Severity)
 		}
-		switch r.Condition {
-		case "server_offline", "server_degraded", "cpu_high", "memory_high",
-			"disk_high", "disk_inode", "net_rx_high", "net_tx_high",
-			"temp_high", "service_down", "probe_down", "tls_expiring",
-			"zfs_degraded", "raid_degraded", "smart_failing",
-			"public_port_drift", "firewall_inactive":
-		default:
+		if !alerts.IsValidCondition(r.Condition) {
 			return fmt.Errorf("%w: alert rule %q invalid condition %q", ErrInvalidPayload, r.Ref, r.Condition)
 		}
 		if r.ConsecutiveSamples < 1 || r.ConsecutiveSamples > 10 {

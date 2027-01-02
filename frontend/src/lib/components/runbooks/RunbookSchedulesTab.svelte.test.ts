@@ -6,7 +6,7 @@ import {
 	previewRunbookSchedule,
 	runNowRunbookSchedule
 } from '$lib/runbooks/client';
-import { getFleetOverview, listGroups, listTags } from '$lib/api/client';
+import { getFleetOverview, listGroups, listServers, listTags } from '$lib/api/client';
 import type { Runbook, RunbookSchedule } from '$lib/runbooks/types';
 import RunbookSchedulesTab from './RunbookSchedulesTab.svelte';
 
@@ -29,6 +29,7 @@ vi.mock('$lib/api/client', async (importOriginal) => {
 		...actual,
 		listGroups: vi.fn().mockResolvedValue([]),
 		listTags: vi.fn().mockResolvedValue([]),
+		listServers: vi.fn().mockResolvedValue([]),
 		getFleetOverview: vi.fn().mockResolvedValue({ servers: [] })
 	};
 });
@@ -89,6 +90,7 @@ beforeEach(() => {
 	vi.mocked(runNowRunbookSchedule).mockReset();
 	vi.mocked(listGroups).mockResolvedValue([]);
 	vi.mocked(listTags).mockResolvedValue([]);
+	vi.mocked(listServers).mockResolvedValue([]);
 	vi.mocked(getFleetOverview).mockResolvedValue({ servers: [] } as never);
 });
 
@@ -197,5 +199,38 @@ describe('RunbookSchedulesTab', () => {
 		await vi.advanceTimersByTimeAsync(30_000);
 		expect(listRunbookSchedules).toHaveBeenCalledTimes(2);
 		vi.useRealTimers();
+	});
+
+	it('renders pending approval banner with review link when Run Now returns 202 pending_approval', async () => {
+		vi.mocked(runNowRunbookSchedule).mockResolvedValueOnce({
+			status: 'pending_approval',
+			approval: {
+				id: 77,
+				kind: 'runbook_exec',
+				status: 'pending',
+				target_server_ids: [1],
+				capabilities: ['runbook'],
+				reason: 'Runbook requires approval',
+				payload_summary: {},
+				payload_digest: 'abc',
+				requested_duration_minutes: 0,
+				pending_expires_at: '2027-01-03T00:00:00Z',
+				created_at: '2027-01-02T00:00:00Z',
+				updated_at: '2027-01-02T00:00:00Z'
+			}
+		});
+		const onRunTriggered = vi.fn();
+		render(RunbookSchedulesTab, {
+			props: { runbooks: [SAMPLE_RUNBOOK], canManage: true, canExecute: true, onRunTriggered }
+		});
+		await waitFor(() => expect(screen.getByTestId('schedule-row-1')).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Run Nightly Cleanup now' }));
+
+		const banner = await screen.findByTestId('schedule-pending-approval-banner');
+		expect(banner).toHaveTextContent('Request #77');
+		const link = banner.querySelector('a');
+		expect(link?.getAttribute('href')).toBe('/security?tab=approvals&request=77');
+		expect(onRunTriggered).not.toHaveBeenCalled();
 	});
 });

@@ -2,21 +2,13 @@ package probes
 
 import (
 	"fmt"
-	"io"
 	"net"
-	"net/http"
 	"net/netip"
 	"syscall"
 	"time"
 )
 
-const (
-	// MaxAuditRedirects caps HTTP redirect hops followed during a security audit.
-	MaxAuditRedirects = 5
-	// MaxAuditResponseBytes caps response body bytes drained during a security audit.
-	MaxAuditResponseBytes   = 64 * 1024
-	defaultAuditDialTimeout = 10 * time.Second
-)
+const defaultAuditDialTimeout = 10 * time.Second
 
 var ipv4BroadcastAddr = netip.MustParseAddr("255.255.255.255")
 
@@ -39,6 +31,9 @@ type SecurityDialerOptions struct {
 func CheckAuditIP(addr netip.Addr, policy *IPPolicy, allowPrivateIPs bool) error {
 	if !addr.IsValid() {
 		return fmt.Errorf("%w: invalid address", ErrIPBlocked)
+	}
+	if addr.Zone() != "" {
+		return fmt.Errorf("%w: IPv6 zone identifiers are not permitted", ErrIPBlocked)
 	}
 	ip := addr.WithZone("").Unmap()
 
@@ -95,39 +90,4 @@ func NewSecurityDialer(opts SecurityDialerOptions) *net.Dialer {
 		Timeout: timeout,
 		Control: SecurityDialControl(opts.Policy, opts.AllowPrivateIPs),
 	}
-}
-
-// AuditCheckRedirect returns an http.Client CheckRedirect callback that enforces
-// a maximum redirect hop limit (default MaxAuditRedirects = 5) and validates
-// every redirect target URL scheme (http/https only) and syntax.
-func AuditCheckRedirect(maxHops int) func(req *http.Request, via []*http.Request) error {
-	if maxHops <= 0 {
-		maxHops = MaxAuditRedirects
-	}
-	return func(req *http.Request, via []*http.Request) error {
-		if len(via) >= maxHops {
-			return fmt.Errorf("%w: limit is %d", ErrTooManyRedirects, maxHops)
-		}
-		if _, err := ValidateHTTPTargetURL(req.URL.String()); err != nil {
-			return err
-		}
-		return nil
-	}
-}
-
-// DrainLimitedBody reads at most maxBytes from body and closes it so response
-// bodies can never cause unbounded memory or bandwidth exhaustion.
-func DrainLimitedBody(body io.ReadCloser, maxBytes int64) error {
-	if body == nil {
-		return nil
-	}
-	if maxBytes <= 0 {
-		maxBytes = MaxAuditResponseBytes
-	}
-	_, copyErr := io.Copy(io.Discard, io.LimitReader(body, maxBytes))
-	closeErr := body.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	return closeErr
 }

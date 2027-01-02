@@ -151,6 +151,9 @@ func validateEndpointURL(raw string, allowInsecureHTTP bool, fieldName string) (
 	if err != nil || u.Hostname() == "" || u.User != nil {
 		return "", fmt.Errorf("%w: %s must be a valid URL without userinfo", ErrInvalidConfig, fieldName)
 	}
+	if strings.Contains(u.Hostname(), "%") || strings.Contains(u.Host, "%") {
+		return "", fmt.Errorf("%w: %s must not contain IPv6 zone identifiers", ErrInvalidConfig, fieldName)
+	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "https" && !(allowInsecureHTTP && scheme == "http") {
 		return "", fmt.Errorf("%w: %s must use https://", ErrInvalidConfig, fieldName)

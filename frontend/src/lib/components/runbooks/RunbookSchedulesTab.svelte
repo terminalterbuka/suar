@@ -10,6 +10,7 @@
 		Plus,
 		RefreshCw,
 		Search,
+		ShieldAlert,
 		Trash2
 	} from '@lucide/svelte';
 	import { Badge } from '$lib/components/ui/badge';
@@ -28,7 +29,11 @@
 		runNowRunbookSchedule,
 		updateRunbookSchedule
 	} from '$lib/runbooks/client';
-	import type { Runbook, RunbookSchedule } from '$lib/runbooks/types';
+	import {
+		isRunbookPendingApproval,
+		type Runbook,
+		type RunbookSchedule
+	} from '$lib/runbooks/types';
 	import RunbookScheduleModal from './RunbookScheduleModal.svelte';
 
 	let {
@@ -48,6 +53,7 @@
 	let schedules = $state<RunbookSchedule[]>([]);
 	let loading = $state(false);
 	let errorMsg = $state<string | null>(null);
+	let pendingApprovalBanner = $state<{ id: number; scheduleName: string } | null>(null);
 	let searchQuery = $state('');
 	let modalOpen = $state(false);
 	let editingSchedule = $state<RunbookSchedule | null>(null);
@@ -128,10 +134,15 @@
 		if (!canExecute || actionBusyId !== null) return;
 		actionBusyId = sc.id;
 		errorMsg = null;
+		pendingApprovalBanner = null;
 		try {
-			const det = await runNowRunbookSchedule(sc.id);
+			const res = await runNowRunbookSchedule(sc.id);
 			await loadSchedules(true);
-			onRunTriggered?.(det.run.id);
+			if (isRunbookPendingApproval(res)) {
+				pendingApprovalBanner = { id: res.approval.id, scheduleName: sc.name };
+			} else {
+				onRunTriggered?.(res.run.id);
+			}
 		} catch (err) {
 			errorMsg = formatRunbookApiError(err, 'Failed to trigger schedule.');
 		} finally {
@@ -224,6 +235,27 @@
 		<div class="flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert">
 			<AlertCircle class="size-4 shrink-0" aria-hidden="true" />
 			<span>{errorMsg}</span>
+		</div>
+	{/if}
+
+	{#if pendingApprovalBanner}
+		<div
+			role="status"
+			data-testid="schedule-pending-approval-banner"
+			class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200"
+		>
+			<div class="flex items-center gap-2">
+				<ShieldAlert class="size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+				<span>
+					Schedule <strong>{pendingApprovalBanner.scheduleName}</strong> requires human approval before execution (Request #{pendingApprovalBanner.id}).
+				</span>
+			</div>
+			<a
+				href={`/security?tab=approvals&request=${pendingApprovalBanner.id}`}
+				class="font-medium underline underline-offset-2 hover:text-foreground"
+			>
+				Review Approval
+			</a>
 		</div>
 	{/if}
 

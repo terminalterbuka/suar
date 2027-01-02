@@ -45,9 +45,15 @@ var immutableDenyPrefixes = mustParsePrefixes([]string{
 	"240.0.0.0/4",
 	"::/128",
 	"::1/128",
-	"fe80::/10",
-	"ff00::/8",
+	"::/96",
+	"::ffff:0:0:0/96",
+	"64:ff9b::/96",
+	"2001::/32",
 	"2001:db8::/32",
+	"2002::/16",
+	"fe80::/10",
+	"fec0::/10",
+	"ff00::/8",
 })
 
 var privateOrCGNATPrefixes = mustParsePrefixes([]string{
@@ -105,6 +111,9 @@ func ValidateHTTPTargetURL(raw string) (*url.URL, error) {
 	if host == "" {
 		return nil, fmt.Errorf("%w: URL host must not be empty", ErrInvalidTarget)
 	}
+	if strings.Contains(host, "%") || strings.Contains(u.Host, "%") {
+		return nil, fmt.Errorf("%w: IPv6 zone identifiers are not permitted", ErrInvalidTarget)
+	}
 	if portStr := u.Port(); portStr != "" {
 		if err := validatePortString(portStr); err != nil {
 			return nil, err
@@ -128,6 +137,9 @@ func ValidateHostPortTarget(raw string) (host, port string, err error) {
 	}
 	if h == "" {
 		return "", "", fmt.Errorf("%w: host must not be empty", ErrInvalidTarget)
+	}
+	if strings.Contains(h, "%") {
+		return "", "", fmt.Errorf("%w: IPv6 zone identifiers are not permitted", ErrInvalidTarget)
 	}
 	if err := validatePortString(p); err != nil {
 		return "", "", err
@@ -159,12 +171,21 @@ func NewIPPolicy(allowedCIDRs []string) (*IPPolicy, error) {
 	return &IPPolicy{allowedPrivate: prefixes}, nil
 }
 
-// Check evaluates a single IP address after unmapping IPv4-mapped IPv6 addresses.
+// Check evaluates a single IP address after rejecting IPv6 zone identifiers
+// and unmapping IPv4-mapped IPv6 addresses.
 func (p *IPPolicy) Check(addr netip.Addr) error {
 	if !addr.IsValid() {
 		return fmt.Errorf("%w: invalid address", ErrIPBlocked)
 	}
-	ip := addr.Unmap()
+	if addr.Zone() != "" {
+		return fmt.Errorf("%w: IPv6 zone identifiers are not permitted", ErrIPBlocked)
+	}
+	ip := addr.WithZone("").Unmap()
+
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast() || ip.IsUnspecified() {
+		return fmt.Errorf("%w: %s is in immutable deny range", ErrIPBlocked, ip)
+	}
 
 	for _, deny := range immutableDenyPrefixes {
 		if deny.Contains(ip) {
@@ -225,6 +246,12 @@ func (d *SafeDialer) DialContext(ctx context.Context, network, address string) (
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidTarget, err)
 	}
+	if host == "" {
+		return nil, fmt.Errorf("%w: host must not be empty", ErrInvalidTarget)
+	}
+	if strings.Contains(host, "%") {
+		return nil, fmt.Errorf("%w: IPv6 zone identifiers are not permitted", ErrIPBlocked)
+	}
 	if err := validatePortString(port); err != nil {
 		return nil, err
 	}
@@ -236,6 +263,9 @@ func (d *SafeDialer) DialContext(ctx context.Context, network, address string) (
 
 	var addrs []netip.Addr
 	if literal, parseErr := netip.ParseAddr(host); parseErr == nil {
+		if literal.Zone() != "" {
+			return nil, fmt.Errorf("%w: IPv6 zone identifiers are not permitted", ErrIPBlocked)
+		}
 		addrs = []netip.Addr{literal}
 	} else {
 		resolver := d.Resolver
@@ -255,10 +285,13 @@ func (d *SafeDialer) DialContext(ctx context.Context, network, address string) (
 	// Fail-closed: validate EVERY resolved IP before dialing any of them.
 	pinned := make([]netip.Addr, 0, len(addrs))
 	for _, a := range addrs {
+		if a.Zone() != "" {
+			return nil, fmt.Errorf("%w: IPv6 zone identifiers are not permitted", ErrIPBlocked)
+		}
 		if err := policy.Check(a); err != nil {
 			return nil, err
 		}
-		pinned = append(pinned, a.Unmap())
+		pinned = append(pinned, a.WithZone("").Unmap())
 	}
 
 	dialFn := d.DialFunc

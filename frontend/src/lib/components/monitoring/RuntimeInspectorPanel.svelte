@@ -98,6 +98,7 @@
 	} | null>(null);
 
 	let lastServerId: number | null = null;
+	let lastRefreshSignal = 0;
 	let requestSeq = 0;
 	let actionSeq = 0;
 	let destroyed = false;
@@ -140,10 +141,11 @@
 
 	$effect(() => {
 		const currentServerId = serverId;
-		void refreshSignal;
+		const currentRefreshSignal = refreshSignal;
 		void manualReloadTick;
 
-		if (lastServerId !== currentServerId) {
+		const serverChanged = lastServerId !== currentServerId;
+		if (serverChanged) {
 			lastServerId = currentServerId;
 			overview = null;
 			loadError = null;
@@ -156,6 +158,9 @@
 			pendingConfirm = null;
 			logModalTarget = null;
 		}
+		const isBackground =
+			!serverChanged && currentRefreshSignal > 0 && currentRefreshSignal !== lastRefreshSignal;
+		lastRefreshSignal = currentRefreshSignal;
 
 		if (!Number.isFinite(currentServerId) || currentServerId <= 0) {
 			loading = false;
@@ -168,7 +173,10 @@
 		loading = true;
 		loadError = null;
 
-		getRuntimeOverview(currentServerId, fetch, { signal: controller.signal })
+		getRuntimeOverview(currentServerId, fetch, {
+			signal: controller.signal,
+			background: isBackground
+		})
 			.then((res) => {
 				if (controller.signal.aborted || seq !== requestSeq || destroyed) return;
 				overview = res;
@@ -739,6 +747,7 @@
 						No containers match the current filter.
 					</p>
 				{:else}
+					{@const showContainerActions = canReadLogs || canManageRuntime}
 					<div class="max-h-[420px] overflow-auto rounded-md border border-border" data-testid="containers-scroll">
 						<table class="w-full border-collapse text-xs" data-testid="containers-table">
 							<thead class="sticky top-0 z-10 border-b bg-muted/95 text-[11px] text-muted-foreground backdrop-blur-xs">
@@ -748,7 +757,9 @@
 									<th scope="col" class="px-3 py-2 text-left font-medium">Image</th>
 									<th scope="col" class="px-3 py-2 text-left font-medium">Status</th>
 									<th scope="col" class="px-3 py-2 text-left font-medium">Ports</th>
-									<th scope="col" class="px-3 py-2 text-right font-medium">Actions</th>
+									{#if showContainerActions}
+										<th scope="col" class="px-3 py-2 text-right font-medium">Actions</th>
+									{/if}
 								</tr>
 							</thead>
 							<tbody class="divide-y divide-border">
@@ -784,44 +795,48 @@
 										<td class="px-3 py-2 align-middle font-mono text-[11px] tabular-nums text-muted-foreground">
 											{item.ports || '—'}
 										</td>
-										<td class="px-3 py-2 text-right align-middle whitespace-nowrap">
-											<div class="inline-flex flex-nowrap items-center justify-end gap-1.5 whitespace-nowrap">
-												<Button
-													type="button"
-													variant="outline"
-													size="xs"
-													onclick={() => {
-														logModalTarget = {
-															runtime: item.runtime,
-															container: item.id || item.name,
-															containerName: item.name || item.shortId
-														};
-													}}
-												>
-													<ScrollText class="size-3" aria-hidden="true" />
-													<span>Logs</span>
-												</Button>
-												{#if canManageRuntime}
-													<Button
-														type="button"
-														variant="outline"
-														size="xs"
-														disabled={actionPendingKey !== null}
-														onclick={() => requestContainerAction(item, 'restart')}
-													>
-														{#if actionPendingKey === `container:${item.runtime}:${item.id || item.name}:restart`}
-															<Loader2 class="size-3 animate-spin" aria-hidden="true" />
-														{/if}
-														<span>Restart</span>
-													</Button>
-													<ActionMenu
-														items={buildContainerMenuItems(item)}
-														label={`More actions for ${item.name || item.shortId}`}
-														disabled={actionPendingKey !== null}
-													/>
-												{/if}
-											</div>
-										</td>
+										{#if showContainerActions}
+											<td class="px-3 py-2 text-right align-middle whitespace-nowrap">
+												<div class="inline-flex flex-nowrap items-center justify-end gap-1.5 whitespace-nowrap">
+													{#if canReadLogs}
+														<Button
+															type="button"
+															variant="outline"
+															size="xs"
+															onclick={() => {
+																logModalTarget = {
+																	runtime: item.runtime,
+																	container: item.id || item.name,
+																	containerName: item.name || item.shortId
+																};
+															}}
+														>
+															<ScrollText class="size-3" aria-hidden="true" />
+															<span>Logs</span>
+														</Button>
+													{/if}
+													{#if canManageRuntime}
+														<Button
+															type="button"
+															variant="outline"
+															size="xs"
+															disabled={actionPendingKey !== null}
+															onclick={() => requestContainerAction(item, 'restart')}
+														>
+															{#if actionPendingKey === `container:${item.runtime}:${item.id || item.name}:restart`}
+																<Loader2 class="size-3 animate-spin" aria-hidden="true" />
+															{/if}
+															<span>Restart</span>
+														</Button>
+														<ActionMenu
+															items={buildContainerMenuItems(item)}
+															label={`More actions for ${item.name || item.shortId}`}
+															disabled={actionPendingKey !== null}
+														/>
+													{/if}
+												</div>
+											</td>
+										{/if}
 									</tr>
 								{/each}
 							</tbody>

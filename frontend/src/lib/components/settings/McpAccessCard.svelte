@@ -47,9 +47,11 @@
 
 	let {
 		reloadSignal = 0,
+		canRelaxPolicy = false,
 		onUnauthorized
 	}: {
 		reloadSignal?: number;
+		canRelaxPolicy?: boolean;
 		onUnauthorized?: () => void;
 	} = $props();
 
@@ -80,6 +82,12 @@
 		mutating_only: 'Mutating Only',
 		all_exec: 'All Executions',
 		none: 'None'
+	};
+
+	const APPROVAL_MODE_RANK: Record<MCPApprovalMode, number> = {
+		none: 0,
+		mutating_only: 1,
+		all_exec: 2
 	};
 
 	function formatApprovalMode(mode?: MCPApprovalMode): string {
@@ -126,6 +134,24 @@
 			return desc ? desc.mutating : isMutatingMcpScope(sc);
 		})
 	);
+	const hasExecOrMutatingScopeSelected = $derived(
+		hasMutatingScopeSelected || selectedScopes.includes('triage:run')
+	);
+	const maxAllowedBlastRadius = $derived(canRelaxPolicy ? 500 : 5);
+	const canSelectNoneOnCreate = $derived(canRelaxPolicy || !hasExecOrMutatingScopeSelected);
+	const editingCurrentRank = $derived(
+		APPROVAL_MODE_RANK[editingPolicyToken?.approval_mode ?? 'none'] ?? 0
+	);
+	const editingTokenHasMutating = $derived(
+		(editingPolicyToken?.scopes ?? []).some(
+			(sc) => sc === 'triage:run' || isMutatingMcpScope(sc)
+		)
+	);
+	function canSelectEditMode(mode: MCPApprovalMode): boolean {
+		if (canRelaxPolicy) return true;
+		if (mode === 'none' && editingTokenHasMutating) return false;
+		return (APPROVAL_MODE_RANK[mode] ?? 0) >= editingCurrentRank;
+	}
 
 	const mcpEndpointUrl = $derived.by(() => {
 		if (typeof window !== 'undefined' && window.location?.origin) {
@@ -189,6 +215,9 @@
 
 	function errorMessage(err: unknown, fallback: string): string {
 		if (err instanceof ApiError) {
+			if (err.status === 403 && (!err.message || /^HTTP \d+$/.test(err.message))) {
+				return 'Only unrestricted administrators may relax MCP guardrail policies or raise max blast radius above 5.';
+			}
 			return err.message && !/^HTTP \d+$/.test(err.message) ? err.message : fallback;
 		}
 		return fallback;
@@ -238,11 +267,13 @@
 		} else {
 			selectedScopes = [...selectedScopes, scope];
 		}
+		const hasWriteOrExec = selectedScopes.some(
+			(sc) => sc === 'triage:run' || isMutatingMcpScope(sc)
+		);
 		if (!approvalModeTouched) {
-			const hasWriteOrExec = selectedScopes.some(
-				(sc) => sc === 'triage:run' || isMutatingMcpScope(sc)
-			);
 			approvalMode = hasWriteOrExec ? 'mutating_only' : 'none';
+		} else if (!canRelaxPolicy && hasWriteOrExec && approvalMode === 'none') {
+			approvalMode = 'mutating_only';
 		}
 		// Drop any explicitly selected allowed_tools that no longer belong to an active scope.
 		const nextSet = new Set(selectedScopes);
@@ -281,8 +312,12 @@
 			return;
 		}
 		const blast = Number(maxBlastRadius);
-		if (!Number.isInteger(blast) || blast < 1 || blast > 500) {
-			actionError = 'Max blast radius must be between 1 and 500 servers.';
+		if (!Number.isInteger(blast) || blast < 1 || blast > maxAllowedBlastRadius) {
+			actionError = `Max blast radius must be between 1 and ${maxAllowedBlastRadius} servers.`;
+			return;
+		}
+		if (!canSelectNoneOnCreate && approvalMode === 'none') {
+			actionError = 'Only unrestricted administrators may disable approval on mutating or execution tokens.';
 			return;
 		}
 
@@ -333,8 +368,12 @@
 		if (!editingPolicyToken || savingPolicy) return;
 		editPolicyError = null;
 		const blast = Number(editMaxBlastRadius);
-		if (!Number.isInteger(blast) || blast < 1 || blast > 500) {
-			editPolicyError = 'Max blast radius must be between 1 and 500 servers.';
+		if (!Number.isInteger(blast) || blast < 1 || blast > maxAllowedBlastRadius) {
+			editPolicyError = `Max blast radius must be between 1 and ${maxAllowedBlastRadius} servers.`;
+			return;
+		}
+		if (!canSelectEditMode(editApprovalMode)) {
+			editPolicyError = 'Only unrestricted administrators may relax an existing token approval policy.';
 			return;
 		}
 		savingPolicy = true;
@@ -675,7 +714,9 @@
 						>
 							<option value="mutating_only">Mutating Only</option>
 							<option value="all_exec">All Executions</option>
-							<option value="none">None</option>
+							{#if canSelectNoneOnCreate}
+								<option value="none">None</option>
+							{/if}
 						</select>
 					</div>
 
@@ -687,12 +728,17 @@
 							id="mcp-max-blast-radius"
 							type="number"
 							min={1}
-							max={500}
+							max={maxAllowedBlastRadius}
 							bind:value={maxBlastRadius}
 							disabled={creating}
 							data-testid="mcp-create-blast-radius"
 							class="h-8 w-28 rounded-md border border-input bg-background px-2.5 font-mono text-xs tabular-nums text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 						/>
+						{#if !canRelaxPolicy}
+							<p class="text-[11px] text-muted-foreground">
+								Limited to 1–5 servers; only unrestricted admins may relax guardrails.
+							</p>
+						{/if}
 					</div>
 				</div>
 
@@ -1024,9 +1070,15 @@
 						data-testid="mcp-edit-approval-mode"
 						class="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 					>
-						<option value="mutating_only">Mutating Only</option>
-						<option value="all_exec">All Executions</option>
-						<option value="none">None</option>
+						{#if canSelectEditMode('mutating_only')}
+							<option value="mutating_only">Mutating Only</option>
+						{/if}
+						{#if canSelectEditMode('all_exec')}
+							<option value="all_exec">All Executions</option>
+						{/if}
+						{#if canSelectEditMode('none')}
+							<option value="none">None</option>
+						{/if}
 					</select>
 				</div>
 
@@ -1038,7 +1090,7 @@
 						id="mcp-edit-blast-radius"
 						type="number"
 						min={1}
-						max={500}
+						max={maxAllowedBlastRadius}
 						bind:value={editMaxBlastRadius}
 						disabled={savingPolicy}
 						data-testid="mcp-edit-blast-radius"

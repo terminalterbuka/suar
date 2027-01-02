@@ -45,6 +45,7 @@ type mockIDP struct {
 	nextGroups      []string
 	omitIDGroups    bool
 	userinfoGroups  []string
+	overrideUISub   string
 	overrideNonce   string
 	overrideAud     string
 	overrideIss     string
@@ -162,6 +163,9 @@ func newMockIDP(t *testing.T, nowFn func() time.Time) *mockIDP {
 	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
 		sub := m.nextSubject
+		if m.overrideUISub != "" {
+			sub = m.overrideUISub
+		}
 		email := m.nextEmail
 		uname := m.nextUsername
 		groups := append([]string(nil), m.userinfoGroups...)
@@ -866,5 +870,96 @@ func TestOIDC_EdgeCasesAndHelpersCoverage(t *testing.T) {
 	}
 	if ids, err := normalizeIDSlice([]int64{3, 1, 3}); err != nil || len(ids) != 2 {
 		t.Errorf("normalizeIDSlice = %v, %v", ids, err)
+	}
+}
+
+func TestValidateEndpointURLRejectsIPv6Zone(t *testing.T) {
+	badURLs := []string{
+		"https://[fe80::1%25eth0]/oidc",
+		"https://[fe80::1%eth0]/oidc",
+		"https://[::1%25lo]:8443/jwks",
+		"https://host%25zone.example.com/oidc",
+	}
+	for _, raw := range badURLs {
+		if _, err := validateEndpointURL(raw, true, "issuer_url"); err == nil {
+			t.Errorf("validateEndpointURL(%q, allowHTTP=true) = nil, want error", raw)
+		}
+		if _, err := validateEndpointURL(raw, false, "issuer_url"); err == nil {
+			t.Errorf("validateEndpointURL(%q, allowHTTP=false) = nil, want error", raw)
+		}
+	}
+	if _, err := validateEndpointURL("https://idp.example.com/.well-known/openid-configuration", false, "issuer_url"); err != nil {
+		t.Fatalf("clean https endpoint rejected: %v", err)
+	}
+}
+
+func TestOIDCUserInfoSubjectMismatchAndSecretClearedOnIssuerOrClientChange(t *testing.T) {
+	ctx := context.Background()
+	db := database.OpenTestDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	idp := newMockIDP(t, func() time.Time { return now })
+	svc := NewService(ServiceOptions{
+		DB:                db,
+		Vault:             testVault(t),
+		Audit:             audit.NewStore(db),
+		HTTPClient:        idp.server.Client(),
+		AllowInsecureHTTP: true,
+		Now:               func() time.Time { return now },
+	})
+	var adminID int64
+	if err := db.QueryRowContext(ctx, `INSERT INTO users (username, password_hash, role, created_at, updated_at) VALUES ('oidc-sec-adm','x','admin',$1,$1) RETURNING id`, now).Scan(&adminID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Save initial OIDC config with client_secret.
+	updated, err := svc.UpdateSettings(ctx, adminID, UpdateConfigInput{
+		Enabled:      true,
+		ProviderName: "Corp",
+		IssuerURL:    idp.server.URL,
+		ClientID:     "suar-client",
+		ClientSecret: "initial-secret-xyz",
+		Scopes:       "openid profile email groups",
+		GroupsClaim:  "groups",
+		Mappings:     []GroupMappingInput{{GroupName: "admins", Role: string(auth.RoleAdmin), ScopeMode: ScopeModeUnrestricted, Priority: 1}},
+	})
+	if err != nil || !updated.Config.HasClientSecret {
+		t.Fatalf("initial UpdateSettings = (%+v, %v)", updated, err)
+	}
+
+	// 1. UserInfo fallback with mismatched sub MUST fail closed with ErrTokenVerify!
+	idp.mu.Lock()
+	idp.omitIDGroups = true
+	idp.userinfoGroups = []string{"admins"}
+	idp.overrideUISub = "different-subject-evil"
+	idp.mu.Unlock()
+
+	st, err := svc.BeginAuth(ctx, "http://suar.local/cb", "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := mustParseQuery(t, st.AuthURL)
+	idp.mu.Lock()
+	idp.expectedChal = q.Get("code_challenge")
+	idp.overrideNonce = q.Get("nonce")
+	idp.mu.Unlock()
+	if _, err := svc.HandleCallback(ctx, q.Get("state"), "valid-auth-code", "http://suar.local/cb"); !errors.Is(err, ErrTokenVerify) {
+		t.Fatalf("UserInfo subject mismatch err = %v, want ErrTokenVerify", err)
+	}
+
+	// 2. Changing client_id without supplying a new client_secret MUST clear stored ClientSecretEnc!
+	changed, err := svc.UpdateSettings(ctx, adminID, UpdateConfigInput{
+		Enabled:      true,
+		ProviderName: "Corp",
+		IssuerURL:    idp.server.URL,
+		ClientID:     "different-client-id",
+		Scopes:       "openid profile email groups",
+		GroupsClaim:  "groups",
+		Mappings:     []GroupMappingInput{{GroupName: "admins", Role: string(auth.RoleAdmin), ScopeMode: ScopeModeUnrestricted, Priority: 1}},
+	})
+	if err != nil {
+		t.Fatalf("UpdateSettings changed client_id: %v", err)
+	}
+	if changed.Config.HasClientSecret {
+		t.Fatal("expected ClientSecretEnc to be cleared when client_id changed without new client_secret")
 	}
 }

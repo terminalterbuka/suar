@@ -72,9 +72,19 @@ func requireUnrestrictedAdmin(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func deriveOIDCCallbackURL(r *http.Request) string {
+func deriveOIDCCallbackURL(d Deps, r *http.Request, configuredRedirectURI string) string {
+	if uri := strings.TrimSpace(configuredRedirectURI); uri != "" {
+		return uri
+	}
+	trustedOrigin := strings.TrimSpace(d.TrustedOrigin)
+	if trustedOrigin == "" && d.Terminal != nil {
+		trustedOrigin = strings.TrimSpace(d.Terminal.TrustedOrigin)
+	}
+	if trustedOrigin != "" {
+		return strings.TrimRight(trustedOrigin, "/") + oidcCallbackPath
+	}
 	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+	if r.TLS != nil || (isTrustedProxyRequest(r, d.TrustedProxies) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")) {
 		scheme = "https"
 	}
 	host := strings.TrimSpace(r.Host)
@@ -107,7 +117,7 @@ func handleOIDCStatus(d Deps) http.HandlerFunc {
 func handleOIDCLogin(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		returnTo := r.URL.Query().Get("return_to")
-		res, err := d.OIDC.BeginAuth(r.Context(), deriveOIDCCallbackURL(r), returnTo)
+		res, err := d.OIDC.BeginAuth(r.Context(), deriveOIDCCallbackURL(d, r, ""), returnTo)
 		if err != nil {
 			if d.Log != nil && !errors.Is(err, oidc.ErrDisabled) {
 				d.Log.WarnContext(r.Context(), "oidc login start failed", "error", err)
@@ -142,7 +152,8 @@ func clearOIDCStateCookie(w http.ResponseWriter, secure bool) {
 
 func handleOIDCCallback(d Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		defer clearOIDCStateCookie(w, d.CookieSecure)
+		// Always clear the single-use OIDC state cookie BEFORE writing headers/redirect.
+		clearOIDCStateCookie(w, d.CookieSecure)
 
 		if strings.TrimSpace(r.URL.Query().Get("error")) != "" {
 			redirectOIDCError(w, r, "provider_error")
@@ -173,7 +184,7 @@ func handleOIDCCallback(d Deps) http.HandlerFunc {
 			return
 		}
 
-		res, err := d.OIDC.HandleCallback(r.Context(), state, code, deriveOIDCCallbackURL(r))
+		res, err := d.OIDC.HandleCallback(r.Context(), state, code, deriveOIDCCallbackURL(d, r, ""))
 		if err != nil {
 			if d.Log != nil {
 				d.Log.WarnContext(r.Context(), "oidc callback failed", "error", err)
@@ -226,7 +237,7 @@ func handleOIDCSettingsGet(d Deps) http.HandlerFunc {
 		writeJSON(w, http.StatusOK, oidcSettingsGetResponse{
 			Config:      settings.Config,
 			Mappings:    settings.Mappings,
-			CallbackURL: deriveOIDCCallbackURL(r),
+			CallbackURL: deriveOIDCCallbackURL(d, r, settings.Config.RedirectURI),
 		})
 	}
 }

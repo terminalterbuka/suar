@@ -39,7 +39,8 @@ func (r *logsRevalidator) Revalidate(ctx context.Context, tokenHash string, serv
 	if !authz.HasPermission(id.Role, authz.LogsRead) {
 		return logs.RevocationPermission, nil
 	}
-	s, err := r.servers.Get(ctx, serverID)
+	scopedCtx := auth.WithScopeFilter(ctx, id.ScopeFilter())
+	s, err := r.servers.Get(scopedCtx, serverID)
 	switch {
 	case errors.Is(err, server.ErrNoServer):
 		return logs.RevocationServerGone, nil
@@ -49,7 +50,7 @@ func (r *logsRevalidator) Revalidate(ctx context.Context, tokenHash string, serv
 	if !s.IsTrusted() {
 		return logs.RevocationKeyChanged, nil
 	}
-	fingerprint, err := r.servers.TerminalPrereqs(ctx, serverID)
+	fingerprint, err := r.servers.TerminalPrereqs(scopedCtx, serverID)
 	if errors.Is(err, server.ErrHostKeyUntrusted) {
 		return logs.RevocationKeyChanged, nil
 	}

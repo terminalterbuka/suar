@@ -5,7 +5,8 @@ import {
 } from '$lib/notifications/alertSound';
 import {
 	createNotificationsStore,
-	DESKTOP_NOTIF_STORAGE_KEY
+	DESKTOP_NOTIF_STORAGE_KEY,
+	isSafeInternalLink
 } from './notifications.svelte';
 
 vi.mock('$app/navigation', () => ({
@@ -340,5 +341,17 @@ describe('notificationsStore', () => {
 		expect(store.reconnecting).toBe(false);
 
 		store.stop();
+	});
+
+	it('isSafeInternalLink rejects protocol-relative, backslash, and control-character links', () => {
+		expect(isSafeInternalLink('/servers/42')).toBe(true);
+		expect(isSafeInternalLink('/security?tab=approvals&request=9')).toBe(true);
+		expect(isSafeInternalLink('//evil.com')).toBe(false);
+		expect(isSafeInternalLink('/\\evil.com')).toBe(false);
+		expect(isSafeInternalLink('/servers/1\nLocation: https://evil.com')).toBe(false);
+		expect(isSafeInternalLink('/servers/\u00001')).toBe(false);
+		expect(isSafeInternalLink('https://evil.com')).toBe(false);
+		expect(isSafeInternalLink('')).toBe(false);
+		expect(isSafeInternalLink(null)).toBe(false);
 	});
 });

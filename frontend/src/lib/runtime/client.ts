@@ -1,4 +1,4 @@
-import { fetchApi, type RequestOptions } from '$lib/api/client';
+import { fetchApi, initForOptions, type RequestOptions } from '$lib/api/client';
 import type {
 	ContainerActionRequest,
 	ContainerActionResponse,
@@ -20,7 +20,7 @@ export function getRuntimeOverview(
 	return fetchApi<RuntimeOverview>(
 		`/servers/${encodeURIComponent(serverId)}/runtime/overview`,
 		fetchFn,
-		{ init: options?.signal ? { signal: options.signal } : undefined }
+		{ init: initForOptions(options) }
 	);
 }
 
@@ -79,6 +79,6 @@ export function getContainerLogs(
 	return fetchApi<ContainerLogsResponse>(
 		`/servers/${encodeURIComponent(serverId)}/runtime/containers/${encodeURIComponent(runtime)}/${encodeURIComponent(container)}/logs?${query}`,
 		fetchFn,
-		{ init: options?.signal ? { signal: options.signal } : undefined }
+		{ init: initForOptions(options) }
 	);
 }

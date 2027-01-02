@@ -3,13 +3,16 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,6 +28,7 @@ import (
 	"suar/internal/runbooks"
 	"suar/internal/server"
 	"suar/internal/ssh"
+	"suar/internal/vault"
 )
 
 type stubApprovalFilesService struct {
@@ -75,11 +79,29 @@ func (noopRunbookResolver) ResolveDialRequest(context.Context, int64) (server.Te
 
 type recordingScriptRunner struct {
 	runs atomic.Int32
+	mu   sync.Mutex
+	envs []map[string]string
 }
 
-func (r *recordingScriptRunner) RunRunbookScript(context.Context, server.TestRequest, ssh.RunbookCommandOptions) (ssh.RunbookCommandResult, error) {
+func (r *recordingScriptRunner) RunRunbookScript(_ context.Context, _ server.TestRequest, opts ssh.RunbookCommandOptions) (ssh.RunbookCommandResult, error) {
+	cp := make(map[string]string, len(opts.Env))
+	for k, v := range opts.Env {
+		cp[k] = v
+	}
+	r.mu.Lock()
+	r.envs = append(r.envs, cp)
+	r.mu.Unlock()
 	r.runs.Add(1)
 	return ssh.RunbookCommandResult{ExitCode: 0, Output: []byte("ok")}, nil
+}
+
+func (r *recordingScriptRunner) lastEnv() map[string]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.envs) == 0 {
+		return nil
+	}
+	return r.envs[len(r.envs)-1]
 }
 
 type stubMCPSnoozeService struct {
@@ -145,6 +167,7 @@ func TestApprovalsSoloAdminJITRunbooksMCPGuardrailAndRBAC(t *testing.T) {
 	snoozeStub := &stubMCPSnoozeService{}
 
 	notifDeps := &NotificationsDeps{DB: db, Store: notifStore, Hub: notifHub}
+	testCipher := vault.New(bytes.Repeat([]byte{0x31}, 32))
 	mcpSvc := mcp.NewService(mcp.Options{
 		DB:           db,
 		AuthStore:    authStore,
@@ -154,6 +177,7 @@ func TestApprovalsSoloAdminJITRunbooksMCPGuardrailAndRBAC(t *testing.T) {
 		Snoozes:      snoozeStub,
 		Runbooks:     rbSvc,
 		Approvals:    approvalsStore,
+		Cipher:       testCipher,
 		OnApprovalRequested: func(c context.Context, req approvals.ApprovalRequest) {
 			PublishApprovalNotification(c, Deps{Log: testLog, Notifications: notifDeps}, req)
 		},
@@ -175,6 +199,7 @@ func TestApprovalsSoloAdminJITRunbooksMCPGuardrailAndRBAC(t *testing.T) {
 			Store:    approvalsStore,
 			Sessions: sessionsReg,
 			Audit:    auditStore,
+			Cipher:   testCipher,
 		},
 		SessionTTL: time.Hour,
 	})
@@ -599,7 +624,7 @@ func (f failingMCPExecutor) ListTokens(context.Context, auth.Identity) ([]mcp.To
 	return nil, nil
 }
 func (f failingMCPExecutor) RevokeToken(context.Context, auth.Identity, int64) error { return nil }
-func (f failingMCPExecutor) VerifyApprovedActionDigest(req approvals.ApprovalRequest) (string, error) {
+func (f failingMCPExecutor) VerifyApprovedActionDigest(_ context.Context, req approvals.ApprovalRequest) (string, error) {
 	if f.verifyErr != nil {
 		return "", f.verifyErr
 	}
@@ -643,6 +668,7 @@ func TestApprovalsValidationErrorPathsAndEdgeCases(t *testing.T) {
 
 	filesStub := &stubApprovalFilesService{}
 	notifDeps := &NotificationsDeps{DB: db, Store: notifStore, Hub: notifHub}
+	testCipher := vault.New(bytes.Repeat([]byte{0x32}, 32))
 	mcpSvc := mcp.NewService(mcp.Options{
 		DB:           db,
 		AuthStore:    authStore,
@@ -651,6 +677,7 @@ func TestApprovalsValidationErrorPathsAndEdgeCases(t *testing.T) {
 		RateLimitRPM: 60,
 		Runbooks:     rbSvc,
 		Approvals:    approvalsStore,
+		Cipher:       testCipher,
 	})
 
 	fixedNow := time.Now().UTC()
@@ -664,10 +691,11 @@ func TestApprovalsValidationErrorPathsAndEdgeCases(t *testing.T) {
 		MCP:           mcpSvc,
 		Notifications: notifDeps,
 		Approvals: &ApprovalsDeps{
-			DB:    db,
-			Store: approvalsStore,
-			Audit: auditStore,
-			Now:   func() time.Time { return fixedNow },
+			DB:     db,
+			Store:  approvalsStore,
+			Audit:  auditStore,
+			Cipher: testCipher,
+			Now:    func() time.Time { return fixedNow },
 		},
 		SessionTTL: time.Hour,
 	})
@@ -1205,4 +1233,347 @@ func TestApprovalsValidationErrorPathsAndEdgeCases(t *testing.T) {
 		t.Fatal("nil Approvals checkServerJITAccess should pass through")
 	}
 	_ = admin1
+}
+
+type failingApprovalAudit struct {
+	fail bool
+	real *audit.Store
+}
+
+func (f *failingApprovalAudit) Insert(ctx context.Context, e audit.Event) error {
+	if f.fail {
+		return errors.New("audit down")
+	}
+	return f.real.Insert(ctx, e)
+}
+
+func (f *failingApprovalAudit) InsertTx(ctx context.Context, tx *sql.Tx, e audit.Event) error {
+	if f.fail {
+		return errors.New("audit tx down")
+	}
+	return f.real.InsertTx(ctx, tx, e)
+}
+
+func TestP0SecurityHotfixHTTPE2E(t *testing.T) {
+	ctx := context.Background()
+	db := database.OpenTestDB(t)
+	testLog := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	authStore := auth.NewStore(db)
+	authSvc := auth.NewService(authStore, time.Hour, testLog)
+	realAudit := audit.NewStore(db)
+	auditGate := &failingApprovalAudit{real: realAudit}
+	serverStore := server.NewStore(db)
+	serverSvc := server.NewService(serverStore, nil, nil, nil)
+	approvalsStore := approvals.NewStore(db)
+	sessionsReg := approvals.NewSessionRegistry()
+	testCipher := vault.New(bytes.Repeat([]byte{0x61}, 32))
+
+	scriptRunner := &recordingScriptRunner{}
+	rbSvc := runbooks.NewService(runbooks.ServiceOptions{
+		DB:       db,
+		Audit:    realAudit,
+		Resolver: noopRunbookResolver{},
+		Runner:   scriptRunner,
+		Log:      testLog,
+	})
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = rbSvc.Shutdown(shutCtx)
+	}()
+
+	mcpSvc := mcp.NewService(mcp.Options{
+		DB:           db,
+		AuthStore:    authStore,
+		Audit:        realAudit,
+		Enabled:      true,
+		RateLimitRPM: 60,
+		Runbooks:     rbSvc,
+		Approvals:    approvalsStore,
+		Cipher:       testCipher,
+	})
+
+	h := NewHandler(Deps{
+		Log:          testLog,
+		Auth:         authSvc,
+		Servers:      serverSvc,
+		ScopeChecker: serverStore,
+		Runbooks:     rbSvc,
+		MCP:          mcpSvc,
+		Approvals: &ApprovalsDeps{
+			DB:       db,
+			Store:    approvalsStore,
+			Sessions: sessionsReg,
+			Audit:    auditGate,
+			Cipher:   testCipher,
+		},
+		SessionTTL: time.Hour,
+	})
+
+	createUser := func(username, password string, role auth.Role) auth.User {
+		hash, err := auth.HashPassword(password)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := authStore.CreateUser(ctx, auth.User{
+			Username: username, PasswordHash: hash, Role: role,
+			AccessScope: auth.AccessScopeAll, CreatedAt: time.Now().UTC(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	login := func(username, password string) *http.Cookie {
+		b, _ := json.Marshal(map[string]string{"username": username, "password": password})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == auth.SessionCookieName {
+				return c
+			}
+		}
+		t.Fatalf("login %s failed: %d %s", username, rec.Code, rec.Body.String())
+		return nil
+	}
+	doReq := func(method, path string, cookie *http.Cookie, body string) *httptest.ResponseRecorder {
+		var rdr io.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, path, rdr)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	admin1 := createUser("p0-admin1", "admin1-secret-123", auth.RoleAdmin)
+	_ = createUser("p0-admin2", "admin2-secret-123", auth.RoleAdmin)
+	op1 := createUser("p0-op1", "op1-secret-123", auth.RoleOperator)
+	admin1Cookie := login("p0-admin1", "admin1-secret-123")
+	op1Cookie := login("p0-op1", "op1-secret-123")
+
+	// 1. HIGH-01: JIT policy mutations on POST/PATCH /api/v1/servers strictly admin-only.
+	if rec := doReq(http.MethodPost, "/api/v1/servers", op1Cookie, `{
+		"name":"op-jit-try","hostname":"10.90.0.1","port":22,"username":"ops","authMethod":"ssh_key",
+		"jit_approval_required":true
+	}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("HIGH-01 operator create with JIT=true = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	srvRec := doReq(http.MethodPost, "/api/v1/servers", admin1Cookie, `{
+		"name":"p0-prod","hostname":"10.90.0.2","port":22,"username":"ops","authMethod":"ssh_key",
+		"jit_approval_required":true,"jit_max_duration_minutes":60,"jit_enforce_for_admins":false
+	}`)
+	if srvRec.Code != http.StatusCreated {
+		t.Fatalf("admin create JIT server = %d %s", srvRec.Code, srvRec.Body.String())
+	}
+	var srvDTO serverResponse
+	_ = json.Unmarshal(srvRec.Body.Bytes(), &srvDTO)
+	srvIDStr := strconv.FormatInt(srvDTO.ID, 10)
+
+	for _, patchBody := range []string{
+		`{"jit_approval_required":false}`,
+		`{"jit_max_duration_minutes":240}`,
+		`{"jit_enforce_for_admins":true}`,
+	} {
+		if rec := doReq(http.MethodPatch, "/api/v1/servers/"+srvIDStr, op1Cookie, patchBody); rec.Code != http.StatusForbidden {
+			t.Fatalf("HIGH-01 operator PATCH %s = %d %s, want 403", patchBody, rec.Code, rec.Body.String())
+		}
+	}
+	// Operator MAY update non-JIT fields (even when echoing unchanged JIT fields).
+	if rec := doReq(http.MethodPatch, "/api/v1/servers/"+srvIDStr, op1Cookie, `{
+		"name":"p0-prod-renamed","jit_approval_required":true,"jit_max_duration_minutes":60,"jit_enforce_for_admins":false
+	}`); rec.Code != http.StatusOK {
+		t.Fatalf("HIGH-01 operator PATCH non-JIT = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	// Admin MAY modify JIT fields.
+	if rec := doReq(http.MethodPatch, "/api/v1/servers/"+srvIDStr, admin1Cookie, `{"jit_approval_required":false}`); rec.Code != http.StatusOK {
+		t.Fatalf("HIGH-01 admin PATCH JIT = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+
+	// 2. HIGH-02: Operator cannot self-relax MCP token policy via HTTP; run-now on require_approval queues 202.
+	if rec := doReq(http.MethodPost, "/api/mcp/tokens", op1Cookie, `{
+		"name":"op-none","expires_in_days":7,"scopes":["runbooks:execute"],"approval_mode":"none"
+	}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("HIGH-02 operator POST /api/mcp/tokens none = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	opTokRec := doReq(http.MethodPost, "/api/mcp/tokens", op1Cookie, `{
+		"name":"op-default","expires_in_days":7,"scopes":["runbooks:execute"]
+	}`)
+	if opTokRec.Code != http.StatusCreated {
+		t.Fatalf("operator POST default token = %d %s", opTokRec.Code, opTokRec.Body.String())
+	}
+	var opTok mcp.CreateTokenResult
+	_ = json.Unmarshal(opTokRec.Body.Bytes(), &opTok)
+	if rec := doReq(http.MethodPatch, "/api/mcp/tokens/"+strconv.FormatInt(opTok.TokenInfo.ID, 10), op1Cookie, `{"approval_mode":"none"}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("HIGH-02 operator PATCH token none = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+
+	// Create normal runbook -> schedule it -> flip require_approval=true -> run-now MUST return 202 pending_approval!
+	rbNormRec := doReq(http.MethodPost, "/api/v1/runbooks", admin1Cookie, `{
+		"name":"Sched Target RB","script":"echo scheduled","interpreter":"sh",
+		"timeoutSeconds":30,"maxConcurrency":1,"defaultScopeType":"server","defaultScopeId":`+srvIDStr+`
+	}`)
+	if rbNormRec.Code != http.StatusCreated {
+		t.Fatalf("create normal rb = %d %s", rbNormRec.Code, rbNormRec.Body.String())
+	}
+	var rbNorm runbooks.Runbook
+	_ = json.Unmarshal(rbNormRec.Body.Bytes(), &rbNorm)
+	schedRec := doReq(http.MethodPost, "/api/v1/runbook-schedules", admin1Cookie, `{
+		"name":"Hourly Norm","runbookId":`+strconv.FormatInt(rbNorm.ID, 10)+`,
+		"scheduleType":"recurring","cronExpr":"0 * * * *","timezone":"UTC","scopeMode":"inherit"
+	}`)
+	if schedRec.Code != http.StatusCreated {
+		t.Fatalf("create schedule = %d %s", schedRec.Code, schedRec.Body.String())
+	}
+	var createdSched struct {
+		ID int64 `json:"id"`
+	}
+	_ = json.Unmarshal(schedRec.Body.Bytes(), &createdSched)
+	if _, err := db.ExecContext(ctx, `UPDATE runbooks SET require_approval = TRUE WHERE id = $1`, rbNorm.ID); err != nil {
+		t.Fatal(err)
+	}
+	runNowRec := doReq(http.MethodPost, "/api/v1/runbook-schedules/"+strconv.FormatInt(createdSched.ID, 10)+"/run-now", op1Cookie, `{}`)
+	if runNowRec.Code != http.StatusAccepted || !strings.Contains(runNowRec.Body.String(), `"pending_approval"`) {
+		t.Fatalf("HIGH-02 run-now on require_approval runbook = %d %s, want 202 pending_approval", runNowRec.Code, runNowRec.Body.String())
+	}
+	if scriptRunner.runs.Load() != 0 {
+		t.Fatalf("run-now must not run SSH directly when require_approval=true")
+	}
+
+	// 3. HIGH-06 / T2 & T4: HITL runbook with secret:true parameter NEVER leaks secret in API and executes REAL secret (not [REDACTED])!
+	const secretVal = "TopSecret-Token-9988"
+	rbSecRec := doReq(http.MethodPost, "/api/v1/runbooks", admin1Cookie, `{
+		"name":"Secret Deploy RB","script":"echo $API_TOKEN","interpreter":"sh",
+		"timeoutSeconds":30,"maxConcurrency":1,"defaultScopeType":"server","defaultScopeId":`+srvIDStr+`,
+		"require_approval":true,
+		"parameters":[{"name":"API_TOKEN","label":"API Token","required":true,"secret":true}]
+	}`)
+	if rbSecRec.Code != http.StatusCreated {
+		t.Fatalf("create secret rb = %d %s", rbSecRec.Code, rbSecRec.Body.String())
+	}
+	var rbSec runbooks.Runbook
+	_ = json.Unmarshal(rbSecRec.Body.Bytes(), &rbSec)
+	execSecRec := doReq(http.MethodPost, "/api/v1/runbooks/"+strconv.FormatInt(rbSec.ID, 10)+"/execute", op1Cookie, `{
+		"scopeType":"server","scopeId":`+srvIDStr+`,"parameters":{"API_TOKEN":"`+secretVal+`"}
+	}`)
+	if execSecRec.Code != http.StatusAccepted {
+		t.Fatalf("execute secret rb = %d %s", execSecRec.Code, execSecRec.Body.String())
+	}
+	var pendingSec struct {
+		Approval approvals.ApprovalRequest `json:"approval"`
+	}
+	_ = json.Unmarshal(execSecRec.Body.Bytes(), &pendingSec)
+	secReqIDStr := strconv.FormatInt(pendingSec.Approval.ID, 10)
+
+	// GET /approvals and GET /approvals/{id} must NEVER expose raw secret, raw_arguments_json, or payload_enc.
+	for _, path := range []string{"/api/v1/approvals", "/api/v1/approvals/" + secReqIDStr} {
+		gRec := doReq(http.MethodGet, path, admin1Cookie, "")
+		if gRec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d", path, gRec.Code)
+		}
+		body := gRec.Body.String()
+		if strings.Contains(body, secretVal) || strings.Contains(body, "raw_arguments_json") || strings.Contains(body, "payload_enc") {
+			t.Fatalf("HIGH-06 GET %s leaked secret/payload_enc: %s", path, body)
+		}
+	}
+	// DB payload_enc must be populated while pending.
+	var encBefore sql.NullString
+	if err := db.QueryRowContext(ctx, `SELECT payload_enc FROM approval_requests WHERE id = $1`, pendingSec.Approval.ID).Scan(&encBefore); err != nil {
+		t.Fatal(err)
+	}
+	if !encBefore.Valid || encBefore.String == "" || strings.Contains(encBefore.String, secretVal) {
+		t.Fatalf("expected encrypted payload_enc without plaintext secret, got %+v", encBefore)
+	}
+
+	// Approve -> must decrypt real secret, clear DB payload_enc, and pass REAL secret value to SSH runner!
+	approveSecRec := doReq(http.MethodPost, "/api/v1/approvals/"+secReqIDStr+"/approve", admin1Cookie, `{"decision_note":"approved secret run"}`)
+	if approveSecRec.Code != http.StatusOK {
+		t.Fatalf("approve secret runbook = %d %s", approveSecRec.Code, approveSecRec.Body.String())
+	}
+	var encAfter sql.NullString
+	if err := db.QueryRowContext(ctx, `SELECT payload_enc FROM approval_requests WHERE id = $1`, pendingSec.Approval.ID).Scan(&encAfter); err != nil {
+		t.Fatal(err)
+	}
+	if encAfter.Valid {
+		t.Fatalf("expected payload_enc NULL after approve, got %q", encAfter.String)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for scriptRunner.runs.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if scriptRunner.runs.Load() != 1 {
+		t.Fatalf("expected 1 runbook execution after approve, got %d", scriptRunner.runs.Load())
+	}
+	gotEnv := scriptRunner.lastEnv()
+	if gotEnv["API_TOKEN"] != secretVal {
+		t.Fatalf("HIGH-06/T4 secret param env = %q, want real secret %q (never [REDACTED])", gotEnv["API_TOKEN"], secretVal)
+	}
+
+	// 4. HIGH-07 / T5: Approve rejects Web KindRunbookExec if requester was demoted to viewer!
+	execDemoteRec := doReq(http.MethodPost, "/api/v1/runbooks/"+strconv.FormatInt(rbSec.ID, 10)+"/execute", op1Cookie, `{
+		"scopeType":"server","scopeId":`+srvIDStr+`,"parameters":{"API_TOKEN":"`+secretVal+`"}
+	}`)
+	if execDemoteRec.Code != http.StatusAccepted {
+		t.Fatalf("queue second secret rb = %d %s", execDemoteRec.Code, execDemoteRec.Body.String())
+	}
+	var pendingDemote struct {
+		Approval approvals.ApprovalRequest `json:"approval"`
+	}
+	_ = json.Unmarshal(execDemoteRec.Body.Bytes(), &pendingDemote)
+	if _, err := db.ExecContext(ctx, `UPDATE users SET role = 'viewer' WHERE id = $1`, op1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/approvals/"+strconv.FormatInt(pendingDemote.Approval.ID, 10)+"/approve", admin1Cookie, `{}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("HIGH-07/T5 approve after requester demoted to viewer = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	// Restore op1 role to operator.
+	if _, err := db.ExecContext(ctx, `UPDATE users SET role = 'operator' WHERE id = $1`, op1.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. HIGH-07 / T6: handleRevokeGrant commits tx BEFORE revoking active WebSSH sessions!
+	jitReq, err := approvalsStore.CreateRequest(ctx, approvals.CreateRequestInput{
+		Kind:                     approvals.KindJITAccess,
+		RequesterUserID:          &op1.ID,
+		TargetServerIDs:          []int64{srvDTO.ID},
+		Capabilities:             []string{approvals.CapabilityWebSSH},
+		RequestedDurationMinutes: 30,
+		Reason:                   "Verify revoke tx commit order before session disconnect",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := approvalsStore.ApproveRequest(ctx, jitReq.ID, admin1.ID, "ok", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	var disconnected atomic.Bool
+	sessionsReg.Register(op1.ID, srvDTO.ID, "sess-t6", func() {
+		disconnected.Store(true)
+	})
+	auditGate.fail = true
+	revokeFailRec := doReq(http.MethodPost, "/api/v1/approvals/"+strconv.FormatInt(jitReq.ID, 10)+"/revoke", admin1Cookie, `{"decision_note":"should fail audit"}`)
+	if revokeFailRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("T6 revoke with failing audit = %d %s, want 503", revokeFailRec.Code, revokeFailRec.Body.String())
+	}
+	if disconnected.Load() {
+		t.Fatal("T6 WebSSH session MUST NOT be disconnected when revoke tx/audit fails!")
+	}
+	auditGate.fail = false
+	revokeOKRec := doReq(http.MethodPost, "/api/v1/approvals/"+strconv.FormatInt(jitReq.ID, 10)+"/revoke", admin1Cookie, `{"decision_note":"revoke now"}`)
+	if revokeOKRec.Code != http.StatusOK {
+		t.Fatalf("T6 revoke with working audit = %d %s, want 200", revokeOKRec.Code, revokeOKRec.Body.String())
+	}
+	if !disconnected.Load() {
+		t.Fatal("T6 WebSSH session MUST be disconnected after revoke tx commits!")
+	}
 }

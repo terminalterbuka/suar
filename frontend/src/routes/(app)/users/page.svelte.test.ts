@@ -7,6 +7,7 @@ import {
 	deleteUser,
 	disableUser,
 	enableUser,
+	formatUserApiError,
 	listUsers,
 	resetUserPassword,
 	resetUserTwoFactor,
@@ -622,12 +623,32 @@ describe('users page', () => {
 
 		await fireEvent.click(screen.getByTestId('user-actions-btn-1'));
 		const changeRoleItem = screen.getByRole('menuitem', { name: 'Change role' });
+		const resetPasswordItem = screen.getByRole('menuitem', { name: 'Reset password' });
+		const reset2FAItem = screen.getByRole('menuitem', { name: 'Reset 2FA' });
+		const revokeSessionsItem = screen.getByRole('menuitem', { name: 'Revoke sessions' });
 		const disableItem = screen.getByRole('menuitem', { name: 'Disable' });
 		const deleteItem = screen.getByRole('menuitem', { name: 'Delete' });
 		expect(changeRoleItem).toBeDisabled();
+		expect(resetPasswordItem).toBeDisabled();
+		expect(reset2FAItem).toBeDisabled();
+		expect(revokeSessionsItem).toBeDisabled();
 		expect(disableItem).toBeDisabled();
 		expect(deleteItem).toBeDisabled();
 		expect(deleteItem.getAttribute('title')).toContain('Primary owner account');
+		expect(resetPasswordItem.getAttribute('title')).toContain('Primary owner');
+		expect(reset2FAItem.getAttribute('title')).toContain('Primary owner');
+		expect(revokeSessionsItem.getAttribute('title')).toContain('Primary owner');
+
+		// Friendly error formatting for 403 primary_admin_protected / primary_admin_role_protected
+		expect(
+			formatUserApiError(new ApiError(403, 'primary_admin_protected', ''), 'Fallback')
+		).toContain('Primary administrator account is protected');
+		expect(
+			formatUserApiError(
+				new ApiError(403, 'primary_admin_protected', 'Primary admin cannot be modified by another admin.'),
+				'Fallback'
+			)
+		).toBe('Primary admin cannot be modified by another admin.');
 
 		// Non-primary user can be deleted via confirmation modal
 		await fireEvent.click(screen.getByTestId('user-actions-btn-1'));

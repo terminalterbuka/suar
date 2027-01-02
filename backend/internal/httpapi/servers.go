@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"suar/internal/auth"
 	"suar/internal/database"
 	"suar/internal/server"
 )
@@ -312,6 +313,8 @@ func writeServiceError(w http.ResponseWriter, log *slog.Logger, err error) bool 
 		writeError(w, http.StatusConflict, "conflict", "host key fingerprint does not match the scanned key")
 	case errors.Is(err, server.ErrSoloAdminLockout):
 		writeError(w, http.StatusConflict, "solo_admin_lockout", "cannot enforce JIT approvals for admins with fewer than 2 active administrators")
+	case errors.Is(err, server.ErrForbidden):
+		writeError(w, http.StatusForbidden, "forbidden", "insufficient permissions")
 	case errors.As(err, &dup):
 		writeError(w, http.StatusConflict, "conflict", "duplicate "+dup.Constraint)
 	case errors.Is(err, server.ErrPayloadInvalid), errors.Is(err, server.ErrUnknownPayloadVersion), errors.Is(err, server.ErrInvalid):
@@ -396,6 +399,16 @@ func handleCreateServer(d Deps) http.HandlerFunc {
 				return
 			}
 		}
+		var actorRole string
+		if id, ok := IdentityFrom(r.Context()); ok {
+			actorRole = string(id.Role)
+		}
+		if auth.Role(actorRole) != auth.RoleAdmin {
+			if req.JITApprovalRequired || req.JITEnforceForAdmins || (req.JITMaxDurationMinutes != 0 && req.JITMaxDurationMinutes != server.DefaultJITMaxDurationMinutes) {
+				writeError(w, http.StatusForbidden, "forbidden", "only administrators may configure server JIT approval policy")
+				return
+			}
+		}
 		in := server.CreateInput{
 			Name: req.Name, Hostname: req.Hostname, Port: req.Port,
 			Username: req.Username, AuthMethod: req.AuthMethod,
@@ -410,6 +423,7 @@ func handleCreateServer(d Deps) http.HandlerFunc {
 			JITApprovalRequired:   req.JITApprovalRequired,
 			JITMaxDurationMinutes: req.JITMaxDurationMinutes,
 			JITEnforceForAdmins:   req.JITEnforceForAdmins,
+			ActorRole:             actorRole,
 		}
 		if id, ok := IdentityFrom(r.Context()); ok {
 			uid := id.ID
@@ -452,6 +466,23 @@ func handleUpdateServer(d Deps) http.HandlerFunc {
 				}
 			}
 		}
+		var actorRole string
+		if identity, ok := IdentityFrom(r.Context()); ok {
+			actorRole = string(identity.Role)
+		}
+		if auth.Role(actorRole) != auth.RoleAdmin && (req.JITApprovalRequired != nil || req.JITMaxDurationMinutes != nil || req.JITEnforceForAdmins != nil) {
+			cur, err := d.Servers.Get(r.Context(), id)
+			if writeServiceError(w, d.Log, err) {
+				return
+			}
+			jitChanged := (req.JITApprovalRequired != nil && *req.JITApprovalRequired != cur.JITApprovalRequired) ||
+				(req.JITMaxDurationMinutes != nil && *req.JITMaxDurationMinutes != cur.JITMaxDurationMinutes) ||
+				(req.JITEnforceForAdmins != nil && *req.JITEnforceForAdmins != cur.JITEnforceForAdmins)
+			if jitChanged {
+				writeError(w, http.StatusForbidden, "forbidden", "only administrators may modify server JIT approval policy")
+				return
+			}
+		}
 		in := server.UpdateInput{
 			Name: req.Name, Hostname: req.Hostname, Port: req.Port,
 			Username: req.Username, AuthMethod: req.AuthMethod,
@@ -468,6 +499,7 @@ func handleUpdateServer(d Deps) http.HandlerFunc {
 			JITApprovalRequired:   req.JITApprovalRequired,
 			JITMaxDurationMinutes: req.JITMaxDurationMinutes,
 			JITEnforceForAdmins:   req.JITEnforceForAdmins,
+			ActorRole:             actorRole,
 		}
 		if identity, ok := IdentityFrom(r.Context()); ok {
 			uid := identity.ID
@@ -479,6 +511,7 @@ func handleUpdateServer(d Deps) http.HandlerFunc {
 		}
 		updated, err := d.Servers.Update(r.Context(), id, in)
 		if !writeServiceError(w, d.Log, err) {
+			invalidateFilesServer(d.Files, id)
 			writeJSON(w, http.StatusOK, toServerResponse(updated, d.Servers.CredentialStatus(updated)))
 		}
 	}
@@ -551,6 +584,7 @@ func handleDeleteServer(d Deps) http.HandlerFunc {
 			return
 		}
 		if !writeServiceError(w, d.Log, err) {
+			killServerStreams(d, id)
 			if d.Security != nil && d.Security.Runner != nil {
 				d.Security.Runner.PruneServerState(id)
 			}

@@ -44,11 +44,12 @@ type Service struct {
 	jobs           chan *job
 	wake           chan struct{}
 
-	serverGetter  ServerGetter
-	snapshotStore SnapshotStore
-	auditWriter   AuditWriter
-	queueClosed   bool
-	shuttingDown  bool
+	serverGetter     ServerGetter
+	existenceChecker ServerExistenceChecker
+	snapshotStore    SnapshotStore
+	auditWriter      AuditWriter
+	queueClosed      bool
+	shuttingDown     bool
 
 	scanActive   bool
 	refilling    bool
@@ -93,9 +94,17 @@ func NewService(opts Options, monitorCtx context.Context, cancelMonitor context.
 	}
 	scheduledCap := opts.QueueSize - onDemand
 
+	checker := opts.ExistenceChecker
+	if checker == nil && opts.Getter != nil {
+		if c, ok := opts.Getter.(ServerExistenceChecker); ok {
+			checker = c
+		}
+	}
+
 	s := &Service{
 		opts:             opts,
 		serverGetter:     opts.Getter,
+		existenceChecker: checker,
 		snapshotStore:    opts.SnapshotStore,
 		auditWriter:      opts.AuditWriter,
 		now:              opts.Clock,
@@ -461,10 +470,27 @@ func (s *Service) CleanupExpired(ctx context.Context) {
 	s.mu.Unlock()
 
 	deleted := make(map[int64]struct{})
-	for id := range candidates {
-		// Get is IO and must stay outside the mutex.
-		if _, err := s.getServer(ctx, id); errors.Is(err, server.ErrNoServer) {
-			deleted[id] = struct{}{}
+	if len(candidates) > 0 {
+		if s.existenceChecker != nil {
+			ids := make([]int64, 0, len(candidates))
+			for id := range candidates {
+				ids = append(ids, id)
+			}
+			// Batch existence check stays outside the mutex (1 query instead of N).
+			if existing, err := s.existenceChecker.ExistingServerIDs(ctx, ids); err == nil {
+				for _, id := range ids {
+					if !existing[id] {
+						deleted[id] = struct{}{}
+					}
+				}
+			}
+		} else {
+			for id := range candidates {
+				// Get is IO and must stay outside the mutex.
+				if _, err := s.getServer(ctx, id); errors.Is(err, server.ErrNoServer) {
+					deleted[id] = struct{}{}
+				}
+			}
 		}
 	}
 

@@ -127,7 +127,7 @@ func runbookActor(w http.ResponseWriter, r *http.Request) (runbooks.Actor, bool)
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return runbooks.Actor{}, false
 	}
-	return runbooks.Actor{ID: identity.ID, Username: identity.Username}, true
+	return runbooks.Actor{ID: identity.ID, Username: identity.Username, Role: identity.Role}, true
 }
 
 func writeRunbooksError(w http.ResponseWriter, log *slog.Logger, err error) bool {
@@ -137,8 +137,12 @@ func writeRunbooksError(w http.ResponseWriter, log *slog.Logger, err error) bool
 	switch {
 	case errors.Is(err, runbooks.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")
+	case errors.Is(err, runbooks.ErrApprovalRequired):
+		writeError(w, http.StatusForbidden, "approval_required", "runbook execution requires human or JIT approval")
 	case errors.Is(err, runbooks.ErrForbidden):
 		writeError(w, http.StatusForbidden, "forbidden", "insufficient server scope")
+	case errors.Is(err, runbooks.ErrPayloadModified):
+		writeError(w, http.StatusConflict, "payload_modified", "runbook payload changed after approval")
 	case errors.Is(err, runbooks.ErrAlreadyExists):
 		writeError(w, http.StatusConflict, "already_exists", "runbook name already exists")
 	case errors.Is(err, runbooks.ErrConflict):
@@ -358,7 +362,39 @@ func maybeQueueRunbookApproval(
 		targetIDs = append(targetIDs, tgt.ServerID)
 		targetNames = append(targetNames, tgt.ServerName)
 	}
-	digest := approvals.ComputeRunbookDigest(pre.Runbook.ID, pre.Runbook.Script, targetIDs, pre.RedactedParams)
+
+	// Bind digest to the REAL execution parameters (never "[REDACTED]").
+	realParams := pre.ExecEnv
+	if realParams == nil {
+		realParams = map[string]string{}
+	}
+	digest := approvals.ComputeRunbookDigest(pre.Runbook.ID, pre.Runbook.Script, targetIDs, realParams)
+
+	hasSecretParam := false
+	for _, p := range pre.Runbook.Parameters {
+		if p.Secret {
+			hasSecretParam = true
+			break
+		}
+	}
+
+	var payloadEnc string
+	if d.Approvals.Cipher != nil && d.Approvals.Cipher.Available() {
+		rawEnv, mErr := json.Marshal(realParams)
+		if mErr != nil {
+			writeApprovalInternalError(w, d, "marshal runbook approval params failed", mErr)
+			return true
+		}
+		enc, eErr := d.Approvals.Cipher.Encrypt(rawEnv, approvals.PayloadAAD(approvals.KindRunbookExec, digest))
+		if eErr != nil {
+			writeApprovalInternalError(w, d, "encrypt runbook approval params failed", eErr)
+			return true
+		}
+		payloadEnc = enc
+	} else if hasSecretParam || len(realParams) > 0 {
+		writeError(w, http.StatusServiceUnavailable, "key_unavailable", "credential encryption key not available")
+		return true
+	}
 
 	reason := strings.TrimSpace(req.ApprovalReason)
 	if reason == "" {
@@ -387,9 +423,11 @@ func maybeQueueRunbookApproval(
 		Capabilities:    []string{approvals.CapabilityRunbook},
 		Reason:          reason,
 		PayloadDigest:   digest,
+		PayloadEnc:      payloadEnc,
 		PayloadSummary: map[string]any{
 			"runbook_id":          pre.Runbook.ID,
 			"runbook_name":        pre.Runbook.Name,
+			"interpreter":         pre.Runbook.Interpreter,
 			"scope_type":          pre.ScopeType,
 			"scope_id":            pre.ScopeID,
 			"target_server_names": targetNames,
@@ -687,6 +725,32 @@ func handleRunNowRunbookSchedule(d Deps) http.HandlerFunc {
 		actor, ok := runbookActor(w, r)
 		if !ok {
 			return
+		}
+		if d.Approvals != nil && d.Approvals.DB != nil {
+			if preflighter, hasPreflight := d.Runbooks.(runbookPreflighter); hasPreflight {
+				det, err := d.Runbooks.GetSchedule(r.Context(), id)
+				if writeRunbooksError(w, d.Log, err) {
+					return
+				}
+				execReq := runbooks.ExecuteRequest{
+					ScopeType:       det.Schedule.ScopeType,
+					ScopeID:         det.Schedule.ScopeID,
+					ServerIDs:       det.Schedule.ServerIDs,
+					ParameterValues: det.Schedule.ParameterValues,
+				}
+				if det.Schedule.ScopeMode == runbooks.ScopeModeInherit {
+					rb, rbErr := d.Runbooks.Get(r.Context(), det.Schedule.RunbookID)
+					if writeRunbooksError(w, d.Log, rbErr) {
+						return
+					}
+					execReq.ScopeType = rb.DefaultScopeType
+					execReq.ScopeID = rb.DefaultScopeID
+					execReq.ServerIDs = nil
+				}
+				if queued := maybeQueueRunbookApproval(w, r, d, preflighter, actor, det.Schedule.RunbookID, execReq); queued {
+					return
+				}
+			}
 		}
 		det, err := d.Runbooks.RunNowSchedule(r.Context(), actor, id)
 		if writeRunbooksError(w, d.Log, err) {

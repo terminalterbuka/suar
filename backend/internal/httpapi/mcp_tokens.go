@@ -167,6 +167,8 @@ func writeMCPTokenError(w http.ResponseWriter, d Deps, err error) bool {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 	case errors.Is(err, mcp.ErrAuditUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable")
+	case errors.Is(err, mcp.ErrVaultUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "key_unavailable", "credential encryption key not available")
 	default:
 		if d.Log != nil {
 			d.Log.Error("mcp token error", "error", err)

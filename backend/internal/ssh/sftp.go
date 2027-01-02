@@ -18,27 +18,21 @@ import (
 var ErrSFTPUnavailable = server.ErrSFTPUnavailable
 
 // SFTPClient owns an authenticated SFTP session and its underlying SSH client.
-// Callers must always call Close to release both resources and stop the context
-// cancellation watcher.
+// Callers must always call Close to release both resources.
 type SFTPClient struct {
 	*sftp.Client
 	sshClient *cryptossh.Client
 
-	stop     chan struct{}
-	done     chan struct{}
 	once     sync.Once
 	closeErr error
 }
 
-// Close stops the context watcher and closes both the SFTP client and the
-// underlying SSH connection idempotently.
+// Close closes both the SFTP client and the underlying SSH connection idempotently.
 func (c *SFTPClient) Close() error {
 	if c == nil {
 		return nil
 	}
 	c.once.Do(func() {
-		close(c.stop)
-		<-c.done
 		var sftpErr, sshErr error
 		if c.Client != nil {
 			sftpErr = c.Client.Close()
@@ -51,39 +45,32 @@ func (c *SFTPClient) Close() error {
 	return c.closeErr
 }
 
-// OpenSFTP opens an authenticated SFTP subsystem session bound to ctx using
-// strict host-key verification and in-memory decrypted credentials. Context
-// cancellation closes both SFTP and SSH resources cleanly.
+// OpenSFTP opens an authenticated SFTP subsystem session bound to ctx during
+// the handshake using strict host-key verification and in-memory decrypted
+// credentials. Once sftp.NewClient succeeds, the dial-time context watcher is
+// stopped immediately so pooled connections outlive the originating request.
 func (m *Manager) OpenSFTP(ctx context.Context, req server.TestRequest) (*SFTPClient, error) {
 	sshClient, err := m.connectLogClient(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	var mu sync.Mutex
-	var sftpCli *sftp.Client
-
+	dialDone := make(chan struct{})
+	watcherDone := make(chan struct{})
 	go func() {
-		defer close(done)
+		defer close(watcherDone)
 		select {
 		case <-ctx.Done():
-			mu.Lock()
-			sc := sftpCli
-			mu.Unlock()
-			if sc != nil {
-				_ = sc.Close()
-			}
 			_ = sshClient.Close()
-		case <-stop:
+		case <-dialDone:
 		}
 	}()
 
 	cli, err := sftp.NewClient(sshClient)
+	close(dialDone)
+	<-watcherDone
+
 	if err != nil {
-		close(stop)
-		<-done
 		_ = sshClient.Close()
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			if errors.Is(ctxErr, context.Canceled) {
@@ -99,15 +86,9 @@ func (m *Manager) OpenSFTP(ctx context.Context, req server.TestRequest) (*SFTPCl
 		return nil, &server.SSHFailure{Category: server.ErrSSHSession, Reason: server.ReasonSSHError}
 	}
 
-	mu.Lock()
-	sftpCli = cli
-	mu.Unlock()
-
 	out := &SFTPClient{
 		Client:    cli,
 		sshClient: sshClient,
-		stop:      stop,
-		done:      done,
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		_ = out.Close()

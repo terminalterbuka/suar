@@ -1,8 +1,10 @@
 package notifications
 
 import (
+	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -195,4 +197,70 @@ func TestHubConcurrentPublishSubscribeUnsubscribeClose(t *testing.T) {
 	}()
 
 	wg.Wait()
+}
+
+func TestHubKillUserSessionAndDynamicScope(t *testing.T) {
+	hub := NewHub(HubOptions{MaxPerUser: 8, BufSize: 4})
+	defer hub.Close()
+
+	var u1s1Cancelled, u1s2Cancelled, u2s1Cancelled atomic.Bool
+	_, cancel1 := context.WithCancel(context.Background())
+	_, cancel2 := context.WithCancel(context.Background())
+	_, cancel3 := context.WithCancel(context.Background())
+
+	sub1, err := hub.SubscribeWithSession(1, "sess-1a", func() {
+		cancel1()
+		u1s1Cancelled.Store(true)
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub2, err := hub.SubscribeWithSession(1, "sess-1b", func() {
+		cancel2()
+		u1s2Cancelled.Store(true)
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv1 := int64(10)
+	srv2 := int64(20)
+	sub3, err := hub.SubscribeWithSession(2, "sess-2a", func() {
+		cancel3()
+		u2s1Cancelled.Store(true)
+	}, ScopeIDs{ServerIDs: []int64{srv1}}.Allows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub3.Unsubscribe()
+
+	// KillSession disconnects only sess-1a.
+	if n := hub.KillSession("sess-1a"); n != 1 {
+		t.Fatalf("KillSession(sess-1a) = %d, want 1", n)
+	}
+	if _, open := <-sub1.Events(); open || !u1s1Cancelled.Load() {
+		t.Fatalf("sub1 expected closed+cancelled, open=%v cancelled=%v", open, u1s1Cancelled.Load())
+	}
+	if u1s2Cancelled.Load() || u2s1Cancelled.Load() {
+		t.Fatal("KillSession must not affect other sessions")
+	}
+
+	// KillUser disconnects remaining streams for user 1 only.
+	if n := hub.KillUser(1); n != 1 {
+		t.Fatalf("KillUser(1) = %d, want 1", n)
+	}
+	if _, open := <-sub2.Events(); open || !u1s2Cancelled.Load() {
+		t.Fatalf("sub2 expected closed+cancelled, open=%v cancelled=%v", open, u1s2Cancelled.Load())
+	}
+	if u2s1Cancelled.Load() {
+		t.Fatal("KillUser(1) must not affect user 2")
+	}
+
+	// SetAllow dynamically updates scope filter on live subscriber.
+	sub3.SetAllow(ScopeIDs{ServerIDs: []int64{srv2}}.Allows)
+	hub.Publish(Notification{ID: 1, ServerID: &srv1})
+	hub.Publish(Notification{ID: 2, ServerID: &srv2})
+	got := <-sub3.Events()
+	if got.ID != 2 {
+		t.Fatalf("SetAllow expected notification 2 only, got %d", got.ID)
+	}
 }

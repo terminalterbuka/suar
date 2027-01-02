@@ -385,4 +385,34 @@ describe('RuntimeInspectorPanel', () => {
 			'docker socket permission denied'
 		);
 	});
+
+	it('hides container Logs button and Actions column when canReadLogs and canManageRuntime are false', async () => {
+		render(RuntimeInspectorPanel, {
+			props: { serverId: 42, canManageRuntime: false, canReadLogs: false }
+		});
+
+		const containersTable = await screen.findByTestId('containers-table');
+		expect(within(containersTable).queryByRole('columnheader', { name: 'Actions' })).toBeNull();
+		expect(within(containersTable).queryByRole('button', { name: 'Logs' })).toBeNull();
+	});
+
+	it('marks refreshSignal-triggered runtime reloads as background requests (X-Suar-Background: 1)', async () => {
+		const view = render(RuntimeInspectorPanel, {
+			props: { serverId: 42, canManageRuntime: false, canReadLogs: true, refreshSignal: 0 }
+		});
+		await waitFor(() => expect(getRuntimeOverview).toHaveBeenCalledTimes(1));
+		expect(getRuntimeOverview).toHaveBeenLastCalledWith(
+			42,
+			expect.any(Function),
+			expect.objectContaining({ background: false })
+		);
+
+		await view.rerender({ serverId: 42, canManageRuntime: false, canReadLogs: true, refreshSignal: 1 });
+		await waitFor(() => expect(getRuntimeOverview).toHaveBeenCalledTimes(2));
+		expect(getRuntimeOverview).toHaveBeenLastCalledWith(
+			42,
+			expect.any(Function),
+			expect.objectContaining({ background: true })
+		);
+	});
 });

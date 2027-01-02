@@ -146,6 +146,46 @@ describe('AlertSoundController', () => {
 		expect(FakeAudioContext.instances[0].closed).toBe(true);
 	});
 
+	it('re-attaches gesture listeners when first pointerdown leaves AudioContext suspended', async () => {
+		localStorage.setItem(ALERT_SOUND_STORAGE_KEY, 'true');
+		FakeAudioContext.initialState = 'suspended';
+
+		let attempts = 0;
+		class FlakyAudioContext extends FakeAudioContext {
+			override async resume(): Promise<void> {
+				this.resumeCalls += 1;
+				attempts += 1;
+				if (attempts === 1) {
+					// First gesture fails to unlock autoplay; stays suspended.
+					this.state = 'suspended';
+					return;
+				}
+				this.state = 'running';
+			}
+		}
+		(window as unknown as { AudioContext: unknown }).AudioContext = FlakyAudioContext;
+
+		const ctrl = new AlertSoundController();
+		expect(ctrl.getSnapshot().needsArming).toBe(true);
+
+		// First gesture fires the { once: true } listener and stays suspended.
+		window.dispatchEvent(new Event('pointerdown'));
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(ctrl.getSnapshot().audioState).toBe('suspended');
+		expect(ctrl.getSnapshot().needsArming).toBe(true);
+
+		// Second gesture MUST still be received because handleFirstGesture detached & reset armListenersAttached.
+		window.dispatchEvent(new Event('pointerdown'));
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(ctrl.getSnapshot().audioState).toBe('running');
+		expect(ctrl.getSnapshot().needsArming).toBe(false);
+		expect(FakeAudioContext.instances[0].resumeCalls).toBe(2);
+
+		ctrl.dispose();
+	});
+
 	it('reports unsupported cleanly when AudioContext is unavailable', async () => {
 		delete (window as unknown as { AudioContext?: unknown }).AudioContext;
 		const ctrl = new AlertSoundController();

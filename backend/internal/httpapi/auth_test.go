@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -478,5 +479,71 @@ func TestDecodeBodyAndLoginRejectTrailingJSON(t *testing.T) {
 	}
 	if svc.loginCalls != 0 {
 		t.Fatal("login with trailing JSON reached auth service")
+	}
+}
+
+func TestSecurityHeadersPermissionsPolicyCacheControlAndHSTS(t *testing.T) {
+	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/custom-cache" {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	h := securityHeaders(trusted, next)
+
+	// 1. Plain HTTP /api/ request: Permissions-Policy + default Cache-Control: no-store, NO HSTS.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/servers", nil)
+	req.RemoteAddr = "198.51.100.20:12345"
+	h.ServeHTTP(rec, req)
+	if got := rec.Header().Get("Permissions-Policy"); got != "camera=(), microphone=(), geolocation=(), payment=(), usb=()" {
+		t.Fatalf("Permissions-Policy = %q", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("default /api/ Cache-Control = %q, want no-store", got)
+	}
+	if got := rec.Header().Get("Strict-Transport-Security"); got != "" {
+		t.Fatalf("plain HTTP must not emit HSTS, got %q", got)
+	}
+
+	// 2. Handler-specified Cache-Control is preserved on /api/ paths.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/custom-cache", nil)
+	h.ServeHTTP(rec, req)
+	if got := rec.Header().Get("Cache-Control"); got != "no-cache" {
+		t.Fatalf("custom Cache-Control overwritten: got %q, want no-cache", got)
+	}
+
+	// 3. Untrusted proxy spoofing X-Forwarded-Proto: https MUST NOT trigger HSTS.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/servers", nil)
+	req.RemoteAddr = "198.51.100.20:12345"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	h.ServeHTTP(rec, req)
+	if got := rec.Header().Get("Strict-Transport-Security"); got != "" {
+		t.Fatalf("untrusted proxy spoofed X-Forwarded-Proto triggered HSTS: %q", got)
+	}
+
+	// 4. Trusted proxy sending X-Forwarded-Proto: https emits HSTS.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/servers", nil)
+	req.RemoteAddr = "10.0.0.5:12345"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	h.ServeHTTP(rec, req)
+	if got := rec.Header().Get("Strict-Transport-Security"); got != "max-age=31536000; includeSubDomains" {
+		t.Fatalf("trusted proxy HTTPS HSTS = %q", got)
+	}
+
+	// 5. Direct TLS request emits HSTS and non-API route does not force no-store.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/index.html", nil)
+	req.TLS = &tls.ConnectionState{}
+	h.ServeHTTP(rec, req)
+	if got := rec.Header().Get("Strict-Transport-Security"); got != "max-age=31536000; includeSubDomains" {
+		t.Fatalf("direct TLS HSTS = %q", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "" {
+		t.Fatalf("non-API route got unexpected Cache-Control = %q", got)
 	}
 }

@@ -175,6 +175,35 @@ func TestOpenSFTP_SuccessAndClose(t *testing.T) {
 	_ = cli.Close()
 }
 
+func TestOpenSFTP_SurvivesOriginContextCancel(t *testing.T) {
+	srv := startFakeSFTPServer(t, nil)
+	if err := os.WriteFile(filepath.Join(srv.workDir, "pooled.txt"), []byte("still-alive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := newManager(t, 5*time.Second, 2*time.Second)
+
+	dialCtx, cancel := context.WithCancel(context.Background())
+	cli, err := m.OpenSFTP(dialCtx, srv.authReq("secret"))
+	if err != nil {
+		cancel()
+		t.Fatalf("OpenSFTP: %v", err)
+	}
+	defer cli.Close()
+
+	// Cancel the originating request context; pooled SFTP client MUST remain usable.
+	cancel()
+
+	f, err := cli.Open(filepath.Join(srv.workDir, "pooled.txt"))
+	if err != nil {
+		t.Fatalf("SFTP client closed after origin ctx cancel: %v", err)
+	}
+	data, err := io.ReadAll(f)
+	_ = f.Close()
+	if err != nil || string(data) != "still-alive" {
+		t.Fatalf("read after cancel = %q (%v)", data, err)
+	}
+}
+
 func TestOpenSFTP_SubsystemUnavailable(t *testing.T) {
 	srv := startFakeSFTPServer(t, func(s *fakeSFTPServer) {
 		s.rejectSFTP = true

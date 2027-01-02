@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -308,11 +309,20 @@ func TestOIDCHTTPFlow_RBAC_AndBreakGlassLocalLogin(t *testing.T) {
 	}
 
 	// 10. Additional error branches on callback, PUT, and POST /test.
-	// Provider error param on callback.
+	// Provider error param on callback must also clear the OIDC state cookie BEFORE redirect 302.
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/callback?error=access_denied", nil))
 	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/login?oidc_error=provider_error" {
 		t.Fatalf("provider error callback = %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	var clearedState bool
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == oidcStateCookieName && c.MaxAge < 0 {
+			clearedState = true
+		}
+	}
+	if !clearedState {
+		t.Fatalf("callback 302 redirect did not emit Set-Cookie deletion for %s: %v", oidcStateCookieName, rec.Result().Cookies())
 	}
 	// Missing state/code on callback.
 	rec = httptest.NewRecorder()
@@ -384,13 +394,47 @@ func TestOIDCHTTPFlow_RBAC_AndBreakGlassLocalLogin(t *testing.T) {
 		t.Fatalf("no-audit /test = %d, want 503", rec.Code)
 	}
 
-	// GET /settings/oidc with X-Forwarded-Proto: https derives https callback URL.
-	reqHTTPS := httptest.NewRequest(http.MethodGet, "http://suar.example.com/api/v1/settings/oidc", nil)
-	reqHTTPS.Header.Set("X-Forwarded-Proto", "https")
-	reqHTTPS.AddCookie(adminCookie)
+	// Untrusted peer spoofing X-Forwarded-Proto: https MUST NOT upgrade scheme to https.
+	reqUntrusted := httptest.NewRequest(http.MethodGet, "http://suar.example.com/api/v1/settings/oidc", nil)
+	reqUntrusted.RemoteAddr = "203.0.113.10:12345"
+	reqUntrusted.Header.Set("X-Forwarded-Proto", "https")
+	reqUntrusted.AddCookie(adminCookie)
 	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, reqHTTPS)
+	handler.ServeHTTP(rec, reqUntrusted)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"callback_url":"http://suar.example.com/api/v1/auth/oidc/callback"`) {
+		t.Fatalf("untrusted X-Forwarded-Proto callback_url = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Trusted proxy supplying X-Forwarded-Proto: https derives https callback URL; TrustedOrigin takes precedence.
+	trustedProxyHandler := NewHandler(Deps{
+		Log:            testLog,
+		Auth:           authSvc,
+		OIDC:           oidcSvc,
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+		SessionTTL:     time.Hour,
+	})
+	reqTrustedProxy := httptest.NewRequest(http.MethodGet, "http://suar.example.com/api/v1/settings/oidc", nil)
+	reqTrustedProxy.RemoteAddr = "127.0.0.1:43210"
+	reqTrustedProxy.Header.Set("X-Forwarded-Proto", "https")
+	reqTrustedProxy.AddCookie(adminCookie)
+	rec = httptest.NewRecorder()
+	trustedProxyHandler.ServeHTTP(rec, reqTrustedProxy)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"callback_url":"https://suar.example.com/api/v1/auth/oidc/callback"`) {
-		t.Fatalf("https callback_url = %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("trusted proxy https callback_url = %d %s", rec.Code, rec.Body.String())
+	}
+
+	trustedOriginHandler := NewHandler(Deps{
+		Log:           testLog,
+		Auth:          authSvc,
+		OIDC:          oidcSvc,
+		TrustedOrigin: "https://panel.suar.example",
+		SessionTTL:    time.Hour,
+	})
+	reqOrigin := httptest.NewRequest(http.MethodGet, "http://internal-host:8080/api/v1/settings/oidc", nil)
+	reqOrigin.AddCookie(adminCookie)
+	rec = httptest.NewRecorder()
+	trustedOriginHandler.ServeHTTP(rec, reqOrigin)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"callback_url":"https://panel.suar.example/api/v1/auth/oidc/callback"`) {
+		t.Fatalf("TrustedOrigin callback_url = %d %s", rec.Code, rec.Body.String())
 	}
 }

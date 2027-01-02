@@ -545,12 +545,29 @@ func (s *Store) ReplaceGroupServers(ctx context.Context, tx *sql.Tx, groupID int
 	return changed, err
 }
 
+const (
+	sqlDeleteServerGroupsInScope = `DELETE FROM server_group_members WHERE server_id = $1 AND group_id = ANY($2)`
+	sqlInsertServerGroupMember   = `INSERT INTO server_group_members (server_id, group_id, created_at) VALUES ($1, $2, $3) ON CONFLICT (server_id, group_id) DO NOTHING`
+	sqlDeleteServerTagsInScope   = `DELETE FROM server_tag_members WHERE server_id = $1 AND tag_id = ANY($2)`
+	sqlInsertServerTagMember     = `INSERT INTO server_tag_members (server_id, tag_id, created_at) VALUES ($1, $2, $3) ON CONFLICT (server_id, tag_id) DO NOTHING`
+)
+
 // ReplaceServerGroups atomically replaces the group set of one server.
+// For callers with a restricted AccessScopeFilter, memberships outside the
+// caller's allowed groups are preserved untouched.
 func (s *Store) ReplaceServerGroups(ctx context.Context, tx *sql.Tx, serverID int64, groupIDs []int64) (bool, error) {
 	if err := checkDuplicateIDs(groupIDs); err != nil {
 		return false, err
 	}
 	requested := normalizedIDs(groupIDs)
+	filter := auth.ScopeFilterFrom(ctx)
+	if !filter.Unrestricted {
+		for _, gid := range requested {
+			if !filter.HasGroup(gid) {
+				return false, ErrNoGroup
+			}
+		}
+	}
 	changed := false
 	err := s.runOrganizationTx(ctx, tx, func(exec dbExecer) error {
 		if err := s.ensureExistsForUpdate(ctx, exec, "servers", serverID); err != nil {
@@ -563,18 +580,33 @@ func (s *Store) ReplaceServerGroups(ctx context.Context, tx *sql.Tx, serverID in
 		if err != nil {
 			return err
 		}
-		if equalIDSets(current, requested) {
+		effective := requested
+		if !filter.Unrestricted {
+			preserved := make([]int64, 0, len(current)+len(requested))
+			for _, gid := range current {
+				if !filter.HasGroup(gid) {
+					preserved = append(preserved, gid)
+				}
+			}
+			preserved = append(preserved, requested...)
+			effective = normalizedIDs(preserved)
+		}
+		if equalIDSets(current, effective) {
 			return nil
 		}
 		changed = true
-		if _, err := exec.ExecContext(ctx, `DELETE FROM server_group_members WHERE server_id = $1`, serverID); err != nil {
-			return err
+		if filter.Unrestricted {
+			if _, err := exec.ExecContext(ctx, `DELETE FROM server_group_members WHERE server_id = $1`, serverID); err != nil {
+				return err
+			}
+		} else if len(filter.GroupIDs) > 0 {
+			if _, err := exec.ExecContext(ctx, sqlDeleteServerGroupsInScope, serverID, filter.GroupIDs); err != nil {
+				return err
+			}
 		}
 		now := s.clock()
 		for _, id := range requested {
-			if _, err := exec.ExecContext(ctx,
-				`INSERT INTO server_group_members (server_id, group_id, created_at) VALUES ($1, $2, $3)`,
-				serverID, id, now); err != nil {
+			if _, err := exec.ExecContext(ctx, sqlInsertServerGroupMember, serverID, id, now); err != nil {
 				return err
 			}
 		}
@@ -584,11 +616,21 @@ func (s *Store) ReplaceServerGroups(ctx context.Context, tx *sql.Tx, serverID in
 }
 
 // ReplaceServerTags atomically replaces the tag set of one server.
+// For callers with a restricted AccessScopeFilter, memberships outside the
+// caller's allowed tags are preserved untouched.
 func (s *Store) ReplaceServerTags(ctx context.Context, tx *sql.Tx, serverID int64, tagIDs []int64) (bool, error) {
 	if err := checkDuplicateIDs(tagIDs); err != nil {
 		return false, err
 	}
 	requested := normalizedIDs(tagIDs)
+	filter := auth.ScopeFilterFrom(ctx)
+	if !filter.Unrestricted {
+		for _, tid := range requested {
+			if !filter.HasTag(tid) {
+				return false, ErrNoTag
+			}
+		}
+	}
 	changed := false
 	err := s.runOrganizationTx(ctx, tx, func(exec dbExecer) error {
 		if err := s.ensureExistsForUpdate(ctx, exec, "servers", serverID); err != nil {
@@ -601,18 +643,33 @@ func (s *Store) ReplaceServerTags(ctx context.Context, tx *sql.Tx, serverID int6
 		if err != nil {
 			return err
 		}
-		if equalIDSets(current, requested) {
+		effective := requested
+		if !filter.Unrestricted {
+			preserved := make([]int64, 0, len(current)+len(requested))
+			for _, tid := range current {
+				if !filter.HasTag(tid) {
+					preserved = append(preserved, tid)
+				}
+			}
+			preserved = append(preserved, requested...)
+			effective = normalizedIDs(preserved)
+		}
+		if equalIDSets(current, effective) {
 			return nil
 		}
 		changed = true
-		if _, err := exec.ExecContext(ctx, `DELETE FROM server_tag_members WHERE server_id = $1`, serverID); err != nil {
-			return err
+		if filter.Unrestricted {
+			if _, err := exec.ExecContext(ctx, `DELETE FROM server_tag_members WHERE server_id = $1`, serverID); err != nil {
+				return err
+			}
+		} else if len(filter.TagIDs) > 0 {
+			if _, err := exec.ExecContext(ctx, sqlDeleteServerTagsInScope, serverID, filter.TagIDs); err != nil {
+				return err
+			}
 		}
 		now := s.clock()
 		for _, id := range requested {
-			if _, err := exec.ExecContext(ctx,
-				`INSERT INTO server_tag_members (server_id, tag_id, created_at) VALUES ($1, $2, $3)`,
-				serverID, id, now); err != nil {
+			if _, err := exec.ExecContext(ctx, sqlInsertServerTagMember, serverID, id, now); err != nil {
 				return err
 			}
 		}

@@ -745,17 +745,16 @@ func (s *Store) ClaimDueSchedules(ctx context.Context, now time.Time) ([]TriageS
 		if err != nil {
 			return err
 		}
+		defer rows.Close()
 
 		for rows.Next() {
 			sched, err := scanTriageSchedule(rows)
 			if err != nil {
-				_ = rows.Close()
 				return err
 			}
 			claimed = append(claimed, sched)
 		}
 		if err := rows.Err(); err != nil {
-			_ = rows.Close()
 			return err
 		}
 		_ = rows.Close()
@@ -999,16 +998,15 @@ func filterSchedulesByScope(ctx context.Context, db *sql.DB, filter auth.AccessS
 		if err != nil {
 			return nil, err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var id int64
 			if err := rows.Scan(&id); err != nil {
-				_ = rows.Close()
 				return nil, err
 			}
 			accessibleServers[id] = true
 		}
 		if err := rows.Err(); err != nil {
-			_ = rows.Close()
 			return nil, err
 		}
 		_ = rows.Close()

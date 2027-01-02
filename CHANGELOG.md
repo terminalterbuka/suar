@@ -1,5 +1,48 @@
 # Changelog
 
+## [v3.6.1] — 2027-01-02 — Security Hardening, Reliability & Database Performance
+
+Patch release addressing all Critical, High, Medium, and Low findings from the independent security & reliability audit of Suar `v3.6.0` — introducing additive migrations `0045_approval_encrypted_payload.sql` and `0046_perf_indexes.sql` while keeping **zero new `SUAR_*` environment variables (70 total)**, **zero new Go or npm dependencies**, **25 total alert conditions**, and **28 total MCP Server v2 tools**.
+
+### Security
+- **SSRF IPv6 Zone ID & Transition Prefix Hardening (`probes.SafeDialer`, `IPPolicy`, `oidc`):**
+  - Rejected IPv6 zone identifiers (`%...`) immediately in `IPPolicy.Check`, `SafeDialer.DialContext`, `ValidateHTTPTargetURL`, `ValidateHostPortTarget`, and `oidc.validateEndpointURL`, added defensive loopback/link-local/multicast/unspecified checks, and added IPv6 transition/special-use prefixes (`64:ff9b::/96`, `::/96`, `::ffff:0:0:0/96`, `2002::/16`, `2001::/32`, `fec0::/10`) to `immutableDenyPrefixes`.
+- **Fail-Closed Runbook Scheduler & Approval/JIT Enforcement:**
+  - Fixed fail-open `runbooks/scheduler.go` (`resolveScheduleExecutionContext`) to fail closed (`ErrForbidden`) whenever a schedule owner is deleted (`ownerID == nil`) or demoted to `viewer`.
+  - Restricted per-server JIT policy mutations (`jit_approval_required`, `jit_max_duration_minutes`, `jit_enforce_for_admins`) strictly to `admin` (`403 Forbidden` for operators while preserving non-JIT edits).
+  - Closed approval/JIT bypasses across Runbook Schedules (`CreateSchedule`/`UpdateSchedule` reject `require_approval=true`, JIT-gated targets, and `secret: true` parameters), schedule `run-now` (routes through `202 Accepted` `pending_approval` HITL flow), and MCP `execute_runbook` (forces approval when `require_approval=true` or target servers require JIT even if `approval_mode == "none"`).
+  - Restricted setting `approval_mode: "none"` on mutating/exec MCP tokens, raising `max_blast_radius > 5`, or relaxing existing token policies strictly to unrestricted `admin` sessions (`403` for non-admin/scoped callers) with dedicated audit action `mcp.token.policy_update`.
+- **Primary Admin Protection, Object-Level RBAC & `AccessScope` Hardening:**
+  - Extended Primary (Break-Glass) Admin protection (`403 primary_admin_protected`) in `auth/users_admin.go` to `ResetPassword`, `ResetTwoFactor`, and `RevokeSessions` by secondary admins.
+  - Hardened RBAC & scope enforcement on `POST /api/v1/servers/bulk/snooze` (`alerts.manage`), `bulk/group` & `bulk/tags` (`servers.organize` + `enforceGroupScope`/`enforceTagScope` + preserving out-of-scope memberships in `ReplaceServerGroups`/`ReplaceServerTags`), case-insensitive `alert_snoozes` scope normalization, runtime container logs (`logs.read` + fail-closed `logs.snapshot_read` audit), and fail-closed scoped filtering in MCP `list_runbooks` / `list_runbook_executions`.
+- **Vault-Encrypted Approval Payloads & Execution Integrity (Migration `0045`):**
+  - Added additive migration `0045_approval_encrypted_payload.sql` (`approval_requests.payload_enc`, `json:"-"` in API responses, automatically nulled on `approved`/`rejected`/`cancelled`/`revoked`/`expired` transitions).
+  - Removed plaintext `raw_arguments_json` from MCP `payload_summary`, hardened recursive case-insensitive secret redaction, bound `ComputeRunbookDigest` to real secret parameter values (stored encrypted in `payload_enc` so approved HITL runbooks execute real secrets instead of literal `"[REDACTED]"`).
+  - Re-validated all `CallTool` gates + wrote `audit.ActionMCPToolCall` in `ExecuteApprovedAction`, eliminated runbook script/target TOCTOU via transactional `FOR SHARE` checks and locked `TargetServerIDs`, re-verified live requester status/role/scope on web runbook approval, committed `RevokeGrantTx` + audit before calling `RevokeUserServerSessions`, and closed the WebSSH dial-vs-revoke race.
+- **DoS Hardening & Security Headers:**
+  - Added bounded Argon2id concurrency semaphore, `MaxPasswordLength = 1024`, atomic pre-hash login rate-limit reservation (`Limiter.AllowOrRecord`), and bounded `Limiter.buckets` (`10000` cap with eviction).
+  - Enabled `ReadTimeout: 30s`, `WriteTimeout: 60s`, and `MaxHeaderBytes: 1 MiB` on `http.Server` with selective `http.NewResponseController` exemptions for SSE, SFTP upload/download, and backup export/preview/restore.
+  - Added `Permissions-Policy`, default `Cache-Control: no-store` on `/api/` responses (preserving handler-specified values), and conditional `Strict-Transport-Security` (HSTS) on direct TLS or trusted-proxy `X-Forwarded-Proto: https`.
+
+### Fixed
+- **Live Stream Revocation & SFTP/Runtime Reliability:**
+  - Added `KillUser`/`KillSession`/`KillOtherSessions` and periodic heartbeat session/scope revalidation on `notifications.Hub` (SSE), enforced `ScopeFilter` inside `server.Service.Get` and `terminalRevalidator`/`logsRevalidator` (+ live JIT grant re-check on WebSSH), and added `KillServer` on server deletion.
+  - Fixed `ssh.Manager.OpenSFTP` context-watcher teardown so pooled SFTP sessions survive creator request cancellation, fixed `files/pool.go` `waiters` race, wired `InvalidateUser`/`InvalidateServer`, set `Chmod(0600)` before writing temp files in `WriteTextFile`, and added 2-phase fail-closed audit (`attempted` + `success`/`failed`) to SFTP and runtime control mutations.
+  - Passed `X-Suar-Background: 1` (`{ background: true }`) on Fleet 30s auto-refresh (`snooze`/`storage`) and Runtime Live Watch 5s polling so background refreshes respect `SUAR_SESSION_IDLE_TIMEOUT`.
+- **Backup, Shutdown, OIDC, Hardening & Frontend Fixes:**
+  - Exported `alerts.IsValidCondition` covering all **25 alert conditions** for `backup/validate.go` and enforced fail-closed `503 audit_unavailable` in `backup/restore.go`.
+  - Fixed `RunbookScheduleModal` (`listServers()` + `Promise.allSettled` instead of rejected `pageSize: 200`), parallelized independent worker shutdown under a single deadline in `cmd/suar/lifecycle.go`, and added `stop_grace_period: 25s` and `postgres` `no-new-privileges:true` + safe `pg_isready` quoting in `compose.yaml`.
+  - Fixed OIDC `clearOIDCStateCookie` ordering before `http.Redirect`, `deriveOIDCCallbackURL` trusted-origin/proxy priority, constant-time UserInfo `sub` matching, and clearing old `ClientSecretEnc` when `issuer_url`/`client_id` changes; fixed POSIX `sh` subshell variable loss in `hardening/script.go`.
+  - Fixed reactive route-param transitions (`$effect` + `AbortController`) and pre-fetch viewer blocks on `/servers/new`, `/servers/[id]/edit`, and `/servers/[id]/terminal`, fail-closed `canManageSettings` (`settings/+page.svelte`), `\`/control-char rejection in `isSafeInternalLink`, `Headers` instance normalization in `fetchApi`, `202 pending_approval` UX on Schedule `Run Now`, UI RBAC alignment across JIT/Bulk/Runtime Logs/MCP/Primary Admin, `autocomplete="off"` + `spellcheck={false}` on SSH private key textareas, SvelteKit `{ replace: true }`, and `AlertSoundController` `{ once: true }` re-arming.
+
+### Performance & Maintenance
+- **Database Optimizations (Migration `0046`):**
+  - Added additive migration `0046_perf_indexes.sql` adding 14 FK/sort indexes (`alert_deliveries`, `alert_states`, `runbook_run_targets`, `runbook_runs`, `alert_events`, `approval_requests`, `in_app_notifications`, `auth_challenges`, `audit_events`) and dropping 3 verified redundant indexes (`capabilities_server_id`, `idx_server_network_baselines_server_id`, `sessions_user_id`).
+  - Batched `monitorsvc.Service.CleanupExpired` into 1 `SELECT id FROM servers WHERE id = ANY($1)` query, migrated `LoadFleetHeartbeats` and `ListRecentEndpointProbeResults` to `unnest` + `CROSS JOIN LATERAL` top-N index seeks, and added lightweight `approvals.Store.CountSummary`.
+- **CI/CD Supply-Chain & Code Hygiene:**
+  - Pinned all 9 GitHub Actions in `.github/workflows/{ci,release,sonarcloud}.yml` to 40-character commit SHAs, added `timeout-minutes` to every job, enabled `provenance: mode=max` + `sbom: true` in `release.yml`, added `check-guardrails.sh`, `govulncheck`, `npm audit --audit-level=moderate`, and CSP meta verification in `ci.yml`, and made `scripts/check-guardrails.sh` VNC/RFB detection case-insensitive (`0046` cap).
+  - Removed dead code (`probes/security_audit.go`, unused SSRF helpers, `clientKey`, `jobState.terminal`) and resolved 5 `sqlclosecheck`, 5 `ineffassign`, and `QF1009` findings.
+
 ## [v3.6.0] — 2027-01-02 — Just-in-Time Access, HITL Approvals & MCP Guardrails
 
 Minor feature release delivering Phase 5 of the Suar Security Roadmap: **Just-in-Time (JIT) Break-Glass Access & Instant Session Revocation** plus **Human-in-the-Loop (HITL) Approvals & Guardrails for Runbooks and MCP Server v2** (`/security` Tab 6 `Approvals`) — backed by additive PostgreSQL migration `0044_jit_approvals_mcp_guardrails.sql`, zero new `SUAR_*` environment variables (total remains `70`), zero new Go dependencies, zero new RBAC roles, and 25 total alert conditions.

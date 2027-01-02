@@ -220,10 +220,6 @@ func checkOrigin(next http.Handler) http.Handler {
 	})
 }
 
-func clientKey(r *http.Request) string {
-	return resolveClientIP(r, nil)
-}
-
 func clientKeyFor(d Deps, r *http.Request) string {
 	return resolveClientIP(r, d.TrustedProxies)
 }
@@ -239,6 +235,21 @@ func isTrustedProxyAddr(addr netip.Addr, trusted []netip.Prefix) bool {
 		}
 	}
 	return false
+}
+
+func isTrustedProxyRequest(r *http.Request, trusted []netip.Prefix) bool {
+	if r == nil || len(trusted) == 0 {
+		return false
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	remoteAddr, parseErr := netip.ParseAddr(host)
+	if parseErr != nil {
+		return false
+	}
+	return isTrustedProxyAddr(remoteAddr, trusted)
 }
 
 // resolveClientIP returns the real client IP for rate limiting and session/audit
@@ -603,16 +614,20 @@ func handleLogout(d Deps) http.HandlerFunc {
 			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 			return
 		}
-		// The auth session is already invalidated, so no new terminal or
-		// log stream session can be reserved while the existing ones
-		// are reaped.
+		// The auth session is already invalidated, so no new terminal, SSE, or
+		// log stream session can be reserved while existing ones are reaped.
+		logoutHash := auth.HashToken(c.Value)
+		if d.Notifications != nil && d.Notifications.Hub != nil {
+			d.Notifications.Hub.KillSession(logoutHash)
+		}
 		if id, ok := IdentityFrom(r.Context()); ok {
-			if d.Terminal != nil {
+			if d.Terminal != nil && d.Terminal.Registry != nil {
 				d.Terminal.Registry.KillUser(id.ID)
 			}
 			if d.Logs != nil && d.Logs.Registry != nil {
 				d.Logs.Registry.KillUser(id.ID)
 			}
+			invalidateFilesUser(d.Files, id.ID)
 		}
 		clearSessionCookie(w, d)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -828,6 +843,10 @@ func handleRevokeSession(d Deps) http.HandlerFunc {
 		if d.Terminal != nil && d.Terminal.Registry != nil {
 			d.Terminal.Registry.KillSession(id.ID, revokedHash)
 		}
+		if d.Notifications != nil && d.Notifications.Hub != nil {
+			d.Notifications.Hub.KillSession(revokedHash)
+		}
+		invalidateFilesUser(d.Files, id.ID)
 		if currentHash != "" && revokedHash == currentHash {
 			if d.Logs != nil && d.Logs.Registry != nil {
 				d.Logs.Registry.KillUser(id.ID)
@@ -872,6 +891,10 @@ func handleRevokeOtherSessions(d Deps) http.HandlerFunc {
 		if d.Terminal != nil && d.Terminal.Registry != nil {
 			d.Terminal.Registry.KillOtherSessions(id.ID, currentHash)
 		}
+		if d.Notifications != nil && d.Notifications.Hub != nil {
+			d.Notifications.Hub.KillOtherSessions(id.ID, currentHash)
+		}
+		invalidateFilesUser(d.Files, id.ID)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":            true,
 			"revoked_count": revokedCount,

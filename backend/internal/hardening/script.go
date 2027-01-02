@@ -393,32 +393,22 @@ for ek in /etc/ssh/authorized_keys*; do
 done
 
 if [ -r /etc/passwd ]; then
-  awk -F: '\''$1 != "" && substr($1,1,1) != "#" && $1 != "root" && $6 != "" && $7 != "" && $7 !~ /(nologin|false|sync)$/ {print $1 "\t" $6}'\'' /etc/passwd 2>/dev/null | while IFS="$(printf "\t")" read -r lu lh; do
+  while IFS=: read -r lu _ _ _ _ lh lsh; do
+    case "$lu" in
+      ""|\#*|root) continue ;;
+    esac
+    [ -n "$lh" ] || continue
+    case "$lsh" in
+      ""|*nologin|*false|*sync) continue ;;
+    esac
     [ -d "$lh/.ssh" ] || continue
     if [ ! -r "$lh/.ssh" ]; then
-      printf "SUAR_SEC_AUTHKEYS_RESTRICTED_HINT=yes\n"
-      continue
-    fi
-    for kf in "$lh/.ssh/authorized_keys" "$lh/.ssh/authorized_keys2"; do
-      [ -f "$kf" ] || continue
-      if [ ! -r "$kf" ]; then
-        printf "SUAR_SEC_AUTHKEYS_RESTRICTED_HINT=yes\n"
-        continue
-      fi
-      awk -v u="$lu" -v p="$kf" '\''/^[[:space:]]*#/ || /^[[:space:]]*$/ {next} {sub(/^[[:space:]]+/, ""); print u "\t" p "\t" $0}'\'' "$kf" 2>/dev/null
-    done
-  done | head -n 201 | while IFS= read -r sub_line; do
-    if [ "$sub_line" = "SUAR_SEC_AUTHKEYS_RESTRICTED_HINT=yes" ]; then
       ak_rest="yes"
       continue
     fi
-    if [ "$ak_count" -ge 200 ]; then
-      ak_trunc="yes"
-      break
-    fi
-    printf "%s\n" "$sub_line"
-    ak_count=$((ak_count + 1))
-  done
+    emit_authkeys_file "$lu" "$lh/.ssh/authorized_keys"
+    emit_authkeys_file "$lu" "$lh/.ssh/authorized_keys2"
+  done < /etc/passwd
 fi
 printf "SUAR_SEC_AUTHKEYS_END\n"
 printf "SUAR_SEC_AUTHKEYS_TRUNCATED=%s\n" "$ak_trunc"

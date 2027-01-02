@@ -849,6 +849,9 @@ func (s *Service) execListRunbooks(ctx context.Context, rawArgs json.RawMessage)
 				continue
 			}
 			if !filter.Unrestricted {
+				if filter.IsEmpty() {
+					continue
+				}
 				switch r.defaultScopeType {
 				case "group":
 					if !r.defaultScopeID.Valid || !slices.Contains(filter.GroupIDs, r.defaultScopeID.Int64) {
@@ -865,6 +868,10 @@ func (s *Service) execListRunbooks(ctx context.Context, rawArgs json.RawMessage)
 					if err := checkServerAccessTx(ctx, tx, filter, r.defaultScopeID.Int64); err != nil {
 						continue
 					}
+				case "all":
+					continue
+				default:
+					continue
 				}
 			}
 			items = append(items, map[string]any{
@@ -941,62 +948,142 @@ func (s *Service) execListRunbookExecutions(ctx context.Context, rawArgs json.Ra
 			return fmt.Errorf("query runbook executions: %w", err)
 		}
 		defer rows.Close()
+		type runRow struct {
+			id             int64
+			runbookID      sql.NullInt64
+			runbookName    string
+			scopeType      string
+			scopeID        sql.NullInt64
+			status         string
+			targetCount    int
+			succeededCount int
+			failedCount    int
+			canceledCount  int
+			triggerType    string
+			triggeredBy    string
+			startedAt      time.Time
+			finishedAt     sql.NullTime
+		}
+		var rawRuns []runRow
 		for rows.Next() {
-			var (
-				id             int64
-				runbookID      sql.NullInt64
-				runbookName    string
-				scopeType      string
-				scopeID        sql.NullInt64
-				status         string
-				targetCount    int
-				succeededCount int
-				failedCount    int
-				canceledCount  int
-				triggerType    string
-				triggeredBy    string
-				startedAt      time.Time
-				finishedAt     sql.NullTime
-			)
+			var r runRow
 			if err := rows.Scan(
-				&id, &runbookID, &runbookName, &scopeType, &scopeID, &status,
-				&targetCount, &succeededCount, &failedCount, &canceledCount,
-				&triggerType, &triggeredBy, &startedAt, &finishedAt,
+				&r.id, &r.runbookID, &r.runbookName, &r.scopeType, &r.scopeID, &r.status,
+				&r.targetCount, &r.succeededCount, &r.failedCount, &r.canceledCount,
+				&r.triggerType, &r.triggeredBy, &r.startedAt, &r.finishedAt,
 			); err != nil {
 				return err
 			}
+			rawRuns = append(rawRuns, r)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+
+		// Preload target scope accessibility for any custom-scoped runs in one query.
+		customAccessible := map[int64]bool{}
+		if !filter.Unrestricted && !filter.IsEmpty() {
+			var customRunIDs []int64
+			for _, r := range rawRuns {
+				if r.scopeType == "custom" {
+					customRunIDs = append(customRunIDs, r.id)
+				}
+			}
+			if len(customRunIDs) > 0 {
+				gIDs := filter.GroupIDs
+				if gIDs == nil {
+					gIDs = []int64{}
+				}
+				tIDs := filter.TagIDs
+				if tIDs == nil {
+					tIDs = []int64{}
+				}
+				tRows, err := tx.QueryContext(ctx, `
+					SELECT
+						t.run_id,
+						COUNT(*),
+						COUNT(*) FILTER (
+							WHERE srv.id IS NOT NULL AND (
+								EXISTS (SELECT 1 FROM server_group_members sgm WHERE sgm.server_id = srv.id AND sgm.group_id = ANY($2))
+								OR EXISTS (SELECT 1 FROM server_tag_members stm WHERE stm.server_id = srv.id AND stm.tag_id = ANY($3))
+							)
+						)
+					FROM runbook_run_targets t
+					LEFT JOIN servers srv ON srv.id = t.server_id
+					WHERE t.run_id = ANY($1)
+					GROUP BY t.run_id`, customRunIDs, gIDs, tIDs)
+				if err != nil {
+					return fmt.Errorf("check custom runbook execution scope: %w", err)
+				}
+				defer tRows.Close()
+				for tRows.Next() {
+					var runID int64
+					var totalTargets, allowedTargets int
+					if err := tRows.Scan(&runID, &totalTargets, &allowedTargets); err != nil {
+						return err
+					}
+					if totalTargets > 0 && allowedTargets == totalTargets {
+						customAccessible[runID] = true
+					}
+				}
+				if err := tRows.Err(); err != nil {
+					return err
+				}
+			}
+		}
+
+		for _, r := range rawRuns {
 			if !filter.Unrestricted {
-				if scopeType == "all" {
+				if filter.IsEmpty() {
 					continue
 				}
-				if scopeType == "group" && (!scopeID.Valid || !filter.HasGroup(scopeID.Int64)) {
+				switch r.scopeType {
+				case "group":
+					if !r.scopeID.Valid || !filter.HasGroup(r.scopeID.Int64) {
+						continue
+					}
+				case "tag":
+					if !r.scopeID.Valid || !filter.HasTag(r.scopeID.Int64) {
+						continue
+					}
+				case "server":
+					if !r.scopeID.Valid {
+						continue
+					}
+					if err := checkServerAccessTx(ctx, tx, filter, r.scopeID.Int64); err != nil {
+						continue
+					}
+				case "custom":
+					if !customAccessible[r.id] {
+						continue
+					}
+				case "all":
 					continue
-				}
-				if scopeType == "tag" && (!scopeID.Valid || !filter.HasTag(scopeID.Int64)) {
+				default:
 					continue
 				}
 			}
 			runs = append(runs, map[string]any{
-				"id":                    id,
-				"runbook_id":            nullInt64Ptr(runbookID),
-				"runbook_name":          runbookName,
-				"scope_type":            scopeType,
-				"scope_id":              nullInt64Ptr(scopeID),
-				"status":                status,
-				"target_count":          targetCount,
-				"succeeded_count":       succeededCount,
-				"failed_count":          failedCount,
-				"canceled_count":        canceledCount,
-				"trigger_type":          triggerType,
-				"triggered_by_username": triggeredBy,
-				"started_at":            startedAt.UTC().Format(time.RFC3339),
-				"finished_at":           nullTimePtr(finishedAt),
+				"id":                    r.id,
+				"runbook_id":            nullInt64Ptr(r.runbookID),
+				"runbook_name":          r.runbookName,
+				"scope_type":            r.scopeType,
+				"scope_id":              nullInt64Ptr(r.scopeID),
+				"status":                r.status,
+				"target_count":          r.targetCount,
+				"succeeded_count":       r.succeededCount,
+				"failed_count":          r.failedCount,
+				"canceled_count":        r.canceledCount,
+				"trigger_type":          r.triggerType,
+				"triggered_by_username": r.triggeredBy,
+				"started_at":            r.startedAt.UTC().Format(time.RFC3339),
+				"finished_at":           nullTimePtr(r.finishedAt),
 			})
 			if len(runs) >= limit {
 				break
 			}
 		}
-		return rows.Err()
+		return nil
 	})
 	if err != nil {
 		return nil, err

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"suar/internal/alerts"
 )
 
 func TestValidateSelection(t *testing.T) {
@@ -205,5 +207,51 @@ func TestValidatePayloadHeaderAndRefs(t *testing.T) {
 				t.Fatalf("%s: expected %v, got %v", tc.name, tc.wantErr, err)
 			}
 		})
+	}
+}
+
+func TestValidatePayloadAcceptsAll25AlertConditions(t *testing.T) {
+	allConditions := []string{
+		alerts.ConditionServerOffline,
+		alerts.ConditionServiceDown,
+		alerts.ConditionServerDegraded,
+		alerts.ConditionCPUHigh,
+		alerts.ConditionMemoryHigh,
+		alerts.ConditionDiskHigh,
+		alerts.ConditionDiskInode,
+		alerts.ConditionNetRXHigh,
+		alerts.ConditionNetTXHigh,
+		alerts.ConditionTempHigh,
+		alerts.ConditionProbeDown,
+		alerts.ConditionTLSExpiring,
+		alerts.ConditionProbeSecurityDrift,
+		alerts.ConditionProbeTLSWeak,
+		alerts.ConditionZFSDegraded,
+		alerts.ConditionRAIDDegraded,
+		alerts.ConditionSMARTFailing,
+		alerts.ConditionPublicPortDrift,
+		alerts.ConditionFirewallInactive,
+		alerts.ConditionServerSecurityPostureLow,
+		alerts.ConditionServerSecurityPatchesDue,
+		alerts.ConditionServerSecurityDrift,
+		alerts.ConditionServerPersistenceChanged,
+		alerts.ConditionServerAuthAnomaly,
+		alerts.ConditionServerAuthFailedSpike,
+	}
+	if len(allConditions) != 25 {
+		t.Fatalf("expected 25 conditions, got %d", len(allConditions))
+	}
+	for _, cond := range allConditions {
+		if !alerts.IsValidCondition(cond) {
+			t.Fatalf("alerts.IsValidCondition(%q) = false, want true", cond)
+		}
+		p := samplePayload()
+		p.AlertRules[0].Condition = cond
+		if err := ValidatePayload(p); err != nil {
+			t.Fatalf("ValidatePayload rejected valid condition %q: %v", cond, err)
+		}
+	}
+	if alerts.IsValidCondition("nonexistent_condition") {
+		t.Fatal("IsValidCondition accepted invalid condition")
 	}
 }

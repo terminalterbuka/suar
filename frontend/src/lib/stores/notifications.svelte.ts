@@ -50,9 +50,13 @@ export interface NotificationsStoreDeps {
 
 const TITLE_PREFIX_RE = /^\(\d+\+?\)\s+/;
 
+const UNSAFE_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
 export function isSafeInternalLink(linkPath: string | undefined | null): boolean {
 	if (!linkPath) return false;
-	return linkPath.startsWith('/') && !linkPath.startsWith('//');
+	if (!linkPath.startsWith('/') || linkPath.startsWith('//')) return false;
+	if (linkPath.includes('\\') || UNSAFE_CONTROL_CHAR_RE.test(linkPath)) return false;
+	return true;
 }
 
 function readStoredDesktopEnabled(): boolean {

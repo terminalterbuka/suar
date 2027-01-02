@@ -1,6 +1,11 @@
 // Typed client for Suar's Storage Health API (/api/v1/servers/{id}/storage, /api/v1/storage/summary).
 
-import { API_BASE, notifyUnauthorizedIfSessionExpired } from '$lib/api/client';
+import {
+	API_BASE,
+	initForOptions,
+	notifyUnauthorizedIfSessionExpired,
+	type RequestOptions
+} from '$lib/api/client';
 
 export type CapabilityState = 'available' | 'unsupported' | 'permission_denied' | 'error';
 
@@ -198,12 +203,26 @@ async function storageRequest<T>(
 	init?: RequestInit,
 	fetchFn: FetchFn = fetch
 ): Promise<T> {
+	const mergedHeaders: Record<string, string> = { Accept: 'application/json' };
+	if (init?.headers) {
+		if (init.headers instanceof Headers) {
+			new Headers(init.headers).forEach((v, k) => {
+				mergedHeaders[k.toLowerCase() === 'accept' ? 'Accept' : k] = v;
+			});
+		} else if (Array.isArray(init.headers)) {
+			for (const [k, v] of init.headers) {
+				mergedHeaders[k.toLowerCase() === 'accept' ? 'Accept' : k] = v;
+			}
+		} else {
+			Object.assign(mergedHeaders, init.headers);
+		}
+	}
 	let res: Response;
 	try {
 		res = await fetchFn(`${API_BASE}${path}`, {
 			credentials: 'same-origin',
 			...init,
-			headers: { Accept: 'application/json', ...init?.headers }
+			headers: mergedHeaders
 		});
 	} catch (err) {
 		const msg = err instanceof Error && err.message ? err.message : 'Unable to reach Suar API.';
@@ -273,19 +292,35 @@ export function formatDeviceHealth(health: DeviceHealth): string {
 	}
 }
 
+function resolveStorageInit(initOrOptions?: RequestInit | RequestOptions): RequestInit | undefined {
+	if (!initOrOptions) return undefined;
+	if ('background' in initOrOptions) {
+		return initForOptions(initOrOptions);
+	}
+	return initOrOptions;
+}
+
 export function getServerStorage(
 	serverId: number,
 	fetchFn: FetchFn = fetch,
-	init?: RequestInit
+	init?: RequestInit | RequestOptions
 ): Promise<ServerStorageResponse> {
-	return storageRequest<ServerStorageResponse>(`/servers/${serverId}/storage`, init, fetchFn);
+	return storageRequest<ServerStorageResponse>(
+		`/servers/${serverId}/storage`,
+		resolveStorageInit(init),
+		fetchFn
+	);
 }
 
 export function getStorageSummary(
 	fetchFn: FetchFn = fetch,
-	init?: RequestInit
+	init?: RequestInit | RequestOptions
 ): Promise<StorageSummaryResponse> {
-	return storageRequest<StorageSummaryResponse>('/storage/summary', init, fetchFn);
+	return storageRequest<StorageSummaryResponse>(
+		'/storage/summary',
+		resolveStorageInit(init),
+		fetchFn
+	);
 }
 
 export function refreshServerStorage(

@@ -2,6 +2,7 @@ package runbooks
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"sync"
@@ -643,5 +644,182 @@ func TestScheduleRBACOwnerRecheckAndScopeFiltering(t *testing.T) {
 	_ = tx2.Rollback()
 	if err != ErrForbidden {
 		t.Fatalf("disabled owner resolveScheduleExecutionContext err = %v, want ErrForbidden", err)
+	}
+}
+
+func TestScheduleFailClosedDeletedOrDemotedOwnerAndApprovalJITGuards(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	clock := func() time.Time { return now }
+	var runnerCalls atomic.Int32
+	runner := &fakeRunner{fn: func(_ context.Context, _ server.TestRequest, _ ssh.RunbookCommandOptions) (ssh.RunbookCommandResult, error) {
+		runnerCalls.Add(1)
+		return ssh.RunbookCommandResult{ExitCode: 0, Output: []byte("ok\n")}, nil
+	}}
+	svc, _, adminActor, rbID, srvID := setupScheduleTestFixture(t, clock, runner)
+	defer func() { _ = svc.Shutdown(context.Background()) }()
+
+	adminCtx := auth.WithScopeFilter(context.Background(), auth.AccessScopeFilter{Unrestricted: true})
+	cron := "0 * * * *"
+
+	// 1. CRIT-02a: Deleted owner (created_by=NULL, updated_by=NULL) MUST fail closed with ErrForbidden.
+	sc, err := svc.CreateSchedule(adminCtx, adminActor, ScheduleCreateRequest{
+		Name:         "Owner Fail-Closed Schedule",
+		RunbookID:    rbID,
+		ScheduleType: ScheduleTypeRecurring,
+		CronExpr:     &cron,
+		Timezone:     "UTC",
+		ScopeMode:    ScopeModeOverride,
+		ScopeType:    ScopeServer,
+		ScopeID:      &srvID,
+	})
+	if err != nil {
+		t.Fatalf("CreateSchedule: %v", err)
+	}
+	scNoOwner := claimedSchedule{RunbookSchedule: sc, ScheduledFor: now, CreatedBy: nil, UpdatedBy: nil}
+	txNoOwner, err := svc.store.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.store.resolveScheduleExecutionContext(context.Background(), txNoOwner, scNoOwner, TriggerScheduled)
+	_ = txNoOwner.Rollback()
+	if !errors.Is(err, ErrForbidden) {
+		t.Fatalf("deleted owner (ownerID==nil) err = %v, want ErrForbidden", err)
+	}
+
+	// 2. CRIT-02b: Owner demoted to viewer MUST fail closed with ErrForbidden.
+	var viewerID int64
+	if err := svc.store.db.QueryRowContext(adminCtx, `
+		INSERT INTO users (username, password_hash, role, access_scope)
+		VALUES ('demoted-sched-viewer', 'hash', 'viewer', 'all')
+		RETURNING id`).Scan(&viewerID); err != nil {
+		t.Fatal(err)
+	}
+	scViewer := claimedSchedule{RunbookSchedule: sc, ScheduledFor: now, CreatedBy: &viewerID}
+	txViewer, err := svc.store.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.store.resolveScheduleExecutionContext(context.Background(), txViewer, scViewer, TriggerScheduled)
+	_ = txViewer.Rollback()
+	if !errors.Is(err, ErrForbidden) {
+		t.Fatalf("viewer owner err = %v, want ErrForbidden", err)
+	}
+
+	// 3. CRIT-02c: prepareScheduledRun fails closed with RunStatusFailed and 0 SSH calls for deleted/viewer owner.
+	runDel, _, _, statusDel, err := svc.store.prepareScheduledRun(context.Background(), scNoOwner, Actor{}, TriggerScheduled, now, nil, false, "")
+	if err != nil {
+		t.Fatalf("prepareScheduledRun deleted owner unexpected err: %v", err)
+	}
+	if statusDel != RunStatusFailed || runDel.Status != RunStatusFailed {
+		t.Fatalf("deleted owner prepareScheduledRun status=(%q,%q), want failed", statusDel, runDel.Status)
+	}
+	runView, _, _, statusView, err := svc.store.prepareScheduledRun(context.Background(), scViewer, Actor{}, TriggerScheduled, now, nil, false, "")
+	if err != nil {
+		t.Fatalf("prepareScheduledRun viewer owner unexpected err: %v", err)
+	}
+	if statusView != RunStatusFailed || runView.Status != RunStatusFailed {
+		t.Fatalf("viewer owner prepareScheduledRun status=(%q,%q), want failed", statusView, runView.Status)
+	}
+
+	// 4. HIGH-02 / T4: CreateSchedule rejects require_approval=true runbook, secret:true runbook, and JIT server.
+	rbApproval, err := svc.Create(adminCtx, adminActor, CreateRequest{
+		Name:             "Approval Required RB",
+		Script:           "echo restricted",
+		Interpreter:      InterpreterSH,
+		TimeoutSeconds:   30,
+		MaxConcurrency:   1,
+		DefaultScopeType: ScopeServer,
+		DefaultScopeID:   &srvID,
+		RequireApproval:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateSchedule(adminCtx, adminActor, ScheduleCreateRequest{
+		Name:         "Blocked Approval Schedule",
+		RunbookID:    rbApproval.ID,
+		ScheduleType: ScheduleTypeRecurring,
+		CronExpr:     &cron,
+		Timezone:     "UTC",
+		ScopeMode:    ScopeModeInherit,
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("CreateSchedule(require_approval=true) err = %v, want ErrInvalidInput", err)
+	}
+
+	rbSecret, err := svc.Create(adminCtx, adminActor, CreateRequest{
+		Name:             "Secret Param RB",
+		Script:           "echo $API_TOKEN",
+		Interpreter:      InterpreterSH,
+		TimeoutSeconds:   30,
+		MaxConcurrency:   1,
+		DefaultScopeType: ScopeServer,
+		DefaultScopeID:   &srvID,
+		Parameters: []ParameterDef{
+			{Name: "API_TOKEN", Label: "API Token", Required: true, Secret: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateSchedule(adminCtx, adminActor, ScheduleCreateRequest{
+		Name:            "Blocked Secret Schedule",
+		RunbookID:       rbSecret.ID,
+		ScheduleType:    ScheduleTypeRecurring,
+		CronExpr:        &cron,
+		Timezone:        "UTC",
+		ScopeMode:       ScopeModeInherit,
+		ParameterValues: map[string]string{"API_TOKEN": "s3cr3t"},
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("CreateSchedule(secret param) err = %v, want ErrInvalidInput", err)
+	}
+
+	// Enable JIT for admins on srvID and verify CreateSchedule is rejected.
+	if _, err := svc.store.db.ExecContext(adminCtx, `
+		UPDATE servers SET jit_approval_required = TRUE, jit_enforce_for_admins = TRUE WHERE id = $1`, srvID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateSchedule(adminCtx, adminActor, ScheduleCreateRequest{
+		Name:         "Blocked JIT Schedule",
+		RunbookID:    rbID,
+		ScheduleType: ScheduleTypeRecurring,
+		CronExpr:     &cron,
+		Timezone:     "UTC",
+		ScopeMode:    ScopeModeOverride,
+		ScopeType:    ScopeServer,
+		ScopeID:      &srvID,
+	}); !errors.Is(err, ErrApprovalRequired) {
+		t.Fatalf("CreateSchedule(JIT server) err = %v, want ErrApprovalRequired", err)
+	}
+
+	// 5. Runtime re-check: existing schedule whose server later enables JIT fails closed on background TriggerScheduled.
+	scAdminOwned := claimedSchedule{RunbookSchedule: sc, ScheduledFor: now, CreatedBy: &adminActor.ID}
+	runJIT, _, _, statusJIT, err := svc.store.prepareScheduledRun(context.Background(), scAdminOwned, Actor{}, TriggerScheduled, now, nil, false, "")
+	if err != nil {
+		t.Fatalf("prepareScheduledRun JIT server unexpected err: %v", err)
+	}
+	if statusJIT != RunStatusFailed || runJIT.Status != RunStatusFailed {
+		t.Fatalf("JIT server prepareScheduledRun status=(%q,%q), want failed", statusJIT, runJIT.Status)
+	}
+
+	// Runtime re-check: existing schedule whose runbook later sets require_approval=true fails closed on TriggerScheduled & returns ErrApprovalRequired on manual run-now.
+	if _, err := svc.store.db.ExecContext(adminCtx, `
+		UPDATE servers SET jit_approval_required = FALSE, jit_enforce_for_admins = FALSE WHERE id = $1`, srvID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.store.db.ExecContext(adminCtx, `UPDATE runbooks SET require_approval = TRUE WHERE id = $1`, rbID); err != nil {
+		t.Fatal(err)
+	}
+	runReqApp, _, _, statusReqApp, err := svc.store.prepareScheduledRun(context.Background(), scAdminOwned, Actor{}, TriggerScheduled, now, nil, false, "")
+	if err != nil {
+		t.Fatalf("prepareScheduledRun require_approval unexpected err: %v", err)
+	}
+	if statusReqApp != RunStatusFailed || runReqApp.Status != RunStatusFailed {
+		t.Fatalf("require_approval prepareScheduledRun status=(%q,%q), want failed", statusReqApp, runReqApp.Status)
+	}
+	if _, err := svc.RunNowSchedule(adminCtx, adminActor, sc.ID); !errors.Is(err, ErrApprovalRequired) {
+		t.Fatalf("RunNowSchedule(require_approval=true) err = %v, want ErrApprovalRequired", err)
+	}
+	if runnerCalls.Load() != 0 {
+		t.Fatalf("expected 0 SSH executions across all fail-closed checks, got %d", runnerCalls.Load())
 	}
 }

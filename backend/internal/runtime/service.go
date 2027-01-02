@@ -262,7 +262,8 @@ func (s *Service) collectContainers(ctx context.Context, sess CommandRunner) (Co
 }
 
 // ControlService validates and executes a bounded systemctl service action and
-// records a fail-closed audit event.
+// records 2-phase fail-closed audit events (attempted before remote execution,
+// final outcome afterwards).
 func (s *Service) ControlService(ctx context.Context, userID, serverID int64, req ServiceActionRequest) (ServiceActionResult, error) {
 	if err := ValidateUnitName(req.Unit); err != nil {
 		return ServiceActionResult{}, err
@@ -270,11 +271,25 @@ func (s *Service) ControlService(ctx context.Context, userID, serverID int64, re
 	if err := ValidateServiceAction(req.Action); err != nil {
 		return ServiceActionResult{}, err
 	}
+	if s.audit == nil {
+		return ServiceActionResult{}, ErrAuditFailed
+	}
 
 	dialReq, serverName, err := s.resolver.ResolveServer(ctx, serverID)
 	if err != nil {
 		return ServiceActionResult{}, err
 	}
+	corrID := newCorrelationID()
+	if err := s.recordAuditWithCorr(userID, serverID, audit.ActionRuntimeServiceAction, audit.OutcomeAttempted, corrID, map[string]any{
+		"server_id":   serverID,
+		"server_name": serverName,
+		"unit":        req.Unit,
+		"action":      req.Action,
+		"phase":       "attempted",
+	}); err != nil {
+		return ServiceActionResult{}, err
+	}
+
 	sess, err := s.opener.OpenRuntimeSession(ctx, dialReq)
 	if err != nil {
 		return ServiceActionResult{}, err
@@ -296,12 +311,13 @@ func (s *Service) ControlService(ctx context.Context, userID, serverID int64, re
 		outcome = audit.OutcomeFailed
 	}
 
-	if err := s.recordAudit(userID, serverID, audit.ActionRuntimeServiceAction, outcome, map[string]any{
+	if err := s.recordAuditWithCorr(userID, serverID, audit.ActionRuntimeServiceAction, outcome, corrID, map[string]any{
 		"server_id":   serverID,
 		"server_name": serverName,
 		"unit":        req.Unit,
 		"action":      req.Action,
 		"exit_code":   res.ExitCode,
+		"phase":       "completed",
 	}); err != nil {
 		return ServiceActionResult{}, err
 	}
@@ -322,7 +338,7 @@ func (s *Service) ControlService(ctx context.Context, userID, serverID int64, re
 }
 
 // ControlContainer validates and executes a bounded docker/podman container
-// lifecycle action and records a fail-closed audit event.
+// lifecycle action and records 2-phase fail-closed audit events.
 func (s *Service) ControlContainer(ctx context.Context, userID, serverID int64, req ContainerActionRequest) (ContainerActionResult, error) {
 	if err := ValidateContainerRuntime(req.Runtime); err != nil {
 		return ContainerActionResult{}, err
@@ -333,11 +349,26 @@ func (s *Service) ControlContainer(ctx context.Context, userID, serverID int64, 
 	if err := ValidateContainerAction(req.Action); err != nil {
 		return ContainerActionResult{}, err
 	}
+	if s.audit == nil {
+		return ContainerActionResult{}, ErrAuditFailed
+	}
 
 	dialReq, serverName, err := s.resolver.ResolveServer(ctx, serverID)
 	if err != nil {
 		return ContainerActionResult{}, err
 	}
+	corrID := newCorrelationID()
+	if err := s.recordAuditWithCorr(userID, serverID, audit.ActionRuntimeContainerAction, audit.OutcomeAttempted, corrID, map[string]any{
+		"server_id":   serverID,
+		"server_name": serverName,
+		"runtime":     req.Runtime,
+		"container":   req.Container,
+		"action":      req.Action,
+		"phase":       "attempted",
+	}); err != nil {
+		return ContainerActionResult{}, err
+	}
+
 	sess, err := s.opener.OpenRuntimeSession(ctx, dialReq)
 	if err != nil {
 		return ContainerActionResult{}, err
@@ -359,13 +390,14 @@ func (s *Service) ControlContainer(ctx context.Context, userID, serverID int64, 
 		outcome = audit.OutcomeFailed
 	}
 
-	if err := s.recordAudit(userID, serverID, audit.ActionRuntimeContainerAction, outcome, map[string]any{
+	if err := s.recordAuditWithCorr(userID, serverID, audit.ActionRuntimeContainerAction, outcome, corrID, map[string]any{
 		"server_id":   serverID,
 		"server_name": serverName,
 		"runtime":     req.Runtime,
 		"container":   req.Container,
 		"action":      req.Action,
 		"exit_code":   res.ExitCode,
+		"phase":       "completed",
 	}); err != nil {
 		return ContainerActionResult{}, err
 	}
@@ -386,8 +418,9 @@ func (s *Service) ControlContainer(ctx context.Context, userID, serverID int64, 
 	}, nil
 }
 
-// ContainerLogs fetches bounded logs for a single docker or podman container.
-func (s *Service) ContainerLogs(ctx context.Context, serverID int64, rt, container string, tail int) (ContainerLogsResult, error) {
+// ContainerLogs fetches bounded logs for a single docker or podman container
+// and records a fail-closed audit event.
+func (s *Service) ContainerLogs(ctx context.Context, userID, serverID int64, rt, container string, tail int) (ContainerLogsResult, error) {
 	if err := ValidateContainerRuntime(rt); err != nil {
 		return ContainerLogsResult{}, err
 	}
@@ -400,8 +433,11 @@ func (s *Service) ContainerLogs(ctx context.Context, serverID int64, rt, contain
 	if tail < MinTailLines || tail > MaxTailLines {
 		return ContainerLogsResult{}, fmt.Errorf("%w: tail must be between %d and %d", ErrInvalidInput, MinTailLines, MaxTailLines)
 	}
+	if s.audit == nil {
+		return ContainerLogsResult{}, ErrAuditFailed
+	}
 
-	dialReq, _, err := s.resolver.ResolveServer(ctx, serverID)
+	dialReq, serverName, err := s.resolver.ResolveServer(ctx, serverID)
 	if err != nil {
 		return ContainerLogsResult{}, err
 	}
@@ -420,6 +456,23 @@ func (s *Service) ContainerLogs(ctx context.Context, serverID int64, rt, contain
 	if err != nil {
 		return ContainerLogsResult{}, err
 	}
+
+	outcome := audit.OutcomeSuccess
+	if res.ExitStatusMissing || res.ExitCode != 0 {
+		outcome = audit.OutcomeFailed
+	}
+	if err := s.recordAudit(userID, serverID, audit.ActionLogsSnapshotRead, outcome, map[string]any{
+		"server_id":   serverID,
+		"server_name": serverName,
+		"runtime":     rt,
+		"container":   container,
+		"tail":        tail,
+		"exit_code":   res.ExitCode,
+		"truncated":   res.Truncated,
+	}); err != nil {
+		return ContainerLogsResult{}, err
+	}
+
 	if res.ExitStatusMissing || res.ExitCode != 0 {
 		output := SanitizeOutput(string(res.Stdout))
 		return ContainerLogsResult{}, &ActionError{
@@ -437,6 +490,10 @@ func (s *Service) ContainerLogs(ctx context.Context, serverID int64, rt, contain
 }
 
 func (s *Service) recordAudit(userID, serverID int64, action, outcome string, metadata map[string]any) error {
+	return s.recordAuditWithCorr(userID, serverID, action, outcome, newCorrelationID(), metadata)
+}
+
+func (s *Service) recordAuditWithCorr(userID, serverID int64, action, outcome, correlationID string, metadata map[string]any) error {
 	if s.audit == nil {
 		return ErrAuditFailed
 	}
@@ -448,7 +505,7 @@ func (s *Service) recordAudit(userID, serverID int64, action, outcome string, me
 		ResourceType:  audit.ResourceTypeServer,
 		ResourceID:    &serverID,
 		Outcome:       outcome,
-		CorrelationID: newCorrelationID(),
+		CorrelationID: correlationID,
 		Metadata:      metadata,
 		CreatedAt:     s.now().UTC(),
 	}); err != nil {

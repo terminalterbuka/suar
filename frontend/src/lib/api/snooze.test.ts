@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { clearAlertSnooze, createAlertSnooze, listActiveAlertSnoozes } from './snooze';
 
 describe('alert snooze API client', () => {
-	it('lists active alert snoozes', async () => {
+	it('lists active alert snoozes and forwards X-Suar-Background: 1 when background=true', async () => {
 		const fetchMock = vi.fn().mockResolvedValue(
 			new Response(JSON.stringify({ snoozes: [{ id: 1, scopeType: 'server', targetId: 2 }] }), {
 				status: 200
@@ -10,7 +10,22 @@ describe('alert snooze API client', () => {
 		);
 		const res = await listActiveAlertSnoozes(fetchMock as unknown as typeof fetch);
 		expect(res).toHaveLength(1);
-		expect(fetchMock).toHaveBeenCalledWith('/api/v1/alerts/snoozes', { credentials: 'include' });
+		expect(fetchMock).toHaveBeenCalledWith(
+			'/api/v1/alerts/snoozes',
+			expect.objectContaining({ headers: expect.objectContaining({ Accept: 'application/json' }) })
+		);
+
+		fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ snoozes: [] }), { status: 200 }));
+		await listActiveAlertSnoozes(fetchMock as unknown as typeof fetch, { background: true });
+		expect(fetchMock).toHaveBeenLastCalledWith(
+			'/api/v1/alerts/snoozes',
+			expect.objectContaining({
+				headers: expect.objectContaining({
+					Accept: 'application/json',
+					'X-Suar-Background': '1'
+				})
+			})
+		);
 	});
 
 	it('creates a snooze with trimmed reason and nullable durationMinutes', async () => {
@@ -39,10 +54,10 @@ describe('alert snooze API client', () => {
 			new Response(JSON.stringify({ id: 5, clearedAt: '2026-12-23T01:00:00Z' }), { status: 200 })
 		);
 		await clearAlertSnooze(5, fetchMock as unknown as typeof fetch);
-		expect(fetchMock).toHaveBeenCalledWith('/api/v1/alerts/snoozes/5', {
-			method: 'DELETE',
-			credentials: 'include'
-		});
+		expect(fetchMock).toHaveBeenCalledWith(
+			'/api/v1/alerts/snoozes/5',
+			expect.objectContaining({ method: 'DELETE' })
+		);
 	});
 
 	it('throws on non-OK responses and handles missing snoozes array', async () => {

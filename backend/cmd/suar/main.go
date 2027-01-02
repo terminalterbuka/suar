@@ -188,6 +188,8 @@ func serve() error {
 		log.Info("audit startup recovery", "interrupted_log_streams_closed", recoveredLogs)
 	}
 
+	approvalsStore := approvals.NewStore(db)
+
 	// Interactive terminal registry (v0.4.0): atomic reservation,
 	// bounded output queues, watchdogs and audit open/close pairs.
 	registry := terminal.NewRegistry(terminal.Options{
@@ -195,7 +197,7 @@ func serve() error {
 		IdentityResolver: authIdentityResolver{authSvc},
 		ActivityRecorder: authSvc,
 		Audit:            auditStore,
-		Revalidator:      &terminalRevalidator{auth: authSvc, servers: serverSvc},
+		Revalidator:      &terminalRevalidator{auth: authSvc, servers: serverSvc, approvals: approvalsStore},
 		Log:              log,
 	})
 	terminalDialer := &sshTerminalDialer{servers: serverSvc, mgr: sshMgr}
@@ -465,7 +467,6 @@ func serve() error {
 	})
 	triageSvc.Start()
 	runbooksSvc.StartScheduler()
-	approvalsStore := approvals.NewStore(db)
 	approvalsSessions := approvals.NewSessionRegistry()
 	approvalsSweeper := approvals.NewSweeper(approvals.SweeperOptions{
 		Store: approvalsStore,
@@ -492,6 +493,7 @@ func serve() error {
 		Runbooks:      runbooksSvc,
 		Uptime:        serverStore,
 		Approvals:     approvalsStore,
+		Cipher:        v,
 		OnApprovalRequested: func(ctx context.Context, req approvals.ApprovalRequest) {
 			httpapi.PublishApprovalNotification(ctx, httpapi.Deps{
 				Log:           log,
@@ -537,6 +539,7 @@ func serve() error {
 		Health:         health.NewService(log, map[string]health.Pinger{"database": db}),
 		Auth:           authSvc,
 		OIDC:           oidcSvc,
+		TrustedOrigin:  cfg.TrustedOrigin,
 		TrustedProxies: cfg.TrustedProxies,
 		Servers:        serverSvc,
 		Organization:   organizationSvc,
@@ -596,6 +599,7 @@ func serve() error {
 			Store:    approvalsStore,
 			Sessions: approvalsSessions,
 			Audit:    auditStore,
+			Cipher:   v,
 		},
 		ServerBulk: &httpapi.ServerBulkDeps{
 			DB:    db,
@@ -664,6 +668,7 @@ func serve() error {
 		StopRunbooks:       runbooksSvc.Shutdown,
 		KillTerminal:       registry.KillAll,
 		KillLogs:           logsRegistry.KillAll,
+		CloseFiles:         filesSvc.Close,
 		CloseDB:            closeDB,
 		SkipDBClose:        skipDBClose,
 	})

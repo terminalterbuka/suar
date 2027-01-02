@@ -296,22 +296,23 @@ const sqlUpdateEndpointProbeSnapshot = `
 
 const sqlListRecentEndpointProbeResults = `
 	SELECT
-		id, probe_id, status, latency_ms, http_status,
-		tls_not_before, tls_not_after, tls_issuer, tls_subject,
-		tls_sans, tls_days_remaining, error_code, error_message,
-		in_maintenance, checked_at
-	FROM (
+		t.id, t.probe_id, t.status, t.latency_ms, t.http_status,
+		t.tls_not_before, t.tls_not_after, t.tls_issuer, t.tls_subject,
+		t.tls_sans, t.tls_days_remaining, t.error_code, t.error_message,
+		t.in_maintenance, t.checked_at
+	FROM (SELECT DISTINCT id FROM unnest($1::bigint[]) AS u(id)) AS ids
+	CROSS JOIN LATERAL (
 		SELECT
 			id, probe_id, status, latency_ms, http_status,
 			tls_not_before, tls_not_after, tls_issuer, tls_subject,
 			tls_sans, tls_days_remaining, error_code, error_message,
-			in_maintenance, checked_at,
-			ROW_NUMBER() OVER (PARTITION BY probe_id ORDER BY checked_at DESC, id DESC) AS rn
+			in_maintenance, checked_at
 		FROM endpoint_probe_results
-		WHERE probe_id = ANY($1)
-	) ranked
-	WHERE rn <= $2
-	ORDER BY probe_id, checked_at DESC, id DESC`
+		WHERE probe_id = ids.id
+		ORDER BY checked_at DESC, id DESC
+		LIMIT $2
+	) AS t
+	ORDER BY t.probe_id, t.checked_at DESC, t.id DESC`
 
 const sqlPruneEndpointProbeResults = `
 	DELETE FROM endpoint_probe_results

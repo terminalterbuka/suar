@@ -419,4 +419,62 @@ func TestBackupSelectiveExportAndVaultUnavailable(t *testing.T) {
 	if _, err := noVaultB.Restore(ctx, alertsRaw, passphrase, ConflictModeOverwrite, actor); !errors.Is(err, ErrVaultUnavailable) {
 		t.Fatalf("expected ErrVaultUnavailable on Restore without vault, got %v", err)
 	}
+
+	// HIGH-13: Nil audit fails closed on Restore BEFORE mutating database.
+	dbNoAudit := database.OpenTestDB(t)
+	noAuditStore := NewStore(dbNoAudit, newTestVault(t), nil, "3.6.1")
+	if _, err := noAuditStore.Restore(ctx, alertsRaw, passphrase, ConflictModeSkip, actor); !errors.Is(err, ErrAuditUnavailable) {
+		t.Fatalf("Restore with nil audit err = %v, want ErrAuditUnavailable", err)
+	}
+	var chCnt int
+	if err := dbNoAudit.QueryRowContext(ctx, `SELECT COUNT(*) FROM alert_channels`).Scan(&chCnt); err != nil || chCnt != 0 {
+		t.Fatalf("nil-audit Restore mutated DB: channels=%d err=%v", chCnt, err)
+	}
+
+	// HIGH-13: Export & Restore round-trip with newer v3.2-v3.5 security/auth alert conditions.
+	dbSec := database.OpenTestDB(t)
+	vSec := newTestVault(t)
+	seedFullSourceDB(t, ctx, dbSec, vSec)
+	now := time.Now().UTC()
+	var chID int64
+	if err := dbSec.QueryRowContext(ctx, `SELECT id FROM alert_channels LIMIT 1`).Scan(&chID); err != nil {
+		t.Fatal(err)
+	}
+	for _, rc := range []struct {
+		name string
+		cond string
+		th   *float64
+	}{
+		{"sec-drift", alerts.ConditionServerSecurityDrift, nil},
+		{"auth-anom", alerts.ConditionServerAuthAnomaly, nil},
+		{"auth-spike", alerts.ConditionServerAuthFailedSpike, floatPtr(50)},
+		{"tls-weak", alerts.ConditionProbeTLSWeak, nil},
+	} {
+		var rid int64
+		if err := dbSec.QueryRowContext(ctx, `
+			INSERT INTO alert_rules (name, enabled, severity, condition, threshold, consecutive_samples, cooldown_minutes, notify_on_resolve, scope_type, created_at, updated_at)
+			VALUES ($1, TRUE, 'critical', $2, $3, 1, 15, FALSE, 'all', $4, $4) RETURNING id`,
+			rc.name, rc.cond, rc.th, now).Scan(&rid); err != nil {
+			t.Fatalf("insert rule %s: %v", rc.name, err)
+		}
+		if _, err := dbSec.ExecContext(ctx, `INSERT INTO alert_rule_channels (rule_id, channel_id) VALUES ($1, $2)`, rid, chID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secStoreA := NewStore(dbSec, vSec, audit.NewStore(dbSec), "3.6.1")
+	secBundle, err := secStoreA.Export(ctx, ExportRequest{Selection: ExportSelection{Alerts: true}, Passphrase: passphrase}, actor)
+	if err != nil {
+		t.Fatalf("Export with v3.5 alert conditions failed: %v", err)
+	}
+	dbSecDest := database.OpenTestDB(t)
+	secStoreB := NewStore(dbSecDest, newTestVault(t), audit.NewStore(dbSecDest), "3.6.1")
+	secRes, err := secStoreB.Restore(ctx, secBundle, passphrase, ConflictModeSkip, actor)
+	if err != nil {
+		t.Fatalf("Restore with v3.5 alert conditions failed: %v", err)
+	}
+	if secRes.Created.AlertRules < 6 {
+		t.Fatalf("expected >=6 restored rules including security conditions, got %+v", secRes.Created)
+	}
 }
+
+func floatPtr(v float64) *float64 { return &v }

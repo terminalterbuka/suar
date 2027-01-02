@@ -4,6 +4,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -11,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -50,11 +52,38 @@ var (
 	ErrInvalidPassword = errors.New("password does not match")
 	// ErrMalformedHash is returned for hashes this package did not write.
 	ErrMalformedHash = errors.New("malformed password hash")
+	// ErrPasswordTooLong is returned when a password exceeds MaxPasswordLength.
+	ErrPasswordTooLong = errors.New("password exceeds maximum length")
 
 	hashParts = regexp.MustCompile(`^\$argon2id\$v=(\d+)\$m=(\d+),t=(\d+),p=(\d+)\$([A-Za-z0-9+/=]+)\$([A-Za-z0-9+/=]+)$`)
 
 	fastTestKDF atomic.Bool
+	argon2Sem   = newArgon2Semaphore()
 )
+
+func newArgon2Semaphore() chan struct{} {
+	n := runtime.GOMAXPROCS(0)
+	if n < 2 {
+		n = 2
+	}
+	if n > 4 {
+		n = 4
+	}
+	return make(chan struct{}, n)
+}
+
+func acquireArgon2(ctx context.Context) (func(), error) {
+	if ctx == nil {
+		argon2Sem <- struct{}{}
+		return func() { <-argon2Sem }, nil
+	}
+	select {
+	case argon2Sem <- struct{}{}:
+		return func() { <-argon2Sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 // EnableFastTestKDF lowers Argon2id cost to (m=8 MiB, t=1, p=1) for non-crypto
 // integration test fixtures. Production binaries never import package testing,
@@ -69,8 +98,17 @@ func EnableFastTestKDF() {
 // HashPassword derives an Argon2id hash in PHC string format. It never
 // returns the plaintext or an empty hash.
 func HashPassword(password string) (string, error) {
+	return HashPasswordContext(context.Background(), password)
+}
+
+// HashPasswordContext derives an Argon2id hash in PHC string format while
+// bounding concurrent memory-hard derivations via a package semaphore.
+func HashPasswordContext(ctx context.Context, password string) (string, error) {
 	if password == "" {
 		return "", errors.New("password must not be empty")
+	}
+	if len(password) > MaxPasswordLength {
+		return "", ErrPasswordTooLong
 	}
 	salt := make([]byte, argon2SaltLen)
 	if _, err := rand.Read(salt); err != nil {
@@ -84,6 +122,11 @@ func HashPassword(password string) (string, error) {
 		tCost = 1
 		par = 1
 	}
+	release, err := acquireArgon2(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	key := argon2.IDKey([]byte(password), salt, tCost, mem, par, argon2KeyLen)
 	return fmt.Sprintf(hashFormat,
 		argon2.Version, mem, tCost, par,
@@ -96,6 +139,12 @@ func HashPassword(password string) (string, error) {
 // Malformed hashes and malformed passwords never match; the comparison of
 // derived keys is constant time.
 func VerifyPassword(password, hash string) error {
+	return VerifyPasswordContext(context.Background(), password, hash)
+}
+
+// VerifyPasswordContext verifies password against hash while respecting the
+// Argon2id concurrency semaphore and context cancellation.
+func VerifyPasswordContext(ctx context.Context, password, hash string) error {
 	m := hashParts.FindStringSubmatch(hash)
 	if m == nil {
 		return ErrMalformedHash
@@ -124,6 +173,14 @@ func VerifyPassword(password, hash string) error {
 	if err != nil || len(want) < minArgon2KeyLen || len(want) > maxArgon2KeyLen {
 		return ErrMalformedHash
 	}
+	if len(password) > MaxPasswordLength {
+		return ErrInvalidPassword
+	}
+	release, err := acquireArgon2(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	got := argon2.IDKey([]byte(password), salt, uint32(timeCost), uint32(memory), uint8(parallel), uint32(len(want)))
 	if subtle.ConstantTimeCompare(got, want) != 1 {
 		return ErrInvalidPassword
@@ -138,12 +195,17 @@ var UsernamePattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{3,64}$`)
 // ValidUsername reports whether name is an acceptable username.
 func ValidUsername(name string) bool { return UsernamePattern.MatchString(name) }
 
-// MinPasswordLength is the minimum accepted password length.
-const MinPasswordLength = 8
+// MinPasswordLength and MaxPasswordLength bound accepted password lengths.
+const (
+	MinPasswordLength = 8
+	MaxPasswordLength = 1024
+)
 
-// ValidPassword reports whether password meets the minimum policy. Length
+// ValidPassword reports whether password meets the length policy. Length
 // is the only rule: composition requirements push users toward weaker,
 // predictable passwords.
 func ValidPassword(password string) bool {
-	return len(password) >= MinPasswordLength && strings.TrimSpace(password) == password
+	return len(password) >= MinPasswordLength &&
+		len(password) <= MaxPasswordLength &&
+		strings.TrimSpace(password) == password
 }

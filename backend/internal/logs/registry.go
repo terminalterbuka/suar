@@ -144,6 +144,22 @@ func (r *Registry) KillUser(userID int64) {
 	_ = r.killAndReap(context.Background(), r.userStreams(userID), CloseRevoked, ReasonLogout)
 }
 
+// KillServer terminates and reaps every active or opening stream targeting serverID.
+func (r *Registry) KillServer(serverID int64) {
+	if serverID <= 0 {
+		return
+	}
+	var matched []*StreamSession
+	for _, s := range r.allStreams() {
+		if s.serverID == serverID {
+			matched = append(matched, s)
+		}
+	}
+	if len(matched) > 0 {
+		_ = r.killAndReap(context.Background(), matched, CloseRevoked, string(RevocationServerGone))
+	}
+}
+
 // KillAll terminates and reaps all live log streams during server shutdown,
 // bounded by ctx.
 func (r *Registry) KillAll(ctx context.Context) error {

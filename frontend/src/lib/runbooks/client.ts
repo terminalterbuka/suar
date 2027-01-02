@@ -216,10 +216,17 @@ export function previewRunbookSchedule(
 	});
 }
 
-export function runNowRunbookSchedule(id: number, fetchFn: Fetch = fetch): Promise<RunDetail> {
-	return fetchApi<RunDetail>(`/runbook-schedules/${encodeURIComponent(id)}/run-now`, fetchFn, {
-		init: { method: 'POST' }
-	});
+export function runNowRunbookSchedule(
+	id: number,
+	fetchFn: Fetch = fetch
+): Promise<ExecuteRunbookResult> {
+	return fetchApi<ExecuteRunbookResult>(
+		`/runbook-schedules/${encodeURIComponent(id)}/run-now`,
+		fetchFn,
+		{
+			init: { method: 'POST' }
+		}
+	);
 }
 
 export function formatTriggerType(trigger?: RunbookTriggerType | string): string {

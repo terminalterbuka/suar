@@ -117,6 +117,17 @@ const (
 		  AND z.starts_at <= $1
 		  AND (z.expires_at IS NULL OR z.expires_at > $1)
 		ORDER BY z.created_at DESC, z.id DESC`
+
+	sqlSnoozeServerExistsScoped = `
+		SELECT EXISTS (
+			SELECT 1
+			FROM servers s
+			WHERE s.id = $1
+			  AND (
+				EXISTS (SELECT 1 FROM server_group_members sgm WHERE sgm.server_id = s.id AND sgm.group_id = ANY($2))
+				OR EXISTS (SELECT 1 FROM server_tag_members stm WHERE stm.server_id = s.id AND stm.tag_id = ANY($3))
+			  )
+		)`
 )
 
 // CreateSnooze validates target existence, supersedes any active snooze for the
@@ -127,6 +138,16 @@ func (s *Store) CreateSnooze(ctx context.Context, in CreateSnoozeInput) (AlertSn
 		return AlertSnooze{}, err
 	}
 
+	filter := auth.ScopeFilterFrom(ctx)
+	if !filter.Unrestricted {
+		if filter.IsEmpty() {
+			return AlertSnooze{}, ErrSnoozeNotFound
+		}
+		if in.ScopeType == SnoozeScopeGroup && !filter.HasGroup(in.TargetID) {
+			return AlertSnooze{}, ErrSnoozeNotFound
+		}
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return AlertSnooze{}, err
@@ -135,7 +156,19 @@ func (s *Store) CreateSnooze(ctx context.Context, in CreateSnoozeInput) (AlertSn
 
 	var exists bool
 	if in.ScopeType == SnoozeScopeServer {
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM servers WHERE id = $1)`, in.TargetID).Scan(&exists)
+		if filter.Unrestricted {
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM servers WHERE id = $1)`, in.TargetID).Scan(&exists)
+		} else {
+			gIDs := filter.GroupIDs
+			if gIDs == nil {
+				gIDs = []int64{}
+			}
+			tIDs := filter.TagIDs
+			if tIDs == nil {
+				tIDs = []int64{}
+			}
+			err = tx.QueryRowContext(ctx, sqlSnoozeServerExistsScoped, in.TargetID, gIDs, tIDs).Scan(&exists)
+		}
 	} else {
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM server_groups WHERE id = $1)`, in.TargetID).Scan(&exists)
 	}

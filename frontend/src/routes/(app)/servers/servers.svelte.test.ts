@@ -9,6 +9,7 @@ import {
 	getServerCapabilities,
 	listGroups,
 	listServers,
+	listTags,
 	revokeHostKey,
 	scanHostKey,
 	testServer,
@@ -89,7 +90,7 @@ vi.mock('$lib/api/servers-bulk', () => ({
 	bulkDeleteServers: vi.fn().mockResolvedValue({ affected: 1, serverIds: [42] })
 }));
 
-let mockParams: Record<string, string> = { id: '42' };
+const mockParams = $state<Record<string, string>>({ id: '42' });
 const testUrl = new URL('http://suar.test/servers');
 const defaultMockUser = {
 	id: 1,
@@ -101,13 +102,15 @@ const defaultMockUser = {
 		'servers.update',
 		'servers.delete',
 		'servers.connect',
+		'servers.organize',
+		'alerts.manage',
 		'ssh_keys.read'
 	],
 	accessScope: undefined as 'all' | 'restricted' | undefined,
 	allowedGroups: undefined as Array<{ id: number; name: string }> | undefined,
 	allowedTags: undefined as Array<{ id: number; name: string }> | undefined
 };
-let mockUser = { ...defaultMockUser };
+let mockUser = $state({ ...defaultMockUser });
 
 vi.mock('$app/state', () => ({
 	page: {
@@ -138,7 +141,8 @@ vi.mock('$lib/api/client', async (importOriginal) => {
 		testServer: vi.fn(),
 		getServerCapabilities: vi.fn(),
 		getFleetOverview: vi.fn().mockResolvedValue(null),
-		listGroups: vi.fn().mockResolvedValue([])
+		listGroups: vi.fn().mockResolvedValue([]),
+		listTags: vi.fn().mockResolvedValue([])
 	};
 });
 
@@ -190,9 +194,12 @@ const sampleCaps: Capability[] = [
 ];
 
 beforeEach(() => {
+	window.localStorage.removeItem('suar:servers:view-mode');
 	mockUser = { ...defaultMockUser };
 	vi.mocked(goto).mockReset();
 	vi.mocked(listServers).mockReset().mockResolvedValue([sampleServer]);
+	vi.mocked(listGroups).mockReset().mockResolvedValue([]);
+	vi.mocked(listTags).mockReset().mockResolvedValue([]);
 	vi.mocked(getServer).mockReset().mockResolvedValue(sampleServer);
 	vi.mocked(createServer).mockReset();
 	vi.mocked(updateServer).mockReset();
@@ -203,7 +210,7 @@ beforeEach(() => {
 	vi.mocked(testServer).mockReset();
 	vi.mocked(getServerCapabilities).mockReset().mockResolvedValue([]);
 	vi.mocked(listSSHKeys).mockReset().mockResolvedValue([sampleVaultKey]);
-	mockParams = { id: '42' };
+	mockParams.id = '42';
 });
 
 describe('servers inventory page', () => {
@@ -718,7 +725,7 @@ describe('edit server page', () => {
 		detailView.unmount();
 
 		// Edit page for bastion no longer locks the Jump Host editor in multi-hop mode.
-		mockParams = { id: '10' };
+		mockParams.id = '10';
 		vi.mocked(getServer).mockResolvedValue(bastion);
 		render(EditServer);
 		await waitFor(() => {
@@ -785,7 +792,7 @@ describe('edit server page', () => {
 
 	it('keeps single delete modal open and shows 409 jump_host_in_use message', async () => {
 		const msg = 'Cannot delete web-prod-01 (10.0.0.10) because it is still used as a jump host by: db-01.';
-		mockParams = { id: '42' };
+		mockParams.id = '42';
 		vi.mocked(getServer).mockResolvedValue(sampleServer);
 		vi.mocked(getServerCapabilities).mockResolvedValue([]);
 		vi.mocked(deleteServer).mockRejectedValueOnce(new ApiError(409, 'jump_host_in_use', msg));
@@ -913,5 +920,96 @@ describe('edit server page', () => {
 			);
 			expect(screen.getByRole('alert')).toHaveTextContent('at least 2 active administrators');
 		});
+	});
+
+	it('hides JIT policy controls for operators on create & edit and hides Bulk Snooze without alerts.manage', async () => {
+		mockUser = {
+			...defaultMockUser,
+			role: 'operator',
+			permissions: [
+				'servers.read',
+				'servers.create',
+				'servers.update',
+				'servers.connect',
+				'servers.organize',
+				'ssh_keys.read'
+			]
+		};
+		vi.mocked(getServer).mockResolvedValue({
+			...sampleServer,
+			jit_approval_required: true,
+			jit_max_duration_minutes: 30,
+			jit_enforce_for_admins: false
+		});
+		vi.mocked(updateServer).mockResolvedValueOnce(sampleServer);
+
+		const editView = render(EditServer);
+		await waitFor(() => expect(screen.getByDisplayValue('web-prod-01')).toBeTruthy());
+		expect(screen.queryByTestId('server-jit-policy-section')).toBeNull();
+
+		await fireEvent.input(screen.getByDisplayValue('web-prod-01'), {
+			target: { value: 'web-prod-renamed' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+		await waitFor(() => expect(vi.mocked(updateServer)).toHaveBeenCalledTimes(1));
+		const patchPayload = vi.mocked(updateServer).mock.calls[0]?.[1];
+		expect(patchPayload).not.toHaveProperty('jit_approval_required');
+		expect(patchPayload).not.toHaveProperty('jit_max_duration_minutes');
+		expect(patchPayload).not.toHaveProperty('jit_enforce_for_admins');
+		editView.unmount();
+
+		const newView = render(RegisterServer);
+		await waitFor(() => expect(screen.getByLabelText(/Server Name/i)).toBeTruthy());
+		expect(screen.queryByTestId('server-jit-policy-section')).toBeNull();
+		newView.unmount();
+
+		vi.mocked(listServers).mockResolvedValue([sampleServer]);
+		render(ServersList);
+		await waitFor(() => expect(screen.getByText('web-prod-01')).toBeTruthy());
+		await fireEvent.click(screen.getByTestId('server-select-42'));
+		expect(screen.getByRole('button', { name: 'Assign Group' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Manage Tags' })).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Snooze alerts' })).toBeNull();
+	});
+
+	it('reloads edit server form reactively when params.id changes and blocks viewer before fetching', async () => {
+		mockUser = { ...defaultMockUser, role: 'viewer', permissions: ['servers.read'] };
+		const deniedEdit = render(EditServer);
+		expect(screen.getByTestId('server-edit-access-denied')).toBeTruthy();
+		expect(vi.mocked(getServer)).not.toHaveBeenCalled();
+		deniedEdit.unmount();
+
+		const deniedCreate = render(RegisterServer);
+		expect(screen.getByTestId('server-create-access-denied')).toBeTruthy();
+		expect(vi.mocked(listServers)).not.toHaveBeenCalled();
+		deniedCreate.unmount();
+
+		mockUser = { ...defaultMockUser };
+		mockParams.id = '42';
+		const server99: ServerResponse = {
+			...sampleServer,
+			id: 99,
+			name: 'db-prod-99',
+			hostname: '10.0.0.99'
+		};
+		vi.mocked(getServer).mockImplementation(async (id) =>
+			id === 99 ? server99 : sampleServer
+		);
+
+		render(EditServer);
+		await waitFor(() => expect(screen.getByDisplayValue('web-prod-01')).toBeTruthy());
+		expect(vi.mocked(getServer)).toHaveBeenCalledWith(
+			42,
+			expect.anything(),
+			expect.objectContaining({ signal: expect.any(AbortSignal) })
+		);
+
+		mockParams.id = '99';
+		await waitFor(() => expect(screen.getByDisplayValue('db-prod-99')).toBeTruthy());
+		expect(vi.mocked(getServer)).toHaveBeenCalledWith(
+			99,
+			expect.anything(),
+			expect.objectContaining({ signal: expect.any(AbortSignal) })
+		);
 	});
 });

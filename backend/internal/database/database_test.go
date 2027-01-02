@@ -46,8 +46,43 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 44 || applied[0] != 1 || applied[43] != 44 {
-		t.Fatalf("applied = %v, want [1..44]", applied)
+	if len(applied) != 46 || applied[0] != 1 || applied[45] != 46 {
+		t.Fatalf("applied = %v, want [1..46]", applied)
+	}
+
+	// Verify 0046 performance indexes exist and the 3 redundant indexes were dropped.
+	var perfIdxCount int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM pg_indexes
+		WHERE schemaname = current_schema()
+		  AND indexname IN (
+			'idx_alert_deliveries_server_id',
+			'idx_alert_deliveries_rule_id',
+			'idx_alert_deliveries_channel_id',
+			'idx_alert_deliveries_rule_server_created',
+			'idx_alert_states_server_id',
+			'idx_runbook_run_targets_server_id',
+			'idx_runbook_runs_status_started',
+			'idx_alert_events_fired_id',
+			'idx_alert_events_rule_id',
+			'idx_approval_requests_created_id',
+			'idx_approval_requests_mcp_token_id',
+			'idx_in_app_notifications_rule_id',
+			'idx_auth_challenges_user_id',
+			'idx_audit_events_created_id'
+		  )`).Scan(&perfIdxCount); err != nil || perfIdxCount != 14 {
+		t.Fatalf("0046 performance index count = %d, err = %v, want 14", perfIdxCount, err)
+	}
+	var redundantIdxCount int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM pg_indexes
+		WHERE schemaname = current_schema()
+		  AND indexname IN (
+			'capabilities_server_id',
+			'idx_server_network_baselines_server_id',
+			'sessions_user_id'
+		  )`).Scan(&redundantIdxCount); err != nil || redundantIdxCount != 0 {
+		t.Fatalf("0046 redundant index count = %d, err = %v, want 0", redundantIdxCount, err)
 	}
 
 	var roleIdx int
@@ -477,6 +512,14 @@ func TestBuiltinMigrationsApplyAndAreIdempotent(t *testing.T) {
 		  AND table_name = 'approval_requests'`).Scan(&v360Table); err != nil || v360Table != 1 {
 		t.Fatalf("v360 approval_requests table count = %d, err = %v, want 1", v360Table, err)
 	}
+	var v361PayloadEncCol int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.columns
+		WHERE table_schema = current_schema()
+		  AND table_name = 'approval_requests'
+		  AND column_name = 'payload_enc'`).Scan(&v361PayloadEncCol); err != nil || v361PayloadEncCol != 1 {
+		t.Fatalf("v361 approval_requests.payload_enc column count = %d, err = %v, want 1", v361PayloadEncCol, err)
+	}
 }
 
 func TestMigrateAppliesInOrderAndRollsBackFailures(t *testing.T) {
@@ -560,8 +603,8 @@ func TestMigrateConcurrentAdvisoryLock(t *testing.T) {
 	for n := range appliedCounts {
 		totalApplied += n
 	}
-	if totalApplied != 44 {
-		t.Fatalf("total applied across concurrent runners = %d, want 44", totalApplied)
+	if totalApplied != 46 {
+		t.Fatalf("total applied across concurrent runners = %d, want 46", totalApplied)
 	}
 }
 
@@ -581,8 +624,8 @@ func TestUpgradeFromV012Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 43 || applied[0] != 2 || applied[42] != 44 {
-		t.Fatalf("applied = %v, want [2..44]", applied)
+	if len(applied) != 45 || applied[0] != 2 || applied[44] != 46 {
+		t.Fatalf("applied = %v, want [2..46]", applied)
 	}
 
 	if _, err := db.Exec(`INSERT INTO users (username, password_hash, role, created_at, updated_at)
@@ -635,11 +678,11 @@ func TestUpgradeFromV021Database(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if len(applied) != 42 || applied[0] != 3 || applied[41] != 44 {
-		t.Fatalf("applied = %v, want [3..44]", applied)
+	if len(applied) != 44 || applied[0] != 3 || applied[43] != 46 {
+		t.Fatalf("applied = %v, want [3..46]", applied)
 	}
-	if v, _ := CurrentVersion(ctx, db); v != 44 {
-		t.Fatalf("current version = %d, want 44", v)
+	if v, _ := CurrentVersion(ctx, db); v != 46 {
+		t.Fatalf("current version = %d, want 46", v)
 	}
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil || n != 1 {

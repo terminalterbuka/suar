@@ -556,6 +556,20 @@ describe('background polling header and session expiry hooks', () => {
 		expect(init?.headers).toMatchObject({ 'X-Suar-Background': '1' });
 	});
 
+	it('preserves Headers instances and tuple headers without dropping entries in fetchApi', async () => {
+		const fetchFn = vi.fn(async () => jsonResponse(200, { ok: true }));
+		const h = new Headers();
+		h.set('X-Suar-Background', '1');
+		h.set('X-Custom-Token', 'abc123');
+		await fetchApi('/servers', fetchFn as unknown as Fetch, { init: { headers: h } });
+		const init = (fetchFn.mock.calls.at(0) as unknown as [string, RequestInit] | undefined)?.[1];
+		expect(init?.headers).toMatchObject({
+			Accept: 'application/json',
+			'x-suar-background': '1',
+			'x-custom-token': 'abc123'
+		});
+	});
+
 	it('fires unauthorized handler only for 401 unauthorized on protected paths, and tracks interactive activity', async () => {
 		const onUnauth = vi.fn();
 		const onActivity = vi.fn();

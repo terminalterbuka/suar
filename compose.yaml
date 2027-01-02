@@ -17,8 +17,10 @@ services:
       - suar-pgdata:/var/lib/postgresql/data
     networks:
       - suar-internal
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${SUAR_POSTGRES_USER:-suar} -d ${SUAR_POSTGRES_DB:-suar}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -61,6 +63,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    stop_grace_period: 25s
     healthcheck:
       test: ["CMD", "/usr/local/bin/suar", "healthcheck"]
       interval: 30s

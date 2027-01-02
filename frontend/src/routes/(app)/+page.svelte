@@ -121,10 +121,11 @@
 		return map;
 	});
 
-	async function refreshSnoozes() {
+	async function refreshSnoozes(options: { background?: boolean } = {}) {
+		const reqOpts = options.background ? { background: true } : undefined;
 		const [snoozes, summary] = await Promise.all([
-			canReadAlerts ? listActiveAlertSnoozes().catch(() => []) : Promise.resolve([]),
-			getStorageSummary().catch(() => null)
+			canReadAlerts ? listActiveAlertSnoozes(fetch, reqOpts).catch(() => []) : Promise.resolve([]),
+			getStorageSummary(fetch, reqOpts).catch(() => null)
 		]);
 		activeSnoozes = snoozes;
 		if (summary) storageItems = summary.items;
@@ -440,7 +441,7 @@
 		refreshTimer = setInterval(() => {
 			if (!autoRefresh || document.hidden || loading || backgroundRefreshing || managerOpen) return;
 			void fetchFleet({ background: true });
-			void refreshSnoozes();
+			void refreshSnoozes({ background: true });
 		}, AUTO_REFRESH_INTERVAL_MS);
 	});
 

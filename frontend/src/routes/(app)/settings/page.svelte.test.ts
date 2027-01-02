@@ -131,6 +131,13 @@ beforeEach(() => {
 
 describe('settings page', () => {
 	it('shows service health, simplified application information, and omits Appearance section', async () => {
+		mocks.user = {
+			id: 1,
+			username: 'admin',
+			role: 'admin',
+			createdAt: '2026-11-01T00:00:00Z',
+			permissions: ['settings.manage']
+		};
 		mocks.url = new URL('http://localhost/settings?section=system');
 		render(Settings);
 		expect(screen.getByRole('heading', { name: 'Settings' })).toBeTruthy();
@@ -213,7 +220,22 @@ describe('settings page', () => {
 		expect(confirmInput.value).toBe('');
 	});
 
+	it('fails closed on admin settings section when currentUser is null (MED-14)', () => {
+		mocks.user = null;
+		mocks.url = new URL('http://localhost/settings?section=system');
+		render(Settings);
+		expect(screen.queryByTestId('settings-nav-system')).toBeNull();
+		expect(screen.queryByRole('heading', { name: 'Service & Health' })).toBeNull();
+	});
+
 	it('shows 401 invalid_credentials error inline without overwriting health or redirecting', async () => {
+		mocks.user = {
+			id: 1,
+			username: 'admin',
+			role: 'admin',
+			createdAt: '2026-11-01T00:00:00Z',
+			permissions: ['settings.manage']
+		};
 		vi.mocked(changeOwnPassword).mockRejectedValue(
 			new ApiError(401, 'invalid_credentials', 'Current password is incorrect.')
 		);

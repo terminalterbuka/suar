@@ -3,6 +3,7 @@ package files
 import (
 	"context"
 	"io"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -127,4 +128,49 @@ func TestIsStaleConnError(t *testing.T) {
 	if isStaleConnError(ErrNotFound) {
 		t.Fatal("did not expect ErrNotFound to be treated as stale")
 	}
+}
+
+func TestSessionPool_ConcurrentAcquireReleaseEvictAndInvalidate(t *testing.T) {
+	pool := NewSessionPool(PoolOptions{
+		IdleTTL:      5 * time.Millisecond,
+		ReapInterval: 2 * time.Millisecond,
+		MaxPerUser:   2,
+		MaxTotal:     4,
+	})
+	defer pool.Close()
+
+	opener := func(_ context.Context) (*sftp.Client, func() error, error) {
+		return nil, func() error { return nil }, nil
+	}
+	keys := []poolKey{
+		{userID: 1, serverID: 10, fingerprint: "fp1"},
+		{userID: 1, serverID: 11, fingerprint: "fp2"},
+		{userID: 2, serverID: 10, fingerprint: "fp1"},
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				k := keys[(idx+i)%len(keys)]
+				_, rel, _, err := pool.Acquire(context.Background(), k, opener)
+				if err != nil {
+					return
+				}
+				rel(i%9 == 0)
+			}
+		}(g)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			pool.evictExpired()
+			pool.InvalidateUser(1)
+			pool.InvalidateServer(10)
+		}
+	}()
+	wg.Wait()
 }

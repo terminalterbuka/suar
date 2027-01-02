@@ -15,6 +15,8 @@ import {
 	updateTag,
 	type FleetOverviewResponse
 } from '$lib/api/client';
+import { listActiveAlertSnoozes } from '$lib/api/snooze';
+import { getStorageSummary } from '$lib/api/storage';
 import type { FleetQueryParams } from '$lib/fleet/types';
 import { formatLocalTime, formatUtcTime } from '$lib/utils/datetime';
 import Fleet from './+page.svelte';
@@ -48,6 +50,20 @@ vi.mock('$app/navigation', () => ({
 	goto: vi.fn(),
 	afterNavigate: vi.fn((cb: () => void | Promise<void>) => { mocks.afterNavigate = cb; })
 }));
+vi.mock('$lib/api/snooze', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/api/snooze')>();
+	return {
+		...actual,
+		listActiveAlertSnoozes: vi.fn().mockResolvedValue([])
+	};
+});
+vi.mock('$lib/api/storage', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/api/storage')>();
+	return {
+		...actual,
+		getStorageSummary: vi.fn().mockResolvedValue({ items: [] })
+	};
+});
 vi.mock('$lib/api/client', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/api/client')>();
 	return {
@@ -135,6 +151,8 @@ beforeEach(() => {
 	vi.mocked(listGroups).mockResolvedValue([{ id: 1, name: 'prod', description: null, createdAt: 't', updatedAt: 't' }]);
 	vi.mocked(listTags).mockResolvedValue([{ id: 2, name: 'linux', createdAt: 't' }]);
 	vi.mocked(getFleetOverview).mockResolvedValue(makeResponse());
+	vi.mocked(listActiveAlertSnoozes).mockReset().mockResolvedValue([]);
+	vi.mocked(getStorageSummary).mockReset().mockResolvedValue({ items: [] } as never);
 });
 
 describe('fleet loading states', () => {
@@ -852,6 +870,7 @@ describe('fleet tab-aware auto-refresh', () => {
 	});
 
 	it('refreshes in the background every 30s without clearing rows or search input', async () => {
+		mocks.user = { permissions: ['servers.read', 'alerts.read'] };
 		render(Fleet);
 		await navigateTo();
 		await waitFor(() => expect(screen.getByText('web-01')).toBeTruthy());
@@ -872,6 +891,14 @@ describe('fleet tab-aware auto-refresh', () => {
 		expect(vi.mocked(getFleetOverview)).toHaveBeenLastCalledWith(
 			expect.anything(),
 			undefined,
+			expect.objectContaining({ background: true })
+		);
+		expect(vi.mocked(listActiveAlertSnoozes)).toHaveBeenLastCalledWith(
+			expect.anything(),
+			expect.objectContaining({ background: true })
+		);
+		expect(vi.mocked(getStorageSummary)).toHaveBeenLastCalledWith(
+			expect.anything(),
 			expect.objectContaining({ background: true })
 		);
 	});

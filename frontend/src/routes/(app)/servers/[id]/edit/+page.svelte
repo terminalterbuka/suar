@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy } from 'svelte';
 	import { AlertCircle, ArrowLeft, CheckCircle2, Key, Loader2, Lock, ShieldCheck } from '@lucide/svelte';
 	import * as Card from '$lib/components/ui/card';
 	import { Button } from '$lib/components/ui/button';
@@ -41,8 +41,10 @@
 	import type { SSHKey } from '$lib/ssh-keys/types';
 
 	const serverId = $derived(Number(page.params.id));
-	const canUpdate = $derived(hasPermission(page.data?.user, 'servers.update'));
-	const canOrganize = $derived(hasPermission(page.data?.user, 'servers.organize'));
+	const currentUser = $derived(page.data?.user ?? null);
+	const canUpdate = $derived(hasPermission(currentUser, 'servers.update'));
+	const canOrganize = $derived(hasPermission(currentUser, 'servers.organize'));
+	const isAdmin = $derived(currentUser?.role === 'admin');
 
 	let server = $state<ServerResponse | null>(null);
 	let loading = $state(true);
@@ -132,22 +134,69 @@
 		}
 	});
 
+	let loadSeq = 0;
+	let loadController: AbortController | null = null;
+	let destroyed = false;
+
 	onDestroy(() => {
+		destroyed = true;
+		loadSeq++;
+		loadController?.abort();
 		vaultSeq++;
 		vaultController?.abort();
 	});
 
 	const authMethodChanged = $derived(authMethod !== originalAuthMethod);
 
-	async function load() {
+	function resetFormForServerSwitch(): void {
+		server = null;
+		formError = null;
+		fieldErrors = {};
+		orgError = null;
+		name = '';
+		hostname = '';
+		port = 22;
+		username = '';
+		authMethod = 'ssh_key';
+		originalAuthMethod = 'ssh_key';
+		password = '';
+		privateKeyPEM = '';
+		passphrase = '';
+		selectedSSHKeyId = '';
+		originalSSHKeyId = null;
+		jumpHostIds = [''];
+		originalJumpHostIds = [];
+		powerMode = 'auto';
+		originalPowerMode = 'auto';
+		hiddenFromFleet = false;
+		originalHiddenFromFleet = false;
+		jitApprovalRequired = false;
+		originalJitApprovalRequired = false;
+		jitMaxDurationMinutes = 60;
+		originalJitMaxDurationMinutes = 60;
+		jitEnforceForAdmins = false;
+		originalJitEnforceForAdmins = false;
+		idleWattsInput = '';
+		originalIdleWatts = null;
+		maxWattsInput = '';
+		originalMaxWatts = null;
+		selectedGroupIds = [];
+		originalGroupIds = [];
+		selectedTagIds = [];
+		originalTagIds = [];
+	}
+
+	async function loadForServer(targetServerId: number, signal: AbortSignal) {
+		const seq = ++loadSeq;
 		loading = true;
 		formError = null;
 		try {
 			const [s, allServers, overview] = await Promise.all([
-				getServer(serverId),
-				listServers().catch(() => [] as ServerResponse[]),
-				getServerOverview(serverId).catch(() => null)
+				getServer(targetServerId, fetch, { signal }),
+				listServers(fetch, { signal }).catch(() => [] as ServerResponse[]),
+				getServerOverview(targetServerId, fetch, { signal }).catch(() => null)
 			]);
+			if (signal.aborted || destroyed || seq !== loadSeq || targetServerId !== serverId) return;
 			server = s;
 			availableServers = allServers;
 			if (overview) {
@@ -174,10 +223,15 @@
 			}
 			if (canOrganize) {
 				try {
-					const [g, t] = await Promise.all([listGroups(), listTags()]);
+					const [g, t] = await Promise.all([
+						listGroups(fetch, { signal }),
+						listTags(fetch, { signal })
+					]);
+					if (signal.aborted || destroyed || seq !== loadSeq || targetServerId !== serverId) return;
 					availableGroups = g;
 					availableTags = t;
 				} catch (e) {
+					if (signal.aborted || (e instanceof ApiError && e.code === 'aborted')) return;
 					orgError = e instanceof ApiError ? e.message : 'Failed to load groups and tags.';
 				}
 			}
@@ -212,15 +266,43 @@
 			maxWattsInput = s.maxWatts != null ? String(s.maxWatts) : '';
 			originalMaxWatts = s.maxWatts ?? null;
 		} catch (e) {
+			if (signal.aborted || destroyed || seq !== loadSeq || targetServerId !== serverId) return;
+			if (e instanceof ApiError && e.code === 'aborted') return;
 			if (e instanceof ApiError && e.status === 401) {
 				await goto('/login?reason=expired');
 				return;
 			}
 			formError = e instanceof ApiError ? e.message : 'Failed to load server.';
 		} finally {
-			loading = false;
+			if (!signal.aborted && !destroyed && seq === loadSeq && targetServerId === serverId) {
+				loading = false;
+			}
 		}
 	}
+
+	$effect(() => {
+		const targetServerId = serverId;
+		const allowUpdate = !currentUser || canUpdate;
+		resetFormForServerSwitch();
+		loadController?.abort();
+
+		if (!allowUpdate) {
+			loading = false;
+			return;
+		}
+		if (!Number.isFinite(targetServerId) || targetServerId <= 0) {
+			loading = false;
+			formError = 'Invalid server ID.';
+			return;
+		}
+
+		const controller = new AbortController();
+		loadController = controller;
+		void loadForServer(targetServerId, controller.signal);
+		return () => {
+			controller.abort();
+		};
+	});
 
 	function validate(): boolean {
 		const errors: Record<string, string> = {};
@@ -264,7 +346,10 @@
 			}
 		}
 
-		if (jitApprovalRequired || jitEnforceForAdmins || Number(jitMaxDurationMinutes) !== originalJitMaxDurationMinutes) {
+		if (
+			isAdmin &&
+			(jitApprovalRequired || jitEnforceForAdmins || Number(jitMaxDurationMinutes) !== originalJitMaxDurationMinutes)
+		) {
 			const dur = Number(jitMaxDurationMinutes);
 			if (!Number.isInteger(dur) || dur < 5 || dur > 480) {
 				errors.jitMaxDurationMinutes = 'Max JIT duration must be between 5 and 480 minutes.';
@@ -278,6 +363,8 @@
 	async function handleSubmit(event: SubmitEvent) {
 		event.preventDefault();
 		formError = null;
+		const submitServerId = serverId;
+		if (!server || server.id !== submitServerId) return;
 
 		if (!validate()) {
 			return;
@@ -300,14 +387,18 @@
 			jumpHostIds: chainChanged ? nextChain : undefined,
 			powerMode: powerMode !== originalPowerMode ? powerMode : undefined,
 			hiddenFromFleet: hiddenFromFleet !== originalHiddenFromFleet ? hiddenFromFleet : undefined,
-			jit_approval_required:
-				jitApprovalRequired !== originalJitApprovalRequired ? jitApprovalRequired : undefined,
-			jit_max_duration_minutes:
-				Number(jitMaxDurationMinutes) !== originalJitMaxDurationMinutes
-					? Number(jitMaxDurationMinutes)
-					: undefined,
-			jit_enforce_for_admins:
-				jitEnforceForAdmins !== originalJitEnforceForAdmins ? jitEnforceForAdmins : undefined,
+			...(isAdmin
+				? {
+						jit_approval_required:
+							jitApprovalRequired !== originalJitApprovalRequired ? jitApprovalRequired : undefined,
+						jit_max_duration_minutes:
+							Number(jitMaxDurationMinutes) !== originalJitMaxDurationMinutes
+								? Number(jitMaxDurationMinutes)
+								: undefined,
+						jit_enforce_for_admins:
+							jitEnforceForAdmins !== originalJitEnforceForAdmins ? jitEnforceForAdmins : undefined
+					}
+				: {}),
 			idleWatts: nextIdleWatts !== originalIdleWatts ? nextIdleWatts : undefined,
 			maxWatts: nextMaxWatts !== originalMaxWatts ? nextMaxWatts : undefined
 		};
@@ -331,21 +422,24 @@
 			a.length === b.length && a.every((id) => b.includes(id));
 
 		try {
-			await updateServer(serverId, patch);
+			await updateServer(submitServerId, patch);
+			if (submitServerId !== serverId || destroyed) return;
 			if (canOrganize) {
 				const tasks: Promise<unknown>[] = [];
 				if (!sameSet(selectedGroupIds, originalGroupIds)) {
-					tasks.push(replaceServerGroups(serverId, selectedGroupIds));
+					tasks.push(replaceServerGroups(submitServerId, selectedGroupIds));
 				}
 				if (!sameSet(selectedTagIds, originalTagIds)) {
-					tasks.push(replaceServerTags(serverId, selectedTagIds));
+					tasks.push(replaceServerTags(submitServerId, selectedTagIds));
 				}
 				if (tasks.length > 0) {
 					await Promise.all(tasks);
 				}
 			}
-			await goto(`/servers/${serverId}`);
+			if (submitServerId !== serverId || destroyed) return;
+			await goto(`/servers/${submitServerId}`);
 		} catch (e) {
+			if (submitServerId !== serverId || destroyed) return;
 			if (isSoloAdminLockoutError(e)) {
 				formError =
 					'Cannot enable "Enforce for Admins": at least 2 active administrators are required to prevent lockout.';
@@ -355,11 +449,11 @@
 				formError = 'Failed to update server.';
 			}
 		} finally {
-			submitting = false;
+			if (submitServerId === serverId && !destroyed) {
+				submitting = false;
+			}
 		}
 	}
-
-	onMount(load);
 </script>
 
 <svelte:head>
@@ -391,7 +485,21 @@
 		</div>
 	{/if}
 
-	{#if loading && !server}
+	{#if currentUser && !canUpdate}
+		<div
+			role="alert"
+			data-testid="server-edit-access-denied"
+			class="flex flex-col items-start gap-3 rounded-lg border border-border bg-card p-6 text-sm"
+		>
+			<div class="flex items-center gap-2 font-medium text-foreground">
+				<AlertCircle class="size-4 text-destructive" aria-hidden="true" />
+				<span>You do not have permission to edit servers.</span>
+			</div>
+			<Button variant="outline" size="sm" onclick={() => goto('/servers')}>
+				Back to servers
+			</Button>
+		</div>
+	{:else if loading && !server}
 		<Card.Root>
 			<Card.Content class="flex items-center justify-center py-16">
 				<div class="flex items-center gap-2 text-sm text-muted-foreground">
@@ -744,62 +852,64 @@
 						</div>
 					{/if}
 
-					<div class="space-y-3 rounded-md border border-border bg-muted/20 p-4" data-testid="server-jit-policy-section">
-						<div class="space-y-0.5">
-							<p class="text-sm font-medium text-foreground">Just-in-Time Access Policy</p>
-							<p class="text-xs text-muted-foreground">
-								Require time-bounded administrator approval before WebSSH, SFTP write, or runbook execution on this server.
-							</p>
-						</div>
-
-						<label class="flex items-center gap-2 text-sm text-foreground">
-							<input
-								type="checkbox"
-								bind:checked={jitApprovalRequired}
-								disabled={submitting}
-								data-testid="server-jit-required-toggle"
-								class="size-4 rounded border border-input accent-primary"
-							/>
-							<span>Require JIT Approval</span>
-						</label>
-
-						<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-							<div class="space-y-1.5">
-								<label for="edit-jit-max-duration" class="text-xs font-medium text-foreground">
-									Max JIT Duration (minutes)
-								</label>
-								<input
-									id="edit-jit-max-duration"
-									type="number"
-									min={5}
-									max={480}
-									bind:value={jitMaxDurationMinutes}
-									disabled={submitting}
-									data-testid="server-jit-max-duration"
-									class="flex h-8 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs tabular-nums text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
-								/>
-								{#if fieldErrors.jitMaxDurationMinutes}
-									<p class="text-xs text-destructive">{fieldErrors.jitMaxDurationMinutes}</p>
-								{/if}
-							</div>
-
-							<div class="space-y-1.5 pt-1">
-								<label class="flex items-center gap-2 text-xs font-medium text-foreground">
-									<input
-										type="checkbox"
-										bind:checked={jitEnforceForAdmins}
-										disabled={submitting}
-										data-testid="server-jit-enforce-admins-toggle"
-										class="size-3.5 rounded border border-input accent-primary"
-									/>
-									<span>Enforce for Admins</span>
-								</label>
-								<p class="text-[11px] text-muted-foreground">
-									Requires at least 2 active administrators to avoid locking out the instance.
+					{#if isAdmin}
+						<div class="space-y-3 rounded-md border border-border bg-muted/20 p-4" data-testid="server-jit-policy-section">
+							<div class="space-y-0.5">
+								<p class="text-sm font-medium text-foreground">Just-in-Time Access Policy</p>
+								<p class="text-xs text-muted-foreground">
+									Require time-bounded administrator approval before WebSSH, SFTP write, or runbook execution on this server.
 								</p>
 							</div>
+
+							<label class="flex items-center gap-2 text-sm text-foreground">
+								<input
+									type="checkbox"
+									bind:checked={jitApprovalRequired}
+									disabled={submitting}
+									data-testid="server-jit-required-toggle"
+									class="size-4 rounded border border-input accent-primary"
+								/>
+								<span>Require JIT Approval</span>
+							</label>
+
+							<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+								<div class="space-y-1.5">
+									<label for="edit-jit-max-duration" class="text-xs font-medium text-foreground">
+										Max JIT Duration (minutes)
+									</label>
+									<input
+										id="edit-jit-max-duration"
+										type="number"
+										min={5}
+										max={480}
+										bind:value={jitMaxDurationMinutes}
+										disabled={submitting}
+										data-testid="server-jit-max-duration"
+										class="flex h-8 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs tabular-nums text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+									/>
+									{#if fieldErrors.jitMaxDurationMinutes}
+										<p class="text-xs text-destructive">{fieldErrors.jitMaxDurationMinutes}</p>
+									{/if}
+								</div>
+
+								<div class="space-y-1.5 pt-1">
+									<label class="flex items-center gap-2 text-xs font-medium text-foreground">
+										<input
+											type="checkbox"
+											bind:checked={jitEnforceForAdmins}
+											disabled={submitting}
+											data-testid="server-jit-enforce-admins-toggle"
+											class="size-3.5 rounded border border-input accent-primary"
+										/>
+										<span>Enforce for Admins</span>
+									</label>
+									<p class="text-[11px] text-muted-foreground">
+										Requires at least 2 active administrators to avoid locking out the instance.
+									</p>
+								</div>
+							</div>
 						</div>
-					</div>
+					{/if}
 				</Card.Content>
 				<Card.Footer class="flex items-center justify-between border-t border-border px-6 py-4">
 					<Button type="button" variant="outline" size="sm" onclick={() => goto(`/servers/${serverId}`)} disabled={submitting}>

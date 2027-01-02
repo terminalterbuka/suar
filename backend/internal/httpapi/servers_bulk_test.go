@@ -240,6 +240,54 @@ func TestServerBulkEndpointsLifecycleRBACAndAudit(t *testing.T) {
 		t.Fatal("expected bulk visibility audit event")
 	}
 
+	// HIGH-04: operator receives 403 on bulk/snooze (requires alerts.manage).
+	if rec := f.post("/api/v1/servers/bulk/snooze", map[string]any{
+		"serverIds":       []int64{f.s1},
+		"durationMinutes": 30,
+		"reason":          "operator attempt",
+	}); rec.Code != http.StatusForbidden {
+		t.Fatalf("operator bulk/snooze = %d, want 403", rec.Code)
+	}
+
+	// HIGH-04: scoped operator receives 404 when assigning out-of-scope group or tag in bulk/group & bulk/tags.
+	if rec := f.post("/api/v1/servers/bulk/group", map[string]any{
+		"serverIds": []int64{f.s1},
+		"groupId":   f.g2,
+	}); rec.Code != http.StatusNotFound {
+		t.Fatalf("scoped operator bulk/group out-of-scope group = %d, want 404 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if rec := f.post("/api/v1/servers/bulk/tags", map[string]any{
+		"serverIds": []int64{f.s1},
+		"addTagIds": []int64{f.t2},
+	}); rec.Code != http.StatusNotFound {
+		t.Fatalf("scoped operator bulk/tags out-of-scope addTag = %d, want 404 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if rec := f.post("/api/v1/servers/bulk/tags", map[string]any{
+		"serverIds":    []int64{f.s1},
+		"removeTagIds": []int64{f.t2},
+	}); rec.Code != http.StatusNotFound {
+		t.Fatalf("scoped operator bulk/tags out-of-scope removeTag = %d, want 404 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// HIGH-04: scoped bulk/group clear preserves out-of-scope group memberships on s1.
+	if _, err := f.db.ExecContext(ctx, `INSERT INTO server_group_members (server_id, group_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, f.s1, f.g2); err != nil {
+		t.Fatal(err)
+	}
+	if rec := f.post("/api/v1/servers/bulk/group", map[string]any{
+		"serverIds": []int64{f.s1},
+		"groupId":   nil,
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("scoped operator bulk/group clear = %d %s", rec.Code, rec.Body.String())
+	}
+	var g2StillPresent bool
+	if err := f.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM server_group_members WHERE server_id = $1 AND group_id = $2)`, f.s1, f.g2).Scan(&g2StillPresent); err != nil || !g2StillPresent {
+		t.Fatalf("scoped bulk/group must preserve out-of-scope group g2: present=%v err=%v", g2StillPresent, err)
+	}
+	// Restore s1 in g1 so subsequent scoped operator assertions on s1 remain in scope.
+	if _, err := f.db.ExecContext(ctx, `INSERT INTO server_group_members (server_id, group_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, f.s1, f.g1); err != nil {
+		t.Fatal(err)
+	}
+
 	// 4. Audit failure rolls back transaction -> 503 audit_unavailable
 	f.audit.fail = true
 	if rec := f.post("/api/v1/servers/bulk/fleet-visibility", map[string]any{

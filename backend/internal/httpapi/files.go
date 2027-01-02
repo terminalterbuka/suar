@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"suar/internal/approvals"
 	"suar/internal/authz"
@@ -222,6 +223,9 @@ func handleFilesDownload(d Deps) http.HandlerFunc {
 		}
 		defer func() { _ = dl.Reader.Close() }()
 
+		rc := http.NewResponseController(w)
+		_ = rc.SetWriteDeadline(time.Time{})
+
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, dl.Filename))
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -248,6 +252,10 @@ func handleFilesUpload(d Deps) http.HandlerFunc {
 		if _, allowed := checkServerJITAccess(w, r, d, id, approvals.CapabilitySFTPWrite); !allowed {
 			return
 		}
+
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Time{})
+		_ = rc.SetWriteDeadline(time.Time{})
 
 		r.Body = http.MaxBytesReader(w, r.Body, files.MaxTransferBytes+maxUploadHeaderOverhd)
 		mr, err := r.MultipartReader()

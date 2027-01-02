@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"suar/internal/auth"
 )
 
 const (
@@ -72,6 +74,10 @@ var (
 	ErrConflict = errors.New("runbook state conflict")
 	// ErrForbidden is returned when a scoped caller lacks access to the target servers.
 	ErrForbidden = errors.New("insufficient server scope")
+	// ErrApprovalRequired is returned when execution requires HITL or JIT approval.
+	ErrApprovalRequired = errors.New("runbook execution requires human or JIT approval")
+	// ErrPayloadModified is returned when a runbook script or interpreter changed after approval.
+	ErrPayloadModified = errors.New("runbook payload changed after approval")
 	// ErrAuditUnavailable is returned when a fail-closed audit write fails.
 	ErrAuditUnavailable = errors.New("audit logging unavailable")
 	// ErrShuttingDown is returned when new executions are rejected during shutdown.
@@ -107,6 +113,7 @@ func classifyDBError(err error) error {
 type Actor struct {
 	ID       int64
 	Username string
+	Role     auth.Role
 }
 
 // ParameterDef defines one typed parameter accepted by a runbook.
@@ -269,11 +276,13 @@ type UpdateRequest struct {
 
 // ExecuteRequest configures a fleet execution of an existing runbook.
 type ExecuteRequest struct {
-	ScopeType       string            `json:"scopeType"`
-	ScopeID         *int64            `json:"scopeId"`
-	ServerIDs       []int64           `json:"serverIds"`
-	ParameterValues map[string]string `json:"parameters"`
-	ApprovalReason  string            `json:"approval_reason,omitempty"`
+	ScopeType           string            `json:"scopeType"`
+	ScopeID             *int64            `json:"scopeId"`
+	ServerIDs           []int64           `json:"serverIds"`
+	ParameterValues     map[string]string `json:"parameters"`
+	ApprovalReason      string            `json:"approval_reason,omitempty"`
+	ExpectedScript      *string           `json:"-"`
+	ExpectedInterpreter *string           `json:"-"`
 }
 
 // ResolvedTarget captures one effective target server and its JIT policy for
@@ -293,5 +302,6 @@ type ExecutePreflight struct {
 	ScopeType      string
 	ScopeID        *int64
 	Targets        []ResolvedTarget
+	ExecEnv        map[string]string
 	RedactedParams map[string]string
 }

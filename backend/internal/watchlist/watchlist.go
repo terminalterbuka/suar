@@ -188,7 +188,7 @@ func ParseSystemdShowOutput(units []string, stdout string, available bool, now t
 		loadState := props["LoadState"]
 		activeState := props["ActiveState"]
 		subState := props["SubState"]
-		status := StatusInactive
+		var status string
 		switch {
 		case loadState == "not-found":
 			status = StatusNotFound
@@ -279,7 +279,7 @@ func ParseContainerListOutput(runtime string, units []string, stdout string, ava
 		if len(parts) > 2 {
 			statusText = strings.TrimSpace(parts[2])
 		}
-		status := StatusInactive
+		var status string
 		switch state {
 		case "running":
 			status = StatusActive

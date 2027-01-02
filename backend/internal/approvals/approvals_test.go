@@ -57,6 +57,25 @@ func TestAntiTOCTOUDigestsAndVerification(t *testing.T) {
 	if VerifyDigest("", "") || VerifyDigest(d1, "") || VerifyDigest(d1, d1[:10]) {
 		t.Fatal("VerifyDigest must reject empty or mismatched-length digests")
 	}
+
+	// MCP execute_runbook digest binds script, interpreter, mcp_allowed, locked targets, and args.
+	rm1 := ComputeMCPRunbookActionDigest("execute_runbook", []int64{3, 1}, []byte(`{"runbook_id":7,"parameters":{"k":"v"}}`), 7, "echo hi", "sh", true)
+	rm2 := ComputeMCPRunbookActionDigest("execute_runbook", []int64{1, 3, 1}, []byte(`{"parameters":{"k":"v"},"runbook_id":7}`), 7, "echo hi", "sh", true)
+	if len(rm1) != 64 || rm1 != rm2 {
+		t.Fatalf("ComputeMCPRunbookActionDigest determinism mismatch: %q vs %q", rm1, rm2)
+	}
+	if VerifyDigest(rm1, ComputeMCPRunbookActionDigest("execute_runbook", []int64{1, 3}, []byte(`{"runbook_id":7,"parameters":{"k":"v"}}`), 7, "echo evil", "sh", true)) {
+		t.Fatal("MCP runbook digest must change when script changes")
+	}
+	if VerifyDigest(rm1, ComputeMCPRunbookActionDigest("execute_runbook", []int64{1, 3}, []byte(`{"runbook_id":7,"parameters":{"k":"v"}}`), 7, "echo hi", "bash", true)) {
+		t.Fatal("MCP runbook digest must change when interpreter changes")
+	}
+	if VerifyDigest(rm1, ComputeMCPRunbookActionDigest("execute_runbook", []int64{1, 3}, []byte(`{"runbook_id":7,"parameters":{"k":"v"}}`), 7, "echo hi", "sh", false)) {
+		t.Fatal("MCP runbook digest must change when mcpAllowed changes")
+	}
+	if string(PayloadAAD(KindMCPAction, rm1)) == string(PayloadAAD(KindRunbookExec, rm1)) {
+		t.Fatal("PayloadAAD must separate domain by approval kind")
+	}
 }
 
 func TestPoliciesAndValidators(t *testing.T) {

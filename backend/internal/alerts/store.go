@@ -929,16 +929,15 @@ func filterRulesByScope(ctx context.Context, exec dbExecer, filter auth.AccessSc
 		if err != nil {
 			return nil, err
 		}
+		defer rows.Close()
 		for rows.Next() {
 			var id int64
 			if err := rows.Scan(&id); err != nil {
-				_ = rows.Close()
 				return nil, err
 			}
 			accessibleServers[id] = true
 		}
 		if err := rows.Err(); err != nil {
-			_ = rows.Close()
 			return nil, err
 		}
 		_ = rows.Close()
@@ -977,18 +976,17 @@ func (s *Store) ListRules(ctx context.Context) ([]Rule, error) {
 	if err != nil {
 		return nil, classifyDBError(err)
 	}
+	defer rows.Close()
 
 	out := make([]Rule, 0)
 	for rows.Next() {
 		r, err := scanRuleBase(rows)
 		if err != nil {
-			_ = rows.Close()
 			return nil, classifyDBError(err)
 		}
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
-		_ = rows.Close()
 		return nil, classifyDBError(err)
 	}
 	_ = rows.Close()
@@ -1470,12 +1468,12 @@ func (s *Store) Overview(ctx context.Context) (Overview, error) {
 		if err != nil {
 			return Overview{}, classifyDBError(err)
 		}
+		defer ruleRows.Close()
 		var allRules []Rule
 		for ruleRows.Next() {
 			var r Rule
 			var scopeID sql.NullInt64
 			if err := ruleRows.Scan(&r.ID, &r.Enabled, &r.ScopeType, &scopeID); err != nil {
-				_ = ruleRows.Close()
 				return Overview{}, classifyDBError(err)
 			}
 			if scopeID.Valid {
@@ -1485,7 +1483,6 @@ func (s *Store) Overview(ctx context.Context) (Overview, error) {
 			allRules = append(allRules, r)
 		}
 		if err := ruleRows.Err(); err != nil {
-			_ = ruleRows.Close()
 			return Overview{}, classifyDBError(err)
 		}
 		_ = ruleRows.Close()

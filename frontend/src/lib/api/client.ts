@@ -158,6 +158,33 @@ function wasAborted(error: unknown): boolean {
 	return typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError';
 }
 
+function normalizeRequestHeaders(raw?: HeadersInit): Record<string, string> {
+	const merged: Record<string, string> = { Accept: 'application/json' };
+	if (!raw) return merged;
+	if (raw instanceof Headers) {
+		const copy = new Headers(raw);
+		copy.forEach((value, key) => {
+			if (key.toLowerCase() === 'accept') {
+				merged.Accept = value;
+			} else {
+				merged[key] = value;
+			}
+		});
+		return merged;
+	}
+	if (Array.isArray(raw)) {
+		for (const [key, value] of raw) {
+			if (key.toLowerCase() === 'accept') {
+				merged.Accept = value;
+			} else {
+				merged[key] = value;
+			}
+		}
+		return merged;
+	}
+	return { ...merged, ...raw };
+}
+
 export async function fetchApi<T>(
 	path: string,
 	fetchFn: Fetch = fetch,
@@ -165,11 +192,12 @@ export async function fetchApi<T>(
 ): Promise<T> {
 	const { init, acceptStatus = [] } = opts;
 	const isBackground = hasBackgroundHeader(init?.headers);
+	const headers = normalizeRequestHeaders(init?.headers);
 	let res: Response;
 	try {
 		res = await fetchFn(API_BASE + path, {
 			...init,
-			headers: { Accept: 'application/json', ...init?.headers }
+			headers
 		});
 	} catch (err) {
 		if (wasAborted(err)) throw new ApiError(0, 'aborted', 'Request cancelled');

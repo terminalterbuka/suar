@@ -2,6 +2,10 @@ package hardening
 
 import (
 	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -545,5 +549,62 @@ func TestEvaluateRestrictedDefaultsAndFallbackReboot(t *testing.T) {
 	}
 	if snap.ChecksRestricted != 14 {
 		t.Fatalf("ChecksRestricted = %d, want 14", snap.ChecksRestricted)
+	}
+}
+
+func TestHardeningAuthorizedKeysNoSubshellTruncatedAndRestricted(t *testing.T) {
+	// Verify script uses direct redirection (< /etc/passwd) instead of pipeline subshell.
+	if !strings.Contains(HardeningCollectorScript, "done < /etc/passwd") {
+		t.Fatal("HardeningCollectorScript must read /etc/passwd via redirection without pipeline subshell")
+	}
+
+	tmpDir := t.TempDir()
+	home1 := filepath.Join(tmpDir, "alice")
+	ssh1 := filepath.Join(home1, ".ssh")
+	if err := os.MkdirAll(ssh1, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var keysBuf strings.Builder
+	for i := 0; i < 205; i++ {
+		fmt.Fprintf(&keysBuf, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey%04d alice@host\n", i)
+	}
+	if err := os.WriteFile(filepath.Join(ssh1, "authorized_keys"), []byte(keysBuf.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	home2 := filepath.Join(tmpDir, "bob")
+	ssh2 := filepath.Join(home2, ".ssh")
+	if err := os.MkdirAll(ssh2, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(ssh2, 0o700) }()
+
+	passwdFile := filepath.Join(tmpDir, "passwd")
+	passwdContent := fmt.Sprintf("alice:x:1001:1001::%s:/bin/bash\nbob:x:1002:1002::%s:/bin/sh\n", home1, home2)
+	if err := os.WriteFile(passwdFile, []byte(passwdContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Extract section 13 directly from HardeningCollectorScript and point /etc/passwd to synthetic passwdFile.
+	startIdx := strings.Index(HardeningCollectorScript, "# 13. SSH authorized_keys")
+	endIdx := strings.Index(HardeningCollectorScript, "# 14. Persistence Watch")
+	if startIdx < 0 || endIdx <= startIdx {
+		t.Fatal("failed to locate section 13 in HardeningCollectorScript")
+	}
+	snippet := strings.ReplaceAll(HardeningCollectorScript[startIdx:endIdx], "/etc/passwd", passwdFile)
+	// Skip host /root/.ssh & /etc/ssh lookups by isolating only the function + passwd loop.
+	snippet = strings.ReplaceAll(snippet, "/root/.ssh", filepath.Join(tmpDir, "no-root-ssh"))
+	snippet = strings.ReplaceAll(snippet, "/etc/ssh/authorized_keys*", filepath.Join(tmpDir, "no-etc-ssh*"))
+
+	out, err := exec.Command("sh", "-c", snippet).CombinedOutput()
+	if err != nil {
+		t.Fatalf("sh execution failed: %v\noutput:\n%s", err, string(out))
+	}
+	text := string(out)
+	if !strings.Contains(text, "SUAR_SEC_AUTHKEYS_TRUNCATED=yes") {
+		t.Fatalf("expected SUAR_SEC_AUTHKEYS_TRUNCATED=yes from 205 keys, got:\n%s", text)
+	}
+	if os.Geteuid() != 0 && !strings.Contains(text, "SUAR_SEC_AUTHKEYS_RESTRICTED=yes") {
+		t.Fatalf("expected SUAR_SEC_AUTHKEYS_RESTRICTED=yes for unreadable .ssh dir, got:\n%s", text)
 	}
 }

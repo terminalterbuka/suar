@@ -48,6 +48,9 @@ var (
 	// ErrVaultUnavailable is returned when encrypted secrets must be exported or
 	// restored while the credential vault is not configured.
 	ErrVaultUnavailable = errors.New("credential encryption vault unavailable")
+	// ErrAuditUnavailable is returned when fail-closed audit logging is
+	// unavailable or fails during backup export/restore.
+	ErrAuditUnavailable = errors.New("audit logging unavailable")
 	// ErrSplitConflict is returned when an imported server collides with two
 	// distinct existing servers (name matches one, hostname:port matches another).
 	ErrSplitConflict = errors.New("split server conflict detected")

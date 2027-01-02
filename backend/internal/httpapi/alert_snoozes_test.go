@@ -195,6 +195,50 @@ func TestAlertSnoozeRestrictedScopeFiltering(t *testing.T) {
 		t.Fatalf("out-of-scope DELETE snooze status = %d, want 404 (body=%s)", delRec.Code, delRec.Body.String())
 	}
 
+	// HIGH-04: uppercase / padded scopeType ("SERVER", " GROUP ") cannot bypass ScopeFilter -> 404 out-of-scope.
+	for _, body := range []string{
+		`{"scopeType":"SERVER","targetId":20,"durationMinutes":30}`,
+		`{"scopeType":" server ","targetId":20,"durationMinutes":30}`,
+		`{"scopeType":" GROUP ","targetId":99,"durationMinutes":30}`,
+	} {
+		cReq := httptest.NewRequest(http.MethodPost, "/api/v1/alerts/snoozes", strings.NewReader(body)).WithContext(ctx)
+		cReq.Header.Set("Content-Type", "application/json")
+		cRec := httptest.NewRecorder()
+		handleCreateAlertSnooze(Deps{
+			Alerts:       svc,
+			ScopeChecker: staticScopeChecker{allowedServer: 10},
+		}).ServeHTTP(cRec, cReq)
+		if cRec.Code != http.StatusNotFound {
+			t.Fatalf("POST snooze %s out-of-scope = %d, want 404 (body=%s)", body, cRec.Code, cRec.Body.String())
+		}
+	}
+	// In-scope uppercase "SERVER" and " GROUP " normalize and succeed (201).
+	for _, body := range []string{
+		`{"scopeType":"SERVER","targetId":10,"durationMinutes":30}`,
+		`{"scopeType":" GROUP ","targetId":2,"durationMinutes":30}`,
+	} {
+		cReq := httptest.NewRequest(http.MethodPost, "/api/v1/alerts/snoozes", strings.NewReader(body)).WithContext(ctx)
+		cReq.Header.Set("Content-Type", "application/json")
+		cRec := httptest.NewRecorder()
+		handleCreateAlertSnooze(Deps{
+			Alerts:       svc,
+			ScopeChecker: staticScopeChecker{allowedServer: 10},
+		}).ServeHTTP(cRec, cReq)
+		if cRec.Code != http.StatusCreated {
+			t.Fatalf("POST snooze %s in-scope = %d, want 201 (body=%s)", body, cRec.Code, cRec.Body.String())
+		}
+	}
+	// Global/all rejected for restricted caller (403) and unsupported for unrestricted (400).
+	{
+		cReq := httptest.NewRequest(http.MethodPost, "/api/v1/alerts/snoozes", strings.NewReader(`{"scopeType":"GLOBAL","targetId":1}`)).WithContext(ctx)
+		cReq.Header.Set("Content-Type", "application/json")
+		cRec := httptest.NewRecorder()
+		handleCreateAlertSnooze(Deps{Alerts: svc, ScopeChecker: staticScopeChecker{allowedServer: 10}}).ServeHTTP(cRec, cReq)
+		if cRec.Code != http.StatusForbidden {
+			t.Fatalf("restricted GLOBAL snooze = %d, want 403", cRec.Code)
+		}
+	}
+
 	// Cover error branches (invalid JSON, bad path ID, 500 from service).
 	errSvc := &snoozeStubAlertsService{
 		listErr:   errors.New("db down"),

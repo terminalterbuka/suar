@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"suar/internal/approvals"
 	"suar/internal/auth"
 	"suar/internal/authz"
 	"suar/internal/server"
@@ -33,9 +34,14 @@ func (r authIdentityResolver) BySessionHash(ctx context.Context, tokenHash strin
 // still exists and its trusted host key is still the one the session
 // dialed with. Transient failures return an error, which the session
 // treats as a denial (fail-closed).
+type jitGrantChecker interface {
+	HasActiveJITGrant(ctx context.Context, userID, serverID int64, capability string) (bool, *approvals.ApprovalRequest, error)
+}
+
 type terminalRevalidator struct {
-	auth    *auth.Service
-	servers *server.Service
+	auth      *auth.Service
+	servers   *server.Service
+	approvals jitGrantChecker
 }
 
 func (r *terminalRevalidator) Revalidate(ctx context.Context, tokenHash string, serverID int64, dialFingerprint string) (terminal.RevocationReason, error) {
@@ -49,17 +55,35 @@ func (r *terminalRevalidator) Revalidate(ctx context.Context, tokenHash string, 
 	if !authz.HasPermission(id.Role, authz.ServersConnect) {
 		return terminal.RevocationPermission, nil
 	}
-	s, err := r.servers.Get(ctx, serverID)
+	scopedCtx := auth.WithScopeFilter(ctx, id.ScopeFilter())
+	s, err := r.servers.Get(scopedCtx, serverID)
 	switch {
 	case errors.Is(err, server.ErrNoServer):
 		return terminal.RevocationServerGone, nil
 	case err != nil:
 		return terminal.RevocationNone, err
 	}
+	jitPol := approvals.ServerJITPolicy{
+		JITApprovalRequired:   s.JITApprovalRequired,
+		JITMaxDurationMinutes: s.JITMaxDurationMinutes,
+		JITEnforceForAdmins:   s.JITEnforceForAdmins,
+	}
+	if approvals.RequiresJITForActor(jitPol, string(id.Role)) {
+		if r.approvals == nil {
+			return terminal.RevocationPermission, nil
+		}
+		hasGrant, _, gErr := r.approvals.HasActiveJITGrant(ctx, id.ID, serverID, approvals.CapabilityWebSSH)
+		if gErr != nil {
+			return terminal.RevocationNone, gErr
+		}
+		if !hasGrant {
+			return terminal.RevocationPermission, nil
+		}
+	}
 	if !s.IsTrusted() {
 		return terminal.RevocationKeyChanged, nil
 	}
-	fingerprint, err := r.servers.TerminalPrereqs(ctx, serverID)
+	fingerprint, err := r.servers.TerminalPrereqs(scopedCtx, serverID)
 	if errors.Is(err, server.ErrHostKeyUntrusted) {
 		return terminal.RevocationKeyChanged, nil
 	}

@@ -12,9 +12,16 @@ import (
 )
 
 const (
-	runbookDigestDomain = "suar.approval.runbook.v1\n"
-	mcpDigestDomain     = "suar.approval.mcp.v1\n"
+	runbookDigestDomain    = "suar.approval.runbook.v1\n"
+	mcpDigestDomain        = "suar.approval.mcp.v1\n"
+	mcpRunbookDigestDomain = "suar.approval.mcp.runbook.v1\n"
 )
+
+// PayloadAAD builds a domain-separated Additional Authenticated Data tag
+// binding an encrypted approval payload to its kind and payload digest.
+func PayloadAAD(kind, payloadDigest string) []byte {
+	return []byte("suar.approval." + strings.TrimSpace(kind) + ".v1:" + strings.TrimSpace(payloadDigest))
+}
 
 // ComputeRunbookDigest computes a deterministic SHA-256 hex digest over the
 // exact runbook ID, script body, sorted unique target server IDs, and sorted
@@ -58,6 +65,44 @@ func ComputeMCPActionDigest(toolName string, targetServerIDs []int64, canonicalA
 
 	tool := strings.TrimSpace(toolName)
 	_, _ = fmt.Fprintf(h, "tool:%d:%s\n", len(tool), tool)
+
+	ids := normalizeIDsForDigest(targetServerIDs)
+	_, _ = fmt.Fprintf(h, "targets:%d\n", len(ids))
+	for _, id := range ids {
+		_, _ = fmt.Fprintf(h, "%d\n", id)
+	}
+
+	argsBytes := canonicalizeJSONBytes(canonicalArgs)
+	_, _ = fmt.Fprintf(h, "args:%d\n", len(argsBytes))
+	_, _ = h.Write(argsBytes)
+	_, _ = h.Write([]byte("\n"))
+
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// ComputeMCPRunbookActionDigest binds an MCP execute_runbook approval request
+// to the tool name, locked target server IDs, canonical arguments, and the
+// runbook's script, interpreter, and mcp_allowed flag (anti-TOCTOU).
+func ComputeMCPRunbookActionDigest(
+	toolName string,
+	targetServerIDs []int64,
+	canonicalArgs []byte,
+	runbookID int64,
+	script string,
+	interpreter string,
+	mcpAllowed bool,
+) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(mcpRunbookDigestDomain))
+
+	tool := strings.TrimSpace(toolName)
+	_, _ = fmt.Fprintf(h, "tool:%d:%s\n", len(tool), tool)
+	_, _ = fmt.Fprintf(h, "runbook_id:%d\n", runbookID)
+	_, _ = fmt.Fprintf(h, "interpreter:%d:%s\n", len(interpreter), interpreter)
+	_, _ = fmt.Fprintf(h, "mcp_allowed:%t\n", mcpAllowed)
+	_, _ = fmt.Fprintf(h, "script:%d\n", len(script))
+	_, _ = h.Write([]byte(script))
+	_, _ = h.Write([]byte("\n"))
 
 	ids := normalizeIDsForDigest(targetServerIDs)
 	_, _ = fmt.Fprintf(h, "targets:%d\n", len(ids))

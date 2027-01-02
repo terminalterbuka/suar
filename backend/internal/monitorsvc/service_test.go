@@ -405,3 +405,59 @@ func TestAbortAfterTerminalIsNoOp(t *testing.T) {
 	}
 	r.Done()
 }
+
+type batchExistenceSpy struct {
+	existing   map[int64]bool
+	batchCalls int
+	getCalls   int
+}
+
+func (b *batchExistenceSpy) Get(_ context.Context, _ int64) (server.Server, error) {
+	b.getCalls++
+	return server.Server{}, server.ErrNoServer
+}
+
+func (b *batchExistenceSpy) ExistingServerIDs(_ context.Context, ids []int64) (map[int64]bool, error) {
+	b.batchCalls++
+	out := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		if b.existing[id] {
+			out[id] = true
+		}
+	}
+	return out, nil
+}
+
+func TestCleanupExpiredUsesBatchExistenceCheck(t *testing.T) {
+	spy := &batchExistenceSpy{existing: map[int64]bool{101: true}}
+	svc, clk := newTestService(t, func(o *Options) {
+		o.Getter = spy
+	}, nil)
+
+	now := clk.Now()
+	svc.mu.Lock()
+	svc.lastCapabilities[101] = now
+	svc.lastCapabilities[202] = now
+	svc.cooldowns[101] = now
+	svc.cooldowns[202] = now
+	svc.lastJob[101] = JobView{ID: "j1", ServerID: 101, FinishedAt: &now}
+	svc.lastJob[202] = JobView{ID: "j2", ServerID: 202, FinishedAt: &now}
+	svc.mu.Unlock()
+
+	svc.CleanupExpired(context.Background())
+
+	if spy.batchCalls != 1 || spy.getCalls != 0 {
+		t.Fatalf("expected 1 batch existence call and 0 per-server Get calls, got batch=%d get=%d",
+			spy.batchCalls, spy.getCalls)
+	}
+	svc.mu.Lock()
+	_, cap101 := svc.lastCapabilities[101]
+	_, cap202 := svc.lastCapabilities[202]
+	_, cd202 := svc.cooldowns[202]
+	_, job202 := svc.lastJob[202]
+	svc.mu.Unlock()
+	if !cap101 || cap202 || cd202 || job202 {
+		t.Fatalf("deleted server 202 not purged or live server 101 removed: cap101=%v cap202=%v cd202=%v job202=%v",
+			cap101, cap202, cd202, job202)
+	}
+}

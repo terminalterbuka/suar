@@ -537,10 +537,22 @@ func TestMCPv2EdgeCasesValidationAndScopedFiltering(t *testing.T) {
 	mwS2, _ := maintSvc.Create(ctx, &adminUID, maintenance.UpsertInput{Name: "S2", Enabled: true, ScheduleType: maintenance.ScheduleTypeOneTime, StartsAt: &stTime, EndsAt: &enTime, TargetType: maintenance.TargetTypeServer, TargetID: &s2})
 
 	var rbG1, rbT2, rbS2 int64
+	var rbAll, rbS1, rbCustomIn, rbCustomOut int64
 	_ = db.QueryRowContext(ctx, `INSERT INTO runbooks (name, description, script, interpreter, timeout_seconds, max_concurrency, default_scope_type, default_scope_id, parameters, mcp_allowed) VALUES ('rb-g1', '', 'echo 1', 'sh', 60, 5, 'group', $1, '[]'::jsonb, TRUE) RETURNING id`, g1).Scan(&rbG1)
 	_ = db.QueryRowContext(ctx, `INSERT INTO runbooks (name, description, script, interpreter, timeout_seconds, max_concurrency, default_scope_type, default_scope_id, parameters, mcp_allowed) VALUES ('rb-t2', '', 'echo 2', 'sh', 60, 5, 'tag', $1, '[]'::jsonb, TRUE) RETURNING id`, t2).Scan(&rbT2)
-	_ = db.QueryRowContext(ctx, `INSERT INTO runbooks (name, description, script, interpreter, timeout_seconds, max_concurrency, default_scope_type, default_scope_id, parameters, mcp_allowed) VALUES ('rb-s2', '', 'echo 3', 'sh', 60, 5, 'server', $1, '[]'::jsonb, FALSE) RETURNING id`, s2).Scan(&rbS2)
-	_, _ = db.ExecContext(ctx, `INSERT INTO runbook_runs (runbook_id, runbook_name, script_snapshot, interpreter, timeout_seconds, max_concurrency, scope_type, scope_id, target_count, status, triggered_by_username, started_at) VALUES ($1, 'rb-g1', 'echo 1', 'sh', 60, 5, 'all', NULL, 2, 'completed', 'admin', $2), ($1, 'rb-g1', 'echo 1', 'sh', 60, 5, 'group', $3, 1, 'completed', 'admin', $2), ($1, 'rb-g1', 'echo 1', 'sh', 60, 5, 'tag', $4, 1, 'completed', 'admin', $2)`, rbG1, now, g2, t2)
+	_ = db.QueryRowContext(ctx, `INSERT INTO runbooks (name, description, script, interpreter, timeout_seconds, max_concurrency, default_scope_type, default_scope_id, parameters, mcp_allowed) VALUES ('rb-s2', '', 'echo 3', 'sh', 60, 5, 'server', $1, '[]'::jsonb, TRUE) RETURNING id`, s2).Scan(&rbS2)
+	_ = db.QueryRowContext(ctx, `INSERT INTO runbooks (name, description, script, interpreter, timeout_seconds, max_concurrency, default_scope_type, default_scope_id, parameters, mcp_allowed) VALUES ('rb-all', '', 'echo all', 'sh', 60, 5, 'all', NULL, '[]'::jsonb, TRUE) RETURNING id`).Scan(&rbAll)
+	_ = db.QueryRowContext(ctx, `INSERT INTO runbooks (name, description, script, interpreter, timeout_seconds, max_concurrency, default_scope_type, default_scope_id, parameters, mcp_allowed) VALUES ('rb-s1', '', 'echo s1', 'sh', 60, 5, 'server', $1, '[]'::jsonb, TRUE) RETURNING id`, s1).Scan(&rbS1)
+	var runAll, runG2, runT2, runS1, runS2, runCustIn, runCustOut int64
+	_ = db.QueryRowContext(ctx, `INSERT INTO runbook_runs (runbook_id, runbook_name, script_snapshot, interpreter, timeout_seconds, max_concurrency, scope_type, scope_id, target_count, status, triggered_by_username, started_at) VALUES ($1, 'rb-g1', 'echo 1', 'sh', 60, 5, 'all', NULL, 2, 'completed', 'admin', $2) RETURNING id`, rbG1, now).Scan(&runAll)
+	_ = db.QueryRowContext(ctx, `INSERT INTO runbook_runs (runbook_id, runbook_name, script_snapshot, interpreter, timeout_seconds, max_concurrency, scope_type, scope_id, target_count, status, triggered_by_username, started_at) VALUES ($1, 'rb-g1', 'echo 1', 'sh', 60, 5, 'group', $3, 1, 'completed', 'admin', $2) RETURNING id`, rbG1, now, g2).Scan(&runG2)
+	_ = db.QueryRowContext(ctx, `INSERT INTO runbook_runs (runbook_id, runbook_name, script_snapshot, interpreter, timeout_seconds, max_concurrency, scope_type, scope_id, target_count, status, triggered_by_username, started_at) VALUES ($1, 'rb-g1', 'echo 1', 'sh', 60, 5, 'tag', $3, 1, 'completed', 'admin', $2) RETURNING id`, rbG1, now, t2).Scan(&runT2)
+	_ = db.QueryRowContext(ctx, `INSERT INTO runbook_runs (runbook_id, runbook_name, script_snapshot, interpreter, timeout_seconds, max_concurrency, scope_type, scope_id, target_count, status, triggered_by_username, started_at) VALUES ($1, 'rb-s1', 'echo s1', 'sh', 60, 5, 'server', $3, 1, 'completed', 'admin', $2) RETURNING id`, rbS1, now, s1).Scan(&runS1)
+	_ = db.QueryRowContext(ctx, `INSERT INTO runbook_runs (runbook_id, runbook_name, script_snapshot, interpreter, timeout_seconds, max_concurrency, scope_type, scope_id, target_count, status, triggered_by_username, started_at) VALUES ($1, 'rb-s2', 'echo 3', 'sh', 60, 5, 'server', $3, 1, 'completed', 'admin', $2) RETURNING id`, rbS2, now, s2).Scan(&runS2)
+	_ = db.QueryRowContext(ctx, `INSERT INTO runbook_runs (runbook_id, runbook_name, script_snapshot, interpreter, timeout_seconds, max_concurrency, scope_type, scope_id, target_count, status, triggered_by_username, started_at) VALUES ($1, 'rb-cust-in', 'echo ci', 'sh', 60, 5, 'custom', NULL, 1, 'completed', 'admin', $2) RETURNING id`, rbG1, now).Scan(&runCustIn)
+	_ = db.QueryRowContext(ctx, `INSERT INTO runbook_runs (runbook_id, runbook_name, script_snapshot, interpreter, timeout_seconds, max_concurrency, scope_type, scope_id, target_count, status, triggered_by_username, started_at) VALUES ($1, 'rb-cust-out', 'echo co', 'sh', 60, 5, 'custom', NULL, 2, 'completed', 'admin', $2) RETURNING id`, rbG1, now).Scan(&runCustOut)
+	_, _ = db.ExecContext(ctx, `INSERT INTO runbook_run_targets (run_id, server_id, server_name, status) VALUES ($1, $2, 's1', 'succeeded'), ($3, $2, 's1', 'succeeded'), ($3, $4, 's2', 'succeeded')`, runCustIn, s1, runCustOut, s2)
+	_, _, _, _, _, _ = rbAll, rbCustomIn, rbCustomOut, runAll, runG2, runT2
 
 	alertsSvc := alerts.NewService(alerts.ServiceOptions{DB: db, Audit: auditStore, Clock: clock})
 	rbStub := &stubRunbooksProvider{
@@ -567,11 +579,25 @@ func TestMCPv2EdgeCasesValidationAndScopedFiltering(t *testing.T) {
 	})
 
 	scopedUser, _ := authStore.UserByID(ctx, scopedOp.ID)
+	// HIGH-02 / T1: scoped operator cannot self-assign approval_mode=none on exec token.
+	if _, err := svc.CreateToken(ctx, scopedUser.ToIdentity(), CreateTokenInput{
+		Name: "op-illegal-none", ExpiresInDays: 7, ApprovalMode: approvals.ApprovalModeNone,
+		Scopes: []string{ScopeRunbooksExecute},
+	}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("scoped operator CreateToken(none) err = %v, want ErrForbidden", err)
+	}
 	opRes, err := svc.CreateToken(ctx, scopedUser.ToIdentity(), CreateTokenInput{
-		Name: "op-all", ExpiresInDays: 7, ApprovalMode: approvals.ApprovalModeNone,
+		Name: "op-all", ExpiresInDays: 7,
 		Scopes: []string{ScopeObservabilityRead, ScopeLogsRead, ScopeTriageRun, ScopeRunbooksExecute},
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	// Unrestricted admin explicitly grants approval_mode=none for edge-case testing.
+	nonePolicy := approvals.ApprovalModeNone
+	if _, err := svc.UpdateTokenPolicy(ctx, admin.ToIdentity(), opRes.TokenInfo.ID, UpdateTokenPolicyInput{
+		ApprovalMode: &nonePolicy,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	opAuth, _ := svc.AuthenticateToken(ctx, opRes.Token)
@@ -608,11 +634,31 @@ func TestMCPv2EdgeCasesValidationAndScopedFiltering(t *testing.T) {
 	if _, err := svc.CallTool(ctx, opAuth, "get_incident_forensics", json.RawMessage(`{"event_id":`+intStr(evS2)+`}`), "127.0.0.1"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("out-of-scope forensics err = %v, want ErrNotFound", err)
 	}
-	if _, err := svc.CallTool(ctx, opAuth, "list_runbooks", json.RawMessage(`{"mcp_allowed_only":true}`), "127.0.0.1"); err != nil {
+	// HIGH-08: Scoped list_runbooks and list_runbook_executions MUST hide all/out-of-scope server/custom rows.
+	rbListRes, err := svc.CallTool(ctx, opAuth, "list_runbooks", json.RawMessage(`{"mcp_allowed_only":true}`), "127.0.0.1")
+	if err != nil {
 		t.Fatalf("scoped list_runbooks: %v", err)
 	}
-	if _, err := svc.CallTool(ctx, opAuth, "list_runbook_executions", json.RawMessage(`{"limit":10}`), "127.0.0.1"); err != nil {
+	rbListItems := rbListRes.(map[string]any)["runbooks"].([]map[string]any)
+	visibleRBs := map[int64]bool{}
+	for _, it := range rbListItems {
+		visibleRBs[it["id"].(int64)] = true
+	}
+	if !visibleRBs[rbG1] || !visibleRBs[rbS1] || visibleRBs[rbT2] || visibleRBs[rbS2] || visibleRBs[rbAll] {
+		t.Fatalf("HIGH-08 scoped list_runbooks visible=%v, want only rbG1(%d) & rbS1(%d)", visibleRBs, rbG1, rbS1)
+	}
+
+	execListRes, err := svc.CallTool(ctx, opAuth, "list_runbook_executions", json.RawMessage(`{"limit":20}`), "127.0.0.1")
+	if err != nil {
 		t.Fatalf("scoped list_runbook_executions: %v", err)
+	}
+	execItems := execListRes.(map[string]any)["executions"].([]map[string]any)
+	visibleExecs := map[int64]bool{}
+	for _, it := range execItems {
+		visibleExecs[it["id"].(int64)] = true
+	}
+	if !visibleExecs[runS1] || !visibleExecs[runCustIn] || visibleExecs[runS2] || visibleExecs[runCustOut] || visibleExecs[runAll] || visibleExecs[runG2] || visibleExecs[runT2] {
+		t.Fatalf("HIGH-08 scoped list_runbook_executions visible=%v, want only runS1(%d) & runCustIn(%d)", visibleExecs, runS1, runCustIn)
 	}
 
 	// Input validation & error mapping branches on read and action tools.

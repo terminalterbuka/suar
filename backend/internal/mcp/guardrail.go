@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 	"suar/internal/approvals"
 	"suar/internal/audit"
 	"suar/internal/auth"
+	"suar/internal/authz"
 	"suar/internal/forensics"
 	"suar/internal/maintenance"
 	"suar/internal/runbooks"
@@ -58,7 +58,23 @@ const (
 		SELECT id, user_id, name, token_prefix, scopes, allowed_tools, approval_mode, max_blast_radius, expires_at, last_used_at, last_used_ip, revoked_at, created_at
 		FROM mcp_tokens
 		WHERE id = $1`
+
+	sqlSelectServersJITPolicy = `
+		SELECT id, jit_approval_required, jit_max_duration_minutes, jit_enforce_for_admins
+		FROM servers
+		WHERE id = ANY($1)`
 )
+
+type approvedActionCtxKey struct{}
+
+func withApprovedAction(ctx context.Context) context.Context {
+	return context.WithValue(ctx, approvedActionCtxKey{}, true)
+}
+
+func isApprovedAction(ctx context.Context) bool {
+	v, _ := ctx.Value(approvedActionCtxKey{}).(bool)
+	return v
+}
 
 func scopesRequireApprovalDefault(scopes []string) bool {
 	for _, sc := range scopes {
@@ -73,13 +89,59 @@ func scopesRequireApprovalDefault(scopes []string) bool {
 }
 
 type guardrailClassification struct {
-	isMutating        bool
-	isExec            bool
-	targetServerIDs   []int64
-	targetServerNames []string
-	reason            string
-	sanitizedArgs     map[string]any
-	canonicalArgs     []byte
+	isMutating          bool
+	isExec              bool
+	forceApproval       bool
+	forceApprovalReason string
+	runbook             *runbooks.Runbook
+	targetServerIDs     []int64
+	targetServerNames   []string
+	reason              string
+	sanitizedArgs       map[string]any
+	canonicalArgs       []byte
+}
+
+func (s *Service) targetsRequireRunbookJIT(ctx context.Context, actorID int64, actorRole auth.Role, serverIDs []int64) (bool, error) {
+	if len(serverIDs) == 0 {
+		return false, nil
+	}
+	rows, err := s.db.QueryContext(ctx, sqlSelectServersJITPolicy, serverIDs)
+	if err != nil {
+		return false, fmt.Errorf("load server jit policy: %w", err)
+	}
+	defer rows.Close()
+
+	var jitServerIDs []int64
+	for rows.Next() {
+		var sid int64
+		var pol approvals.ServerJITPolicy
+		if err := rows.Scan(&sid, &pol.JITApprovalRequired, &pol.JITMaxDurationMinutes, &pol.JITEnforceForAdmins); err != nil {
+			return false, err
+		}
+		if approvals.RequiresJITForActor(pol, string(actorRole)) {
+			jitServerIDs = append(jitServerIDs, sid)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	if len(jitServerIDs) == 0 {
+		return false, nil
+	}
+	if s.approvals == nil {
+		// Fail closed: cannot verify an active JIT grant without the approvals store.
+		return true, nil
+	}
+	for _, sid := range jitServerIDs {
+		hasGrant, _, err := s.approvals.HasActiveJITGrant(ctx, actorID, sid, approvals.CapabilityRunbook)
+		if err != nil {
+			return false, err
+		}
+		if !hasGrant {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (s *Service) evaluateAndEnforceGuardrail(
@@ -127,12 +189,22 @@ func (s *Service) evaluateAndEnforceGuardrail(
 		)
 	}
 
+	if cls.forceApproval {
+		decision.RequiresApproval = true
+		if decision.Reason == "" {
+			decision.Reason = cls.forceApprovalReason
+		}
+	}
+
 	if !decision.RequiresApproval {
 		return nil, false, nil
 	}
 
 	if s.approvals == nil {
 		return nil, true, fmt.Errorf("approval guardrail required but approvals store is unavailable")
+	}
+	if s.cipher == nil || !s.cipher.Available() {
+		return nil, true, ErrVaultUnavailable
 	}
 
 	res, err := s.queueMCPApproval(ctx, authTok, def, cls, remoteIP)
@@ -155,10 +227,13 @@ func (s *Service) classifyToolForGuardrail(
 	sanitizedArgs := sanitizeArgumentsMap(canonicalArgs)
 
 	var (
-		ids    []int64
-		names  []string
-		reason string
-		err    error
+		ids                 []int64
+		names               []string
+		reason              string
+		forceApproval       bool
+		forceApprovalReason string
+		matchedRunbook      *runbooks.Runbook
+		err                 error
 	)
 
 	switch def.Name {
@@ -312,17 +387,27 @@ func (s *Service) classifyToolForGuardrail(
 			scopeID = rb.DefaultScopeID
 		}
 		ids, names, err = s.resolveTargetServersForScope(ctx, authTok.Identity.ScopeFilter(), scopeType, scopeID, args.ServerIDs)
-		reason = fmt.Sprintf("MCP token %s requests execute_runbook #%d (%s)", authTok.Token.Name, rb.ID, secposture.SanitizeSingleLine(rb.Name, 80))
-		// Redact secret runbook parameter values from display arguments.
-		if paramMap, ok := sanitizedArgs["parameters"].(map[string]any); ok {
-			for _, pDef := range rb.Parameters {
-				if pDef.Secret {
-					if _, exists := paramMap[pDef.Name]; exists {
-						paramMap[pDef.Name] = runbooks.RedactedParamValue
-					}
-				}
+		if err != nil {
+			return guardrailClassification{}, err
+		}
+		rbCopy := rb
+		matchedRunbook = &rbCopy
+		if rb.RequireApproval {
+			forceApproval = true
+			forceApprovalReason = "runbook requires human approval"
+		} else {
+			needsJIT, jitErr := s.targetsRequireRunbookJIT(ctx, authTok.Identity.ID, authTok.Identity.Role, ids)
+			if jitErr != nil {
+				return guardrailClassification{}, jitErr
+			}
+			if needsJIT {
+				forceApproval = true
+				forceApprovalReason = "target server requires JIT approval"
 			}
 		}
+		reason = fmt.Sprintf("MCP token %s requests execute_runbook #%d (%s)", authTok.Token.Name, rb.ID, secposture.SanitizeSingleLine(rb.Name, 80))
+		// Redact secret runbook parameter values from display arguments.
+		redactRunbookSecretArgs(sanitizedArgs, rb.Parameters)
 	default:
 		reason = fmt.Sprintf("MCP token %s requests tool %s", authTok.Token.Name, def.Name)
 	}
@@ -336,13 +421,16 @@ func (s *Service) classifyToolForGuardrail(
 	}
 
 	return guardrailClassification{
-		isMutating:        isMutating,
-		isExec:            isExec,
-		targetServerIDs:   ids,
-		targetServerNames: names,
-		reason:            cleanReason,
-		sanitizedArgs:     sanitizedArgs,
-		canonicalArgs:     canonicalArgs,
+		isMutating:          isMutating,
+		isExec:              isExec,
+		forceApproval:       forceApproval,
+		forceApprovalReason: forceApprovalReason,
+		runbook:             matchedRunbook,
+		targetServerIDs:     ids,
+		targetServerNames:   names,
+		reason:              cleanReason,
+		sanitizedArgs:       sanitizedArgs,
+		canonicalArgs:       canonicalArgs,
 	}, nil
 }
 
@@ -353,7 +441,27 @@ func (s *Service) queueMCPApproval(
 	cls guardrailClassification,
 	remoteIP string,
 ) (map[string]any, error) {
-	digest := approvals.ComputeMCPActionDigest(def.Name, cls.targetServerIDs, cls.canonicalArgs)
+	if s.cipher == nil || !s.cipher.Available() {
+		return nil, ErrVaultUnavailable
+	}
+	var digest string
+	if def.Name == "execute_runbook" && cls.runbook != nil {
+		digest = approvals.ComputeMCPRunbookActionDigest(
+			def.Name,
+			cls.targetServerIDs,
+			cls.canonicalArgs,
+			cls.runbook.ID,
+			cls.runbook.Script,
+			cls.runbook.Interpreter,
+			cls.runbook.MCPAllowed,
+		)
+	} else {
+		digest = approvals.ComputeMCPActionDigest(def.Name, cls.targetServerIDs, cls.canonicalArgs)
+	}
+	payloadEnc, err := s.cipher.Encrypt(cls.canonicalArgs, approvals.PayloadAAD(approvals.KindMCPAction, digest))
+	if err != nil {
+		return nil, fmt.Errorf("encrypt mcp approval payload: %w", err)
+	}
 	tokID := authTok.Token.ID
 
 	summary := map[string]any{
@@ -363,11 +471,10 @@ func (s *Service) queueMCPApproval(
 		"token_owner_user_id": authTok.Identity.ID,
 		"target_server_names": cls.targetServerNames,
 		"arguments":           cls.sanitizedArgs,
-		"raw_arguments_json":  string(cls.canonicalArgs),
 	}
 
 	var created approvals.ApprovalRequest
-	err := s.runTx(ctx, func(tx *sql.Tx) error {
+	err = s.runTx(ctx, func(tx *sql.Tx) error {
 		req, err := approvals.CreateRequestTx(ctx, tx, approvals.CreateRequestInput{
 			Kind:                approvals.KindMCPAction,
 			RequesterUserID:     nil, // nil so solo admin can approve their own AI agent via human session
@@ -376,6 +483,7 @@ func (s *Service) queueMCPApproval(
 			Reason:              cls.reason,
 			PayloadSummary:      summary,
 			PayloadDigest:       digest,
+			PayloadEnc:          payloadEnc,
 		}, s.clock())
 		if err != nil {
 			return fmt.Errorf("create mcp approval request: %w", err)
@@ -506,29 +614,97 @@ func (s *Service) execGetApprovalStatus(ctx context.Context, authTok Authenticat
 	}, nil
 }
 
-// VerifyApprovedActionDigest recomputes the canonical SHA-256 digest of a
-// pending mcp_action approval request and verifies it against PayloadDigest.
-func (s *Service) VerifyApprovedActionDigest(req approvals.ApprovalRequest) (string, error) {
-	if req.Kind != approvals.KindMCPAction {
-		return "", fmt.Errorf("%w: expected mcp_action kind", approvals.ErrInvalidInput)
-	}
-	toolName, _ := req.PayloadSummary["tool_name"].(string)
-	rawArgsJSON, _ := req.PayloadSummary["raw_arguments_json"].(string)
-	if strings.TrimSpace(toolName) == "" {
-		return "", approvals.ErrPayloadModified
-	}
-	actual := approvals.ComputeMCPActionDigest(toolName, req.TargetServerIDs, []byte(rawArgsJSON))
-	if !approvals.VerifyDigest(req.PayloadDigest, actual) {
-		return "", approvals.ErrPayloadModified
+// VerifyApprovedActionDigest decrypts the encrypted payload and recomputes the
+// canonical SHA-256 digest of a pending mcp_action approval request (including
+// live runbook snapshot verification for execute_runbook).
+func (s *Service) VerifyApprovedActionDigest(ctx context.Context, req approvals.ApprovalRequest) (string, error) {
+	_, _, _, actual, err := s.decryptAndVerifyApprovedAction(ctx, req)
+	if err != nil {
+		return "", err
 	}
 	return actual, nil
 }
 
+func (s *Service) decryptAndVerifyApprovedAction(
+	ctx context.Context,
+	req approvals.ApprovalRequest,
+) (toolName string, rawArgs []byte, rb *runbooks.Runbook, actualDigest string, err error) {
+	if req.Kind != approvals.KindMCPAction {
+		return "", nil, nil, "", fmt.Errorf("%w: expected mcp_action kind", approvals.ErrInvalidInput)
+	}
+	toolName, _ = req.PayloadSummary["tool_name"].(string)
+	toolName = strings.ToLower(strings.TrimSpace(toolName))
+	if toolName == "" {
+		return "", nil, nil, "", approvals.ErrPayloadModified
+	}
+	if strings.TrimSpace(req.PayloadEnc) == "" {
+		return "", nil, nil, "", approvals.ErrPayloadModified
+	}
+	if s.cipher == nil || !s.cipher.Available() {
+		return "", nil, nil, "", ErrVaultUnavailable
+	}
+	rawArgs, err = s.cipher.Decrypt(req.PayloadEnc, approvals.PayloadAAD(approvals.KindMCPAction, req.PayloadDigest))
+	if err != nil {
+		return "", nil, nil, "", approvals.ErrPayloadModified
+	}
+	canonical := canonicalizeRawJSON(rawArgs)
+
+	if toolName == "execute_runbook" {
+		var args executeRunbookArgs
+		if err := decodeStrictArgs(canonical, &args); err != nil || args.RunbookID <= 0 {
+			return "", nil, nil, "", approvals.ErrPayloadModified
+		}
+		if s.runbooks == nil {
+			return "", nil, nil, "", fmt.Errorf("runbooks service is not configured")
+		}
+		loaded, rbErr := s.runbooks.Get(ctx, args.RunbookID)
+		if errors.Is(rbErr, runbooks.ErrNotFound) {
+			return "", nil, nil, "", approvals.ErrPayloadModified
+		}
+		if rbErr != nil {
+			return "", nil, nil, "", rbErr
+		}
+		if !loaded.MCPAllowed {
+			return "", nil, nil, "", approvals.ErrPayloadModified
+		}
+		actualDigest = approvals.ComputeMCPRunbookActionDigest(
+			toolName,
+			req.TargetServerIDs,
+			canonical,
+			loaded.ID,
+			loaded.Script,
+			loaded.Interpreter,
+			loaded.MCPAllowed,
+		)
+		if !approvals.VerifyDigest(req.PayloadDigest, actualDigest) {
+			return "", nil, nil, "", approvals.ErrPayloadModified
+		}
+		rbCopy := loaded
+		return toolName, canonical, &rbCopy, actualDigest, nil
+	}
+
+	actualDigest = approvals.ComputeMCPActionDigest(toolName, req.TargetServerIDs, canonical)
+	if !approvals.VerifyDigest(req.PayloadDigest, actualDigest) {
+		return "", nil, nil, "", approvals.ErrPayloadModified
+	}
+	return toolName, canonical, nil, actualDigest, nil
+}
+
 // ExecuteApprovedAction executes a human-approved mcp_action request after
-// verifying its anti-TOCTOU payload digest and reloading live token/user state.
+// re-validating every CallTool security gate, live token/user/scope state,
+// anti-TOCTOU payload digest, locked targets, and recording a fail-closed
+// mcp.tool.call audit event.
 func (s *Service) ExecuteApprovedAction(ctx context.Context, req approvals.ApprovalRequest) (string, map[string]any, error) {
-	if _, err := s.VerifyApprovedActionDigest(req); err != nil {
+	if !s.enabled {
+		return "", nil, ErrMCPDisabled
+	}
+	toolName, rawArgs, rb, _, err := s.decryptAndVerifyApprovedAction(ctx, req)
+	if err != nil {
 		return "", nil, err
+	}
+	def, ok := LookupTool(toolName)
+	if !ok {
+		return "", nil, fmt.Errorf("%w: unknown tool %q", ErrInvalidInput, toolName)
 	}
 	if req.RequesterMCPTokenID == nil || *req.RequesterMCPTokenID <= 0 {
 		return "", nil, fmt.Errorf("%w: missing requester_mcp_token_id", ErrInvalidInput)
@@ -553,21 +729,174 @@ func (s *Service) ExecuteApprovedAction(ctx context.Context, req approvals.Appro
 		return "", nil, fmt.Errorf("reload mcp token owner: %w", err)
 	}
 
-	toolName, _ := req.PayloadSummary["tool_name"].(string)
-	rawArgsJSON, _ := req.PayloadSummary["raw_arguments_json"].(string)
 	authTok := AuthenticatedToken{
 		Token:    tok,
 		Identity: user.ToIdentity(),
 	}
-	scopedCtx := auth.WithScopeFilter(ctx, authTok.Identity.ScopeFilter())
+	redactedArgs := sanitizeArgumentsMap(rawArgs)
+	if rb != nil {
+		redactRunbookSecretArgs(redactedArgs, rb.Parameters)
+	}
+	auditServerID := firstServerIDPtr(req.TargetServerIDs)
 
-	res, _, err := s.executeTool(scopedCtx, authTok, toolName, json.RawMessage(rawArgsJSON))
-	if err != nil {
-		return "", nil, err
+	recordAudit := func(outcome string, serverID *int64, extra map[string]any) error {
+		sid := serverID
+		if sid == nil {
+			sid = auditServerID
+		}
+		meta := map[string]any{
+			"mcp_token_id":        authTok.Token.ID,
+			"mcp_token_prefix":    authTok.Token.TokenPrefix,
+			"tool":                def.Name,
+			"approval_request_id": req.ID,
+			"approved_execution":  true,
+			"arguments":           redactedArgs,
+		}
+		if sid != nil {
+			meta["server_id"] = *sid
+		}
+		for k, v := range extra {
+			meta[k] = v
+		}
+		return s.runTx(ctx, func(tx *sql.Tx) error {
+			return s.writeAuditTx(ctx, tx, authTok.Identity.ID, audit.ActionMCPToolCall, sid, outcome, audit.SourceMCP, meta)
+		})
 	}
 
-	refID, summary := summarizeMCPExecutionResult(toolName, res)
+	// Re-validate all CallTool gates live before execution.
+	if _, disabled := s.disabledTools[def.Name]; disabled {
+		if aErr := recordAudit(audit.OutcomeDenied, nil, map[string]any{"reason": "tool_disabled"}); aErr != nil {
+			return "", nil, aErr
+		}
+		return "", nil, fmt.Errorf("%w: tool %q is disabled", ErrForbidden, def.Name)
+	}
+	if !authz.HasPermission(authTok.Identity.Role, def.RequiredPermission) {
+		if aErr := recordAudit(audit.OutcomeDenied, nil, map[string]any{"reason": "insufficient_permissions"}); aErr != nil {
+			return "", nil, aErr
+		}
+		return "", nil, fmt.Errorf("%w: insufficient permissions for %q", ErrForbidden, def.Name)
+	}
+	if !TokenHasScope(authTok.Token.Scopes, def.RequiredScope) {
+		if aErr := recordAudit(audit.OutcomeDenied, nil, map[string]any{"reason": "missing_scope", "required_scope": def.RequiredScope}); aErr != nil {
+			return "", nil, aErr
+		}
+		return "", nil, fmt.Errorf("%w: missing required scope %q for tool %q", ErrForbidden, def.RequiredScope, def.Name)
+	}
+	if len(authTok.Token.AllowedTools) > 0 && !containsTool(authTok.Token.AllowedTools, def.Name) {
+		if aErr := recordAudit(audit.OutcomeDenied, nil, map[string]any{"reason": "token_scope_denied"}); aErr != nil {
+			return "", nil, aErr
+		}
+		return "", nil, fmt.Errorf("%w: tool %q not permitted for this token", ErrForbidden, def.Name)
+	}
+
+	filter := authTok.Identity.ScopeFilter()
+	if !filter.Unrestricted && len(req.TargetServerIDs) > 0 {
+		if err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+			for _, sid := range req.TargetServerIDs {
+				if err := checkServerAccessTx(ctx, tx, filter, sid); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			if aErr := recordAudit(audit.OutcomeDenied, nil, map[string]any{"reason": "scope_denied"}); aErr != nil {
+				return "", nil, aErr
+			}
+			return "", nil, ErrForbidden
+		}
+	}
+
+	effMaxBlast := tok.MaxBlastRadius
+	if effMaxBlast <= 0 {
+		effMaxBlast = approvals.DefaultMaxBlastRadius
+	}
+	if len(req.TargetServerIDs) > effMaxBlast {
+		if aErr := recordAudit(audit.OutcomeDenied, nil, map[string]any{"reason": "blast_radius_exceeded"}); aErr != nil {
+			return "", nil, aErr
+		}
+		return "", nil, fmt.Errorf("%w: blast_radius_exceeded", ErrForbidden)
+	}
+
+	scopedCtx := withApprovedAction(auth.WithScopeFilter(ctx, filter))
+
+	var (
+		res          any
+		serverIDUsed *int64
+		execErr      error
+	)
+	if def.Name == "execute_runbook" {
+		res, execErr = s.execApprovedRunbook(scopedCtx, authTok, rb, req.TargetServerIDs, rawArgs)
+	} else {
+		res, serverIDUsed, execErr = s.executeTool(scopedCtx, authTok, def.Name, json.RawMessage(rawArgs))
+	}
+	if execErr != nil {
+		outcome := audit.OutcomeFailed
+		if errors.Is(execErr, ErrForbidden) {
+			outcome = audit.OutcomeDenied
+		}
+		if aErr := recordAudit(outcome, serverIDUsed, map[string]any{"reason": classifyAuditReason(execErr)}); aErr != nil {
+			return "", nil, aErr
+		}
+		return "", nil, execErr
+	}
+
+	if aErr := recordAudit(audit.OutcomeSuccess, serverIDUsed, nil); aErr != nil {
+		return "", nil, aErr
+	}
+
+	refID, summary := summarizeMCPExecutionResult(def.Name, res)
 	return refID, summary, nil
+}
+
+func (s *Service) execApprovedRunbook(
+	ctx context.Context,
+	authTok AuthenticatedToken,
+	rb *runbooks.Runbook,
+	lockedTargetIDs []int64,
+	rawArgs []byte,
+) (any, error) {
+	if rb == nil || s.runbooks == nil {
+		return nil, fmt.Errorf("runbooks service is not configured")
+	}
+	var args executeRunbookArgs
+	if err := decodeStrictArgs(rawArgs, &args); err != nil {
+		return nil, err
+	}
+	if len(lockedTargetIDs) == 0 {
+		return nil, fmt.Errorf("%w: no locked target servers", ErrInvalidInput)
+	}
+	expectedScript := rb.Script
+	expectedInterpreter := rb.Interpreter
+	actor := runbooks.Actor{
+		ID:       authTok.Identity.ID,
+		Username: authTok.Identity.Username,
+		Role:     authTok.Identity.Role,
+	}
+	detail, err := s.runbooks.Execute(ctx, actor, rb.ID, runbooks.ExecuteRequest{
+		ScopeType:           runbooks.ScopeCustom,
+		ScopeID:             nil,
+		ServerIDs:           lockedTargetIDs,
+		ParameterValues:     args.Parameters,
+		ExpectedScript:      &expectedScript,
+		ExpectedInterpreter: &expectedInterpreter,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, runbooks.ErrPayloadModified):
+			return nil, approvals.ErrPayloadModified
+		case errors.Is(err, runbooks.ErrInvalidInput), errors.Is(err, runbooks.ErrInvalidReference):
+			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		case errors.Is(err, runbooks.ErrForbidden):
+			return nil, ErrForbidden
+		case errors.Is(err, runbooks.ErrNotFound):
+			return nil, ErrNotFound
+		case errors.Is(err, runbooks.ErrAuditUnavailable):
+			return nil, ErrAuditUnavailable
+		default:
+			return nil, err
+		}
+	}
+	return map[string]any{"execution": detail}, nil
 }
 
 func summarizeMCPExecutionResult(toolName string, res any) (string, map[string]any) {
@@ -770,21 +1099,69 @@ func sanitizeArgumentsMap(raw []byte) map[string]any {
 	return redactSecretKeys(parsed)
 }
 
+var sensitiveKeyTokens = []string{
+	"password",
+	"passwd",
+	"secret",
+	"token",
+	"api_key",
+	"apikey",
+	"private_key",
+	"passphrase",
+	"authorization",
+	"cookie",
+	"credential",
+}
+
+func isSensitiveKey(k string) bool {
+	lower := strings.ToLower(strings.TrimSpace(k))
+	for _, tok := range sensitiveKeyTokens {
+		if strings.Contains(lower, tok) {
+			return true
+		}
+	}
+	return false
+}
+
 func redactSecretKeys(in map[string]any) map[string]any {
 	out := make(map[string]any, len(in))
 	for k, v := range in {
-		lower := strings.ToLower(k)
-		if slices.Contains([]string{"password", "passphrase", "secret", "token", "private_key", "api_key"}, lower) {
+		if isSensitiveKey(k) {
 			out[k] = "[REDACTED]"
 			continue
 		}
-		if nested, ok := v.(map[string]any); ok {
-			out[k] = redactSecretKeys(nested)
-		} else {
-			out[k] = v
-		}
+		out[k] = redactSecretValue(v)
 	}
 	return out
+}
+
+func redactSecretValue(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		return redactSecretKeys(val)
+	case []any:
+		out := make([]any, len(val))
+		for i, item := range val {
+			out[i] = redactSecretValue(item)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func redactRunbookSecretArgs(sanitizedArgs map[string]any, params []runbooks.ParameterDef) {
+	paramMap, ok := sanitizedArgs["parameters"].(map[string]any)
+	if !ok {
+		return
+	}
+	for _, pDef := range params {
+		if pDef.Secret {
+			if _, exists := paramMap[pDef.Name]; exists {
+				paramMap[pDef.Name] = runbooks.RedactedParamValue
+			}
+		}
+	}
 }
 
 func firstServerIDPtr(ids []int64) *int64 {

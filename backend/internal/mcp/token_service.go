@@ -40,6 +40,7 @@ type Service struct {
 	runbooks    RunbooksProvider
 	uptime      UptimeProvider
 	approvals   *approvals.Store
+	cipher      approvals.PayloadCipher
 	onApproval  func(ctx context.Context, req approvals.ApprovalRequest)
 }
 
@@ -79,7 +80,26 @@ func NewService(opts Options) *Service {
 		runbooks:      opts.Runbooks,
 		uptime:        opts.Uptime,
 		approvals:     opts.Approvals,
+		cipher:        opts.Cipher,
 		onApproval:    opts.OnApprovalRequested,
+	}
+}
+
+func isUnrestrictedAdmin(ctx context.Context, actor auth.Identity) bool {
+	if actor.Role != auth.RoleAdmin {
+		return false
+	}
+	return actor.ScopeFilter().Unrestricted && auth.ScopeFilterFrom(ctx).Unrestricted
+}
+
+func approvalModeStrictness(mode string) int {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case approvals.ApprovalModeAllExec:
+		return 2
+	case approvals.ApprovalModeMutatingOnly:
+		return 1
+	default:
+		return 0
 	}
 }
 
@@ -180,6 +200,14 @@ func (s *Service) CreateToken(ctx context.Context, actor auth.Identity, in Creat
 	approvalMode, maxBlastRadius, err := approvals.ValidateMCPPolicy(rawMode, rawBlast)
 	if err != nil {
 		return CreateTokenResult{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	if !isUnrestrictedAdmin(ctx, actor) {
+		if scopesRequireApprovalDefault(scopes) && approvalMode == approvals.ApprovalModeNone {
+			return CreateTokenResult{}, fmt.Errorf("%w: only unrestricted administrators may set approval_mode=none for mutating or execution tokens", ErrForbidden)
+		}
+		if maxBlastRadius > approvals.DefaultMaxBlastRadius {
+			return CreateTokenResult{}, fmt.Errorf("%w: only unrestricted administrators may set max_blast_radius above %d", ErrForbidden, approvals.DefaultMaxBlastRadius)
+		}
 	}
 
 	rawToken, prefix, tokenHash, err := generateMCPToken()
@@ -323,6 +351,17 @@ func (s *Service) UpdateTokenPolicy(ctx context.Context, actor auth.Identity, to
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrInvalidInput, err)
 		}
+		if !isUnrestrictedAdmin(ctx, actor) {
+			if approvalModeStrictness(cleanMode) < approvalModeStrictness(cur.ApprovalMode) {
+				return fmt.Errorf("%w: only unrestricted administrators may relax token approval_mode", ErrForbidden)
+			}
+			if in.ApprovalMode != nil && scopesRequireApprovalDefault(cur.Scopes) && cleanMode == approvals.ApprovalModeNone {
+				return fmt.Errorf("%w: only unrestricted administrators may set approval_mode=none for mutating or execution tokens", ErrForbidden)
+			}
+			if in.MaxBlastRadius != nil && cleanBlast > approvals.DefaultMaxBlastRadius {
+				return fmt.Errorf("%w: only unrestricted administrators may set max_blast_radius above %d", ErrForbidden, approvals.DefaultMaxBlastRadius)
+			}
+		}
 
 		tok, err := scanToken(tx.QueryRowContext(ctx, `
 			UPDATE mcp_tokens
@@ -335,13 +374,14 @@ func (s *Service) UpdateTokenPolicy(ctx context.Context, actor auth.Identity, to
 			return fmt.Errorf("update mcp token policy: %w", err)
 		}
 		updated = tok
-		return s.writeAuditTx(ctx, tx, actor.ID, audit.ActionMCPTokenCreate, &tok.ID, audit.OutcomeSuccess, audit.SourceWeb, map[string]any{
-			"mcp_token_id":     tok.ID,
-			"mcp_token_prefix": tok.TokenPrefix,
-			"token_name":       tok.Name,
-			"policy_updated":   true,
-			"approval_mode":    tok.ApprovalMode,
-			"max_blast_radius": tok.MaxBlastRadius,
+		return s.writeAuditTx(ctx, tx, actor.ID, audit.ActionMCPTokenPolicyUpdate, &tok.ID, audit.OutcomeSuccess, audit.SourceWeb, map[string]any{
+			"mcp_token_id":              tok.ID,
+			"mcp_token_prefix":          tok.TokenPrefix,
+			"token_name":                tok.Name,
+			"previous_approval_mode":    cur.ApprovalMode,
+			"approval_mode":             tok.ApprovalMode,
+			"previous_max_blast_radius": cur.MaxBlastRadius,
+			"max_blast_radius":          tok.MaxBlastRadius,
 		})
 	})
 	if err != nil {

@@ -3,9 +3,11 @@ package approvals
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -585,5 +587,193 @@ func TestStoreEdgeCasesTxFiltersAndSweeper(t *testing.T) {
 	}
 	if err := defSweeper.Stop(stopCtx); err != nil {
 		t.Fatalf("second defSweeper.Stop: %v", err)
+	}
+}
+
+func TestApprovalPayloadEncHiddenFromJSONAndClearedOnTerminalTransitions(t *testing.T) {
+	ctx := context.Background()
+	db := database.OpenTestDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	store := NewStoreWithClock(db, func() time.Time { return now })
+
+	admin1 := insertApprovalTestUser(t, db, "enc-admin1", "admin", false)
+	op1 := insertApprovalTestUser(t, db, "enc-op1", "operator", false)
+	srv := insertApprovalTestServer(t, db, "enc-srv", "10.66.0.1")
+
+	assertPayloadEncNull := func(id int64, wantNull bool, label string) {
+		t.Helper()
+		var enc sql.NullString
+		if err := db.QueryRowContext(ctx, `SELECT payload_enc FROM approval_requests WHERE id = $1`, id).Scan(&enc); err != nil {
+			t.Fatalf("%s: query payload_enc: %v", label, err)
+		}
+		if wantNull && enc.Valid {
+			t.Fatalf("%s: expected payload_enc NULL, got %q", label, enc.String)
+		}
+		if !wantNull && (!enc.Valid || enc.String == "") {
+			t.Fatalf("%s: expected payload_enc non-NULL, got %+v", label, enc)
+		}
+	}
+
+	const cipherVal = "v1.nonce123.sealedSecretPayload"
+	makeReq := func(ttl time.Duration) ApprovalRequest {
+		r, err := store.CreateRequest(ctx, CreateRequestInput{
+			Kind:            KindRunbookExec,
+			RequesterUserID: &op1,
+			TargetServerIDs: []int64{srv},
+			Capabilities:    []string{CapabilityRunbook},
+			Reason:          "Encrypted payload lifecycle check",
+			PayloadSummary:  map[string]any{"runbook_id": 1},
+			PayloadDigest:   "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+			PayloadEnc:      cipherVal,
+			PendingTTL:      ttl,
+		})
+		if err != nil {
+			t.Fatalf("CreateRequest: %v", err)
+		}
+		return r
+	}
+
+	// 1. Stored while pending, returned by GetRequest, projected as empty on ListRequests, NEVER serialized in JSON.
+	rApprove := makeReq(time.Hour)
+	assertPayloadEncNull(rApprove.ID, false, "pending")
+	fetched, err := store.GetRequest(ctx, rApprove.ID)
+	if err != nil || fetched.PayloadEnc != cipherVal {
+		t.Fatalf("GetRequest PayloadEnc = %q, err=%v", fetched.PayloadEnc, err)
+	}
+	rawJSON, err := json.Marshal(fetched)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawJSON), cipherVal) || strings.Contains(string(rawJSON), "payload_enc") {
+		t.Fatalf("ApprovalRequest JSON leaked PayloadEnc: %s", string(rawJSON))
+	}
+	listed, err := store.ListRequests(ctx, ListFilter{Status: StatusPending})
+	if err != nil || len(listed) == 0 || listed[0].PayloadEnc != "" {
+		t.Fatalf("ListRequests must omit payload_enc, got %+v err=%v", listed, err)
+	}
+
+	// 2. Approve clears payload_enc.
+	if _, err := store.ApproveRequest(ctx, rApprove.ID, admin1, "ok", rApprove.PayloadDigest, ""); err != nil {
+		t.Fatalf("ApproveRequest: %v", err)
+	}
+	assertPayloadEncNull(rApprove.ID, true, "after approve")
+
+	// 3. Reject clears payload_enc.
+	rReject := makeReq(time.Hour)
+	if _, err := store.RejectRequest(ctx, rReject.ID, admin1, "nope"); err != nil {
+		t.Fatalf("RejectRequest: %v", err)
+	}
+	assertPayloadEncNull(rReject.ID, true, "after reject")
+
+	// 4. Cancel clears payload_enc.
+	rCancel := makeReq(time.Hour)
+	if _, err := store.CancelRequest(ctx, rCancel.ID, op1); err != nil {
+		t.Fatalf("CancelRequest: %v", err)
+	}
+	assertPayloadEncNull(rCancel.ID, true, "after cancel")
+
+	// 5. Revoke clears payload_enc.
+	rJIT, err := store.CreateRequest(ctx, CreateRequestInput{
+		Kind:                     KindJITAccess,
+		RequesterUserID:          &op1,
+		TargetServerIDs:          []int64{srv},
+		Capabilities:             []string{CapabilityWebSSH},
+		RequestedDurationMinutes: 30,
+		Reason:                   "Revoke clears payload_enc check",
+		PayloadEnc:               cipherVal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApproveRequest(ctx, rJIT.ID, admin1, "ok", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	// Re-seed payload_enc explicitly to verify RevokeGrantTx clears it defensively too.
+	if _, err := db.ExecContext(ctx, `UPDATE approval_requests SET payload_enc = $1 WHERE id = $2`, cipherVal, rJIT.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RevokeGrant(ctx, rJIT.ID, admin1, "revoked"); err != nil {
+		t.Fatalf("RevokeGrant: %v", err)
+	}
+	assertPayloadEncNull(rJIT.ID, true, "after revoke")
+
+	// 6. ExpireStaleRequests clears payload_enc.
+	rExpire := makeReq(5 * time.Minute)
+	now = now.Add(10 * time.Minute)
+	if n, err := store.ExpireStaleRequests(ctx); err != nil || n == 0 {
+		t.Fatalf("ExpireStaleRequests = (%d, %v)", n, err)
+	}
+	assertPayloadEncNull(rExpire.ID, true, "after expire")
+}
+
+func TestCountSummaryHonorsScopeRequesterAndExpiry(t *testing.T) {
+	ctx := context.Background()
+	db := database.OpenTestDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	store := NewStoreWithClock(db, func() time.Time { return now })
+
+	admin1 := insertApprovalTestUser(t, db, "cs-admin", "admin", false)
+	op1 := insertApprovalTestUser(t, db, "cs-op1", "operator", false)
+	op2 := insertApprovalTestUser(t, db, "cs-op2", "operator", false)
+	srv1 := insertApprovalTestServer(t, db, "cs-srv1", "10.67.0.1")
+	srv2 := insertApprovalTestServer(t, db, "cs-srv2", "10.67.0.2")
+
+	// 1 live pending (op1, srv1), 1 live pending (op2, srv2), 1 expired pending (op1, srv1)
+	if _, err := store.CreateRequest(ctx, CreateRequestInput{
+		Kind: KindJITAccess, RequesterUserID: &op1, TargetServerIDs: []int64{srv1},
+		Capabilities: []string{CapabilityWebSSH}, Reason: "Live pending request for op1 srv1",
+		RequestedDurationMinutes: 30, PendingTTL: time.Hour,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateRequest(ctx, CreateRequestInput{
+		Kind: KindJITAccess, RequesterUserID: &op2, TargetServerIDs: []int64{srv2},
+		Capabilities: []string{CapabilityWebSSH}, Reason: "Live pending request for op2 srv2",
+		RequestedDurationMinutes: 30, PendingTTL: time.Hour,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateRequest(ctx, CreateRequestInput{
+		Kind: KindJITAccess, RequesterUserID: &op1, TargetServerIDs: []int64{srv1},
+		Capabilities: []string{CapabilityWebSSH}, Reason: "Short TTL pending request to expire",
+		RequestedDurationMinutes: 30, PendingTTL: 5 * time.Minute,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1 active approved JIT grant (op1, srv1)
+	grantReq, err := store.CreateRequest(ctx, CreateRequestInput{
+		Kind: KindJITAccess, RequesterUserID: &op1, TargetServerIDs: []int64{srv1},
+		Capabilities: []string{CapabilityWebSSH}, Reason: "Active JIT grant for CountSummary",
+		RequestedDurationMinutes: 60, PendingTTL: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApproveRequest(ctx, grantReq.ID, admin1, "approved", "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Advance 10m so the 5m pending request is expired, while 1h requests and 60m grant stay live.
+	now = now.Add(10 * time.Minute)
+
+	all, err := store.CountSummary(ctx, ListFilter{})
+	if err != nil || all.PendingCount != 2 || all.ActiveGrantsCount != 1 {
+		t.Fatalf("CountSummary(all) = (%+v, %v), want pending=2 active=1", all, err)
+	}
+
+	op1Counts, err := store.CountSummary(ctx, ListFilter{RequesterOnlyUserID: &op1})
+	if err != nil || op1Counts.PendingCount != 1 || op1Counts.ActiveGrantsCount != 1 {
+		t.Fatalf("CountSummary(op1) = (%+v, %v), want pending=1 active=1", op1Counts, err)
+	}
+
+	srv2Counts, err := store.CountSummary(ctx, ListFilter{AllowedServerIDs: []int64{srv2}})
+	if err != nil || srv2Counts.PendingCount != 1 || srv2Counts.ActiveGrantsCount != 0 {
+		t.Fatalf("CountSummary(srv2) = (%+v, %v), want pending=1 active=0", srv2Counts, err)
+	}
+
+	emptyCounts, err := store.CountSummary(ctx, ListFilter{AllowedServerIDs: []int64{}})
+	if err != nil || emptyCounts.PendingCount != 0 || emptyCounts.ActiveGrantsCount != 0 {
+		t.Fatalf("CountSummary(empty) = (%+v, %v), want 0/0", emptyCounts, err)
 	}
 }

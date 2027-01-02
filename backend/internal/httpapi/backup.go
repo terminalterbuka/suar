@@ -206,6 +206,9 @@ func handleBackupExport(d Deps, limiter *backupLimiter) http.HandlerFunc {
 		}
 		defer release()
 
+		rc := http.NewResponseController(w)
+		_ = rc.SetWriteDeadline(time.Time{})
+
 		raw, err := d.Backup.Export(r.Context(), req.ExportRequest, backupActorFromRequest(r))
 		if err != nil {
 			writeBackupError(w, err)
@@ -227,6 +230,9 @@ func handleBackupPreview(d Deps, limiter *backupLimiter) http.HandlerFunc {
 			writeError(w, http.StatusServiceUnavailable, "backup_unavailable", "backup service unavailable")
 			return
 		}
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Time{})
+		_ = rc.SetWriteDeadline(time.Time{})
 		raw, passphrase, mode, _, _, ok := parseBackupMultipart(w, r)
 		if !ok {
 			return
@@ -252,6 +258,9 @@ func handleBackupRestore(d Deps, limiter *backupLimiter) http.HandlerFunc {
 			writeError(w, http.StatusServiceUnavailable, "backup_unavailable", "backup service unavailable")
 			return
 		}
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Time{})
+		_ = rc.SetWriteDeadline(time.Time{})
 		raw, passphrase, mode, currentPassword, totpCode, ok := parseBackupMultipart(w, r)
 		if !ok {
 			return
@@ -334,6 +343,8 @@ func writeBackupError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "split_conflict", "imported server conflicts with two distinct existing servers")
 	case errors.Is(err, backup.ErrVaultUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "vault_unavailable", "credential encryption vault unavailable")
+	case errors.Is(err, backup.ErrAuditUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable")
 	case errors.Is(err, backup.ErrInvalidPassphrase):
 		writeError(w, http.StatusBadRequest, "invalid_passphrase", "passphrase does not meet policy requirements")
 	case errors.Is(err, backup.ErrInvalidSelection):

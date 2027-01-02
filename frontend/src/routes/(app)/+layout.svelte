@@ -226,7 +226,7 @@
 			// still the right destination and retrying from there covers it.
 		} finally {
 			clearAuthenticatedSession();
-			await goto('/login', { replaceState: true });
+			await goto('/login', { replace: true });
 		}
 	}
 </script>

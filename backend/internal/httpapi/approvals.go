@@ -18,6 +18,8 @@ import (
 	"suar/internal/approvals"
 	"suar/internal/audit"
 	"suar/internal/auth"
+	"suar/internal/authz"
+	"suar/internal/mcp"
 	"suar/internal/notifications"
 	"suar/internal/runbooks"
 	"suar/internal/secposture"
@@ -31,17 +33,33 @@ const (
 		FROM servers
 		WHERE id = $1`
 
-	sqlSelectUsernameByID = `
-		SELECT username
+	sqlSelectRequesterUser = `
+		SELECT username, role, access_scope, disabled_at
 		FROM users
 		WHERE id = $1`
+
+	sqlSelectUserGroupIDs = `
+		SELECT group_id
+		FROM user_server_groups
+		WHERE user_id = $1`
+
+	sqlSelectUserTagIDs = `
+		SELECT tag_id
+		FROM user_server_tags
+		WHERE user_id = $1`
 )
 
 // MCPApprovedActionExecutor is optionally implemented by d.MCP to verify and
 // execute human-approved mcp_action requests.
 type MCPApprovedActionExecutor interface {
-	VerifyApprovedActionDigest(req approvals.ApprovalRequest) (string, error)
+	VerifyApprovedActionDigest(ctx context.Context, req approvals.ApprovalRequest) (string, error)
 	ExecuteApprovedAction(ctx context.Context, req approvals.ApprovalRequest) (string, map[string]any, error)
+}
+
+// ApprovalAuditWriter persists approval and JIT audit events (fail-closed).
+type ApprovalAuditWriter interface {
+	Insert(ctx context.Context, e audit.Event) error
+	InsertTx(ctx context.Context, tx *sql.Tx, e audit.Event) error
 }
 
 // ApprovalsDeps wires the JIT access and HITL approval subsystem into HTTP handlers.
@@ -49,7 +67,8 @@ type ApprovalsDeps struct {
 	DB       *sql.DB
 	Store    *approvals.Store
 	Sessions *approvals.SessionRegistry
-	Audit    *audit.Store
+	Audit    ApprovalAuditWriter
+	Cipher   approvals.PayloadCipher
 	Now      func() time.Time
 }
 
@@ -442,26 +461,17 @@ func handleListApprovals(d Deps) http.HandlerFunc {
 			return
 		}
 
-		pendingFilter := baseFilter
-		pendingFilter.Status = approvals.StatusPending
-		pendingItems, err := store.ListRequests(r.Context(), pendingFilter)
+		counts, err := store.CountSummary(r.Context(), baseFilter)
 		if err != nil {
-			writeApprovalInternalError(w, d, "count pending approvals failed", err)
-			return
-		}
-		activeFilter := baseFilter
-		activeFilter.ActiveGrantsOnly = true
-		activeItems, err := store.ListRequests(r.Context(), activeFilter)
-		if err != nil {
-			writeApprovalInternalError(w, d, "count active grants failed", err)
+			writeApprovalInternalError(w, d, "count approvals summary failed", err)
 			return
 		}
 
 		writeJSON(w, http.StatusOK, approvalsListResponse{
 			Requests: items,
 			Summary: approvalsSummaryDTO{
-				PendingCount:      len(pendingItems),
-				ActiveGrantsCount: len(activeItems),
+				PendingCount:      counts.PendingCount,
+				ActiveGrantsCount: counts.ActiveGrantsCount,
 			},
 		})
 	}
@@ -679,11 +689,17 @@ func handleApproveRequest(d Deps) http.HandlerFunc {
 			return
 		}
 
-		// Anti-TOCTOU verification BEFORE mutating state.
+		// Anti-TOCTOU & live requester verification BEFORE mutating state.
+		encPayload := existing.PayloadEnc
 		var (
-			expectedDigest string
-			runbookExecID  int64
-			runbookParams  map[string]string
+			expectedDigest      string
+			runbookExecID       int64
+			runbookParams       map[string]string
+			expectedScript      string
+			expectedInterpreter string
+			reqUsername         string
+			reqRole             auth.Role
+			reqScope            auth.AccessScopeFilter
 		)
 		switch existing.Kind {
 		case approvals.KindRunbookExec:
@@ -691,7 +707,7 @@ func handleApproveRequest(d Deps) http.HandlerFunc {
 				writeError(w, http.StatusServiceUnavailable, "service_unavailable", "runbooks service unavailable")
 				return
 			}
-			rbID, params, okParse := parseRunbookApprovalSummary(existing.PayloadSummary)
+			rbID, summaryParams, okParse := parseRunbookApprovalSummary(existing.PayloadSummary)
 			if !okParse {
 				writeError(w, http.StatusConflict, "payload_modified", "runbook payload metadata is invalid or modified")
 				return
@@ -705,14 +721,81 @@ func handleApproveRequest(d Deps) http.HandlerFunc {
 				writeApprovalInternalError(w, d, "reload runbook for approval verification failed", rbErr)
 				return
 			}
+			if sumInterp, ok := existing.PayloadSummary["interpreter"].(string); ok && sumInterp != "" && sumInterp != rb.Interpreter {
+				writeError(w, http.StatusConflict, "payload_modified", "runbook interpreter changed since request was submitted")
+				return
+			}
+
+			params := summaryParams
+			if encPayload != "" {
+				if d.Approvals.Cipher == nil || !d.Approvals.Cipher.Available() {
+					writeError(w, http.StatusServiceUnavailable, "key_unavailable", "credential encryption key not available")
+					return
+				}
+				plainParams, decErr := d.Approvals.Cipher.Decrypt(encPayload, approvals.PayloadAAD(approvals.KindRunbookExec, existing.PayloadDigest))
+				if decErr != nil {
+					writeError(w, http.StatusConflict, "payload_modified", "encrypted runbook parameters could not be verified")
+					return
+				}
+				decoded := map[string]string{}
+				if uErr := json.Unmarshal(plainParams, &decoded); uErr != nil {
+					writeError(w, http.StatusConflict, "payload_modified", "encrypted runbook parameters are malformed")
+					return
+				}
+				params = decoded
+			} else {
+				for _, p := range rb.Parameters {
+					if p.Secret {
+						writeError(w, http.StatusConflict, "payload_modified", "runbook secret parameters require encrypted approval payload")
+						return
+					}
+				}
+			}
+
 			actualDigest := approvals.ComputeRunbookDigest(rb.ID, rb.Script, existing.TargetServerIDs, params)
 			if !approvals.VerifyDigest(existing.PayloadDigest, actualDigest) {
 				writeError(w, http.StatusConflict, "payload_modified", "runbook script or parameters changed since request was submitted")
 				return
 			}
+
+			// Re-verify live requester status, permission, and target server scope.
+			if existing.RequesterUserID == nil || *existing.RequesterUserID <= 0 {
+				writeError(w, http.StatusForbidden, "forbidden", "requester account is unavailable")
+				return
+			}
+			var reqActive bool
+			reqUsername, reqRole, reqScope, reqActive, err = loadLiveRequesterForRunbook(r.Context(), d.Approvals.DB, *existing.RequesterUserID)
+			if err != nil {
+				writeApprovalInternalError(w, d, "reload requester for runbook approval failed", err)
+				return
+			}
+			if !reqActive {
+				writeError(w, http.StatusForbidden, "forbidden", "requester is disabled or lacks runbook execution permission")
+				return
+			}
+			if !reqScope.Unrestricted {
+				if reqScope.IsEmpty() {
+					writeError(w, http.StatusForbidden, "forbidden", "requester no longer has scope access to target servers")
+					return
+				}
+				reqAllowed, sErr := listScopedServerIDs(r.Context(), d.Approvals.DB, reqScope)
+				if sErr != nil {
+					writeApprovalInternalError(w, d, "resolve requester server scope failed", sErr)
+					return
+				}
+				for _, sid := range existing.TargetServerIDs {
+					if !slices.Contains(reqAllowed, sid) {
+						writeError(w, http.StatusForbidden, "forbidden", "requester no longer has scope access to all target servers")
+						return
+					}
+				}
+			}
+
 			expectedDigest = actualDigest
 			runbookExecID = rb.ID
 			runbookParams = params
+			expectedScript = rb.Script
+			expectedInterpreter = rb.Interpreter
 
 		case approvals.KindMCPAction:
 			mcpExec, okMCP := d.MCP.(MCPApprovedActionExecutor)
@@ -720,7 +803,11 @@ func handleApproveRequest(d Deps) http.HandlerFunc {
 				writeError(w, http.StatusServiceUnavailable, "service_unavailable", "mcp executor unavailable")
 				return
 			}
-			actualDigest, vErr := mcpExec.VerifyApprovedActionDigest(existing)
+			actualDigest, vErr := mcpExec.VerifyApprovedActionDigest(r.Context(), existing)
+			if errors.Is(vErr, mcp.ErrVaultUnavailable) {
+				writeError(w, http.StatusServiceUnavailable, "key_unavailable", "credential encryption key not available")
+				return
+			}
 			if errors.Is(vErr, approvals.ErrPayloadModified) {
 				writeError(w, http.StatusConflict, "payload_modified", "mcp action payload changed since request was submitted")
 				return
@@ -774,18 +861,20 @@ func handleApproveRequest(d Deps) http.HandlerFunc {
 		// Trigger approved post-commit execution for runbook_exec or mcp_action.
 		switch approved.Kind {
 		case approvals.KindRunbookExec:
-			actor := runbooks.Actor{ID: identity.ID, Username: identity.Username}
-			if approved.RequesterUserID != nil && *approved.RequesterUserID > 0 {
-				actor.ID = *approved.RequesterUserID
-				if uname, uErr := lookupUsername(r.Context(), d.Approvals.DB, *approved.RequesterUserID); uErr == nil && uname != "" {
-					actor.Username = uname
-				}
+			actor := runbooks.Actor{
+				ID:       *approved.RequesterUserID,
+				Username: reqUsername,
+				Role:     reqRole,
 			}
-			execCtx := auth.WithScopeFilter(r.Context(), auth.AccessScopeFilter{Unrestricted: true})
+			execCtx := auth.WithScopeFilter(r.Context(), reqScope)
+			expScript := expectedScript
+			expInterp := expectedInterpreter
 			runDet, execErr := d.Runbooks.Execute(execCtx, actor, runbookExecID, runbooks.ExecuteRequest{
-				ScopeType:       runbooks.ScopeCustom,
-				ServerIDs:       approved.TargetServerIDs,
-				ParameterValues: runbookParams,
+				ScopeType:           runbooks.ScopeCustom,
+				ServerIDs:           approved.TargetServerIDs,
+				ParameterValues:     runbookParams,
+				ExpectedScript:      &expScript,
+				ExpectedInterpreter: &expInterp,
 			})
 			if execErr != nil {
 				if d.Log != nil {
@@ -810,7 +899,9 @@ func handleApproveRequest(d Deps) http.HandlerFunc {
 
 		case approvals.KindMCPAction:
 			if mcpExec, okMCP := d.MCP.(MCPApprovedActionExecutor); okMCP && mcpExec != nil {
-				refID, execSummary, execErr := mcpExec.ExecuteApprovedAction(r.Context(), approved)
+				execReq := approved
+				execReq.PayloadEnc = encPayload
+				refID, execSummary, execErr := mcpExec.ExecuteApprovedAction(r.Context(), execReq)
 				if execErr != nil {
 					if d.Log != nil {
 						d.Log.Error("approved mcp action execution failed", "approval_id", approved.ID, "error", execErr)
@@ -1051,18 +1142,10 @@ func handleRevokeGrant(d Deps) http.HandlerFunc {
 			return
 		}
 
-		disconnected := 0
-		if d.Approvals.Sessions != nil && revoked.RequesterUserID != nil {
-			for _, sid := range revoked.TargetServerIDs {
-				disconnected += d.Approvals.Sessions.RevokeUserServerSessions(*revoked.RequesterUserID, sid)
-			}
-		}
-
 		if err := writeApprovalAuditTx(r.Context(), d.Approvals.Audit, tx, identity.ID, audit.ActionApprovalRevoked, revoked.ID, audit.OutcomeSuccess, map[string]any{
-			"kind":                  revoked.Kind,
-			"target_server_ids":     revoked.TargetServerIDs,
-			"decision_note":         revoked.DecisionNote,
-			"disconnected_sessions": disconnected,
+			"kind":              revoked.Kind,
+			"target_server_ids": revoked.TargetServerIDs,
+			"decision_note":     revoked.DecisionNote,
 		}, now); err != nil {
 			writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "audit logging unavailable")
 			return
@@ -1071,6 +1154,14 @@ func handleRevokeGrant(d Deps) http.HandlerFunc {
 		if err := tx.Commit(); err != nil {
 			writeApprovalInternalError(w, d, "commit revoke tx failed", err)
 			return
+		}
+
+		// Disconnect live WebSSH sessions ONLY AFTER revocation & audit have committed.
+		disconnected := 0
+		if d.Approvals.Sessions != nil && revoked.RequesterUserID != nil {
+			for _, sid := range revoked.TargetServerIDs {
+				disconnected += d.Approvals.Sessions.RevokeUserServerSessions(*revoked.RequesterUserID, sid)
+			}
 		}
 
 		writeJSON(w, http.StatusOK, approvalRevokeResponse{
@@ -1107,12 +1198,70 @@ func parseRunbookApprovalSummary(summary map[string]any) (int64, map[string]stri
 	return rbID, params, true
 }
 
-func lookupUsername(ctx context.Context, db *sql.DB, userID int64) (string, error) {
-	var username string
-	if err := db.QueryRowContext(ctx, sqlSelectUsernameByID, userID).Scan(&username); err != nil {
-		return "", err
+func loadLiveRequesterForRunbook(ctx context.Context, db *sql.DB, userID int64) (string, auth.Role, auth.AccessScopeFilter, bool, error) {
+	var (
+		username    string
+		roleStr     string
+		accessScope string
+		disabledAt  sql.NullTime
+	)
+	err := db.QueryRowContext(ctx, sqlSelectRequesterUser, userID).Scan(&username, &roleStr, &accessScope, &disabledAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", auth.AccessScopeFilter{}, false, nil
 	}
-	return username, nil
+	if err != nil {
+		return "", "", auth.AccessScopeFilter{}, false, err
+	}
+	if disabledAt.Valid {
+		return "", "", auth.AccessScopeFilter{}, false, nil
+	}
+	role := auth.Role(roleStr)
+	if !authz.HasPermission(role, authz.RunbooksExecute) {
+		return "", "", auth.AccessScopeFilter{}, false, nil
+	}
+	if role == auth.RoleAdmin || accessScope != auth.AccessScopeRestricted {
+		return username, role, auth.AccessScopeFilter{Unrestricted: true}, true, nil
+	}
+
+	gRows, err := db.QueryContext(ctx, sqlSelectUserGroupIDs, userID)
+	if err != nil {
+		return "", "", auth.AccessScopeFilter{}, false, err
+	}
+	defer gRows.Close()
+	var gIDs []int64
+	for gRows.Next() {
+		var gid int64
+		if err := gRows.Scan(&gid); err != nil {
+			return "", "", auth.AccessScopeFilter{}, false, err
+		}
+		gIDs = append(gIDs, gid)
+	}
+	if err := gRows.Err(); err != nil {
+		return "", "", auth.AccessScopeFilter{}, false, err
+	}
+
+	tRows, err := db.QueryContext(ctx, sqlSelectUserTagIDs, userID)
+	if err != nil {
+		return "", "", auth.AccessScopeFilter{}, false, err
+	}
+	defer tRows.Close()
+	var tIDs []int64
+	for tRows.Next() {
+		var tid int64
+		if err := tRows.Scan(&tid); err != nil {
+			return "", "", auth.AccessScopeFilter{}, false, err
+		}
+		tIDs = append(tIDs, tid)
+	}
+	if err := tRows.Err(); err != nil {
+		return "", "", auth.AccessScopeFilter{}, false, err
+	}
+
+	return username, role, auth.AccessScopeFilter{
+		Unrestricted: false,
+		GroupIDs:     gIDs,
+		TagIDs:       tIDs,
+	}, true, nil
 }
 
 func newApprovalCorrelationID() (string, error) {
@@ -1125,7 +1274,7 @@ func newApprovalCorrelationID() (string, error) {
 
 func writeApprovalAuditTx(
 	ctx context.Context,
-	auditStore *audit.Store,
+	auditStore ApprovalAuditWriter,
 	tx *sql.Tx,
 	actorID int64,
 	action string,

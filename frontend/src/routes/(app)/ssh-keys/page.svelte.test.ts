@@ -275,10 +275,13 @@ describe('ssh keys workspace page', () => {
 		const dialog = screen.getByRole('dialog');
 
 		await fireEvent.click(within(dialog).getByRole('button', { name: 'Import Existing Key' }));
+		const privateKeyTextarea = within(dialog).getByLabelText(/Private Key/);
+		expect(privateKeyTextarea.getAttribute('autocomplete')).toBe('off');
+		expect(privateKeyTextarea.getAttribute('spellcheck')).toBe('false');
 		await fireEvent.input(within(dialog).getByLabelText(/Name/), {
 			target: { value: 'imported-key' }
 		});
-		await fireEvent.input(within(dialog).getByLabelText(/Private Key/), {
+		await fireEvent.input(privateKeyTextarea, {
 			target: { value: '-----BEGIN OPENSSH PRIVATE KEY-----\nSECRET\n-----END OPENSSH PRIVATE KEY-----' }
 		});
 		await fireEvent.input(within(dialog).getByLabelText(/Passphrase/), {
@@ -351,6 +354,11 @@ describe('ssh keys workspace page', () => {
 			expect(within(rotateDialog).getByText(/This key is attached to/i)).toBeTruthy();
 			expect(within(rotateDialog).getByText('web-prod-01')).toBeTruthy();
 		});
+		await fireEvent.click(within(rotateDialog).getByRole('button', { name: 'Import Replacement Key' }));
+		const rotateTextarea = within(rotateDialog).getByLabelText(/Replacement Private Key/);
+		expect(rotateTextarea.getAttribute('autocomplete')).toBe('off');
+		expect(rotateTextarea.getAttribute('spellcheck')).toBe('false');
+		await fireEvent.click(within(rotateDialog).getByRole('button', { name: 'Generate New Ed25519' }));
 		await fireEvent.click(within(rotateDialog).getByRole('button', { name: 'Rotate Key' }));
 		await waitFor(() => {
 			expect(vi.mocked(rotateSSHKey)).toHaveBeenCalledWith(1, {

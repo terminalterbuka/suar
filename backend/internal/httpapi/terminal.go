@@ -295,6 +295,54 @@ func handleTerminal(d Deps) http.HandlerFunc {
 			return
 		}
 
+		// (7c) Register with the JIT SessionRegistry BEFORE WebSocket upgrade and
+		// SSH dial so a concurrent grant revocation aborts in-flight dials, and
+		// re-verify the JIT grant right after registration to close the TOCTOU window.
+		if d.Approvals != nil && d.Approvals.Sessions != nil {
+			var (
+				jitCtx    context.Context
+				jitCancel context.CancelFunc
+			)
+			if jitGrant != nil && jitGrant.GrantExpiresAt != nil && !jitGrant.GrantExpiresAt.IsZero() {
+				jitCtx, jitCancel = context.WithDeadline(context.Background(), jitGrant.GrantExpiresAt.UTC())
+			} else {
+				jitCtx, jitCancel = context.WithCancel(context.Background())
+			}
+			d.Approvals.Sessions.Register(session.UserID(), session.ServerID(), session.CorrelationID(), jitCancel)
+			if jitGrant != nil && d.Approvals.store() != nil {
+				hasGrant, _, gErr := d.Approvals.store().HasActiveJITGrant(r.Context(), session.UserID(), id, approvals.CapabilityWebSSH)
+				if gErr != nil || !hasGrant {
+					d.Approvals.Sessions.Unregister(session.UserID(), session.ServerID(), session.CorrelationID())
+					jitCancel()
+					session.Release()
+					if gErr != nil {
+						if d.Log != nil {
+							d.Log.Error("recheck active jit grant failed", "server_id", id, "user_id", session.UserID(), "error", gErr)
+						}
+						writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+						return
+					}
+					writeJSON(w, http.StatusForbidden, jitDeniedResponse{
+						Error:      "just-in-time approval is required for this server",
+						Code:       "jit_approval_required",
+						ServerID:   id,
+						Capability: approvals.CapabilityWebSSH,
+					})
+					return
+				}
+			}
+			go func() {
+				defer d.Approvals.Sessions.Unregister(session.UserID(), session.ServerID(), session.CorrelationID())
+				defer jitCancel()
+				select {
+				case <-session.Done():
+					return
+				case <-jitCtx.Done():
+					session.RevokeJIT()
+				}
+			}()
+		}
+
 		// (8) Upgrade. The deadline bounds the handshake so the
 		// lifecycle lock (held across the Accept) and a concurrent
 		// logout cannot be stalled by a slow client.
@@ -362,31 +410,6 @@ func handleTerminal(d Deps) http.HandlerFunc {
 			// Activate released the freshly allocated resources; the
 			// session context is already cancelled.
 			return
-		}
-
-		// Track active WebSSH session in the JIT SessionRegistry so admin grant
-		// revocation or grant expiration terminates the session immediately.
-		if d.Approvals != nil && d.Approvals.Sessions != nil {
-			var (
-				jitCtx    context.Context
-				jitCancel context.CancelFunc
-			)
-			if jitGrant != nil && jitGrant.GrantExpiresAt != nil && !jitGrant.GrantExpiresAt.IsZero() {
-				jitCtx, jitCancel = context.WithDeadline(context.Background(), jitGrant.GrantExpiresAt.UTC())
-			} else {
-				jitCtx, jitCancel = context.WithCancel(context.Background())
-			}
-			d.Approvals.Sessions.Register(session.UserID(), session.ServerID(), session.CorrelationID(), jitCancel)
-			go func() {
-				defer d.Approvals.Sessions.Unregister(session.UserID(), session.ServerID(), session.CorrelationID())
-				defer jitCancel()
-				select {
-				case <-session.Done():
-					return
-				case <-jitCtx.Done():
-					session.RevokeJIT()
-				}
-			}()
 		}
 
 		// The handler returns; the session runtime lives on in its own

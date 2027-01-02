@@ -97,43 +97,52 @@ func (s *Service) IssueSessionForUser(ctx context.Context, userID int64) (Identi
 }
 
 func (s *Service) loginStep1(ctx context.Context, clientKey, username, password string, issueChallenge bool) (LoginResult, error) {
-	if s.limiter.Throttled(clientKey) {
+	// Reserve one rate-limit slot atomically BEFORE hitting the DB or Argon2id
+	// so concurrent requests from the same client cannot race past DefaultLoginLimit.
+	if !s.limiter.AllowOrRecord(clientKey) {
 		return LoginResult{}, ErrRateLimited
+	}
+	if len(password) > MaxPasswordLength {
+		return LoginResult{}, ErrInvalidCredentials
 	}
 
 	user, err := s.store.UserByUsername(ctx, username)
 	if errors.Is(err, ErrNoUser) {
 		// Burn hashing time anyway so response latency does not reveal
-		// whether the username exists, and record the failed attempt so
-		// unknown usernames hit the exact same 429 threshold and budget.
-		_, _ = HashPassword(password)
-		s.limiter.Add(clientKey)
+		// whether the username exists; the failed attempt is already recorded.
+		_, _ = HashPasswordContext(ctx, password)
 		return LoginResult{}, ErrInvalidCredentials
 	}
 	if err != nil {
+		s.limiter.Release(clientKey)
 		return LoginResult{}, err
 	}
 
-	if err := VerifyPassword(password, user.PasswordHash); err != nil {
-		s.limiter.Add(clientKey)
+	if err := VerifyPasswordContext(ctx, password, user.PasswordHash); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			s.limiter.Release(clientKey)
+			return LoginResult{}, err
+		}
 		return LoginResult{}, ErrInvalidCredentials
 	}
 	if user.Disabled() {
-		s.limiter.Add(clientKey)
 		return LoginResult{}, ErrInvalidCredentials
 	}
 
 	if s.localLoginDisabled != nil {
 		disabled, err := s.localLoginDisabled(ctx)
 		if err != nil {
+			s.limiter.Release(clientKey)
 			return LoginResult{}, err
 		}
 		if disabled {
 			primaryID, err := s.store.PrimaryAdminID(ctx)
 			if err != nil {
+				s.limiter.Release(clientKey)
 				return LoginResult{}, err
 			}
 			if primaryID <= 0 || user.ID != primaryID {
+				s.limiter.Release(clientKey)
 				return LoginResult{}, ErrLocalLoginDisabled
 			}
 		}
@@ -174,11 +183,13 @@ func (s *Service) loginStep1(ctx context.Context, clientKey, username, password 
 	}
 
 	if !issueChallenge {
+		s.limiter.Release(clientKey)
 		return LoginResult{MFARequired: true}, nil
 	}
 
 	challengeToken, challengeHash, err := generateToken()
 	if err != nil {
+		s.limiter.Release(clientKey)
 		return LoginResult{}, err
 	}
 	expiresAt := now.Add(LoginChallengeTTL)
@@ -193,9 +204,13 @@ func (s *Service) loginStep1(ctx context.Context, clientKey, username, password 
 		)
 		return err
 	}); err != nil {
+		s.limiter.Release(clientKey)
 		return LoginResult{}, err
 	}
 
+	// Step-1 password succeeded; release the pre-reserved failure slot so valid
+	// password logins do not consume the step-2 TOTP brute-force budget.
+	s.limiter.Release(clientKey)
 	return LoginResult{
 		MFARequired:    true,
 		ChallengeToken: challengeToken,
@@ -823,7 +838,10 @@ func lockActiveUserWithPasswordTx(ctx context.Context, tx *sql.Tx, userID int64,
 	if err != nil {
 		return User{}, err
 	}
-	if err := VerifyPassword(currentPassword, u.PasswordHash); err != nil {
+	if err := VerifyPasswordContext(ctx, currentPassword, u.PasswordHash); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return User{}, err
+		}
 		return User{}, ErrInvalidCredentials
 	}
 	if u.Disabled() {

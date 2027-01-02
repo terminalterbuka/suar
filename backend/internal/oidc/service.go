@@ -180,6 +180,9 @@ func (s *Service) UpdateSettings(ctx context.Context, actorID int64, in UpdateCo
 			return SettingsResponse{}, err
 		}
 		secretEnc = enc
+	case clean.IssuerURL != existing.IssuerURL || clean.ClientID != existing.ClientID:
+		// Never leak an existing client secret to a newly configured issuer or client_id.
+		secretEnc = ""
 	}
 
 	return s.store.SaveConfigAndMappings(ctx, actorID, clean, secretEnc, s.now().UTC(), s.audit)
@@ -423,6 +426,10 @@ func (s *Service) HandleCallback(ctx context.Context, state, code, callbackURL s
 	// Fallback to UserInfo endpoint if groups claim is omitted from the ID token.
 	if !hasGroups {
 		if ui, uiErr := provider.UserInfo(reqCtx, oauth2.StaticTokenSource(token)); uiErr == nil && ui != nil {
+			uiSub := strings.TrimSpace(ui.Subject)
+			if subtle.ConstantTimeCompare([]byte(uiSub), []byte(subject)) != 1 {
+				return CallbackResult{}, fmt.Errorf("%w: userinfo subject mismatch", ErrTokenVerify)
+			}
 			uiClaims := map[string]any{}
 			if err := ui.Claims(&uiClaims); err == nil {
 				if g, ok := stringSliceClaim(uiClaims, cfg.GroupsClaim); ok {

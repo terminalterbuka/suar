@@ -192,6 +192,8 @@ func handleMCP(d Deps) http.HandlerFunc {
 					writeError(w, http.StatusNotFound, "not_found", "resource not found")
 				case errors.Is(err, mcp.ErrAuditUnavailable):
 					writeJSONRPCError(w, http.StatusServiceUnavailable, idRaw, -32000, "audit logging unavailable")
+				case errors.Is(err, mcp.ErrVaultUnavailable):
+					writeJSONRPCError(w, http.StatusServiceUnavailable, idRaw, -32000, "credential encryption key not available")
 				case errors.Is(err, mcp.ErrInvalidInput):
 					writeJSONRPCError(w, http.StatusOK, idRaw, -32602, err.Error())
 				case errors.Is(err, mcp.ErrForbidden):

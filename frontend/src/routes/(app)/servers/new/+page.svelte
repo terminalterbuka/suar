@@ -72,13 +72,17 @@
 	let availableTags = $state<Tag[]>([]);
 	let orgError = $state<string | null>(null);
 
-	const canOrganize = $derived(hasPermission(page.data?.user, 'servers.organize'));
+	const currentUser = $derived(page.data?.user ?? null);
+	const canCreate = $derived(hasPermission(currentUser, 'servers.create'));
+	const canOrganize = $derived(hasPermission(currentUser, 'servers.organize'));
+	const isAdmin = $derived(currentUser?.role === 'admin');
 	let idleWattsInput = $state('');
 	let maxWattsInput = $state('');
 
 	let availableServers = $state<ServerResponse[]>([]);
 
 	onMount(async () => {
+		if (currentUser && !canCreate) return;
 		try {
 			availableServers = await listServers();
 		} catch {
@@ -190,7 +194,7 @@
 			}
 		}
 
-		if (jitApprovalRequired || jitEnforceForAdmins) {
+		if (isAdmin && (jitApprovalRequired || jitEnforceForAdmins)) {
 			const dur = Number(jitMaxDurationMinutes);
 			if (!Number.isInteger(dur) || dur < 5 || dur > 480) {
 				errors.jitMaxDurationMinutes = 'Max JIT duration must be between 5 and 480 minutes.';
@@ -225,9 +229,13 @@
 			tagIds: selectedTagIds,
 			powerMode,
 			hiddenFromFleet,
-			jit_approval_required: jitApprovalRequired,
-			jit_max_duration_minutes: Number(jitMaxDurationMinutes) || 60,
-			jit_enforce_for_admins: jitEnforceForAdmins,
+			...(isAdmin
+				? {
+						jit_approval_required: jitApprovalRequired,
+						jit_max_duration_minutes: Number(jitMaxDurationMinutes) || 60,
+						jit_enforce_for_admins: jitEnforceForAdmins
+					}
+				: {}),
 			idleWatts: parsedIdle.value,
 			maxWatts: parsedMax.value
 		};
@@ -284,6 +292,21 @@
 		</p>
 	</div>
 
+	{#if currentUser && !canCreate}
+		<div
+			role="alert"
+			data-testid="server-create-access-denied"
+			class="flex flex-col items-start gap-3 rounded-lg border border-border bg-card p-6 text-sm"
+		>
+			<div class="flex items-center gap-2 font-medium text-foreground">
+				<AlertCircle class="size-4 text-destructive" aria-hidden="true" />
+				<span>You do not have permission to register servers.</span>
+			</div>
+			<Button variant="outline" size="sm" onclick={() => goto('/servers')}>
+				Back to servers
+			</Button>
+		</div>
+	{:else}
 	{#if formError}
 		<div
 			role="alert"
@@ -643,62 +666,64 @@
 					</div>
 				{/if}
 
-				<div class="space-y-3 rounded-md border border-border bg-muted/20 p-4" data-testid="server-jit-policy-section">
-					<div class="space-y-0.5">
-						<p class="text-sm font-medium text-foreground">Just-in-Time Access Policy</p>
-						<p class="text-xs text-muted-foreground">
-							Require time-bounded administrator approval before WebSSH, SFTP write, or runbook execution on this server.
-						</p>
-					</div>
-
-					<label class="flex items-center gap-2 text-sm text-foreground">
-						<input
-							type="checkbox"
-							bind:checked={jitApprovalRequired}
-							disabled={submitting}
-							data-testid="server-jit-required-toggle"
-							class="size-4 rounded border border-input accent-primary"
-						/>
-						<span>Require JIT Approval</span>
-					</label>
-
-					<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-						<div class="space-y-1.5">
-							<label for="new-jit-max-duration" class="text-xs font-medium text-foreground">
-								Max JIT Duration (minutes)
-							</label>
-							<input
-								id="new-jit-max-duration"
-								type="number"
-								min={5}
-								max={480}
-								bind:value={jitMaxDurationMinutes}
-								disabled={submitting}
-								data-testid="server-jit-max-duration"
-								class="flex h-8 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs tabular-nums text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
-							/>
-							{#if fieldErrors.jitMaxDurationMinutes}
-								<p class="text-xs text-destructive">{fieldErrors.jitMaxDurationMinutes}</p>
-							{/if}
-						</div>
-
-						<div class="space-y-1.5 pt-1">
-							<label class="flex items-center gap-2 text-xs font-medium text-foreground">
-								<input
-									type="checkbox"
-									bind:checked={jitEnforceForAdmins}
-									disabled={submitting}
-									data-testid="server-jit-enforce-admins-toggle"
-									class="size-3.5 rounded border border-input accent-primary"
-								/>
-								<span>Enforce for Admins</span>
-							</label>
-							<p class="text-[11px] text-muted-foreground">
-								Requires at least 2 active administrators to avoid locking out the instance.
+				{#if isAdmin}
+					<div class="space-y-3 rounded-md border border-border bg-muted/20 p-4" data-testid="server-jit-policy-section">
+						<div class="space-y-0.5">
+							<p class="text-sm font-medium text-foreground">Just-in-Time Access Policy</p>
+							<p class="text-xs text-muted-foreground">
+								Require time-bounded administrator approval before WebSSH, SFTP write, or runbook execution on this server.
 							</p>
 						</div>
+
+						<label class="flex items-center gap-2 text-sm text-foreground">
+							<input
+								type="checkbox"
+								bind:checked={jitApprovalRequired}
+								disabled={submitting}
+								data-testid="server-jit-required-toggle"
+								class="size-4 rounded border border-input accent-primary"
+							/>
+							<span>Require JIT Approval</span>
+						</label>
+
+						<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+							<div class="space-y-1.5">
+								<label for="new-jit-max-duration" class="text-xs font-medium text-foreground">
+									Max JIT Duration (minutes)
+								</label>
+								<input
+									id="new-jit-max-duration"
+									type="number"
+									min={5}
+									max={480}
+									bind:value={jitMaxDurationMinutes}
+									disabled={submitting}
+									data-testid="server-jit-max-duration"
+									class="flex h-8 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs tabular-nums text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+								/>
+								{#if fieldErrors.jitMaxDurationMinutes}
+									<p class="text-xs text-destructive">{fieldErrors.jitMaxDurationMinutes}</p>
+								{/if}
+							</div>
+
+							<div class="space-y-1.5 pt-1">
+								<label class="flex items-center gap-2 text-xs font-medium text-foreground">
+									<input
+										type="checkbox"
+										bind:checked={jitEnforceForAdmins}
+										disabled={submitting}
+										data-testid="server-jit-enforce-admins-toggle"
+										class="size-3.5 rounded border border-input accent-primary"
+									/>
+									<span>Enforce for Admins</span>
+								</label>
+								<p class="text-[11px] text-muted-foreground">
+									Requires at least 2 active administrators to avoid locking out the instance.
+								</p>
+							</div>
+						</div>
 					</div>
-				</div>
+				{/if}
 			</Card.Content>
 			<Card.Footer class="flex items-center justify-between border-t border-border px-6 py-4">
 				<Button type="button" variant="outline" size="sm" onclick={() => goto('/servers')} disabled={submitting}>
@@ -774,4 +799,5 @@
 			</Card.Root>
 		</aside>
 	</div>
+	{/if}
 </div>

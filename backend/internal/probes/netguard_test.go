@@ -42,6 +42,8 @@ func TestValidateHTTPTargetURL(t *testing.T) {
 		"https://example.com:0/health",
 		"https://example.com:65536/health",
 		"://bad-url",
+		"http://[fe80::1%25eth0]/",
+		"https://[::1%25lo]:8443/health",
 	}
 	for _, raw := range invalid {
 		if _, err := ValidateHTTPTargetURL(raw); !errors.Is(err, ErrInvalidTarget) {
@@ -71,6 +73,8 @@ func TestValidateHostPortTarget(t *testing.T) {
 		"example.com:0",
 		"example.com:70000",
 		"example.com:abc",
+		"[fe80::1%eth0]:443",
+		"[::1%lo]:80",
 	}
 	for _, raw := range invalid {
 		if _, _, err := ValidateHostPortTarget(raw); !errors.Is(err, ErrInvalidTarget) {
@@ -108,12 +112,44 @@ func TestIPPolicyDualTierAndImmutableDeny(t *testing.T) {
 		"100.64.0.1",
 		"::1",
 		"fe80::1",
+		"fe80::1%eth0",
+		"::1%lo",
 		"fc00::1",
+		"fec0::1",
 		"2001:db8::1",
+		"64:ff9b::169.254.169.254",
+		"2002:a9fe:a9fe::1",
+		"2001::1",
+		"::127.0.0.1",
+		"::ffff:0:127.0.0.1",
 	}
 	for _, raw := range defaultDenied {
-		if err := defaultPolicy.Check(netip.MustParseAddr(raw)); !errors.Is(err, ErrIPBlocked) {
+		addr := netip.MustParseAddr(raw)
+		if err := defaultPolicy.Check(addr); !errors.Is(err, ErrIPBlocked) {
 			t.Fatalf("default policy must block %s, got %v", raw, err)
+		}
+	}
+	immutableDenied := []string{
+		"127.0.0.1",
+		"169.254.169.254",
+		"::ffff:127.0.0.1",
+		"::ffff:169.254.169.254",
+		"0.0.0.0",
+		"::1",
+		"fe80::1",
+		"fe80::1%eth0",
+		"::1%lo",
+		"fec0::1",
+		"64:ff9b::169.254.169.254",
+		"2002:a9fe:a9fe::1",
+		"2001::1",
+		"::127.0.0.1",
+		"::ffff:0:127.0.0.1",
+	}
+	for _, raw := range immutableDenied {
+		addr := netip.MustParseAddr(raw)
+		if err := CheckAuditIP(addr, defaultPolicy, true); !errors.Is(err, ErrIPBlocked) {
+			t.Fatalf("CheckAuditIP must block %s even with allowPrivateIPs=true, got %v", raw, err)
 		}
 	}
 
@@ -206,6 +242,28 @@ func TestSafeDialerPinningFallbackAndFailClosed(t *testing.T) {
 	}
 	if _, err := defaultDialer.DialContext(ctx, "tcp", "example.com:99999"); !errors.Is(err, ErrInvalidTarget) {
 		t.Fatalf("expected ErrInvalidTarget for invalid port, got %v", err)
+	}
+	// CRIT-01: IPv6 zone IDs and transition prefixes MUST be blocked in SafeDialer (literal & resolved).
+	for _, badTarget := range []string{
+		"[fe80::1%eth0]:80",
+		"[::1%lo]:443",
+		"[64:ff9b::169.254.169.254]:80",
+		"[2002:a9fe:a9fe::1]:80",
+	} {
+		if _, err := defaultDialer.DialContext(ctx, "tcp", badTarget); !errors.Is(err, ErrIPBlocked) {
+			t.Fatalf("SafeDialer must block %s with ErrIPBlocked, got %v", badTarget, err)
+		}
+	}
+	zonedResolverDialer := &SafeDialer{
+		Policy:   policy,
+		Resolver: stubResolver{addrs: []netip.Addr{netip.MustParseAddr("fe80::1%eth0")}},
+		DialFunc: func(context.Context, string, string) (net.Conn, error) {
+			t.Fatal("must not dial zoned resolved IP")
+			return nil, nil
+		},
+	}
+	if _, err := zonedResolverDialer.DialContext(ctx, "tcp", "zoned.example.com:443"); !errors.Is(err, ErrIPBlocked) {
+		t.Fatalf("expected ErrIPBlocked for zoned resolved IP, got %v", err)
 	}
 
 	emptyDialer := &SafeDialer{Policy: policy, Resolver: stubResolver{addrs: nil}}

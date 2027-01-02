@@ -118,7 +118,7 @@
 				return;
 			}
 			markAuthenticatedSession();
-			await goto('/', { replaceState: true });
+			await goto('/', { replace: true });
 		} catch (e) {
 			if (e instanceof ApiError) {
 				// Backend messages are already generic; keep them that way.
@@ -154,7 +154,7 @@
 		try {
 			await loginTwoFactor(challengeToken, cleanCode);
 			markAuthenticatedSession();
-			await goto('/', { replaceState: true });
+			await goto('/', { replace: true });
 		} catch (e) {
 			if (e instanceof ApiError) {
 				if (e.status === 429 || e.code === 'rate_limited') {

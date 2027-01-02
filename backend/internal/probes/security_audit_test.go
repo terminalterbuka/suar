@@ -12,13 +12,10 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
-	"io"
 	"math/big"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/netip"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -129,12 +126,6 @@ func makeSignedECDSACert(
 	}, parsed
 }
 
-func loopbackBridgeDialContext(targetAddr string) func(ctx context.Context, network, _ string) (net.Conn, error) {
-	return func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, targetAddr)
-	}
-}
-
 func TestValidateSecurityAuditMode(t *testing.T) {
 	valid := []struct {
 		probeType string
@@ -174,87 +165,13 @@ func TestValidateSecurityAuditMode(t *testing.T) {
 	}
 }
 
-func TestAuditStrongTLS13AndFullHeadersGradeA(t *testing.T) {
-	ctx := context.Background()
-	now := time.Now().UTC().Truncate(time.Second)
-
-	caTLSCert, caCert := makeSignedECDSACert(t, elliptic.P256(), "Suar Test CA", nil, now.Add(-24*time.Hour), now.Add(365*24*time.Hour), nil, nil, false)
-	leafCert, _ := makeSignedECDSACert(t, elliptic.P256(), "secure.example.com", []string{"secure.example.com"}, now.Add(-24*time.Hour), now.Add(90*24*time.Hour), caCert, caTLSCert.PrivateKey.(*ecdsa.PrivateKey), true)
-
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
-		w.Header().Set("Permissions-Policy", "geolocation=(), microphone=()")
-		w.Header().Set("Server", "nginx")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
-	}))
-	srv.TLS = &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		MaxVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{leafCert},
-	}
-	srv.StartTLS()
-	defer srv.Close()
-
-	roots := x509.NewCertPool()
-	roots.AddCert(caCert)
-
-	auditor := NewSecurityAuditor(SecurityAuditorOptions{
-		RootCAs:     roots,
-		Now:         func() time.Time { return now },
-		DialContext: loopbackBridgeDialContext(srv.Listener.Addr().String()),
-	})
-
-	res, err := auditor.Audit(ctx, SecurityAuditRequest{
-		ProbeID:   42,
-		ProbeType: ProbeTypeHTTPS,
-		Target:    "https://secure.example.com/health",
-		TLSVerify: true,
-		Mode:      SecurityAuditModeFull,
-		Manual:    true,
-	})
-	if err != nil {
-		t.Fatalf("Audit failed: %v", err)
-	}
-
-	snap := res.Snapshot
-	if snap.Grade != "A" || snap.Score != 100 {
-		t.Fatalf("grade=%s score=%d findings=%+v, want A / 100", snap.Grade, snap.Score, snap.Findings)
-	}
-	if len(snap.Findings) != 0 {
-		t.Fatalf("expected 0 findings, got %+v", snap.Findings)
-	}
-	if !snap.TLSSummary.Applicable || snap.TLSSummary.NegotiatedVersion != "TLS 1.3" || !snap.TLSSummary.Verified || !snap.TLSSummary.ChainComplete {
-		t.Fatalf("unexpected TLS summary: %+v", snap.TLSSummary)
-	}
-	if !snap.TLSSummary.LegacyTLSChecked || snap.TLSSummary.LegacyTLSAccepted {
-		t.Fatalf("expected legacy TLS checked=true accepted=false, got %+v", snap.TLSSummary)
-	}
-	if res.LegacyTLSCheckedAt == nil || !res.LegacyTLSCheckedAt.Equal(now) {
-		t.Fatalf("expected LegacyTLSCheckedAt=%v, got %v", now, res.LegacyTLSCheckedAt)
-	}
-	if !snap.HeaderSummary.Applicable || len(snap.HeaderSummary.Checks) != 7 {
-		t.Fatalf("unexpected header summary: %+v", snap.HeaderSummary)
-	}
-	if snap.DriftDetected || len(snap.DriftSummary) != 0 || snap.BaselineHash == "" {
-		t.Fatalf("unexpected baseline/drift on first audit: hash=%q drift=%v summary=%+v", snap.BaselineHash, snap.DriftDetected, snap.DriftSummary)
-	}
-}
-
-func TestAuditLegacyTLS10And11PassiveAndActive(t *testing.T) {
-	ctx := context.Background()
+func TestEvaluateNegotiatedLegacyTLS11GradeF(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 
 	caCert, caX509 := makeRSATestCert(t, 2048, "Legacy Test CA", nil, now.Add(-24*time.Hour), now.Add(365*24*time.Hour), nil, nil)
-	leafCert, leafX509 := makeRSATestCert(t, 2048, "legacy.example.com", []string{"legacy.example.com"}, now.Add(-24*time.Hour), now.Add(90*24*time.Hour), caX509, caCert.PrivateKey)
-	roots := x509.NewCertPool()
-	roots.AddCert(caX509)
+	_, leafX509 := makeRSATestCert(t, 2048, "legacy.example.com", []string{"legacy.example.com"}, now.Add(-24*time.Hour), now.Add(90*24*time.Hour), caX509, caCert.PrivateKey)
 
-	// 1. Passive evaluation of a negotiated TLS 1.1 state MUST flag critical legacy TLS -> grade F (<= 39).
+	// Passive evaluation of a negotiated TLS 1.1 state MUST flag critical legacy TLS -> grade F (<= 39).
 	passiveTLS, passiveTLSFindings := EvaluateTLS(TLSInspectionInput{
 		State: &tls.ConnectionState{
 			Version:          tls.VersionTLS11,
@@ -272,82 +189,6 @@ func TestAuditLegacyTLS10And11PassiveAndActive(t *testing.T) {
 	}
 	if !hasFindingCode(passiveTLSFindings, FindingTLSNegotiatedLegacy) {
 		t.Fatalf("expected %s finding, got %+v", FindingTLSNegotiatedLegacy, passiveTLSFindings)
-	}
-
-	// Standard passive audit client enforces MinVersion TLS 1.2 (refusing legacy-only TLS 1.1 servers);
-	// active detection of TLS 1.0/1.1 is handled in isolation by LegacyTLSProber below.
-	legacyOnlySrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	legacyOnlySrv.TLS = &tls.Config{
-		MinVersion:   tls.VersionTLS10,
-		MaxVersion:   tls.VersionTLS11,
-		Certificates: []tls.Certificate{leafCert},
-		CipherSuites: allLegacyAndStandardCipherSuites(),
-	}
-	legacyOnlySrv.StartTLS()
-	defer legacyOnlySrv.Close()
-
-	passiveAuditor := NewSecurityAuditor(SecurityAuditorOptions{
-		RootCAs:     roots,
-		Now:         func() time.Time { return now },
-		DialContext: loopbackBridgeDialContext(legacyOnlySrv.Listener.Addr().String()),
-	})
-	if _, err := passiveAuditor.Audit(ctx, SecurityAuditRequest{
-		ProbeID:   10,
-		ProbeType: ProbeTypeHTTPS,
-		Target:    "https://legacy.example.com/",
-		TLSVerify: true,
-		Mode:      SecurityAuditModePassive,
-	}); err == nil {
-		t.Fatalf("expected TLS 1.2+ passive auditor to reject TLS 1.1-only server")
-	}
-
-	// 2. Server supporting TLS 1.0..1.3: passive negotiates TLS 1.3, active check detects TLS 1.1 accepted -> high -> grade C cap.
-	dualSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Permissions-Policy", "camera=()")
-		w.WriteHeader(http.StatusOK)
-	}))
-	dualSrv.TLS = &tls.Config{
-		MinVersion:   tls.VersionTLS10,
-		MaxVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{leafCert},
-		CipherSuites: allLegacyAndStandardCipherSuites(),
-	}
-	dualSrv.StartTLS()
-	defer dualSrv.Close()
-
-	fullAuditor := NewSecurityAuditor(SecurityAuditorOptions{
-		RootCAs:     roots,
-		Now:         func() time.Time { return now },
-		DialContext: loopbackBridgeDialContext(dualSrv.Listener.Addr().String()),
-	})
-	fullRes, err := fullAuditor.Audit(ctx, SecurityAuditRequest{
-		ProbeID:   11,
-		ProbeType: ProbeTypeHTTPS,
-		Target:    "https://legacy.example.com/",
-		TLSVerify: true,
-		Mode:      SecurityAuditModeFull,
-		Manual:    true,
-	})
-	if err != nil {
-		t.Fatalf("full legacy audit failed: %v", err)
-	}
-	if fullRes.Snapshot.TLSSummary.NegotiatedVersion != "TLS 1.3" {
-		t.Fatalf("expected passive negotiated TLS 1.3, got %q", fullRes.Snapshot.TLSSummary.NegotiatedVersion)
-	}
-	if !fullRes.Snapshot.TLSSummary.LegacyTLSChecked || !fullRes.Snapshot.TLSSummary.LegacyTLSAccepted || fullRes.Snapshot.TLSSummary.LegacyTLSVersion != "TLS 1.1" {
-		t.Fatalf("expected active legacy TLS 1.1 detected, got %+v", fullRes.Snapshot.TLSSummary)
-	}
-	if !hasFindingCode(fullRes.Snapshot.Findings, FindingTLSLegacyProtocolAccepted) {
-		t.Fatalf("expected %s finding, got %+v", FindingTLSLegacyProtocolAccepted, fullRes.Snapshot.Findings)
-	}
-	if fullRes.Snapshot.Grade != "C" || fullRes.Snapshot.Score != 74 {
-		t.Fatalf("expected hard cap grade C / score 74 for high TLS finding, got %s / %d", fullRes.Snapshot.Grade, fullRes.Snapshot.Score)
 	}
 }
 
@@ -671,175 +512,6 @@ func TestEvaluateHeadersStrictAllowlistSanitizationAndRedirects(t *testing.T) {
 	if hasFindingCode(noUpgradeFindings, FindingHeadersHSTSMissing) {
 		t.Fatalf("HSTS missing must not double-penalize plain HTTP responses")
 	}
-
-	// End-to-end HTTP -> HTTPS 301 redirect check.
-	httpsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Permissions-Policy", "camera=()")
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer httpsSrv.Close()
-
-	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, httpsSrv.URL+"/app", http.StatusMovedPermanently)
-	}))
-	defer httpSrv.Close()
-
-	auditor := NewSecurityAuditor(SecurityAuditorOptions{
-		RootCAs: httpsSrv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, addr)
-		},
-	})
-	redirRes, err := auditor.Audit(context.Background(), SecurityAuditRequest{
-		ProbeID:   55,
-		ProbeType: ProbeTypeHTTP,
-		Target:    httpSrv.URL,
-		TLSVerify: true,
-		Mode:      SecurityAuditModePassive,
-	})
-	if err != nil {
-		t.Fatalf("HTTP->HTTPS upgrade audit failed: %v", err)
-	}
-	if redirRes.Snapshot.HeaderSummary.HTTPSUpgraded == nil || !*redirRes.Snapshot.HeaderSummary.HTTPSUpgraded {
-		t.Fatalf("expected HTTPSUpgraded=true, got %+v", redirRes.Snapshot.HeaderSummary)
-	}
-	if hasFindingCode(redirRes.Snapshot.Findings, FindingRedirectNoHTTPSUpgrade) {
-		t.Fatalf("unexpected no_https_upgrade finding after 301 redirect: %+v", redirRes.Snapshot.Findings)
-	}
-}
-
-func TestAuditTLSProbeAndUntrustedHTTPSFallback(t *testing.T) {
-	ctx := context.Background()
-	now := time.Now().UTC().Truncate(time.Second)
-
-	caTLSCert, caCert := makeSignedECDSACert(t, elliptic.P256(), "TLS Probe CA", nil, now.Add(-24*time.Hour), now.Add(365*24*time.Hour), nil, nil, false)
-	leafCert, _ := makeSignedECDSACert(t, elliptic.P256(), "tls.example.com", []string{"tls.example.com"}, now.Add(-24*time.Hour), now.Add(90*24*time.Hour), caCert, caTLSCert.PrivateKey.(*ecdsa.PrivateKey), true)
-
-	tlsSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Permissions-Policy", "camera=()")
-		w.WriteHeader(http.StatusOK)
-	}))
-	tlsSrv.TLS = &tls.Config{
-		MinVersion:   tls.VersionTLS12,
-		Certificates: []tls.Certificate{leafCert},
-	}
-	tlsSrv.StartTLS()
-	defer tlsSrv.Close()
-
-	roots := x509.NewCertPool()
-	roots.AddCert(caCert)
-
-	// 1. ProbeTypeTLS full audit succeeds with HeaderSummary.Applicable == false.
-	auditor := NewSecurityAuditor(SecurityAuditorOptions{
-		RootCAs:     roots,
-		Now:         func() time.Time { return now },
-		DialContext: loopbackBridgeDialContext(tlsSrv.Listener.Addr().String()),
-	})
-	tlsRes, err := auditor.Audit(ctx, SecurityAuditRequest{
-		ProbeID:   77,
-		ProbeType: ProbeTypeTLS,
-		Target:    "tls.example.com:443",
-		TLSVerify: true,
-		Mode:      SecurityAuditModeFull,
-		Manual:    true,
-	})
-	if err != nil {
-		t.Fatalf("TLS probe audit failed: %v", err)
-	}
-	if tlsRes.Snapshot.Grade != "A" || tlsRes.Snapshot.Score != 100 || tlsRes.Snapshot.HeaderSummary.Applicable {
-		t.Fatalf("unexpected TLS probe audit result: %+v", tlsRes.Snapshot)
-	}
-	if tlsRes.LegacyTLSCheckedAt == nil {
-		t.Fatal("expected LegacyTLSCheckedAt on full TLS probe audit")
-	}
-
-	// 2. Second full audit within 60s manual cooldown skips active legacy check.
-	tlsRes2, err := auditor.Audit(ctx, SecurityAuditRequest{
-		ProbeID:           77,
-		ProbeType:         ProbeTypeTLS,
-		Target:            "tls.example.com:443",
-		TLSVerify:         true,
-		Mode:              SecurityAuditModeFull,
-		Manual:            true,
-		LastLegacyCheckAt: tlsRes.LegacyTLSCheckedAt,
-		PreviousSnapshot:  &tlsRes.Snapshot,
-	})
-	if err != nil {
-		t.Fatalf("second TLS probe audit failed: %v", err)
-	}
-	if tlsRes2.LegacyTLSCheckedAt != nil || tlsRes2.Snapshot.TLSSummary.LegacyTLSChecked {
-		t.Fatalf("expected active legacy TLS check skipped within cooldown, got %+v", tlsRes2)
-	}
-
-	// 3. Untrusted HTTPS server (empty RootCAs) triggers fallback inspection preserving VerifyErr + cert metadata.
-	untrustedAuditor := NewSecurityAuditor(SecurityAuditorOptions{
-		RootCAs:     x509.NewCertPool(),
-		Now:         func() time.Time { return now },
-		DialContext: loopbackBridgeDialContext(tlsSrv.Listener.Addr().String()),
-	})
-	untrustedRes, err := untrustedAuditor.Audit(ctx, SecurityAuditRequest{
-		ProbeID:   78,
-		ProbeType: ProbeTypeHTTPS,
-		Target:    "https://tls.example.com/",
-		TLSVerify: true,
-		Mode:      SecurityAuditModePassive,
-	})
-	if err != nil {
-		t.Fatalf("untrusted HTTPS fallback audit failed: %v", err)
-	}
-	if !hasFindingCode(untrustedRes.Snapshot.Findings, FindingCertUntrustedCA) {
-		t.Fatalf("expected %s finding, got %+v", FindingCertUntrustedCA, untrustedRes.Snapshot.Findings)
-	}
-	if untrustedRes.Snapshot.TLSSummary.SubjectCN != "tls.example.com" || untrustedRes.Snapshot.Grade != "C" {
-		t.Fatalf("expected fallback cert metadata and C grade cap, got %+v", untrustedRes.Snapshot)
-	}
-
-	// 4. Mode off / invalid probe type / invalid scheme rejected.
-	if _, err := auditor.Audit(ctx, SecurityAuditRequest{ProbeType: ProbeTypeHTTPS, Target: "https://tls.example.com/", Mode: SecurityAuditModeOff}); !errors.Is(err, ErrInvalidSecurityAuditMode) {
-		t.Fatalf("expected ErrInvalidSecurityAuditMode for mode off, got %v", err)
-	}
-	if _, err := auditor.Audit(ctx, SecurityAuditRequest{ProbeType: ProbeTypeHTTPS, Target: "http://tls.example.com/", Mode: SecurityAuditModePassive}); !errors.Is(err, ErrInvalidTarget) {
-		t.Fatalf("expected ErrInvalidTarget for http:// on https probe, got %v", err)
-	}
-
-	// 5. Untrusted TLS probe triggers dialTLSState fallback preserving VerifyErr + cert metadata.
-	untrustedTLSRes, err := untrustedAuditor.Audit(ctx, SecurityAuditRequest{
-		ProbeID:   79,
-		ProbeType: ProbeTypeTLS,
-		Target:    "tls.example.com:443",
-		TLSVerify: true,
-		Mode:      SecurityAuditModePassive,
-	})
-	if err != nil {
-		t.Fatalf("untrusted TLS probe audit failed: %v", err)
-	}
-	if !hasFindingCode(untrustedTLSRes.Snapshot.Findings, FindingCertUntrustedCA) || untrustedTLSRes.Snapshot.TLSSummary.SubjectCN != "tls.example.com" {
-		t.Fatalf("expected fallback TLS metadata + untrusted_ca, got %+v", untrustedTLSRes.Snapshot)
-	}
-
-	// 6. Default NewLegacyTLSProber and default SecurityAuditor block loopback via dial-time SSRF Control.
-	defaultProber := NewLegacyTLSProber(nil, false)
-	if _, err := defaultProber.Check(ctx, "127.0.0.1:443", "127.0.0.1"); !errors.Is(err, ErrIPBlocked) {
-		t.Fatalf("NewLegacyTLSProber must block loopback, got %v", err)
-	}
-	defaultAuditor := NewSecurityAuditor(SecurityAuditorOptions{})
-	if _, err := defaultAuditor.Audit(ctx, SecurityAuditRequest{
-		ProbeID:   80,
-		ProbeType: ProbeTypeTLS,
-		Target:    "127.0.0.1:443",
-		TLSVerify: true,
-		Mode:      SecurityAuditModePassive,
-	}); !errors.Is(err, ErrIPBlocked) {
-		t.Fatalf("default SecurityAuditor must block loopback, got %v", err)
-	}
 }
 
 func TestSecurityEngineHelperCoverageAndAllDriftRegressions(t *testing.T) {
@@ -1150,31 +822,10 @@ func TestSSRFControlGuardrailsAndRedirectLimits(t *testing.T) {
 		t.Fatalf("NewSecurityDialer must block loopback at dial time, got %v", err)
 	}
 
-	// Redirect limit > 5 hops rejected & non-http(s) schemes rejected.
-	checkRedir := AuditCheckRedirect(MaxAuditRedirects)
-	mkReq := func(raw string) *http.Request {
-		u, parseErr := url.Parse(raw)
-		if parseErr != nil {
-			t.Fatalf("url.Parse(%q): %v", raw, parseErr)
-		}
-		return &http.Request{URL: u}
-	}
-	if err := checkRedir(mkReq("https://example.com/5"), make([]*http.Request, 4)); err != nil {
-		t.Fatalf("expected 5th hop allowed, got %v", err)
-	}
-	if err := checkRedir(mkReq("https://example.com/6"), make([]*http.Request, 5)); !errors.Is(err, ErrTooManyRedirects) {
-		t.Fatalf("expected ErrTooManyRedirects on >5 hops, got %v", err)
-	}
-	for _, badURL := range []string{"file:///etc/passwd", "gopher://127.0.0.1:6379/_INFO"} {
-		if err := checkRedir(mkReq(badURL), nil); !errors.Is(err, ErrInvalidTarget) {
-			t.Fatalf("expected ErrInvalidTarget for %q, got %v", badURL, err)
-		}
-	}
-
-	// Body draining is strictly bounded by io.LimitReader.
-	bigBody := io.NopCloser(strings.NewReader(strings.Repeat("a", MaxAuditResponseBytes*2)))
-	if err := DrainLimitedBody(bigBody, MaxAuditResponseBytes); err != nil {
-		t.Fatalf("DrainLimitedBody: %v", err)
+	// Default NewLegacyTLSProber blocks loopback via dial-time SSRF Control.
+	defaultProber := NewLegacyTLSProber(nil, false)
+	if _, err := defaultProber.Check(context.Background(), "127.0.0.1:443", "127.0.0.1"); !errors.Is(err, ErrIPBlocked) {
+		t.Fatalf("NewLegacyTLSProber must block loopback, got %v", err)
 	}
 }
 

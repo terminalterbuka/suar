@@ -33,6 +33,11 @@ const (
 		DELETE FROM server_group_members
 		WHERE server_id = ANY($1)`
 
+	sqlBulkDeleteServerGroupMembersScoped = `
+		DELETE FROM server_group_members
+		WHERE server_id = ANY($1)
+		  AND group_id = ANY($2)`
+
 	sqlBulkInsertServerGroupMembers = `
 		INSERT INTO server_group_members (server_id, group_id)
 		SELECT id, $2
@@ -151,6 +156,24 @@ func BulkSetServersVisibilityTx(ctx context.Context, tx *sql.Tx, serverIDs []int
 func BulkAssignServersGroupTx(ctx context.Context, tx *sql.Tx, serverIDs []int64, groupID *int64) (int64, error) {
 	if _, err := tx.ExecContext(ctx, sqlBulkDeleteServerGroupMembers, serverIDs); err != nil {
 		return 0, err
+	}
+	if groupID == nil {
+		return int64(len(serverIDs)), nil
+	}
+	res, err := tx.ExecContext(ctx, sqlBulkInsertServerGroupMembers, serverIDs, *groupID)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// BulkAssignServersGroupScopedTx replaces ONLY the group memberships within
+// allowedGroupIDs for serverIDs, preserving any out-of-scope group memberships.
+func BulkAssignServersGroupScopedTx(ctx context.Context, tx *sql.Tx, serverIDs []int64, groupID *int64, allowedGroupIDs []int64) (int64, error) {
+	if len(allowedGroupIDs) > 0 {
+		if _, err := tx.ExecContext(ctx, sqlBulkDeleteServerGroupMembersScoped, serverIDs, allowedGroupIDs); err != nil {
+			return 0, err
+		}
 	}
 	if groupID == nil {
 		return int64(len(serverIDs)), nil

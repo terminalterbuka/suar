@@ -17,8 +17,9 @@ import (
 )
 
 const (
-	defaultSSEHeartbeatInterval = 25 * time.Second
-	maxMarkReadBodyBytes        = 4096
+	defaultSSEHeartbeatInterval  = 25 * time.Second
+	defaultSSERevalidateInterval = 30 * time.Second
+	maxMarkReadBodyBytes         = 4096
 
 	sqlScopedProbeIDs = `
 		SELECT id
@@ -31,10 +32,47 @@ const (
 // NotificationsDeps wires the persistent store and live SSE hub for the
 // Notification Center endpoints.
 type NotificationsDeps struct {
-	DB                *sql.DB
-	Store             *notifications.Store
-	Hub               *notifications.Hub
-	HeartbeatInterval time.Duration
+	DB                 *sql.DB
+	Store              *notifications.Store
+	Hub                *notifications.Hub
+	HeartbeatInterval  time.Duration
+	RevalidateInterval time.Duration
+}
+
+type sseSessionHashRevalidator interface {
+	IdentityBySessionHash(ctx context.Context, tokenHash string) (auth.Identity, error)
+}
+
+func revalidateSSESession(ctx context.Context, d Deps, rawToken, tokenHash string) (auth.Identity, bool, error) {
+	if d.Auth == nil || tokenHash == "" {
+		return auth.Identity{}, false, nil
+	}
+	if hr, ok := d.Auth.(sseSessionHashRevalidator); ok {
+		id, err := hr.IdentityBySessionHash(ctx, tokenHash)
+		return id, true, err
+	}
+	if ss, ok := d.Auth.(SessionService); ok && rawToken != "" {
+		id, _, err := ss.AuthenticateSession(ctx, rawToken, false)
+		return id, true, err
+	}
+	return auth.Identity{}, false, nil
+}
+
+func scopeFiltersEqual(a, b auth.AccessScopeFilter) bool {
+	if a.Unrestricted != b.Unrestricted || len(a.GroupIDs) != len(b.GroupIDs) || len(a.TagIDs) != len(b.TagIDs) {
+		return false
+	}
+	for i := range a.GroupIDs {
+		if a.GroupIDs[i] != b.GroupIDs[i] {
+			return false
+		}
+	}
+	for i := range a.TagIDs {
+		if a.TagIDs[i] != b.TagIDs[i] {
+			return false
+		}
+	}
+	return true
 }
 
 type markNotificationsReadRequest struct {
@@ -299,11 +337,20 @@ func handleNotificationEvents(d Deps) http.HandlerFunc {
 			}
 		}
 
+		streamCtx, streamCancel := context.WithCancel(r.Context())
+		defer streamCancel()
+
+		var rawSessionToken, sessionHash string
+		if c, cErr := r.Cookie(auth.SessionCookieName); cErr == nil && c.Value != "" {
+			rawSessionToken = c.Value
+			sessionHash = auth.HashToken(c.Value)
+		}
+
 		var allow func(notifications.Notification) bool
 		if !scopeIDs.Unrestricted {
 			allow = scopeIDs.Allows
 		}
-		sub, err := d.Notifications.Hub.Subscribe(id.ID, allow)
+		sub, err := d.Notifications.Hub.SubscribeWithSession(id.ID, sessionHash, streamCancel, allow)
 		if err != nil {
 			if errors.Is(err, notifications.ErrTooManyConnections) {
 				w.Header().Set("Retry-After", "5")
@@ -315,6 +362,7 @@ func handleNotificationEvents(d Deps) http.HandlerFunc {
 		}
 		defer sub.Unsubscribe()
 
+		_ = rc.SetReadDeadline(time.Time{})
 		_ = rc.SetWriteDeadline(time.Time{})
 
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -335,10 +383,10 @@ func handleNotificationEvents(d Deps) http.HandlerFunc {
 
 		maxSentID := lastEventID
 		if lastEventID > 0 {
-			replayed, err := d.Notifications.Store.ListSinceIDForScope(r.Context(), scopeIDs, lastEventID, notifications.MaxReplayLimit)
+			replayed, err := d.Notifications.Store.ListSinceIDForScope(streamCtx, scopeIDs, lastEventID, notifications.MaxReplayLimit)
 			if err != nil {
 				if d.Log != nil {
-					d.Log.WarnContext(r.Context(), "sse replay failed", "user_id", id.ID, "last_event_id", lastEventID, "error", err)
+					d.Log.WarnContext(streamCtx, "sse replay failed", "user_id", id.ID, "last_event_id", lastEventID, "error", err)
 				}
 			} else {
 				for _, n := range replayed {
@@ -359,12 +407,18 @@ func handleNotificationEvents(d Deps) http.HandlerFunc {
 		if interval <= 0 {
 			interval = defaultSSEHeartbeatInterval
 		}
+		revalidateInterval := d.Notifications.RevalidateInterval
+		if revalidateInterval <= 0 {
+			revalidateInterval = defaultSSERevalidateInterval
+		}
+		lastRevalidate := time.Now()
+		currentFilter := filter
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
 		for {
 			select {
-			case <-r.Context().Done():
+			case <-streamCtx.Done():
 				return
 			case n, open := <-sub.Events():
 				if !open {
@@ -383,6 +437,32 @@ func handleNotificationEvents(d Deps) http.HandlerFunc {
 					return
 				}
 			case <-ticker.C:
+				if sessionHash != "" && time.Since(lastRevalidate) >= revalidateInterval {
+					lastRevalidate = time.Now()
+					revalCtx, revalCancel := context.WithTimeout(streamCtx, 5*time.Second)
+					freshID, checked, rErr := revalidateSSESession(revalCtx, d, rawSessionToken, sessionHash)
+					if checked {
+						if rErr != nil {
+							revalCancel()
+							return
+						}
+						freshFilter := freshID.ScopeFilter()
+						if !scopeFiltersEqual(currentFilter, freshFilter) {
+							if newScopeIDs, sErr := resolveNotificationScopeIDs(revalCtx, d.Notifications.DB, freshFilter); sErr == nil {
+								currentFilter = freshFilter
+								if newScopeIDs.Unrestricted {
+									sub.SetAllow(nil)
+								} else {
+									sub.SetAllow(newScopeIDs.Allows)
+								}
+							} else {
+								revalCancel()
+								return
+							}
+						}
+					}
+					revalCancel()
+				}
 				if _, err := io.WriteString(w, ": heartbeat\n\n"); err != nil {
 					return
 				}

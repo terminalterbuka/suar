@@ -338,3 +338,72 @@ func TestRateLimitUnknownUsernameMatchesKnownUsernameThreshold(t *testing.T) {
 		t.Fatalf("unknown user attempt 11: err = %v, want ErrRateLimited (username enumeration gap)", err)
 	}
 }
+
+func TestConcurrentLoginStep1CannotBypassRateLimitAndLimiterBoundsBuckets(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newService(t)
+	if err := svc.Bootstrap(ctx, "concurrent_admin", "strong-password-123"); err != nil {
+		t.Fatalf("Bootstrap: %v", err)
+	}
+
+	const total = 20
+	var (
+		wg          sync.WaitGroup
+		invalidCnt  int
+		rateLimCnt  int
+		otherErrCnt int
+		mu          sync.Mutex
+	)
+	start := make(chan struct{})
+	for i := 0; i < total; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := svc.LoginStep1(ctx, "203.0.113.50", "concurrent_admin", "wrong-password")
+			mu.Lock()
+			switch {
+			case errors.Is(err, ErrInvalidCredentials):
+				invalidCnt++
+			case errors.Is(err, ErrRateLimited):
+				rateLimCnt++
+			default:
+				otherErrCnt++
+			}
+			mu.Unlock()
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if otherErrCnt != 0 {
+		t.Fatalf("unexpected errors during concurrent login: %d", otherErrCnt)
+	}
+	if invalidCnt != DefaultLoginLimit || rateLimCnt != total-DefaultLoginLimit {
+		t.Fatalf("concurrent login counts: invalid=%d rateLimited=%d, want %d/%d",
+			invalidCnt, rateLimCnt, DefaultLoginLimit, total-DefaultLoginLimit)
+	}
+
+	// Verify Limiter enforces maxEntries cap cleanly under concurrency without exceeding maxEntries.
+	var nowMu sync.Mutex
+	now := time.Now().UTC()
+	lim := NewLimiterWithMax(DefaultLoginLimit, DefaultLoginWindow, 8, func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		now = now.Add(time.Millisecond)
+		return now
+	})
+	var limWG sync.WaitGroup
+	for i := 0; i < 64; i++ {
+		limWG.Add(1)
+		go func(idx int) {
+			defer limWG.Done()
+			key := "198.51.100." + string(rune('a'+(idx%26))) + string(rune('0'+(idx%10)))
+			_ = lim.AllowOrRecord(key)
+		}(i)
+	}
+	limWG.Wait()
+	if got := lim.Len(); got > 8 {
+		t.Fatalf("limiter bucket count = %d, exceeds maxEntries=8", got)
+	}
+}

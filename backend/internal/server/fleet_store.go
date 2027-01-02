@@ -417,53 +417,81 @@ func (s *Store) LoadFleetMemberships(ctx context.Context, exec dbExecer, rows []
 	})
 }
 
+const (
+	sqlLoadFleetHeartbeatsUnrestricted = `
+		SELECT h.server_id, h.sampled_at, h.status
+		FROM (SELECT DISTINCT id FROM unnest($1::bigint[]) AS u(id)) AS ids
+		CROSS JOIN LATERAL (
+			SELECT m.server_id, m.id, m.sampled_at, m.status
+			FROM server_metric_samples m
+			WHERE m.server_id = ids.id
+			ORDER BY m.sampled_at DESC, m.id DESC
+			LIMIT $2
+		) AS h
+		ORDER BY h.server_id ASC, h.sampled_at ASC, h.id ASC`
+
+	sqlLoadFleetHeartbeatsScoped = `
+		SELECT h.server_id, h.sampled_at, h.status
+		FROM (
+			SELECT DISTINCT s.id
+			FROM unnest($1::bigint[]) AS u(id)
+			JOIN servers s ON s.id = u.id
+			WHERE EXISTS (
+				SELECT 1 FROM server_group_members gm
+				WHERE gm.server_id = s.id AND gm.group_id = ANY($3::bigint[])
+			)
+			OR EXISTS (
+				SELECT 1 FROM server_tag_members tm
+				WHERE tm.server_id = s.id AND tm.tag_id = ANY($4::bigint[])
+			)
+		) AS ids
+		CROSS JOIN LATERAL (
+			SELECT m.server_id, m.id, m.sampled_at, m.status
+			FROM server_metric_samples m
+			WHERE m.server_id = ids.id
+			ORDER BY m.sampled_at DESC, m.id DESC
+			LIMIT $2
+		) AS h
+		ORDER BY h.server_id ASC, h.sampled_at ASC, h.id ASC`
+)
+
 // LoadFleetHeartbeats loads up to FleetHeartbeatLimit most recent samples per
-// server in chronological order using one window-function query while honoring
-// the caller's AccessScopeFilter.
+// server in chronological order using a LATERAL top-N index seek while
+// honoring the caller's AccessScopeFilter.
 func (s *Store) LoadFleetHeartbeats(ctx context.Context, exec dbExecer, rows []FleetRow) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	args := make([]any, len(rows), len(rows)+3)
-	placeholders := make([]string, len(rows))
+	serverIDs := make([]int64, len(rows))
 	byID := make(map[int64]*FleetRow, len(rows))
 	for i := range rows {
-		args[i] = rows[i].ID
-		placeholders[i] = fmt.Sprintf("$%d", i+1)
+		serverIDs[i] = rows[i].ID
 		rows[i].Heartbeats = []FleetHeartbeat{}
 		rows[i].UptimePercent = nil
 		byID[rows[i].ID] = &rows[i]
 	}
 
-	limitParam := fmt.Sprintf("$%d", len(args)+1)
-	args = append(args, FleetHeartbeatLimit)
-
-	var scopeJoin, scopeWhere string
-	if filter := auth.ScopeFilterFrom(ctx); !filter.Unrestricted {
+	var (
+		qRows *sql.Rows
+		err   error
+	)
+	filter := auth.ScopeFilterFrom(ctx)
+	if filter.Unrestricted {
+		qRows, err = exec.QueryContext(ctx, sqlLoadFleetHeartbeatsUnrestricted, serverIDs, FleetHeartbeatLimit)
+	} else {
 		if filter.IsEmpty() {
 			return nil
 		}
-		clause, scopeArgs, _ := auth.SQLServerScopeClause("s", filter, len(args)+1)
-		if clause != "" {
-			scopeJoin = ` JOIN servers s ON s.id = m.server_id`
-			scopeWhere = ` AND ` + clause
-			args = append(args, scopeArgs...)
+		groupIDs := filter.GroupIDs
+		if groupIDs == nil {
+			groupIDs = []int64{}
 		}
+		tagIDs := filter.TagIDs
+		if tagIDs == nil {
+			tagIDs = []int64{}
+		}
+		qRows, err = exec.QueryContext(ctx, sqlLoadFleetHeartbeatsScoped, serverIDs, FleetHeartbeatLimit, groupIDs, tagIDs)
 	}
-
-	inClause := strings.Join(placeholders, ",")
-	query := `WITH ranked AS (
-			SELECT m.server_id, m.id, m.sampled_at, m.status,
-				ROW_NUMBER() OVER (PARTITION BY m.server_id ORDER BY m.sampled_at DESC, m.id DESC) AS rn
-			FROM server_metric_samples m` + scopeJoin + `
-			WHERE m.server_id IN (` + inClause + `)` + scopeWhere + `
-		)
-		SELECT server_id, sampled_at, status
-		FROM ranked
-		WHERE rn <= ` + limitParam + `
-		ORDER BY server_id ASC, sampled_at ASC, id ASC`
-
-	qRows, err := exec.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}

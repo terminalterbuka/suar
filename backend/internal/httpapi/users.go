@@ -129,6 +129,23 @@ func toUserDTO(r auth.UserRecord) userDTO {
 	}
 }
 
+type filesPoolInvalidator interface {
+	InvalidateUser(userID int64)
+	InvalidateServer(serverID int64)
+}
+
+func invalidateFilesUser(f FilesService, userID int64) {
+	if inv, ok := f.(filesPoolInvalidator); ok && inv != nil {
+		inv.InvalidateUser(userID)
+	}
+}
+
+func invalidateFilesServer(f FilesService, serverID int64) {
+	if inv, ok := f.(filesPoolInvalidator); ok && inv != nil {
+		inv.InvalidateServer(serverID)
+	}
+}
+
 func killUserStreams(d Deps, userID int64) {
 	if d.Terminal != nil && d.Terminal.Registry != nil {
 		d.Terminal.Registry.KillUser(userID)
@@ -136,6 +153,20 @@ func killUserStreams(d Deps, userID int64) {
 	if d.Logs != nil && d.Logs.Registry != nil {
 		d.Logs.Registry.KillUser(userID)
 	}
+	if d.Notifications != nil && d.Notifications.Hub != nil {
+		d.Notifications.Hub.KillUser(userID)
+	}
+	invalidateFilesUser(d.Files, userID)
+}
+
+func killServerStreams(d Deps, serverID int64) {
+	if d.Terminal != nil && d.Terminal.Registry != nil {
+		d.Terminal.Registry.KillServer(serverID)
+	}
+	if d.Logs != nil && d.Logs.Registry != nil {
+		d.Logs.Registry.KillServer(serverID)
+	}
+	invalidateFilesServer(d.Files, serverID)
 }
 
 func currentSessionTokenHash(r *http.Request) string {
@@ -268,6 +299,8 @@ func handleUpdateUserRole(d Deps) http.HandlerFunc {
 		}
 		if downgraded {
 			killUserStreams(d, targetID)
+		} else if d.Notifications != nil && d.Notifications.Hub != nil {
+			d.Notifications.Hub.KillUser(targetID)
 		}
 		writeJSON(w, http.StatusOK, toUserDTO(rec))
 	}
@@ -351,6 +384,10 @@ func handleResetUserPassword(d Deps) http.HandlerFunc {
 			return
 		}
 		rec, revoked, err := d.Users.ResetPassword(r.Context(), actorID, targetID, currentSessionTokenHash(r), req.Password)
+		if errors.Is(err, auth.ErrPrimaryAdminProtected) {
+			writeError(w, http.StatusForbidden, "primary_admin_protected", "primary administrator account is protected")
+			return
+		}
 		if writeUsersError(w, d.Log, err) {
 			return
 		}
@@ -375,6 +412,10 @@ func handleRevokeUserSessions(d Deps) http.HandlerFunc {
 			return
 		}
 		rec, revoked, err := d.Users.RevokeSessions(r.Context(), actorID, targetID)
+		if errors.Is(err, auth.ErrPrimaryAdminProtected) {
+			writeError(w, http.StatusForbidden, "primary_admin_protected", "primary administrator account is protected")
+			return
+		}
 		if writeUsersError(w, d.Log, err) {
 			return
 		}
@@ -397,6 +438,10 @@ func handleResetUserTwoFactor(d Deps) http.HandlerFunc {
 			return
 		}
 		rec, revoked, err := d.Users.ResetTwoFactor(r.Context(), actorID, targetID)
+		if errors.Is(err, auth.ErrPrimaryAdminProtected) {
+			writeError(w, http.StatusForbidden, "primary_admin_protected", "primary administrator account is protected")
+			return
+		}
 		if writeUsersError(w, d.Log, err) {
 			return
 		}

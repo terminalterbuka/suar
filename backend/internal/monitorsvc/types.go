@@ -70,10 +70,6 @@ const (
 	stateAborted
 )
 
-func (s jobState) terminal() bool {
-	return s == stateCompleted || s == stateFailed || s == stateCanceled || s == stateAborted
-}
-
 func (s jobState) public() string {
 	switch s {
 	case statePending:
@@ -170,6 +166,11 @@ type ServerGetter interface {
 	Get(ctx context.Context, id int64) (server.Server, error)
 }
 
+// ServerExistenceChecker batch-checks which server IDs still exist in storage.
+type ServerExistenceChecker interface {
+	ExistingServerIDs(ctx context.Context, ids []int64) (map[int64]bool, error)
+}
+
 type Clock func() time.Time
 
 type RetrySource interface {
@@ -192,6 +193,7 @@ type Options struct {
 	Workers                int
 	QueueSize              int
 	Getter                 ServerGetter
+	ExistenceChecker       ServerExistenceChecker
 	SnapshotStore          SnapshotStore
 	SamplePruner           SamplePruner
 	AuditWriter            AuditWriter

@@ -593,9 +593,28 @@ func (s *Service) execExecuteRunbook(ctx context.Context, authTok AuthenticatedT
 		}
 	}
 
+	// Defense-in-depth: direct unapproved calls may never bypass runbook HITL or server JIT policies.
+	if !isApprovedAction(ctx) {
+		if rb.RequireApproval {
+			return nil, fmt.Errorf("%w: approval_required: runbook %d requires human approval", ErrForbidden, rb.ID)
+		}
+		targetIDs, _, resolveErr := s.resolveTargetServersForScope(ctx, filter, scopeType, scopeID, args.ServerIDs)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		needsJIT, jitErr := s.targetsRequireRunbookJIT(ctx, authTok.Identity.ID, authTok.Identity.Role, targetIDs)
+		if jitErr != nil {
+			return nil, jitErr
+		}
+		if needsJIT {
+			return nil, fmt.Errorf("%w: jit_approval_required: target server requires active JIT approval", ErrForbidden)
+		}
+	}
+
 	actor := runbooks.Actor{
 		ID:       authTok.Identity.ID,
 		Username: authTok.Identity.Username,
+		Role:     authTok.Identity.Role,
 	}
 	detail, err := s.runbooks.Execute(ctx, actor, rb.ID, runbooks.ExecuteRequest{
 		ScopeType:       scopeType,

@@ -76,9 +76,9 @@ type bulkDeleteRequest struct {
 
 func registerServerBulkRoutes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("POST /api/v1/servers/bulk/fleet-visibility", requirePermission(authz.ServersUpdate, d.Auth, handleBulkServerVisibility(d)))
-	mux.HandleFunc("POST /api/v1/servers/bulk/group", requirePermission(authz.ServersUpdate, d.Auth, handleBulkServerGroup(d)))
-	mux.HandleFunc("POST /api/v1/servers/bulk/tags", requirePermission(authz.ServersUpdate, d.Auth, handleBulkServerTags(d)))
-	mux.HandleFunc("POST /api/v1/servers/bulk/snooze", requirePermission(authz.ServersUpdate, d.Auth, handleBulkServerSnooze(d)))
+	mux.HandleFunc("POST /api/v1/servers/bulk/group", requirePermission(authz.ServersOrganize, d.Auth, handleBulkServerGroup(d)))
+	mux.HandleFunc("POST /api/v1/servers/bulk/tags", requirePermission(authz.ServersOrganize, d.Auth, handleBulkServerTags(d)))
+	mux.HandleFunc("POST /api/v1/servers/bulk/snooze", requirePermission(authz.AlertsManage, d.Auth, handleBulkServerSnooze(d)))
 	mux.HandleFunc("POST /api/v1/servers/bulk/delete", requirePermission(authz.ServersDelete, d.Auth, handleBulkServerDelete(d)))
 }
 
@@ -282,6 +282,11 @@ func handleBulkServerGroup(d Deps) http.HandlerFunc {
 		if !enforceAllServersScope(w, r, d, ids) {
 			return
 		}
+		filter := auth.ScopeFilterFrom(r.Context())
+		if req.GroupID != nil && !filter.Unrestricted && !filter.HasGroup(*req.GroupID) {
+			writeError(w, http.StatusNotFound, "not_found", "group not found")
+			return
+		}
 		tx, ok := beginBulkServerTx(w, r, d, ids)
 		if !ok {
 			return
@@ -300,7 +305,15 @@ func handleBulkServerGroup(d Deps) http.HandlerFunc {
 			}
 		}
 
-		affected, err := database.BulkAssignServersGroupTx(r.Context(), tx, ids, req.GroupID)
+		var (
+			affected int64
+			err      error
+		)
+		if filter.Unrestricted {
+			affected, err = database.BulkAssignServersGroupTx(r.Context(), tx, ids, req.GroupID)
+		} else {
+			affected, err = database.BulkAssignServersGroupScopedTx(r.Context(), tx, ids, req.GroupID, filter.GroupIDs)
+		}
 		if err != nil {
 			if d.Log != nil {
 				d.Log.Error("bulk group assignment failed", "error", err)
@@ -347,6 +360,21 @@ func handleBulkServerTags(d Deps) http.HandlerFunc {
 		}
 		if !enforceAllServersScope(w, r, d, ids) {
 			return
+		}
+		filter := auth.ScopeFilterFrom(r.Context())
+		if !filter.Unrestricted {
+			for _, tid := range addIDs {
+				if !filter.HasTag(tid) {
+					writeError(w, http.StatusNotFound, "not_found", "tag not found")
+					return
+				}
+			}
+			for _, tid := range removeIDs {
+				if !filter.HasTag(tid) {
+					writeError(w, http.StatusNotFound, "not_found", "tag not found")
+					return
+				}
+			}
 		}
 		tx, ok := beginBulkServerTx(w, r, d, ids)
 		if !ok {
@@ -563,6 +591,9 @@ func handleBulkServerDelete(d Deps) http.HandlerFunc {
 		}
 		if !commitBulkAudit(w, r, d, tx, audit.ActionServerBulkDeleted, ids, nil) {
 			return
+		}
+		for _, id := range ids {
+			killServerStreams(d, id)
 		}
 		if d.Security != nil && d.Security.Runner != nil {
 			for _, id := range ids {

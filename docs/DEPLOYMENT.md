@@ -21,9 +21,9 @@ podman compose up -d --build
 
 To run a published GHCR image instead of building locally:
 ```bash
-SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=3.6.0 docker compose up -d
+SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=3.6.1 docker compose up -d
 # or with Podman:
-SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=3.6.0 podman compose up -d
+SUAR_IMAGE=ghcr.io/terminalterbuka/suar SUAR_IMAGE_TAG=3.6.1 podman compose up -d
 ```
 
 For air-gapped or offline VPS installations, generate a self-contained `.tar.gz` bundle with `./scripts/pack-offline-release.sh`.
@@ -35,13 +35,13 @@ For air-gapped or offline VPS installations, generate a self-contained `.tar.gz`
   pure-Go `pgx/v5` PostgreSQL driver) → `gcr.io/distroless/static-debian12:nonroot`.
 - Runs as UID/GID 65532, no shell; `suar healthcheck` serves as the health probe.
 - Compose hardening on `suar`: read-only root filesystem, `/tmp` tmpfs, all
-  capabilities dropped, `no-new-privileges`.
+  capabilities dropped, `no-new-privileges`, `stop_grace_period: 25s` (paired with parallel backend worker shutdown); `postgres` also runs with `no-new-privileges:true`.
 - Podman builds OCI images by default, which drop `HEALTHCHECK`; `scripts/build-image.sh`
   uses `--format docker`. The compose file declares the health check for both runtimes.
 
 ## Container build & CI/CD workflows
-- **Continuous integration ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)):** Runs on `main` pushes and pull requests (version check, Go `gofmt`/`go vet`/`go test -race`/`go build` against PostgreSQL 16, frontend `svelte-check`/Vitest/`vite build`, and container image build).
-- **Tag-triggered releases ([`.github/workflows/release.yml`](../.github/workflows/release.yml)):** Runs **only** on `v*` tags (`on: push: tags: ['v*']`). Verifies tag/version consistency (`scripts/check-version.sh`), extracts changelog notes (`scripts/extract-changelog.sh`), builds and publishes multi-arch images (`linux/amd64`, `linux/arm64`) to `ghcr.io/<owner>/suar` with `org.opencontainers.image.licenses=AGPL-3.0-only`, and creates the GitHub Release.
+- **Continuous integration ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)):** Runs on `main` pushes and pull requests (SHA-pinned actions, version & guardrail checks, Go `gofmt`/`go vet`/`govulncheck`/`go test -race`/`go build` against PostgreSQL 16 migrations `0001`–`0046`, frontend `npm audit`/`svelte-check`/Vitest/`vite build` + CSP verification, and container image build).
+- **Tag-triggered releases ([`.github/workflows/release.yml`](../.github/workflows/release.yml)):** Runs **only** on `v*` tags (`on: push: tags: ['v*']`). Verifies tag/version consistency (`scripts/check-version.sh`) and guardrails (`scripts/check-guardrails.sh`), extracts changelog notes (`scripts/extract-changelog.sh`), builds and publishes multi-arch images (`linux/amd64`, `linux/arm64`) to `ghcr.io/<owner>/suar` with `provenance: mode=max`, `sbom: true`, and `org.opencontainers.image.licenses=AGPL-3.0-only`, and creates the GitHub Release.
 - **Local container builds:** Build images locally with `./scripts/build-image.sh` or `docker build -t localhost/suar:<version> .`, and deploy via `compose.yaml`.
 
 ## Configuration
@@ -142,7 +142,7 @@ shutdown before the database is closed.
 | `SUAR_BIND` | `127.0.0.1` | Host bind IP for the published HTTP port |
 | `SUAR_PORT` | `8080` | Host port mapped to container port `8080` |
 | `SUAR_IMAGE` | `localhost/suar` | Container image repository (e.g. `ghcr.io/terminalterbuka/suar`) |
-| `SUAR_IMAGE_TAG` | `latest` | Container image tag (pin an explicit release tag such as `3.6.0` in production) |
+| `SUAR_IMAGE_TAG` | `latest` | Container image tag (pin an explicit release tag such as `3.6.1` in production) |
 | `SUAR_COMMIT` | `unknown` | Optional Docker build arg recording the Git commit SHA |
 | `SUAR_BUILD_DATE` | `unknown` | Optional Docker build arg recording the image build timestamp |
 

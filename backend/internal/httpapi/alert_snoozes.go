@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 
 	"suar/internal/alerts"
 	"suar/internal/auth"
@@ -53,10 +54,50 @@ func handleCreateAlertSnooze(d Deps) http.HandlerFunc {
 		if !decodeBody(w, r, maxServersBody, &req) {
 			return
 		}
-		if req.ScopeType == alerts.SnoozeScopeServer && !enforceServerScope(w, r, d, req.TargetID) {
+		scopeType := strings.ToLower(strings.TrimSpace(req.ScopeType))
+		filter := auth.ScopeFilterFrom(r.Context())
+		switch scopeType {
+		case alerts.SnoozeScopeServer:
+			if req.TargetID <= 0 {
+				writeError(w, http.StatusBadRequest, "invalid_request", "targetId must be positive")
+				return
+			}
+			if !filter.Unrestricted {
+				if filter.IsEmpty() || d.ScopeChecker == nil {
+					writeError(w, http.StatusNotFound, "not_found", "target not found")
+					return
+				}
+				allowed, scopeErr := d.ScopeChecker.CanAccessServer(r.Context(), filter, req.TargetID)
+				if scopeErr != nil {
+					if d.Log != nil {
+						d.Log.Error("alert snooze scope check failed", "server_id", req.TargetID, "error", scopeErr)
+					}
+					writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+					return
+				}
+				if !allowed {
+					writeError(w, http.StatusNotFound, "not_found", "target not found")
+					return
+				}
+			}
+		case alerts.SnoozeScopeGroup:
+			if req.TargetID <= 0 {
+				writeError(w, http.StatusBadRequest, "invalid_request", "targetId must be positive")
+				return
+			}
+			if !filter.Unrestricted && !filter.HasGroup(req.TargetID) {
+				writeError(w, http.StatusNotFound, "not_found", "target not found")
+				return
+			}
+		case "global", "all":
+			if !filter.Unrestricted {
+				writeError(w, http.StatusForbidden, "forbidden", "insufficient server scope")
+				return
+			}
+			writeError(w, http.StatusBadRequest, "invalid_request", "scopeType must be server or group")
 			return
-		}
-		if req.ScopeType == alerts.SnoozeScopeGroup && !enforceGroupScope(w, r, req.TargetID) {
+		default:
+			writeError(w, http.StatusBadRequest, "invalid_request", "scopeType must be server or group")
 			return
 		}
 		var actorID *int64
@@ -65,7 +106,7 @@ func handleCreateAlertSnooze(d Deps) http.HandlerFunc {
 			actorID = &uid
 		}
 		created, err := d.Alerts.CreateSnooze(r.Context(), alerts.CreateSnoozeInput{
-			ScopeType:       req.ScopeType,
+			ScopeType:       scopeType,
 			TargetID:        req.TargetID,
 			DurationMinutes: req.DurationMinutes,
 			Reason:          req.Reason,
@@ -126,6 +167,9 @@ func handleClearAlertSnooze(d Deps) http.HandlerFunc {
 					writeError(w, http.StatusNotFound, "not_found", "alert snooze not found")
 					return
 				}
+			} else {
+				writeError(w, http.StatusNotFound, "not_found", "alert snooze not found")
+				return
 			}
 		}
 		var actorID *int64

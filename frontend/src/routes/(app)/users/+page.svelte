@@ -210,7 +210,11 @@
 			{
 				id: 'reset-password',
 				label: 'Reset password',
-				title: `Reset password for ${row.username}`,
+				disabled: !isSelf && isOwner,
+				title:
+					!isSelf && isOwner
+						? 'Primary owner password can only be reset by the primary owner.'
+						: `Reset password for ${row.username}`,
 				onclick: () => (activeModal = { kind: 'reset-password', user: row })
 			}
 		];
@@ -219,7 +223,10 @@
 			items.push({
 				id: 'reset-2fa',
 				label: 'Reset 2FA',
-				title: `Reset 2FA for ${row.username}`,
+				disabled: isOwner,
+				title: isOwner
+					? 'Primary owner 2FA can only be managed by the primary owner.'
+					: `Reset 2FA for ${row.username}`,
 				onclick: () => (activeModal = { kind: 'reset_2fa', user: row })
 			});
 		}
@@ -227,7 +234,11 @@
 		items.push({
 			id: 'revoke-sessions',
 			label: 'Revoke sessions',
-			title: `Revoke active sessions for ${row.username}`,
+			disabled: !isSelf && isOwner,
+			title:
+				!isSelf && isOwner
+					? 'Primary owner sessions cannot be revoked by another administrator.'
+					: `Revoke active sessions for ${row.username}`,
 			onclick: () => (activeModal = { kind: 'revoke-sessions', user: row })
 		});
 

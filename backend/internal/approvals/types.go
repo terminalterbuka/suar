@@ -60,6 +60,14 @@ var (
 	ErrBlastRadiusExceeded   = errors.New("target server count exceeds MCP token max_blast_radius")
 )
 
+// PayloadCipher encrypts and decrypts sensitive approval execution payloads
+// using authenticated encryption with domain-separated AAD.
+type PayloadCipher interface {
+	Available() bool
+	Encrypt(plaintext, aad []byte) (string, error)
+	Decrypt(ciphertext string, aad []byte) ([]byte, error)
+}
+
 // ApprovalRequest mirrors one persisted approval_requests row.
 type ApprovalRequest struct {
 	ID                       int64          `json:"id"`
@@ -72,6 +80,7 @@ type ApprovalRequest struct {
 	Reason                   string         `json:"reason"`
 	PayloadSummary           map[string]any `json:"payload_summary"`
 	PayloadDigest            string         `json:"payload_digest"`
+	PayloadEnc               string         `json:"-"`
 	RequestedDurationMinutes int            `json:"requested_duration_minutes"`
 	PendingExpiresAt         time.Time      `json:"pending_expires_at"`
 	DecidedBy                *int64         `json:"decided_by,omitempty"`
@@ -95,6 +104,7 @@ type CreateRequestInput struct {
 	Reason                   string
 	PayloadSummary           map[string]any
 	PayloadDigest            string
+	PayloadEnc               string
 	RequestedDurationMinutes int
 	PendingTTL               time.Duration
 }
@@ -109,6 +119,13 @@ type ListFilter struct {
 	ActiveGrantsOnly    bool
 	Limit               int
 	Offset              int
+}
+
+// SummaryCounts holds aggregate pending and active JIT grant counters for the
+// approvals inbox without transferring full JSONB request payloads.
+type SummaryCounts struct {
+	PendingCount      int
+	ActiveGrantsCount int
 }
 
 // ServerJITPolicy describes a server's Just-in-Time approval configuration.

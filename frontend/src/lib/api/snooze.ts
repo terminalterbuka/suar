@@ -1,3 +1,5 @@
+import { fetchApi, initForOptions, type RequestOptions } from '$lib/api/client';
+
 export type AlertSnoozeScope = 'server' | 'group';
 
 export interface AlertSnooze {
@@ -23,45 +25,36 @@ export interface CreateAlertSnoozeInput {
 
 type Fetch = typeof fetch;
 
-export async function listActiveAlertSnoozes(fetchFn: Fetch = fetch): Promise<AlertSnooze[]> {
-	const res = await fetchFn('/api/v1/alerts/snoozes', {
-		credentials: 'include'
+export async function listActiveAlertSnoozes(
+	fetchFn: Fetch = fetch,
+	options?: RequestOptions
+): Promise<AlertSnooze[]> {
+	const data = await fetchApi<{ snoozes?: AlertSnooze[] }>('/alerts/snoozes', fetchFn, {
+		init: initForOptions(options)
 	});
-	if (!res.ok) {
-		throw new Error(`Failed to load alert snoozes (${res.status})`);
-	}
-	const data = (await res.json()) as { snoozes?: AlertSnooze[] };
-	return data.snoozes ?? [];
+	return data?.snoozes ?? [];
 }
 
 export async function createAlertSnooze(
 	input: CreateAlertSnoozeInput,
 	fetchFn: Fetch = fetch
 ): Promise<AlertSnooze> {
-	const res = await fetchFn('/api/v1/alerts/snoozes', {
-		method: 'POST',
-		credentials: 'include',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({
-			scopeType: input.scopeType,
-			targetId: input.targetId,
-			durationMinutes: input.durationMinutes,
-			reason: (input.reason ?? '').trim()
-		})
+	return fetchApi<AlertSnooze>('/alerts/snoozes', fetchFn, {
+		init: {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				scopeType: input.scopeType,
+				targetId: input.targetId,
+				durationMinutes: input.durationMinutes,
+				reason: (input.reason ?? '').trim()
+			})
+		}
 	});
-	if (!res.ok) {
-		throw new Error(`Failed to create alert snooze (${res.status})`);
-	}
-	return (await res.json()) as AlertSnooze;
 }
 
 export async function clearAlertSnooze(id: number, fetchFn: Fetch = fetch): Promise<AlertSnooze> {
-	const res = await fetchFn(`/api/v1/alerts/snoozes/${id}`, {
-		method: 'DELETE',
-		credentials: 'include'
+	return fetchApi<AlertSnooze>(`/alerts/snoozes/${encodeURIComponent(id)}`, fetchFn, {
+		init: { method: 'DELETE' }
 	});
-	if (!res.ok) {
-		throw new Error(`Failed to clear alert snooze (${res.status})`);
-	}
-	return (await res.json()) as AlertSnooze;
 }

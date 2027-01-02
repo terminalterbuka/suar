@@ -164,7 +164,8 @@ export function formatUserApiError(err: unknown, fallback: string): string {
 			case 'last_admin_protected':
 				return 'Cannot demote or disable the last active admin account.';
 			case 'primary_admin_protected':
-				return err.message || 'Primary administrator account is protected.';
+			case 'primary_admin_role_protected':
+				return err.message || 'Primary administrator account is protected and cannot be modified by another administrator.';
 			case 'self_action_forbidden':
 				return 'You cannot perform this action on your own account.';
 			default:

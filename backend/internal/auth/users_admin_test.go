@@ -270,7 +270,7 @@ func TestUserServicePrimaryAdminProtection(t *testing.T) {
 		t.Fatalf("missing expected admins in list: %+v", listed.Users)
 	}
 
-	// Primary admin cannot be deleted, disabled, or demoted even when secondary admin exists.
+	// Primary admin cannot be deleted, disabled, demoted, or have password/2FA/sessions mutated by secondary admin (HIGH-03).
 	if err := userSvc.DeleteUser(ctx, secondary.ID, primary.ID); !errors.Is(err, ErrPrimaryAdminProtected) {
 		t.Fatalf("DeleteUser primary err = %v, want ErrPrimaryAdminProtected", err)
 	}
@@ -279,6 +279,22 @@ func TestUserServicePrimaryAdminProtection(t *testing.T) {
 	}
 	if _, _, err := userSvc.UpdateRole(ctx, secondary.ID, primary.ID, RoleOperator); !errors.Is(err, ErrPrimaryAdminRoleProtected) {
 		t.Fatalf("UpdateRole primary err = %v, want ErrPrimaryAdminRoleProtected", err)
+	}
+	if _, _, err := userSvc.ResetPassword(ctx, secondary.ID, primary.ID, "", "new-admin-pass-123"); !errors.Is(err, ErrPrimaryAdminProtected) {
+		t.Fatalf("ResetPassword primary by secondary err = %v, want ErrPrimaryAdminProtected", err)
+	}
+	if _, _, err := userSvc.ResetTwoFactor(ctx, secondary.ID, primary.ID); !errors.Is(err, ErrPrimaryAdminProtected) {
+		t.Fatalf("ResetTwoFactor primary by secondary err = %v, want ErrPrimaryAdminProtected", err)
+	}
+	if _, _, err := userSvc.RevokeSessions(ctx, secondary.ID, primary.ID); !errors.Is(err, ErrPrimaryAdminProtected) {
+		t.Fatalf("RevokeSessions primary by secondary err = %v, want ErrPrimaryAdminProtected", err)
+	}
+	// Primary admin may still reset their own password / revoke their own sessions.
+	if _, _, err := userSvc.ResetPassword(ctx, primary.ID, primary.ID, "", "primary-self-reset-123"); err != nil {
+		t.Fatalf("ResetPassword primary self err = %v, want nil", err)
+	}
+	if _, _, err := userSvc.RevokeSessions(ctx, primary.ID, primary.ID); err != nil {
+		t.Fatalf("RevokeSessions primary self err = %v, want nil", err)
 	}
 
 	// Secondary admin CAN be deleted by primary admin.

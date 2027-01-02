@@ -80,8 +80,10 @@
 	const canReadLogs = $derived(hasPermission(currentUser, 'logs.read'));
 	const canReadFiles = $derived(hasPermission(currentUser, 'files.read'));
 	const canUpdate = $derived(hasPermission(currentUser, 'servers.update'));
+	const canOrganize = $derived(hasPermission(currentUser, 'servers.organize'));
+	const canManageAlerts = $derived(hasPermission(currentUser, 'alerts.manage'));
 	const canDelete = $derived(hasPermission(currentUser, 'servers.delete'));
-	const canBulkSelect = $derived(canUpdate || canDelete);
+	const canBulkSelect = $derived(canUpdate || canOrganize || canManageAlerts || canDelete);
 	const hasRowActions = $derived(canConnect || canReadLogs || canReadFiles || canUpdate);
 
 	let selectedIds = $state<number[]>([]);
@@ -580,7 +582,7 @@
 					</button>
 				</div>
 				<div class="flex flex-wrap items-center gap-1.5">
-					{#if canUpdate}
+					{#if canManageAlerts}
 						<Button
 							type="button"
 							variant="outline"
@@ -591,6 +593,8 @@
 						>
 							Snooze alerts
 						</Button>
+					{/if}
+					{#if canUpdate}
 						<Button
 							type="button"
 							variant="outline"
@@ -619,6 +623,8 @@
 						>
 							Show in Fleet
 						</Button>
+					{/if}
+					{#if canOrganize}
 						<Button
 							type="button"
 							variant="outline"

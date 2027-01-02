@@ -505,6 +505,16 @@ func (s *Service) Upload(ctx context.Context, userID, serverID int64, dirPath, f
 		return UploadResult{}, mapSFTPError(opCtx, err)
 	}
 
+	// Phase 1 fail-closed audit BEFORE opening/mutating remote file.
+	corrID := newCorrelationID()
+	if err := s.writeAuditPhase(userID, serverID, audit.ActionFilesUpload, audit.OutcomeAttempted, corrID, map[string]any{
+		"path":      targetPath,
+		"overwrite": overwrite,
+		"phase":     "attempted",
+	}, true); err != nil {
+		return UploadResult{}, err
+	}
+
 	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
 	if existed {
 		flags = os.O_WRONLY | os.O_TRUNC
@@ -545,10 +555,11 @@ func (s *Service) Upload(ctx context.Context, userID, serverID int64, dirPath, f
 		return UploadResult{}, mapSFTPError(opCtx, err)
 	}
 
-	if err := s.writeAudit(userID, serverID, audit.ActionFilesUpload, map[string]any{
+	if err := s.writeAuditPhase(userID, serverID, audit.ActionFilesUpload, audit.OutcomeSuccess, corrID, map[string]any{
 		"path":       targetPath,
 		"size_bytes": written,
 		"overwrite":  overwrite,
+		"phase":      "completed",
 	}, true); err != nil {
 		return UploadResult{}, err
 	}
@@ -737,6 +748,17 @@ func (s *Service) WriteTextFile(ctx context.Context, userID, serverID int64, raw
 	}
 
 	payload := []byte(content)
+	size := int64(len(payload))
+	corrID := newCorrelationID()
+	if err := s.writeAuditPhase(userID, serverID, audit.ActionFilesEdit, audit.OutcomeAttempted, corrID, map[string]any{
+		"path":       cleanPath,
+		"size_bytes": size,
+		"forced":     force,
+		"phase":      "attempted",
+	}, true); err != nil {
+		return EditContentResult{}, err
+	}
+
 	if err := writeTextPayload(cli, parent, cleanPath, payload, existed, isSymlink, existingMode); err != nil {
 		return EditContentResult{}, mapSFTPError(opCtx, err)
 	}
@@ -754,15 +776,15 @@ func (s *Service) WriteTextFile(ctx context.Context, userID, serverID int64, raw
 		}
 	}
 
-	size := int64(len(payload))
 	newSum := sha256.Sum256(payload)
 	newSHAHex := hex.EncodeToString(newSum[:])
 
-	if err := s.writeAudit(userID, serverID, audit.ActionFilesEdit, map[string]any{
+	if err := s.writeAuditPhase(userID, serverID, audit.ActionFilesEdit, audit.OutcomeSuccess, corrID, map[string]any{
 		"path":          cleanPath,
 		"size_bytes":    size,
 		"bytes_written": size,
 		"forced":        force,
+		"phase":         "completed",
 	}, true); err != nil {
 		return EditContentResult{}, err
 	}
@@ -784,15 +806,19 @@ func writeTextPayload(
 ) error {
 	// Write via a sibling temporary file when safe to avoid partial truncation on crash/disconnect;
 	// symlinks fall back to direct open so the symlink itself is not replaced.
-	// Note: SFTP does not provide portable advisory file locks, so optimistic
-	// concurrency (SHA-256) protects against stale edits up to the write step.
+	// Restrict temp file to 0600 BEFORE writing any bytes so contents are never world-readable.
 	if !isSymlink {
 		tmpPath := path.Join(parentDir, ".suar-edit-"+newCorrelationID()[:12]+".tmp")
 		if tf, err := cli.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL); err == nil {
+			if chmodErr := cli.Chmod(tmpPath, 0o600); chmodErr != nil {
+				_ = tf.Close()
+				_ = cli.Remove(tmpPath)
+				return chmodErr
+			}
 			werr := writeAll(tf, payload)
 			cerr := tf.Close()
 			if werr == nil && cerr == nil {
-				if existed {
+				if existed && existingMode != 0o600 {
 					if chmodErr := cli.Chmod(tmpPath, existingMode); chmodErr != nil {
 						_ = cli.Remove(tmpPath)
 						return chmodErr
@@ -815,6 +841,12 @@ func writeTextPayload(
 	rf, err := cli.OpenFile(cleanPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		return err
+	}
+	if !existed {
+		if chmodErr := cli.Chmod(cleanPath, 0o600); chmodErr != nil {
+			_ = rf.Close()
+			return chmodErr
+		}
 	}
 	if err := writeAll(rf, payload); err != nil {
 		_ = rf.Close()
@@ -867,12 +899,21 @@ func (s *Service) Mkdir(ctx context.Context, userID, serverID int64, rawPath str
 		return MkdirResult{}, ErrInvalidPath
 	}
 
+	corrID := newCorrelationID()
+	if err := s.writeAuditPhase(userID, serverID, audit.ActionFilesMkdir, audit.OutcomeAttempted, corrID, map[string]any{
+		"path":  cleanPath,
+		"phase": "attempted",
+	}, true); err != nil {
+		return MkdirResult{}, err
+	}
+
 	if err := cli.Mkdir(cleanPath); err != nil {
 		return MkdirResult{}, mapSFTPError(opCtx, err)
 	}
 
-	if err := s.writeAudit(userID, serverID, audit.ActionFilesMkdir, map[string]any{
-		"path": cleanPath,
+	if err := s.writeAuditPhase(userID, serverID, audit.ActionFilesMkdir, audit.OutcomeSuccess, corrID, map[string]any{
+		"path":  cleanPath,
+		"phase": "completed",
 	}, true); err != nil {
 		return MkdirResult{}, err
 	}
@@ -921,11 +962,20 @@ func (s *Service) Rename(ctx context.Context, userID, serverID int64, from, to s
 		return RenameResult{}, ErrInvalidPath
 	}
 
+	corrID := newCorrelationID()
 	toInfo, err := cli.Lstat(cleanTo)
 	switch {
 	case err == nil:
 		if !overwrite {
 			return RenameResult{}, ErrAlreadyExists
+		}
+		if err := s.writeAuditPhase(userID, serverID, audit.ActionFilesRename, audit.OutcomeAttempted, corrID, map[string]any{
+			"path":        cleanFrom,
+			"target_path": cleanTo,
+			"overwrite":   overwrite,
+			"phase":       "attempted",
+		}, true); err != nil {
+			return RenameResult{}, err
 		}
 		if cleanFrom != cleanTo {
 			if rerr := cli.PosixRename(cleanFrom, cleanTo); rerr != nil {
@@ -942,6 +992,14 @@ func (s *Service) Rename(ctx context.Context, userID, serverID int64, from, to s
 			}
 		}
 	case isSFTPNotExist(err):
+		if err := s.writeAuditPhase(userID, serverID, audit.ActionFilesRename, audit.OutcomeAttempted, corrID, map[string]any{
+			"path":        cleanFrom,
+			"target_path": cleanTo,
+			"overwrite":   overwrite,
+			"phase":       "attempted",
+		}, true); err != nil {
+			return RenameResult{}, err
+		}
 		if rerr := cli.Rename(cleanFrom, cleanTo); rerr != nil {
 			return RenameResult{}, mapSFTPError(opCtx, rerr)
 		}
@@ -949,10 +1007,11 @@ func (s *Service) Rename(ctx context.Context, userID, serverID int64, from, to s
 		return RenameResult{}, mapSFTPError(opCtx, err)
 	}
 
-	if err := s.writeAudit(userID, serverID, audit.ActionFilesRename, map[string]any{
+	if err := s.writeAuditPhase(userID, serverID, audit.ActionFilesRename, audit.OutcomeSuccess, corrID, map[string]any{
 		"path":        cleanFrom,
 		"target_path": cleanTo,
 		"overwrite":   overwrite,
+		"phase":       "completed",
 	}, true); err != nil {
 		return RenameResult{}, err
 	}
@@ -999,8 +1058,16 @@ func (s *Service) Delete(ctx context.Context, userID, serverID int64, rawPath st
 		return DeleteResult{}, mapSFTPError(opCtx, err)
 	}
 
+	corrID := newCorrelationID()
 	deletedCount := 0
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		if err := s.writeAuditPhase(userID, serverID, audit.ActionFilesDelete, audit.OutcomeAttempted, corrID, map[string]any{
+			"path":      cleanPath,
+			"recursive": recursive,
+			"phase":     "attempted",
+		}, true); err != nil {
+			return DeleteResult{}, err
+		}
 		if err := cli.Remove(cleanPath); err != nil {
 			return DeleteResult{}, mapSFTPError(opCtx, err)
 		}
@@ -1015,6 +1082,13 @@ func (s *Service) Delete(ctx context.Context, userID, serverID int64, rawPath st
 				return DeleteResult{}, ErrDirectoryNotEmpty
 			}
 		}
+		if err := s.writeAuditPhase(userID, serverID, audit.ActionFilesDelete, audit.OutcomeAttempted, corrID, map[string]any{
+			"path":      cleanPath,
+			"recursive": recursive,
+			"phase":     "attempted",
+		}, true); err != nil {
+			return DeleteResult{}, err
+		}
 		if err := cli.RemoveDirectory(cleanPath); err != nil {
 			return DeleteResult{}, mapSFTPError(opCtx, err)
 		}
@@ -1022,6 +1096,13 @@ func (s *Service) Delete(ctx context.Context, userID, serverID int64, rawPath st
 	} else {
 		plan, err := planRecursiveDelete(opCtx, cli, cleanPath)
 		if err != nil {
+			return DeleteResult{}, err
+		}
+		if err := s.writeAuditPhase(userID, serverID, audit.ActionFilesDelete, audit.OutcomeAttempted, corrID, map[string]any{
+			"path":      cleanPath,
+			"recursive": recursive,
+			"phase":     "attempted",
+		}, true); err != nil {
 			return DeleteResult{}, err
 		}
 		for _, item := range plan {
@@ -1038,9 +1119,10 @@ func (s *Service) Delete(ctx context.Context, userID, serverID int64, rawPath st
 		deletedCount = len(plan)
 	}
 
-	if err := s.writeAudit(userID, serverID, audit.ActionFilesDelete, map[string]any{
+	if err := s.writeAuditPhase(userID, serverID, audit.ActionFilesDelete, audit.OutcomeSuccess, corrID, map[string]any{
 		"path":      cleanPath,
 		"recursive": recursive,
+		"phase":     "completed",
 	}, true); err != nil {
 		return DeleteResult{}, err
 	}
@@ -1101,6 +1183,10 @@ func planRecursiveDelete(ctx context.Context, cli *sftp.Client, root string) ([]
 }
 
 func (s *Service) writeAudit(userID, serverID int64, action string, meta map[string]any, required bool) error {
+	return s.writeAuditPhase(userID, serverID, action, audit.OutcomeSuccess, newCorrelationID(), meta, required)
+}
+
+func (s *Service) writeAuditPhase(userID, serverID int64, action, outcome, correlationID string, meta map[string]any, required bool) error {
 	if s.audit == nil {
 		if required {
 			return ErrAuditUnavailable
@@ -1114,8 +1200,8 @@ func (s *Service) writeAudit(userID, serverID int64, action string, meta map[str
 		Action:        action,
 		ResourceType:  audit.ResourceTypeServer,
 		ResourceID:    &serverID,
-		Outcome:       audit.OutcomeSuccess,
-		CorrelationID: newCorrelationID(),
+		Outcome:       outcome,
+		CorrelationID: correlationID,
 		Metadata:      meta,
 		CreatedAt:     s.now().UTC(),
 	}); err != nil {

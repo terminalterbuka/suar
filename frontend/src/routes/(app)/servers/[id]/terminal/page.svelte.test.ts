@@ -5,19 +5,20 @@ import { getServer, type ServerResponse } from '$lib/api/client';
 import { listApprovals } from '$lib/api/approvals';
 import { goto } from '$app/navigation';
 
-const mockUser = {
+let mockUser = $state({
 	id: 1,
 	username: 'admin',
 	role: 'admin',
 	permissions: ['servers.read', 'servers.connect']
-};
+});
+const mockParams = $state({ id: '42' });
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 vi.mock('$app/state', () => ({
 	page: {
 		get params() {
-			return { id: '42' };
+			return mockParams;
 		},
 		get data() {
 			return { user: mockUser };
@@ -60,6 +61,13 @@ const sampleServer: ServerResponse = {
 };
 
 beforeEach(() => {
+	mockParams.id = '42';
+	mockUser = {
+		id: 1,
+		username: 'admin',
+		role: 'admin',
+		permissions: ['servers.read', 'servers.connect']
+	};
 	vi.mocked(goto).mockReset();
 	vi.mocked(getServer).mockReset().mockResolvedValue(sampleServer);
 	vi.mocked(listApprovals)
@@ -173,5 +181,38 @@ describe('terminal page', () => {
 			expect(screen.getByTestId('terminal-tabs')).toHaveAttribute('data-server-id', '42');
 		});
 		expect(screen.queryByTestId('terminal-jit-required-banner')).toBeNull();
+	});
+
+	it('blocks viewer before calling getServer and reloads reactively when params.id changes', async () => {
+		mockUser = {
+			id: 9,
+			username: 'viewer',
+			role: 'viewer',
+			permissions: ['servers.read']
+		};
+		const viewerView = render(TerminalPage);
+		expect(await screen.findByTestId('terminal-access-denied')).toBeTruthy();
+		expect(vi.mocked(getServer)).not.toHaveBeenCalled();
+		viewerView.unmount();
+
+		// Switching server ID reloads cleanly for authorized user.
+		mockUser = {
+			id: 1,
+			username: 'admin',
+			role: 'admin',
+			permissions: ['servers.read', 'servers.connect']
+		};
+		vi.mocked(getServer)
+			.mockResolvedValueOnce(sampleServer)
+			.mockResolvedValueOnce({ ...sampleServer, id: 77, name: 'edge-77' });
+		render(TerminalPage);
+		await waitFor(() => {
+			expect(screen.getByTestId('terminal-tabs')).toHaveAttribute('data-server-id', '42');
+		});
+
+		mockParams.id = '77';
+		await waitFor(() => {
+			expect(screen.getByTestId('terminal-tabs')).toHaveAttribute('data-server-id', '77');
+		});
 	});
 });

@@ -36,8 +36,11 @@ type Deps struct {
 	// CookieSecure sets the Secure flag on session cookies (true in
 	// production HTTPS deployments, false for plain-HTTP development).
 	CookieSecure bool
+	// TrustedOrigin is the canonical externally reachable origin (scheme+host)
+	// configured via SUAR_TRUSTED_ORIGIN (used for OIDC callback URLs and WS origin checks).
+	TrustedOrigin string
 	// TrustedProxies lists reverse proxy IP/CIDR prefixes permitted to supply
-	// X-Forwarded-For when resolving client IPs. Empty ignores XFF completely.
+	// X-Forwarded-For / X-Forwarded-Proto. Empty ignores forwarded headers completely.
 	TrustedProxies []netip.Prefix
 	// WebDir, if non-empty, is served as the single-page frontend.
 	WebDir string
@@ -256,7 +259,7 @@ func NewHandler(d Deps) http.Handler {
 	if d.Auth != nil {
 		h = checkOrigin(h)
 	}
-	h = securityHeaders(h)
+	h = securityHeaders(d.TrustedProxies, h)
 	h = logRequests(d.Log, h)
 	h = recoverPanics(d.Log, h)
 	return h

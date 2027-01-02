@@ -113,14 +113,12 @@ func ParseSections(raw string, maxBytes int) ([]Section, int, bool) {
 	}
 
 	// Enforce strict JSON serialized byte cap <= maxBytes.
-	truncated := rawTruncated
 	encoded, err := json.Marshal(parsed)
 	if err == nil && len(encoded) <= maxBytes {
-		return parsed, len(encoded), truncated
+		return parsed, len(encoded), rawTruncated
 	}
 
 	// Iteratively trim the largest section outputs until JSON fits strictly inside maxBytes.
-	truncated = true
 	for i := len(parsed) - 1; i >= 0; i-- {
 		encoded, err = json.Marshal(parsed)
 		if err == nil && len(encoded) <= maxBytes {

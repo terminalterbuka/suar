@@ -21,7 +21,7 @@ type RuntimeService interface {
 	Overview(ctx context.Context, serverID int64) (runtime.Overview, error)
 	ControlService(ctx context.Context, userID, serverID int64, req runtime.ServiceActionRequest) (runtime.ServiceActionResult, error)
 	ControlContainer(ctx context.Context, userID, serverID int64, req runtime.ContainerActionRequest) (runtime.ContainerActionResult, error)
-	ContainerLogs(ctx context.Context, serverID int64, rt, container string, tail int) (runtime.ContainerLogsResult, error)
+	ContainerLogs(ctx context.Context, userID, serverID int64, rt, container string, tail int) (runtime.ContainerLogsResult, error)
 }
 
 func registerRuntimeRoutes(mux *http.ServeMux, d Deps) {
@@ -32,7 +32,7 @@ func registerRuntimeRoutes(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("POST /api/v1/servers/{id}/runtime/containers/action",
 		requirePermission(authz.RuntimeManage, d.Auth, handleRuntimeContainerAction(d)))
 	mux.HandleFunc("GET /api/v1/servers/{id}/runtime/containers/{runtime}/{container}/logs",
-		requirePermission(authz.ServersRead, d.Auth, handleRuntimeContainerLogs(d)))
+		requirePermission(authz.LogsRead, d.Auth, handleRuntimeContainerLogs(d)))
 }
 
 func parseRuntimeServerID(w http.ResponseWriter, r *http.Request) (int64, bool) {
@@ -192,6 +192,11 @@ func handleRuntimeContainerLogs(d Deps) http.HandlerFunc {
 		if !enforceServerScope(w, r, d, id) {
 			return
 		}
+		identity, ok := IdentityFrom(r.Context())
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+			return
+		}
 		tail, err := runtime.ValidateTail(r.URL.Query().Get("tail"))
 		if err != nil {
 			writeRuntimeError(w, d, id, err)
@@ -199,7 +204,7 @@ func handleRuntimeContainerLogs(d Deps) http.HandlerFunc {
 		}
 		rt := r.PathValue("runtime")
 		container := r.PathValue("container")
-		res, err := d.Runtime.ContainerLogs(r.Context(), id, rt, container, tail)
+		res, err := d.Runtime.ContainerLogs(r.Context(), identity.ID, id, rt, container, tail)
 		if err != nil {
 			writeRuntimeError(w, d, id, err)
 			return

@@ -196,6 +196,23 @@ func (r *Registry) KillOtherSessions(userID int64, keepTokenHash string) {
 	}
 }
 
+// KillServer kills and reaps every terminal session targeting serverID
+// (for example when a server is deleted).
+func (r *Registry) KillServer(serverID int64) {
+	if serverID <= 0 {
+		return
+	}
+	var matched []*Session
+	for _, s := range r.allSessions() {
+		if s.serverID == serverID {
+			matched = append(matched, s)
+		}
+	}
+	if len(matched) > 0 {
+		r.killAndReap(matched, CloseRevoked, string(RevocationServerGone))
+	}
+}
+
 // KillAll kills and reaps every session (server shutdown): close code
 // 4009. Used by the shutdown path; waits for all teardowns in parallel.
 func (r *Registry) KillAll() {

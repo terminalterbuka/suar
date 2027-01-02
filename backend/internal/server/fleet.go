@@ -63,7 +63,7 @@ func StaleCutoff(now time.Time, staleAfter time.Duration) time.Time {
 // FreshnessOf classifies one snapshot. A future checkedAt is fresh, never
 // stale, so clock skew cannot make a healthy server look stale.
 func FreshnessOf(s *MonitoringSnapshot, now time.Time, staleAfter time.Duration) Freshness {
-	if s == nil || s.CheckedAt == nil || *s.CheckedAt == (time.Time{}) {
+	if s == nil || s.CheckedAt == nil || s.CheckedAt.IsZero() {
 		return FreshnessUnknown
 	}
 	checked := s.CheckedAt.UTC().Truncate(time.Second)

@@ -281,3 +281,54 @@ func TestEvaluatorSuppressesNotificationsWhenSnoozed(t *testing.T) {
 		t.Fatal("expected notification after snooze cleared, got 0")
 	}
 }
+
+func TestCreateSnoozeEnforcesScopeFilter(t *testing.T) {
+	ctx := context.Background()
+	db := database.OpenTestDB(t)
+	store := NewStore(db, nil, nil)
+	now := time.Now().UTC()
+	store.now = func() time.Time { return now }
+
+	var srvIn, srvOut, grpIn, grpOut int64
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO servers (name, hostname, port, username, auth_method, status, created_at, updated_at)
+		VALUES ('snz-in', '10.31.0.1', 22, 'deploy', 'ssh_key', 'unknown', $1, $1) RETURNING id`, now).Scan(&srvIn); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO servers (name, hostname, port, username, auth_method, status, created_at, updated_at)
+		VALUES ('snz-out', '10.31.0.2', 22, 'deploy', 'ssh_key', 'unknown', $1, $1) RETURNING id`, now).Scan(&srvOut); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO server_groups (name, name_key, created_at, updated_at)
+		VALUES ('snz-grp-in', 'snz-grp-in', $1, $1) RETURNING id`, now).Scan(&grpIn); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO server_groups (name, name_key, created_at, updated_at)
+		VALUES ('snz-grp-out', 'snz-grp-out', $1, $1) RETURNING id`, now).Scan(&grpOut); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO server_group_members (server_id, group_id, created_at) VALUES ($1, $2, $3), ($4, $5, $3)`,
+		srvIn, grpIn, now, srvOut, grpOut); err != nil {
+		t.Fatal(err)
+	}
+
+	scopedCtx := auth.WithScopeFilter(ctx, auth.AccessScopeFilter{
+		Unrestricted: false,
+		GroupIDs:     []int64{grpIn},
+	})
+	if _, err := store.CreateSnooze(scopedCtx, CreateSnoozeInput{ScopeType: SnoozeScopeServer, TargetID: srvOut}); err != ErrSnoozeNotFound {
+		t.Fatalf("out-of-scope server snooze err = %v, want ErrSnoozeNotFound", err)
+	}
+	if _, err := store.CreateSnooze(scopedCtx, CreateSnoozeInput{ScopeType: SnoozeScopeGroup, TargetID: grpOut}); err != ErrSnoozeNotFound {
+		t.Fatalf("out-of-scope group snooze err = %v, want ErrSnoozeNotFound", err)
+	}
+	if _, err := store.CreateSnooze(scopedCtx, CreateSnoozeInput{ScopeType: SnoozeScopeServer, TargetID: srvIn}); err != nil {
+		t.Fatalf("in-scope server snooze failed: %v", err)
+	}
+	if _, err := store.CreateSnooze(scopedCtx, CreateSnoozeInput{ScopeType: SnoozeScopeGroup, TargetID: grpIn}); err != nil {
+		t.Fatalf("in-scope group snooze failed: %v", err)
+	}
+}

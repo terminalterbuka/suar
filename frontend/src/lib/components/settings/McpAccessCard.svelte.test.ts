@@ -217,4 +217,23 @@ describe('McpAccessCard — v2 Granular Scope Matrix', () => {
 		expect(screen.getByTestId('mcp-token-guardrails-6')).toHaveTextContent('HITL: All Executions');
 		expect(screen.getByTestId('mcp-token-guardrails-6')).toHaveTextContent('Max 3 servers');
 	});
+
+	it('restricts policy relaxation (none on mutating scope & blast radius > 5) when canRelaxPolicy is false', async () => {
+		render(McpAccessCard, { props: { canRelaxPolicy: false } });
+		const matrix = await screen.findByTestId('mcp-scope-matrix');
+		await fireEvent.click(within(matrix).getByTestId('mcp-scope-checkbox-runbooks:execute'));
+
+		const modeSelect = screen.getByTestId('mcp-create-approval-mode') as HTMLSelectElement;
+		const optionValues = Array.from(modeSelect.options).map((o) => o.value);
+		expect(optionValues).not.toContain('none');
+		expect(modeSelect.value).toBe('mutating_only');
+
+		const blastInput = screen.getByTestId('mcp-create-blast-radius') as HTMLInputElement;
+		expect(blastInput.max).toBe('5');
+		await fireEvent.input(screen.getByLabelText('Token name'), { target: { value: 'Op Tok' } });
+		await fireEvent.input(blastInput, { target: { value: '12' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Create MCP token' }));
+		expect(screen.getByTestId('mcp-action-error')).toHaveTextContent('between 1 and 5 servers');
+		expect(vi.mocked(createMCPToken)).not.toHaveBeenCalled();
+	});
 });

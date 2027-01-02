@@ -231,7 +231,6 @@ func (r *Runner) collectDisk(root, ctx context.Context, session server.MonitorSe
 			}
 		} else if !failed {
 			primaryCode = failureCode(perr)
-			failed = true
 		}
 	} else if !failed {
 		primaryCode = "parse_failed"

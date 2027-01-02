@@ -1,5 +1,24 @@
 [
   {
+    "version": "3.6.1",
+    "date": "2027-01-02",
+    "title": "Security Hardening, Reliability & Database Performance",
+    "highlights": [
+      {
+        "category": "Security Hardening",
+        "text": "Closed IPv6 Zone ID SSRF bypasses and added IPv6 transition deny prefixes, made Runbook Scheduler fail-closed on deleted or demoted owners, restricted server JIT policy edits and MCP token policy relaxation to admins, protected the primary admin from secondary-admin resets/revocations, and encrypted sensitive approval execution payloads in Vault via migration 0045 (with full anti-TOCTOU re-validation and live requester/scope checks)."
+      },
+      {
+        "category": "Reliability & DoS Protection",
+        "text": "Added SSE KillUser/KillSession revocation with heartbeat revalidation, ScopeFilter and JIT re-checks on WebSSH/Log streams, SFTP SessionPool lifecycle and race fixes with 2-phase fail-closed audit, background polling headers for idle-timeout fidelity, full 25-condition backup validation, parallel graceful shutdown, Argon2id concurrency semaphore with pre-hash bounded login rate limiting, HTTP server timeouts, and OIDC/hardening/frontend alignment fixes."
+      },
+      {
+        "category": "Database Performance & Supply Chain",
+        "text": "Added migration 0046 (14 FK/sort indexes and removal of 3 redundant indexes), batched monitorsvc cleanup, switched Fleet heartbeats and probe history queries to LATERAL top-N seeks, added lightweight scoped approval counts, added Permissions-Policy/no-store/conditional HSTS headers, and pinned all GitHub Actions to 40-char commit SHAs with provenance and SBOM attestations (zero new SUAR_* env vars or dependencies)."
+      }
+    ]
+  },
+  {
     "version": "3.6.0",
     "date": "2027-01-02",
     "title": "Just-in-Time Access, HITL Approvals & MCP Guardrails",

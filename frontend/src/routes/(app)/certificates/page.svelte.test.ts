@@ -43,7 +43,7 @@ describe('/certificates legacy redirect', () => {
 		mocks.search = '?tab=tls';
 		render(CertificatesRedirectPage);
 		await waitFor(() =>
-			expect(goto).toHaveBeenCalledWith('/probes?tab=tls', { replaceState: true })
+			expect(goto).toHaveBeenCalledWith('/probes?tab=tls', { replace: true })
 		);
 	});
 });

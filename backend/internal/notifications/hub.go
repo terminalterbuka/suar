@@ -1,6 +1,7 @@
 package notifications
 
 import (
+	"context"
 	"errors"
 	"sync"
 )
@@ -24,13 +25,33 @@ type HubOptions struct {
 }
 
 type subscriber struct {
-	id     uint64
-	userID int64
-	allow  func(Notification) bool
-	ch     chan Notification
+	id          uint64
+	userID      int64
+	sessionHash string
+	cancel      context.CancelFunc
 
+	allowMu sync.RWMutex
+	allow   func(Notification) bool
+
+	ch     chan Notification
 	sendMu sync.Mutex
 	closed bool
+}
+
+func (s *subscriber) allows(n Notification) bool {
+	s.allowMu.RLock()
+	fn := s.allow
+	s.allowMu.RUnlock()
+	if fn == nil {
+		return true
+	}
+	return fn(n)
+}
+
+func (s *subscriber) setAllow(fn func(Notification) bool) {
+	s.allowMu.Lock()
+	s.allow = fn
+	s.allowMu.Unlock()
 }
 
 func (s *subscriber) trySend(n Notification) {
@@ -61,9 +82,17 @@ type Subscription struct {
 }
 
 // Events returns the read-only notification channel for this subscription.
-// The channel is closed when Unsubscribe or Hub.Close is called.
+// The channel is closed when Unsubscribe, KillUser, KillSession, or Hub.Close is called.
 func (s *Subscription) Events() <-chan Notification {
 	return s.sub.ch
+}
+
+// SetAllow dynamically replaces the scope predicate for this subscription.
+func (s *Subscription) SetAllow(allow func(Notification) bool) {
+	if s == nil || s.sub == nil {
+		return
+	}
+	s.sub.setAllow(allow)
 }
 
 // Unsubscribe detaches this subscription from the Hub and closes its channel.
@@ -111,6 +140,12 @@ func NewHub(opts HubOptions) *Hub {
 // Subscribe registers a new notification stream for userID filtered by allow.
 // If allow is nil, all notifications are delivered.
 func (h *Hub) Subscribe(userID int64, allow func(Notification) bool) (*Subscription, error) {
+	return h.SubscribeWithSession(userID, "", nil, allow)
+}
+
+// SubscribeWithSession registers a notification stream bound to userID and
+// sessionHash with an optional cancel func invoked outside locks on revocation.
+func (h *Hub) SubscribeWithSession(userID int64, sessionHash string, cancel context.CancelFunc, allow func(Notification) bool) (*Subscription, error) {
 	if h == nil {
 		return nil, ErrHubClosed
 	}
@@ -125,16 +160,117 @@ func (h *Hub) Subscribe(userID int64, allow func(Notification) bool) (*Subscript
 	}
 	h.nextID++
 	sub := &subscriber{
-		id:     h.nextID,
-		userID: userID,
-		allow:  allow,
-		ch:     make(chan Notification, h.bufSize),
+		id:          h.nextID,
+		userID:      userID,
+		sessionHash: sessionHash,
+		cancel:      cancel,
+		allow:       allow,
+		ch:          make(chan Notification, h.bufSize),
 	}
 	h.subs[sub.id] = sub
 	h.perUser[userID]++
 	h.mu.Unlock()
 
 	return &Subscription{hub: h, sub: sub}, nil
+}
+
+// KillUser detaches, closes, and cancels all active SSE streams for userID.
+// Cancel callbacks run outside the hub lock to avoid deadlock.
+func (h *Hub) KillUser(userID int64) int {
+	if h == nil || userID <= 0 {
+		return 0
+	}
+	h.mu.Lock()
+	if h.closed || len(h.subs) == 0 {
+		h.mu.Unlock()
+		return 0
+	}
+	var matched []*subscriber
+	for id, sub := range h.subs {
+		if sub.userID == userID {
+			delete(h.subs, id)
+			matched = append(matched, sub)
+		}
+	}
+	if len(matched) > 0 {
+		delete(h.perUser, userID)
+	}
+	h.mu.Unlock()
+
+	for _, sub := range matched {
+		sub.close()
+		if sub.cancel != nil {
+			sub.cancel()
+		}
+	}
+	return len(matched)
+}
+
+// KillSession detaches, closes, and cancels all active SSE streams tied to sessionHash.
+func (h *Hub) KillSession(sessionHash string) int {
+	if h == nil || sessionHash == "" {
+		return 0
+	}
+	h.mu.Lock()
+	if h.closed || len(h.subs) == 0 {
+		h.mu.Unlock()
+		return 0
+	}
+	var matched []*subscriber
+	for id, sub := range h.subs {
+		if sub.sessionHash == sessionHash {
+			delete(h.subs, id)
+			if h.perUser[sub.userID] <= 1 {
+				delete(h.perUser, sub.userID)
+			} else {
+				h.perUser[sub.userID]--
+			}
+			matched = append(matched, sub)
+		}
+	}
+	h.mu.Unlock()
+
+	for _, sub := range matched {
+		sub.close()
+		if sub.cancel != nil {
+			sub.cancel()
+		}
+	}
+	return len(matched)
+}
+
+// KillOtherSessions detaches, closes, and cancels all active SSE streams for
+// userID except those matching keepSessionHash.
+func (h *Hub) KillOtherSessions(userID int64, keepSessionHash string) int {
+	if h == nil || userID <= 0 {
+		return 0
+	}
+	h.mu.Lock()
+	if h.closed || len(h.subs) == 0 {
+		h.mu.Unlock()
+		return 0
+	}
+	var matched []*subscriber
+	for id, sub := range h.subs {
+		if sub.userID == userID && (keepSessionHash == "" || sub.sessionHash != keepSessionHash) {
+			delete(h.subs, id)
+			if h.perUser[sub.userID] <= 1 {
+				delete(h.perUser, sub.userID)
+			} else {
+				h.perUser[sub.userID]--
+			}
+			matched = append(matched, sub)
+		}
+	}
+	h.mu.Unlock()
+
+	for _, sub := range matched {
+		sub.close()
+		if sub.cancel != nil {
+			sub.cancel()
+		}
+	}
+	return len(matched)
 }
 
 func (h *Hub) unsubscribe(sub *subscriber) {
@@ -170,7 +306,7 @@ func (h *Hub) Publish(n Notification) {
 	h.mu.RUnlock()
 
 	for _, sub := range snapshot {
-		if sub.allow != nil && !sub.allow(n) {
+		if !sub.allows(n) {
 			continue
 		}
 		sub.trySend(n)
@@ -196,6 +332,9 @@ func (h *Hub) Close() {
 
 		for _, sub := range snapshot {
 			sub.close()
+			if sub.cancel != nil {
+				sub.cancel()
+			}
 		}
 	})
 }

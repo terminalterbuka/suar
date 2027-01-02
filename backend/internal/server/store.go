@@ -328,6 +328,33 @@ func (s *Store) CanAccessServer(ctx context.Context, filter auth.AccessScopeFilt
 	return allowed, nil
 }
 
+const sqlExistingServerIDs = `SELECT id FROM servers WHERE id = ANY($1)`
+
+// ExistingServerIDs batch-checks which server IDs in ids currently exist.
+// Used by internal maintenance/cleanup jobs to avoid N+1 existence queries.
+func (s *Store) ExistingServerIDs(ctx context.Context, ids []int64) (map[int64]bool, error) {
+	existing := make(map[int64]bool, len(ids))
+	if len(ids) == 0 {
+		return existing, nil
+	}
+	rows, err := s.db.QueryContext(ctx, sqlExistingServerIDs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		existing[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return existing, nil
+}
+
 // List returns every visible server ordered by name.
 func (s *Store) List(ctx context.Context) ([]Server, error) {
 	filter := auth.ScopeFilterFrom(ctx)

@@ -44,6 +44,7 @@ var (
 	ErrForbidden        = errors.New("insufficient mcp permissions")
 	ErrNotFound         = errors.New("resource not found")
 	ErrAuditUnavailable = errors.New("audit logging unavailable")
+	ErrVaultUnavailable = errors.New("credential encryption key not available")
 )
 
 type auditWriter interface {
@@ -113,6 +114,7 @@ type Options struct {
 	Runbooks    RunbooksProvider
 	Uptime      UptimeProvider
 	Approvals   *approvals.Store
+	Cipher      approvals.PayloadCipher
 	// OnApprovalRequested is invoked asynchronously/non-blockingly after an
 	// MCP tool call is queued for human approval (e.g. in-app SSE notification).
 	OnApprovalRequested func(ctx context.Context, req approvals.ApprovalRequest)

@@ -13,6 +13,7 @@ import (
 
 	"suar/internal/audit"
 	"suar/internal/auth"
+	"suar/internal/authz"
 )
 
 const (
@@ -513,16 +514,21 @@ func (s *Store) checkScopeForRunNow(ctx context.Context, sc RunbookSchedule) ([]
 }
 
 func (s *Store) resolveScheduleExecutionContext(ctx context.Context, tx *sql.Tx, sc claimedSchedule, triggerType string) (context.Context, error) {
+	scopeCtx, _, _, err := s.resolveScheduleOwnerContext(ctx, tx, sc, triggerType)
+	return scopeCtx, err
+}
+
+func (s *Store) resolveScheduleOwnerContext(ctx context.Context, tx *sql.Tx, sc claimedSchedule, triggerType string) (context.Context, auth.Role, int64, error) {
 	// For manual Run Now, always honor the authenticated caller's own ScopeFilter
 	// (including an empty restricted filter) — never fall back to the DB owner.
 	if triggerType == TriggerScheduleManualNow {
-		return ctx, nil
+		return ctx, "", 0, nil
 	}
 
 	// Least-privilege re-check for background scheduled execution:
 	// Look up the owner (updated_by preferred, else created_by). If the owner
-	// is missing or disabled, deny execution. If owner is an unrestricted admin,
-	// allow with unrestricted filter limited to the schedule's configured target scope.
+	// was deleted (NULL), is missing, is disabled, or no longer holds
+	// runbooks.execute permission (e.g., demoted to viewer), fail closed.
 	var ownerID *int64
 	if sc.UpdatedBy != nil {
 		ownerID = sc.UpdatedBy
@@ -530,7 +536,7 @@ func (s *Store) resolveScheduleExecutionContext(ctx context.Context, tx *sql.Tx,
 		ownerID = sc.CreatedBy
 	}
 	if ownerID == nil {
-		return auth.WithScopeFilter(ctx, auth.AccessScopeFilter{Unrestricted: true}), nil
+		return nil, "", 0, ErrForbidden
 	}
 
 	var (
@@ -541,53 +547,125 @@ func (s *Store) resolveScheduleExecutionContext(ctx context.Context, tx *sql.Tx,
 	err := tx.QueryRowContext(ctx, `
 		SELECT role, access_scope, disabled_at FROM users WHERE id = $1`, *ownerID).Scan(&role, &accessScope, &disabledAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrForbidden
+		return nil, "", 0, ErrForbidden
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", 0, err
 	}
 	if disabledAt.Valid {
-		return nil, ErrForbidden
+		return nil, "", 0, ErrForbidden
 	}
-	if auth.Role(role) == auth.RoleAdmin || accessScope != auth.AccessScopeRestricted {
-		return auth.WithScopeFilter(ctx, auth.AccessScopeFilter{Unrestricted: true}), nil
+	ownerRole := auth.Role(role)
+	if !authz.HasPermission(ownerRole, authz.RunbooksExecute) {
+		return nil, "", 0, ErrForbidden
+	}
+	if ownerRole == auth.RoleAdmin || accessScope != auth.AccessScopeRestricted {
+		return auth.WithScopeFilter(ctx, auth.AccessScopeFilter{Unrestricted: true}), ownerRole, *ownerID, nil
 	}
 
 	// Load restricted user's allowed groups & tags for re-check.
 	gRows, err := tx.QueryContext(ctx, `SELECT group_id FROM user_server_groups WHERE user_id = $1`, *ownerID)
 	if err != nil {
-		return nil, err
+		return nil, "", 0, err
 	}
 	defer gRows.Close()
 	var gIDs []int64
 	for gRows.Next() {
 		var gid int64
 		if err := gRows.Scan(&gid); err != nil {
-			return nil, err
+			return nil, "", 0, err
 		}
 		gIDs = append(gIDs, gid)
 	}
 	if err := gRows.Err(); err != nil {
-		return nil, err
+		return nil, "", 0, err
 	}
 
 	tRows, err := tx.QueryContext(ctx, `SELECT tag_id FROM user_server_tags WHERE user_id = $1`, *ownerID)
 	if err != nil {
-		return nil, err
+		return nil, "", 0, err
 	}
 	defer tRows.Close()
 	var tIDs []int64
 	for tRows.Next() {
 		var tid int64
 		if err := tRows.Scan(&tid); err != nil {
-			return nil, err
+			return nil, "", 0, err
 		}
 		tIDs = append(tIDs, tid)
 	}
 	if err := tRows.Err(); err != nil {
-		return nil, err
+		return nil, "", 0, err
 	}
-	return auth.WithScopeFilter(ctx, auth.AccessScopeFilter{Unrestricted: false, GroupIDs: gIDs, TagIDs: tIDs}), nil
+	return auth.WithScopeFilter(ctx, auth.AccessScopeFilter{Unrestricted: false, GroupIDs: gIDs, TagIDs: tIDs}), ownerRole, *ownerID, nil
+}
+
+func (s *Store) recordScheduledRunDeniedTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	sc claimedSchedule,
+	actor Actor,
+	triggerType string,
+	scheduledFor time.Time,
+	nextRunAt *time.Time,
+	disable bool,
+	instanceID string,
+	now time.Time,
+	reason string,
+) (RunbookRun, error) {
+	schedID := sc.ID
+	emptyParams := []byte("{}")
+	rbID := sc.RunbookID
+	skippedRun, sErr := scanRunbookRun(tx.QueryRowContext(ctx, `
+		INSERT INTO runbook_runs (
+			runbook_id, runbook_name, script_snapshot, interpreter,
+			timeout_seconds, max_concurrency, scope_type, scope_id,
+			target_count, succeeded_count, failed_count, canceled_count,
+			status, parameter_values, triggered_by, triggered_by_username,
+			schedule_id, trigger_type, scheduled_for, skip_reason,
+			started_at, finished_at
+		) VALUES (
+			$1, $2, '', 'sh',
+			$3, 1, $4, $5,
+			0, 0, 0, 0,
+			$6, $7, NULL, $8,
+			$9, $10, $11, $12,
+			$13, $13
+		) RETURNING `+runSelectCols,
+		&rbID, sc.RunbookName, sc.TimeoutSeconds, sc.ScopeType, sc.ScopeID,
+		RunStatusFailed, emptyParams, actor.Username,
+		&schedID, triggerType, scheduledFor, reason,
+		now,
+	))
+	if sErr != nil {
+		return RunbookRun{}, sErr
+	}
+	enabled := sc.Enabled
+	if disable {
+		enabled = false
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE runbook_schedules
+		SET enabled = $2,
+		    next_run_at = $3,
+		    last_run_at = $4,
+		    last_status = $5,
+		    locked_by = CASE WHEN $6 = '' OR locked_by = $6 THEN NULL ELSE locked_by END,
+		    locked_until = CASE WHEN $6 = '' OR locked_by = $6 THEN NULL ELSE locked_until END,
+		    updated_at = $4
+		WHERE id = $1`,
+		schedID, enabled, nextRunAt, now, RunStatusFailed, instanceID,
+	); err != nil {
+		return RunbookRun{}, err
+	}
+	if err := s.writeAuditTx(ctx, tx, actor, audit.ActionRunbookScheduleSkipped, audit.ResourceTypeRunbookSchedule, &schedID, audit.OutcomeDenied, map[string]any{
+		"run_id":        skippedRun.ID,
+		"schedule_name": sc.Name,
+		"reason":        reason,
+	}); err != nil {
+		return RunbookRun{}, err
+	}
+	return skippedRun, nil
 }
 
 func (s *Store) prepareScheduledRun(
@@ -696,66 +774,46 @@ func (s *Store) prepareScheduledRun(
 		}
 
 		// Re-verify least-privilege scope for scheduled runs.
-		scopeCtx, err := s.resolveScheduleExecutionContext(ctx, tx, sc, triggerType)
+		scopeCtx, ownerRole, ownerID, err := s.resolveScheduleOwnerContext(ctx, tx, sc, triggerType)
 		if err != nil {
 			if errors.Is(err, ErrForbidden) && triggerType == TriggerScheduled {
-				reason := "schedule owner is disabled or lacks target scope"
-				emptyParams := []byte("{}")
-				rbID := sc.RunbookID
-				skippedRun, sErr := scanRunbookRun(tx.QueryRowContext(ctx, `
-					INSERT INTO runbook_runs (
-						runbook_id, runbook_name, script_snapshot, interpreter,
-						timeout_seconds, max_concurrency, scope_type, scope_id,
-						target_count, succeeded_count, failed_count, canceled_count,
-						status, parameter_values, triggered_by, triggered_by_username,
-						schedule_id, trigger_type, scheduled_for, skip_reason,
-						started_at, finished_at
-					) VALUES (
-						$1, $2, '', 'sh',
-						$3, 1, $4, $5,
-						0, 0, 0, 0,
-						$6, $7, NULL, $8,
-						$9, $10, $11, $12,
-						$13, $13
-					) RETURNING `+runSelectCols,
-					&rbID, sc.RunbookName, sc.TimeoutSeconds, sc.ScopeType, sc.ScopeID,
-					RunStatusFailed, emptyParams, actor.Username,
-					&schedID, triggerType, scheduledFor, reason,
-					now,
-				))
+				skippedRun, sErr := s.recordScheduledRunDeniedTx(ctx, tx, sc, actor, triggerType, scheduledFor, nextRunAt, disable, instanceID, now, "schedule owner is missing, disabled, or lacks runbooks.execute permission")
 				if sErr != nil {
 					return sErr
-				}
-				enabled := sc.Enabled
-				if disable {
-					enabled = false
-				}
-				if _, err := tx.ExecContext(ctx, `
-					UPDATE runbook_schedules
-					SET enabled = $2,
-					    next_run_at = $3,
-					    last_run_at = $4,
-					    last_status = $5,
-					    locked_by = CASE WHEN $6 = '' OR locked_by = $6 THEN NULL ELSE locked_by END,
-					    locked_until = CASE WHEN $6 = '' OR locked_by = $6 THEN NULL ELSE locked_until END,
-					    updated_at = $4
-					WHERE id = $1`,
-					schedID, enabled, nextRunAt, now, RunStatusFailed, instanceID,
-				); err != nil {
-					return err
-				}
-				if err := s.writeAuditTx(ctx, tx, actor, audit.ActionRunbookScheduleSkipped, audit.ResourceTypeRunbookSchedule, &schedID, audit.OutcomeDenied, map[string]any{
-					"run_id":        skippedRun.ID,
-					"schedule_name": sc.Name,
-					"reason":        reason,
-				}); err != nil {
-					return err
 				}
 				run = skippedRun
 				skipStatus = RunStatusFailed
 				return nil
 			}
 			return err
+		}
+
+		// Re-verify HITL approval & secret parameter constraints fail-closed at runtime.
+		if rb.RequireApproval {
+			if triggerType == TriggerScheduled {
+				skippedRun, sErr := s.recordScheduledRunDeniedTx(ctx, tx, sc, actor, triggerType, scheduledFor, nextRunAt, disable, instanceID, now, "runbook requires human approval")
+				if sErr != nil {
+					return sErr
+				}
+				run = skippedRun
+				skipStatus = RunStatusFailed
+				return nil
+			}
+			return ErrApprovalRequired
+		}
+		for _, p := range rb.Parameters {
+			if p.Secret {
+				if triggerType == TriggerScheduled {
+					skippedRun, sErr := s.recordScheduledRunDeniedTx(ctx, tx, sc, actor, triggerType, scheduledFor, nextRunAt, disable, instanceID, now, "runbook contains secret parameters unsupported by scheduled execution")
+					if sErr != nil {
+						return sErr
+					}
+					run = skippedRun
+					skipStatus = RunStatusFailed
+					return nil
+				}
+				return fmt.Errorf("%w: runbook with secret parameter %q cannot be executed via schedule", ErrInvalidInput, p.Name)
+			}
 		}
 
 		effScopeType := sc.ScopeType
@@ -778,6 +836,29 @@ func (s *Store) prepareScheduledRun(
 		}
 		resolved, err := resolveTargetsTx(scopeCtx, tx, vExec)
 		if err != nil {
+			return err
+		}
+
+		// Re-verify server JIT policies against effective targets at runtime.
+		effRole := ownerRole
+		effUserID := ownerID
+		if triggerType == TriggerScheduleManualNow {
+			effUserID = actor.ID
+			effRole, err = resolveActorRoleTx(ctx, tx, actor)
+			if err != nil {
+				return err
+			}
+		}
+		if err := checkTargetsJITForScheduleTx(ctx, tx, effRole, effUserID, resolved, now, true); err != nil {
+			if triggerType == TriggerScheduled && errors.Is(err, ErrApprovalRequired) {
+				skippedRun, sErr := s.recordScheduledRunDeniedTx(ctx, tx, sc, actor, triggerType, scheduledFor, nextRunAt, disable, instanceID, now, "target server requires active JIT approval")
+				if sErr != nil {
+					return sErr
+				}
+				run = skippedRun
+				skipStatus = RunStatusFailed
+				return nil
+			}
 			return err
 		}
 

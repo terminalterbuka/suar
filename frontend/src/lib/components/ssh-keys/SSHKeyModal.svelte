@@ -333,6 +333,8 @@
 								<textarea
 									id="ssh-key-private-key"
 									rows={5}
+									autocomplete="off"
+									spellcheck={false}
 									bind:value={privateKey}
 									disabled={busy}
 									placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;...&#10;-----END OPENSSH PRIVATE KEY-----"

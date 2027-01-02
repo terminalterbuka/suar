@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"suar/internal/approvals"
 	"suar/internal/audit"
 	"suar/internal/auth"
 )
@@ -230,6 +231,19 @@ func validateScheduleFields(
 		effServerIDs = nil
 	}
 
+	if rb.RequireApproval {
+		return validatedSchedule{}, fmt.Errorf("%w: runbook requiring approval cannot be scheduled", ErrInvalidInput)
+	}
+
+	// Schedules do not have an encrypted secret vault: reject scheduling any
+	// runbook that defines a secret parameter so literal "[REDACTED]" is never
+	// persisted or executed.
+	for _, p := range rb.Parameters {
+		if p.Secret {
+			return validatedSchedule{}, fmt.Errorf("%w: runbook with secret parameter %q cannot be scheduled", ErrInvalidInput, p.Name)
+		}
+	}
+
 	execReq := ExecuteRequest{
 		ScopeType:       effScopeType,
 		ScopeID:         effScopeID,
@@ -241,18 +255,11 @@ func validateScheduleFields(
 		return validatedSchedule{}, err
 	}
 
-	// Preserve raw parameter values for execution (secrets are stored encrypted?
-	// No: follow runbooks rule — never persist plaintext secret params in DB).
 	var storedParams map[string]string
 	if vExec.RedactedParams != nil {
 		storedParams = vExec.RedactedParams
 	} else {
 		storedParams = map[string]string{}
-	}
-	for _, p := range rb.Parameters {
-		if p.Secret && vExec.ExecEnv[p.Name] != "" && p.DefaultValue == "" {
-			return validatedSchedule{}, fmt.Errorf("%w: secret parameter %q cannot be stored on a schedule; set a non-secret default or run manually", ErrInvalidInput, p.Name)
-		}
 	}
 
 	var nextRun *time.Time
@@ -374,7 +381,93 @@ const (
 			EXISTS (SELECT 1 FROM server_group_members sgm WHERE sgm.server_id = s.id AND sgm.group_id = ANY($2))
 			OR EXISTS (SELECT 1 FROM server_tag_members stm WHERE stm.server_id = s.id AND stm.tag_id = ANY($3))
 		  )`
+
+	sqlSelectServersJITPolicy = `
+		SELECT id, jit_approval_required, jit_max_duration_minutes, jit_enforce_for_admins
+		FROM servers
+		WHERE id = ANY($1)`
+
+	sqlSelectUserRoleByID = `
+		SELECT role
+		FROM users
+		WHERE id = $1`
+
+	sqlHasActiveRunbookJITGrant = `
+		SELECT EXISTS (
+			SELECT 1
+			FROM approval_requests
+			WHERE requester_user_id = $1
+			  AND kind = 'jit_access'
+			  AND status = 'approved'
+			  AND revoked_at IS NULL
+			  AND grant_expires_at > $2
+			  AND target_server_ids @> to_jsonb($3::bigint)
+			  AND capabilities @> to_jsonb('runbook'::text)
+		)`
 )
+
+func resolveActorRoleTx(ctx context.Context, tx *sql.Tx, actor Actor) (auth.Role, error) {
+	if actor.Role != "" {
+		return actor.Role, nil
+	}
+	if actor.ID <= 0 {
+		return "", nil
+	}
+	var role string
+	if err := tx.QueryRowContext(ctx, sqlSelectUserRoleByID, actor.ID).Scan(&role); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrForbidden
+		}
+		return "", err
+	}
+	return auth.Role(role), nil
+}
+
+func checkTargetsJITForScheduleTx(ctx context.Context, tx *sql.Tx, actorRole auth.Role, actorUserID int64, targets []resolvedTarget, now time.Time, allowActiveGrant bool) error {
+	if len(targets) == 0 {
+		return nil
+	}
+	ids := make([]int64, len(targets))
+	for i, t := range targets {
+		ids[i] = t.ServerID
+	}
+	rows, err := tx.QueryContext(ctx, sqlSelectServersJITPolicy, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	var jitServerIDs []int64
+	for rows.Next() {
+		var sid int64
+		var pol approvals.ServerJITPolicy
+		if err := rows.Scan(&sid, &pol.JITApprovalRequired, &pol.JITMaxDurationMinutes, &pol.JITEnforceForAdmins); err != nil {
+			return err
+		}
+		if approvals.RequiresJITForActor(pol, string(actorRole)) {
+			jitServerIDs = append(jitServerIDs, sid)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(jitServerIDs) == 0 {
+		return nil
+	}
+	if !allowActiveGrant || actorUserID <= 0 {
+		return fmt.Errorf("%w: target server requires JIT approval", ErrApprovalRequired)
+	}
+	for _, sid := range jitServerIDs {
+		var hasGrant bool
+		if err := tx.QueryRowContext(ctx, sqlHasActiveRunbookJITGrant, actorUserID, now.UTC(), sid).Scan(&hasGrant); err != nil {
+			return err
+		}
+		if !hasGrant {
+			return fmt.Errorf("%w: target server requires active JIT approval", ErrApprovalRequired)
+		}
+	}
+	return nil
+}
 
 func (s *Store) isScheduleVisibleInScope(ctx context.Context, sc RunbookSchedule, scopeFilter auth.AccessScopeFilter) (bool, error) {
 	if scopeFilter.Unrestricted {
@@ -563,12 +656,20 @@ func (s *Store) CreateSchedule(ctx context.Context, actor Actor, req ScheduleCre
 			return err
 		}
 
-		// Enforce caller's server scope at schedule creation time.
-		if _, err := resolveTargetsTx(ctx, tx, validatedExecute{
+		// Enforce caller's server scope and JIT policy at schedule creation time.
+		resolved, err := resolveTargetsTx(ctx, tx, validatedExecute{
 			ScopeType: v.ScopeType,
 			ScopeID:   v.ScopeID,
 			ServerIDs: v.ServerIDs,
-		}); err != nil {
+		})
+		if err != nil {
+			return err
+		}
+		actorRole, err := resolveActorRoleTx(ctx, tx, actor)
+		if err != nil {
+			return err
+		}
+		if err := checkTargetsJITForScheduleTx(ctx, tx, actorRole, actor.ID, resolved, now, false); err != nil {
 			return err
 		}
 
@@ -734,11 +835,19 @@ func (s *Store) UpdateSchedule(ctx context.Context, actor Actor, id int64, req S
 			return err
 		}
 
-		if _, err := resolveTargetsTx(ctx, tx, validatedExecute{
+		resolved, err := resolveTargetsTx(ctx, tx, validatedExecute{
 			ScopeType: v.ScopeType,
 			ScopeID:   v.ScopeID,
 			ServerIDs: v.ServerIDs,
-		}); err != nil {
+		})
+		if err != nil {
+			return err
+		}
+		actorRole, err := resolveActorRoleTx(ctx, tx, actor)
+		if err != nil {
+			return err
+		}
+		if err := checkTargetsJITForScheduleTx(ctx, tx, actorRole, actor.ID, resolved, now, false); err != nil {
 			return err
 		}
 

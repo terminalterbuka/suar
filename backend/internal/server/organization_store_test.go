@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"suar/internal/auth"
 )
 
 func TestGroupCRUDAndUniqueName(t *testing.T) {
@@ -213,5 +215,95 @@ func TestExecForDoesNotAcceptTypedNil(t *testing.T) {
 	var tx *sql.Tx
 	if execFor(store.db, tx) != dbExecer(store.db) {
 		t.Fatal("typed nil tx must resolve to db")
+	}
+}
+
+func TestScopedReplaceServerGroupsAndTagsPreservesOutOfScope(t *testing.T) {
+	ctx := context.Background()
+	_, store := testDB(t)
+
+	srv, err := store.Create(ctx, nil, sampleServer("scoped-org-srv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	grpIn, err := store.CreateGroup(ctx, nil, Group{Name: "in-scope-grp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grpOut, err := store.CreateGroup(ctx, nil, Group{Name: "out-scope-grp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tagIn, err := store.CreateTag(ctx, nil, Tag{Name: "in-scope-tag"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tagOut, err := store.CreateTag(ctx, nil, Tag{Name: "out-scope-tag"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Unrestricted setup assigns both in-scope and out-of-scope groups and tags.
+	if _, err := store.ReplaceServerGroups(ctx, nil, srv.ID, []int64{grpIn.ID, grpOut.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ReplaceServerTags(ctx, nil, srv.ID, []int64{tagIn.ID, tagOut.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	scopedCtx := auth.WithScopeFilter(ctx, auth.AccessScopeFilter{
+		Unrestricted: false,
+		GroupIDs:     []int64{grpIn.ID},
+		TagIDs:       []int64{tagIn.ID},
+	})
+
+	// Attempting to assign an out-of-scope group/tag returns ErrNoGroup/ErrNoTag without mutation.
+	if _, err := store.ReplaceServerGroups(scopedCtx, nil, srv.ID, []int64{grpOut.ID}); !errors.Is(err, ErrNoGroup) {
+		t.Fatalf("scoped ReplaceServerGroups out-of-scope err = %v, want ErrNoGroup", err)
+	}
+	if _, err := store.ReplaceServerTags(scopedCtx, nil, srv.ID, []int64{tagOut.ID}); !errors.Is(err, ErrNoTag) {
+		t.Fatalf("scoped ReplaceServerTags out-of-scope err = %v, want ErrNoTag", err)
+	}
+
+	// Clearing in-scope memberships must preserve out-of-scope memberships.
+	if _, err := store.ReplaceServerGroups(scopedCtx, nil, srv.ID, []int64{}); err != nil {
+		t.Fatalf("scoped ReplaceServerGroups clear in-scope: %v", err)
+	}
+	if _, err := store.ReplaceServerTags(scopedCtx, nil, srv.ID, []int64{}); err != nil {
+		t.Fatalf("scoped ReplaceServerTags clear in-scope: %v", err)
+	}
+
+	var remainingGrpIDs []int64
+	rows, err := store.db.QueryContext(ctx, `SELECT group_id FROM server_group_members WHERE server_id = $1`, srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var gid int64
+		if err := rows.Scan(&gid); err != nil {
+			t.Fatal(err)
+		}
+		remainingGrpIDs = append(remainingGrpIDs, gid)
+	}
+	_ = rows.Close()
+	if len(remainingGrpIDs) != 1 || remainingGrpIDs[0] != grpOut.ID {
+		t.Fatalf("remaining groups = %v, want [%d]", remainingGrpIDs, grpOut.ID)
+	}
+
+	var remainingTagIDs []int64
+	trows, err := store.db.QueryContext(ctx, `SELECT tag_id FROM server_tag_members WHERE server_id = $1`, srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for trows.Next() {
+		var tid int64
+		if err := trows.Scan(&tid); err != nil {
+			t.Fatal(err)
+		}
+		remainingTagIDs = append(remainingTagIDs, tid)
+	}
+	_ = trows.Close()
+	if len(remainingTagIDs) != 1 || remainingTagIDs[0] != tagOut.ID {
+		t.Fatalf("remaining tags = %v, want [%d]", remainingTagIDs, tagOut.ID)
 	}
 }

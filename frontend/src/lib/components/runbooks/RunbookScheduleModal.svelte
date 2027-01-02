@@ -2,8 +2,8 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { AlertCircle, CalendarClock, Loader2 } from '@lucide/svelte';
 	import {
-		getFleetOverview,
 		listGroups,
+		listServers,
 		listTags,
 		type Group,
 		type Tag
@@ -247,17 +247,15 @@
 	}
 
 	onMount(async () => {
-		try {
-			const [g, t, ov] = await Promise.all([
-				listGroups(),
-				listTags(),
-				getFleetOverview({ pageSize: 200 })
-			]);
-			groups = g;
-			tags = t;
-			servers = ov.servers.map((s) => ({ id: s.id, name: s.name }));
-		} catch {
-			// Best-effort options loading; form remains usable for All scope.
+		const [gRes, tRes, sRes] = await Promise.allSettled([
+			listGroups(),
+			listTags(),
+			listServers()
+		]);
+		if (gRes.status === 'fulfilled') groups = gRes.value;
+		if (tRes.status === 'fulfilled') tags = tRes.value;
+		if (sRes.status === 'fulfilled') {
+			servers = sRes.value.map((s) => ({ id: s.id, name: s.name }));
 		}
 	});
 

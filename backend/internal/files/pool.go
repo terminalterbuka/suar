@@ -35,10 +35,10 @@ type pooledSession struct {
 	key      poolKey
 	client   *sftp.Client
 	closer   func() error
-	lastUsed time.Time
-	inUse    bool
+	lastUsed time.Time // guarded by SessionPool.mu
+	waiters  int       // guarded by SessionPool.mu (active holder + queued waiters)
 	mu       sync.Mutex
-	closed   bool
+	closed   bool // guarded by pooledSession.mu
 }
 
 func (e *pooledSession) closeUnderlying() {
@@ -132,7 +132,7 @@ func (p *SessionPool) evictExpired() {
 
 	p.mu.Lock()
 	for k, e := range p.entries {
-		if !e.inUse && e.lastUsed.Before(cutoff) {
+		if e.waiters == 0 && e.lastUsed.Before(cutoff) {
 			delete(p.entries, k)
 			toClose = append(toClose, e)
 		}
@@ -160,7 +160,7 @@ func (p *SessionPool) Acquire(
 	}
 	existing, ok := p.entries[key]
 	if ok {
-		existing.inUse = true
+		existing.waiters++
 		existing.lastUsed = p.now()
 		p.mu.Unlock()
 
@@ -171,6 +171,7 @@ func (p *SessionPool) Acquire(
 		existing.mu.Unlock()
 
 		p.mu.Lock()
+		existing.waiters--
 		if p.entries[key] == existing {
 			delete(p.entries, key)
 		}
@@ -189,7 +190,7 @@ func (p *SessionPool) Acquire(
 		client:   cli,
 		closer:   closer,
 		lastUsed: p.now(),
-		inUse:    true,
+		waiters:  1,
 	}
 	entry.mu.Lock()
 
@@ -201,9 +202,11 @@ func (p *SessionPool) Acquire(
 		entry.mu.Unlock()
 		return nil, nil, false, errors.New("sftp session pool is closed")
 	}
-	if prev, exists := p.entries[key]; exists && !prev.inUse {
+	if prev, exists := p.entries[key]; exists {
 		delete(p.entries, key)
-		toClose = append(toClose, prev)
+		if prev.waiters == 0 {
+			toClose = append(toClose, prev)
+		}
 	}
 	toClose = append(toClose, p.evictForInsertLocked(key.userID)...)
 	p.entries[key] = entry
@@ -226,25 +229,24 @@ func (p *SessionPool) makeRelease(e *pooledSession) func(discard bool) {
 				e.closeUnderlying()
 				e.mu.Unlock()
 				p.mu.Lock()
+				e.waiters--
 				if p.entries[e.key] == e {
 					delete(p.entries, e.key)
 				}
 				p.mu.Unlock()
 				return
 			}
-			e.lastUsed = p.now()
 			e.mu.Unlock()
 			p.mu.Lock()
-			if p.entries[e.key] == e {
-				e.inUse = false
-			} else {
-				go func() {
-					e.mu.Lock()
-					e.closeUnderlying()
-					e.mu.Unlock()
-				}()
-			}
+			e.waiters--
+			e.lastUsed = p.now()
+			shouldClose := p.entries[e.key] != e && e.waiters == 0
 			p.mu.Unlock()
+			if shouldClose {
+				e.mu.Lock()
+				e.closeUnderlying()
+				e.mu.Unlock()
+			}
 		})
 	}
 }
@@ -288,7 +290,7 @@ func (p *SessionPool) countUserLocked(userID int64) int {
 func (p *SessionPool) oldestIdleLocked(match func(poolKey) bool) *pooledSession {
 	var oldest *pooledSession
 	for k, e := range p.entries {
-		if e.inUse || !match(k) {
+		if e.waiters > 0 || !match(k) {
 			continue
 		}
 		if oldest == nil || e.lastUsed.Before(oldest.lastUsed) {
@@ -305,7 +307,7 @@ func (p *SessionPool) InvalidateServer(serverID int64) {
 	for k, e := range p.entries {
 		if k.serverID == serverID {
 			delete(p.entries, k)
-			if !e.inUse {
+			if e.waiters == 0 {
 				toClose = append(toClose, e)
 			}
 		}
@@ -325,7 +327,7 @@ func (p *SessionPool) InvalidateUser(userID int64) {
 	for k, e := range p.entries {
 		if k.userID == userID {
 			delete(p.entries, k)
-			if !e.inUse {
+			if e.waiters == 0 {
 				toClose = append(toClose, e)
 			}
 		}

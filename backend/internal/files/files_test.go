@@ -672,3 +672,62 @@ func TestReadAndWriteTextFileSafetyAndConcurrency(t *testing.T) {
 		t.Fatalf("audit leaked edited content: %s", rawAudit)
 	}
 }
+
+func TestWriteTextFileMode0600AndPreMutationFailClosedAudit(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+
+	// New file written via WriteTextFile must be restricted to 0600.
+	newSecretPath := filepath.Join(h.workDir, "new-secret.env")
+	if _, err := h.svc.WriteTextFile(ctx, 1, 10, newSecretPath, "TOKEN=abc\n", "", false); err != nil {
+		t.Fatalf("WriteTextFile new file: %v", err)
+	}
+	st, err := os.Stat(newSecretPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("new file mode = %o, want 0600", st.Mode().Perm())
+	}
+
+	// Failing audit store MUST abort BEFORE mutating remote filesystem (Upload, WriteTextFile, Mkdir, Rename, Delete).
+	h.audit.err = errors.New("audit db down")
+	defer func() { h.audit.err = nil }()
+
+	if _, err := h.svc.Upload(ctx, 1, 10, h.workDir, "blocked.txt", false, strings.NewReader("nope")); !errors.Is(err, ErrAuditUnavailable) {
+		t.Fatalf("Upload audit fail = %v, want ErrAuditUnavailable", err)
+	}
+	if _, err := os.Stat(filepath.Join(h.workDir, "blocked.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Upload mutated disk despite pre-mutation audit failure: %v", err)
+	}
+
+	if _, err := h.svc.WriteTextFile(ctx, 1, 10, newSecretPath, "TAMPERED=1\n", "", true); !errors.Is(err, ErrAuditUnavailable) {
+		t.Fatalf("WriteTextFile audit fail = %v, want ErrAuditUnavailable", err)
+	}
+	if raw, _ := os.ReadFile(newSecretPath); string(raw) != "TOKEN=abc\n" {
+		t.Fatalf("WriteTextFile mutated disk despite audit failure: %q", string(raw))
+	}
+
+	blockedDir := filepath.Join(h.workDir, "blocked-dir")
+	if _, err := h.svc.Mkdir(ctx, 1, 10, blockedDir); !errors.Is(err, ErrAuditUnavailable) {
+		t.Fatalf("Mkdir audit fail = %v, want ErrAuditUnavailable", err)
+	}
+	if _, err := os.Stat(blockedDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Mkdir created directory despite audit failure: %v", err)
+	}
+
+	movedPath := filepath.Join(h.workDir, "moved-blocked.env")
+	if _, err := h.svc.Rename(ctx, 1, 10, newSecretPath, movedPath, false); !errors.Is(err, ErrAuditUnavailable) {
+		t.Fatalf("Rename audit fail = %v, want ErrAuditUnavailable", err)
+	}
+	if _, err := os.Stat(movedPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Rename moved file despite audit failure: %v", err)
+	}
+
+	if _, err := h.svc.Delete(ctx, 1, 10, newSecretPath, false); !errors.Is(err, ErrAuditUnavailable) {
+		t.Fatalf("Delete audit fail = %v, want ErrAuditUnavailable", err)
+	}
+	if _, err := os.Stat(newSecretPath); err != nil {
+		t.Fatalf("Delete removed file despite audit failure: %v", err)
+	}
+}

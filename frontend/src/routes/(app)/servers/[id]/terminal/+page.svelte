@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onMount } from 'svelte';
+	import { onDestroy } from 'svelte';
 	import { AlertCircle, ArrowLeft, Key, Loader2, ShieldAlert, Terminal as TerminalIcon } from '@lucide/svelte';
 	import { Badge } from '$lib/components/ui/badge';
 	import { Button } from '$lib/components/ui/button';
@@ -40,31 +40,40 @@
 		return !hasGrant;
 	});
 
-	// Permission gating happens before any request so a viewer never
-	// even probes the endpoint; the backend remains the authority.
-	$effect(() => {
-		if (!loading && !canConnect && !pageError) {
-			pageError = 'You do not have permission to open terminal sessions.';
-		}
+	let reloadTick = $state(0);
+	let loadSeq = 0;
+	let loadController: AbortController | null = null;
+	let destroyed = false;
+
+	onDestroy(() => {
+		destroyed = true;
+		loadSeq++;
+		loadController?.abort();
 	});
 
-	async function load() {
+	async function loadForServer(targetServerId: number, signal: AbortSignal) {
+		const seq = ++loadSeq;
 		loading = true;
 		pageError = null;
 		try {
-			const srv = await getServer(serverId);
+			const srv = await getServer(targetServerId, fetch, { signal });
+			if (signal.aborted || destroyed || seq !== loadSeq || targetServerId !== serverId) return;
 			server = srv;
 			if (srv.jit_approval_required) {
 				try {
-					const grantsRes = await listApprovals({ active_grants: true, server_id: serverId });
+					const grantsRes = await listApprovals({ active_grants: true, server_id: targetServerId });
+					if (signal.aborted || destroyed || seq !== loadSeq || targetServerId !== serverId) return;
 					activeGrants = grantsRes.requests ?? [];
 				} catch {
+					if (signal.aborted || destroyed || seq !== loadSeq || targetServerId !== serverId) return;
 					activeGrants = [];
 				}
 			} else {
 				activeGrants = [];
 			}
 		} catch (err) {
+			if (signal.aborted || destroyed || seq !== loadSeq || targetServerId !== serverId) return;
+			if (err instanceof ApiError && err.code === 'aborted') return;
 			if (err instanceof ApiError && err.status === 401) {
 				goto('/login?reason=expired');
 				return;
@@ -74,11 +83,44 @@
 					? 'Server not found.'
 					: 'Unable to load the server. Please try again.';
 		} finally {
-			loading = false;
+			if (!signal.aborted && !destroyed && seq === loadSeq && targetServerId === serverId) {
+				loading = false;
+			}
 		}
 	}
 
-	onMount(load);
+	function triggerReload(): void {
+		reloadTick += 1;
+	}
+
+	// Permission gating happens before any request so a viewer never
+	// even probes the endpoint; the backend remains the authority.
+	$effect(() => {
+		const targetServerId = serverId;
+		void reloadTick;
+		server = null;
+		activeGrants = [];
+		requestJITOpen = false;
+		loadController?.abort();
+
+		if (currentUser && !canConnect) {
+			loading = false;
+			pageError = 'You do not have permission to open terminal sessions.';
+			return;
+		}
+		if (!Number.isFinite(targetServerId) || targetServerId <= 0) {
+			loading = false;
+			pageError = 'Server not found.';
+			return;
+		}
+
+		const controller = new AbortController();
+		loadController = controller;
+		void loadForServer(targetServerId, controller.signal);
+		return () => {
+			controller.abort();
+		};
+	});
 </script>
 
 <svelte:head>
@@ -224,7 +266,7 @@
 							Request JIT Access
 						</Button>
 					{/if}
-					<Button variant="outline" size="sm" onclick={() => void load()}>
+					<Button variant="outline" size="sm" onclick={triggerReload}>
 						Re-check Grant
 					</Button>
 				</div>

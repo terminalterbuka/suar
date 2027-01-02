@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,9 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"suar/internal/approvals"
+	"suar/internal/auth"
+	"suar/internal/database"
+	"suar/internal/logs"
 	"suar/internal/monitoring"
 	"suar/internal/monitorsvc"
 	"suar/internal/server"
+	"suar/internal/terminal"
 )
 
 func startLifecycleServer(t *testing.T, life *httpLifecycle) string {
@@ -416,5 +423,151 @@ func TestRunShutdownWithActiveScheduledJob(t *testing.T) {
 	}
 	if runtime.svc.ProducerStarts() != 1 {
 		t.Fatalf("producer starts = %d, want 1", runtime.svc.ProducerStarts())
+	}
+}
+
+func TestRunShutdownStopsIndependentWorkersInParallel(t *testing.T) {
+	life := newHTTPLifecycle("127.0.0.1:0", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), time.Second, time.Second)
+	startLifecycleServer(t, life)
+
+	const workerDelay = 80 * time.Millisecond
+	var stoppedCount atomic.Int32
+	slowStop := func(ctx context.Context) error {
+		select {
+		case <-time.After(workerDelay):
+			stoppedCount.Add(1)
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	start := time.Now()
+	var dbClosed, filesClosed bool
+	err := runShutdown(shutdownDeps{
+		HTTP:             life,
+		Timeout:          600 * time.Millisecond,
+		BeginShutdown:    func() {},
+		CancelCleanup:    func() {},
+		StopProbes:       slowStop,
+		StopStorage:      slowStop,
+		StopNetwork:      slowStop,
+		StopHardening:    slowStop,
+		StopAuthWatch:    slowStop,
+		StopApprovals:    slowStop,
+		StopCertificates: slowStop,
+		StopTriage:       slowStop,
+		StopAlerts:       slowStop,
+		StopForensics:    slowStop,
+		StopRunbooks:     slowStop,
+		KillTerminal:     func() {},
+		CloseFiles:       func() { filesClosed = true },
+		CloseDB:          func() error { dbClosed = true; return nil },
+		SkipDBClose:      func() { t.Error("unexpected SkipDBClose") },
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("parallel runShutdown failed: %v", err)
+	}
+	if stoppedCount.Load() != 11 || !dbClosed || !filesClosed {
+		t.Fatalf("stopped=%d dbClosed=%v filesClosed=%v", stoppedCount.Load(), dbClosed, filesClosed)
+	}
+	// 11 workers x 80ms sequentially would take >=880ms; parallel must stay well under 500ms.
+	if elapsed >= 500*time.Millisecond {
+		t.Fatalf("parallel shutdown took %v, expected <500ms (sequential would be >=880ms)", elapsed)
+	}
+}
+
+type fakeJITChecker struct {
+	allow bool
+}
+
+func (f fakeJITChecker) HasActiveJITGrant(context.Context, int64, int64, string) (bool, *approvals.ApprovalRequest, error) {
+	return f.allow, nil, nil
+}
+
+func TestTerminalAndLogsRevalidatorScopeAndJIT(t *testing.T) {
+	ctx := context.Background()
+	db := database.OpenTestDB(t)
+	authStore := auth.NewStore(db)
+	authSvc := auth.NewService(authStore, time.Hour, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srvStore := server.NewStore(db)
+	srvSvc := server.NewService(srvStore, nil, nil, nil)
+
+	// Create 2 groups and assign srv1->g1, srv2->g2; create restricted operator in g1 only.
+	var g1, g2, srv1ID, srv2ID int64
+	if err := db.QueryRowContext(ctx, `INSERT INTO server_groups (name, name_key) VALUES ('rv-g1','rv-g1') RETURNING id`).Scan(&g1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `INSERT INTO server_groups (name, name_key) VALUES ('rv-g2','rv-g2') RETURNING id`).Scan(&g2); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO servers (name, hostname, port, username, auth_method, host_key, jit_approval_required)
+		VALUES ('rv-s1','10.95.0.1',22,'ops','ssh_key','ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey1',TRUE) RETURNING id`).Scan(&srv1ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO servers (name, hostname, port, username, auth_method, host_key)
+		VALUES ('rv-s2','10.95.0.2',22,'ops','ssh_key','ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey2') RETURNING id`).Scan(&srv2ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO server_group_members (server_id, group_id) VALUES ($1,$2),($3,$4)`, srv1ID, g1, srv2ID, g2); err != nil {
+		t.Fatal(err)
+	}
+
+	hash, err := auth.HashPassword("op-password-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opUser, err := authStore.CreateUser(ctx, auth.User{
+		Username: "rv-op", PasswordHash: hash, Role: auth.RoleOperator,
+		AccessScope: auth.AccessScopeRestricted, CreatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO user_server_groups (user_id, group_id) VALUES ($1,$2)`, opUser.ID, g1); err != nil {
+		t.Fatal(err)
+	}
+	_, rawTok, err := authSvc.IssueSessionForUser(ctx, opUser.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokHash := auth.HashToken(rawTok)
+
+	// Out-of-scope server (srv2) MUST be revoked as RevocationServerGone by both terminalRevalidator and logsRevalidator!
+	trDenyJIT := &terminalRevalidator{auth: authSvc, servers: srvSvc, approvals: fakeJITChecker{allow: false}}
+	if reason, err := trDenyJIT.Revalidate(ctx, tokHash, srv2ID, "SHA256:fp2"); err != nil || reason != terminal.RevocationServerGone {
+		t.Fatalf("terminalRevalidator out-of-scope = (%q, %v), want (%q, nil)", reason, err, terminal.RevocationServerGone)
+	}
+	lr := &logsRevalidator{auth: authSvc, servers: srvSvc}
+	if reason, err := lr.Revalidate(ctx, tokHash, srv2ID, "SHA256:fp2"); err != nil || reason != logs.RevocationServerGone {
+		t.Fatalf("logsRevalidator out-of-scope = (%q, %v), want (%q, nil)", reason, err, logs.RevocationServerGone)
+	}
+
+	// In-scope JIT server (srv1) without active JIT grant MUST be revoked as RevocationPermission!
+	if reason, err := trDenyJIT.Revalidate(ctx, tokHash, srv1ID, "SHA256:fp1"); err != nil || reason != terminal.RevocationPermission {
+		t.Fatalf("terminalRevalidator revoked JIT = (%q, %v), want (%q, nil)", reason, err, terminal.RevocationPermission)
+	}
+}
+
+func TestHTTPLifecycleEnforcesReadWriteTimeoutsAndHeaderLimit(t *testing.T) {
+	life := newHTTPLifecycle("127.0.0.1:0", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), 10*time.Second, 120*time.Second)
+	defer life.Cancel()
+	if life.Server.ReadHeaderTimeout != 10*time.Second {
+		t.Fatalf("ReadHeaderTimeout = %v, want 10s", life.Server.ReadHeaderTimeout)
+	}
+	if life.Server.ReadTimeout != 30*time.Second {
+		t.Fatalf("ReadTimeout = %v, want 30s", life.Server.ReadTimeout)
+	}
+	if life.Server.WriteTimeout != 60*time.Second {
+		t.Fatalf("WriteTimeout = %v, want 60s", life.Server.WriteTimeout)
+	}
+	if life.Server.IdleTimeout != 120*time.Second {
+		t.Fatalf("IdleTimeout = %v, want 120s", life.Server.IdleTimeout)
+	}
+	if life.Server.MaxHeaderBytes != 1<<20 {
+		t.Fatalf("MaxHeaderBytes = %d, want %d", life.Server.MaxHeaderBytes, 1<<20)
 	}
 }

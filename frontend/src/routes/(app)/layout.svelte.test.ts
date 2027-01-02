@@ -219,7 +219,7 @@ describe('authenticated application shell', () => {
 		await waitFor(() => expect(vi.mocked(logout)).toHaveBeenCalled());
 		expect(sessionStorage.getItem('suar:had-session')).toBeNull();
 		await waitFor(() =>
-			expect(vi.mocked(goto)).toHaveBeenCalledWith('/login', { replaceState: true })
+			expect(vi.mocked(goto)).toHaveBeenCalledWith('/login', { replace: true })
 		);
 	});
 
@@ -228,7 +228,7 @@ describe('authenticated application shell', () => {
 		renderShell();
 		fireEvent.click(screen.getAllByRole('button', { name: 'Sign out' })[0]);
 		await waitFor(() =>
-			expect(vi.mocked(goto)).toHaveBeenCalledWith('/login', { replaceState: true })
+			expect(vi.mocked(goto)).toHaveBeenCalledWith('/login', { replace: true })
 		);
 	});
 
@@ -487,7 +487,7 @@ describe('global 401 session expiry handling', () => {
 
 			resolveLogout();
 			await waitFor(() => {
-				expect(vi.mocked(goto)).toHaveBeenCalledWith('/login', { replaceState: true });
+				expect(vi.mocked(goto)).toHaveBeenCalledWith('/login', { replace: true });
 			});
 			expect(vi.mocked(goto)).not.toHaveBeenCalledWith('/login?reason=expired', expect.anything());
 			expect(expiredEvents).toHaveLength(0);

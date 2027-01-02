@@ -1109,6 +1109,13 @@ func (s *UserService) ResetPassword(ctx context.Context, actorID, targetID int64
 		if _, err := lockUserForUpdate(ctx, tx, targetID); err != nil {
 			return err
 		}
+		primaryID, err := primaryAdminIDTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if primaryID > 0 && targetID == primaryID && actorID != primaryID {
+			return ErrPrimaryAdminProtected
+		}
 
 		now := s.now().UTC()
 		updated, err := scanSafeUser(tx.QueryRowContext(ctx,
@@ -1162,6 +1169,13 @@ func (s *UserService) RevokeSessions(ctx context.Context, actorID, targetID int6
 		target, err := lockUserForUpdate(ctx, tx, targetID)
 		if err != nil {
 			return err
+		}
+		primaryID, err := primaryAdminIDTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if primaryID > 0 && targetID == primaryID && actorID != primaryID {
+			return ErrPrimaryAdminProtected
 		}
 
 		res, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = $1`, targetID)
@@ -1277,6 +1291,13 @@ func (s *UserService) ResetTwoFactor(ctx context.Context, actorID, targetID int6
 		target, err := lockUserForUpdate(ctx, tx, targetID)
 		if err != nil {
 			return err
+		}
+		primaryID, err := primaryAdminIDTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if primaryID > 0 && targetID == primaryID && actorID != primaryID {
+			return ErrPrimaryAdminProtected
 		}
 
 		var hadTOTP bool

@@ -53,6 +53,7 @@ export class AlertSoundController {
 	private onChange: ((snap: AlertSoundSnapshot) => void) | null = null;
 
 	private readonly handleFirstGesture = () => {
+		this.detachArmListeners();
 		void this.arm();
 	};
 

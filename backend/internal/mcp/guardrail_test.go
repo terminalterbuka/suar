@@ -1,7 +1,9 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -17,6 +19,7 @@ import (
 	"suar/internal/maintenance"
 	"suar/internal/runbooks"
 	"suar/internal/triage"
+	"suar/internal/vault"
 )
 
 type stubSnoozeProvider struct {
@@ -57,6 +60,7 @@ func (s *stubSnoozeProvider) ClearSnooze(_ context.Context, id int64, _ *int64) 
 type stubRunbooksGuardrailProvider struct {
 	rbs      map[int64]runbooks.Runbook
 	executed []int64
+	reqs     []runbooks.ExecuteRequest
 }
 
 func (s *stubRunbooksGuardrailProvider) Get(_ context.Context, id int64) (runbooks.Runbook, error) {
@@ -69,6 +73,7 @@ func (s *stubRunbooksGuardrailProvider) Get(_ context.Context, id int64) (runboo
 
 func (s *stubRunbooksGuardrailProvider) Execute(_ context.Context, _ runbooks.Actor, runbookID int64, req runbooks.ExecuteRequest) (runbooks.RunDetail, error) {
 	s.executed = append(s.executed, runbookID)
+	s.reqs = append(s.reqs, req)
 	return runbooks.RunDetail{
 		Run: runbooks.RunbookRun{
 			ID:          700 + int64(len(s.executed)),
@@ -114,6 +119,7 @@ func TestMCPGuardrailDefaultsBlastRadiusApprovalAndIsolation(t *testing.T) {
 	}
 
 	var notified []approvals.ApprovalRequest
+	testCipher := vault.New(bytes.Repeat([]byte{0x42}, 32))
 	svc := NewService(Options{
 		DB:           db,
 		AuthStore:    authStore,
@@ -123,6 +129,7 @@ func TestMCPGuardrailDefaultsBlastRadiusApprovalAndIsolation(t *testing.T) {
 		Snoozes:      snzStub,
 		Runbooks:     rbStub,
 		Approvals:    approvalsStore,
+		Cipher:       testCipher,
 		OnApprovalRequested: func(_ context.Context, req approvals.ApprovalRequest) {
 			notified = append(notified, req)
 		},
@@ -211,6 +218,13 @@ func TestMCPGuardrailDefaultsBlastRadiusApprovalAndIsolation(t *testing.T) {
 	if storedReq.RequesterUserID != nil || storedReq.RequesterMCPTokenID == nil || *storedReq.RequesterMCPTokenID != mutTok.TokenInfo.ID {
 		t.Fatalf("mcp approval requester mismatch: user=%v token=%v", storedReq.RequesterUserID, storedReq.RequesterMCPTokenID)
 	}
+	// HIGH-06 / T2: raw_arguments_json must NEVER be present in PayloadSummary; ciphertext must be in payload_enc.
+	if _, hasRaw := storedReq.PayloadSummary["raw_arguments_json"]; hasRaw {
+		t.Fatalf("PayloadSummary leaked raw_arguments_json: %+v", storedReq.PayloadSummary)
+	}
+	if storedReq.PayloadEnc == "" {
+		t.Fatal("expected encrypted payload_enc to be stored while pending")
+	}
 
 	// 4. get_approval_status: owning token sees pending; other token gets ErrNotFound!
 	statusArgs, _ := json.Marshal(map[string]any{"request_id": reqID})
@@ -237,12 +251,38 @@ func TestMCPGuardrailDefaultsBlastRadiusApprovalAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ApproveRequest mcp_action: %v", err)
 	}
-	refID, summary, err := svc.ExecuteApprovedAction(ctx, approved)
+	// DB payload_enc must be cleared on approve; pass captured ciphertext copy for post-commit execution.
+	var encAfterApprove sql.NullString
+	if err := db.QueryRowContext(ctx, `SELECT payload_enc FROM approval_requests WHERE id = $1`, reqID).Scan(&encAfterApprove); err != nil {
+		t.Fatal(err)
+	}
+	if encAfterApprove.Valid {
+		t.Fatalf("expected DB payload_enc to be NULL after approve, got %q", encAfterApprove.String)
+	}
+	execCopy := approved
+	execCopy.PayloadEnc = storedReq.PayloadEnc
+	refID, summary, err := svc.ExecuteApprovedAction(ctx, execCopy)
 	if err != nil {
 		t.Fatalf("ExecuteApprovedAction: %v", err)
 	}
 	if refID != "snooze:1" || len(snzStub.created) != 1 {
 		t.Fatalf("unexpected execution outcome ref=%q created=%d", refID, len(snzStub.created))
+	}
+	// T3: ExecuteApprovedAction must record audit.ActionMCPToolCall.
+	var mcpAuditCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = $1 AND outcome = $2`, audit.ActionMCPToolCall, audit.OutcomeSuccess).Scan(&mcpAuditCount); err != nil {
+		t.Fatal(err)
+	}
+	if mcpAuditCount == 0 {
+		t.Fatal("expected audit.ActionMCPToolCall event recorded for ExecuteApprovedAction")
+	}
+	// T7: UpdateTokenPolicy must record audit.ActionMCPTokenPolicyUpdate (not ActionMCPTokenCreate).
+	var policyAuditCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE action = $1`, audit.ActionMCPTokenPolicyUpdate).Scan(&policyAuditCount); err != nil {
+		t.Fatal(err)
+	}
+	if policyAuditCount != 1 {
+		t.Fatalf("expected 1 audit.ActionMCPTokenPolicyUpdate event, got %d", policyAuditCount)
 	}
 	if _, err := approvalsStore.RecordExecutionOutcome(ctx, reqID, refID, summary); err != nil {
 		t.Fatal(err)
@@ -385,6 +425,7 @@ func TestMCPGuardrailClassificationScopesAndEdgeCases(t *testing.T) {
 		Maintenance:  maintStub,
 		Runbooks:     rbStub,
 		Approvals:    approvalsStore,
+		Cipher:       vault.New(bytes.Repeat([]byte{0x55}, 32)),
 	})
 
 	allExecTok, err := svc.CreateToken(ctx, admin.ToIdentity(), CreateTokenInput{
@@ -544,10 +585,10 @@ func TestMCPGuardrailClassificationScopesAndEdgeCases(t *testing.T) {
 	}
 
 	// 9. VerifyApprovedActionDigest & ExecuteApprovedAction error branches (wrong kind, empty tool, missing token, revoked token).
-	if _, err := svc.VerifyApprovedActionDigest(approvals.ApprovalRequest{Kind: approvals.KindJITAccess}); !errors.Is(err, approvals.ErrInvalidInput) {
+	if _, err := svc.VerifyApprovedActionDigest(ctx, approvals.ApprovalRequest{Kind: approvals.KindJITAccess}); !errors.Is(err, approvals.ErrInvalidInput) {
 		t.Fatalf("wrong kind verify = %v", err)
 	}
-	if _, err := svc.VerifyApprovedActionDigest(approvals.ApprovalRequest{Kind: approvals.KindMCPAction, PayloadSummary: map[string]any{}}); !errors.Is(err, approvals.ErrPayloadModified) {
+	if _, err := svc.VerifyApprovedActionDigest(ctx, approvals.ApprovalRequest{Kind: approvals.KindMCPAction, PayloadSummary: map[string]any{}}); !errors.Is(err, approvals.ErrPayloadModified) {
 		t.Fatalf("empty tool verify = %v", err)
 	}
 	if err := svc.RevokeToken(ctx, admin.ToIdentity(), allExecTok.TokenInfo.ID); err != nil {
@@ -579,12 +620,195 @@ func TestMCPGuardrailClassificationScopesAndEdgeCases(t *testing.T) {
 	if string(canonicalizeRawJSON(nil)) != "{}" || string(canonicalizeRawJSON(json.RawMessage("null"))) != "{}" {
 		t.Fatal("canonicalizeRawJSON empty/null failed")
 	}
-	redacted := sanitizeArgumentsMap([]byte(`{"password":"p1","nested":{"api_key":"k1","safe":"ok"}}`))
-	if redacted["password"] != "[REDACTED]" || redacted["nested"].(map[string]any)["api_key"] != "[REDACTED]" || redacted["nested"].(map[string]any)["safe"] != "ok" {
+	redacted := sanitizeArgumentsMap([]byte(`{"password":"p1","nested":{"API_KEY":"k1","safe":"ok"},"items":[{"Authorization":"Bearer x","Cookie":"sid=1","PassWd":"pw","credential":"cred","ok":"yes"}]}`))
+	if redacted["password"] != "[REDACTED]" ||
+		redacted["nested"].(map[string]any)["API_KEY"] != "[REDACTED]" ||
+		redacted["nested"].(map[string]any)["safe"] != "ok" {
 		t.Fatalf("sanitizeArgumentsMap = %+v", redacted)
+	}
+	items := redacted["items"].([]any)
+	item0 := items[0].(map[string]any)
+	for _, k := range []string{"Authorization", "Cookie", "PassWd", "credential"} {
+		if item0[k] != "[REDACTED]" {
+			t.Fatalf("expected nested slice key %q redacted, got %+v", k, item0)
+		}
+	}
+	if item0["ok"] != "yes" {
+		t.Fatalf("expected safe nested slice value preserved, got %+v", item0)
 	}
 	if firstServerIDPtr(nil) != nil || *firstServerIDPtr([]int64{9}) != 9 {
 		t.Fatal("firstServerIDPtr failed")
 	}
 	_ = scopedOp
+}
+
+func TestMCPGuardrailP0SecurityHardening(t *testing.T) {
+	ctx := context.Background()
+	db := database.OpenTestDB(t)
+
+	authStore := auth.NewStore(db)
+	auditStore := audit.NewStore(db)
+	approvalsStore := approvals.NewStore(db)
+
+	adminHash, _ := auth.HashPassword("admin-secret-123")
+	admin, err := authStore.CreateUser(ctx, auth.User{
+		Username: "p0-mcp-admin", PasswordHash: adminHash, Role: auth.RoleAdmin,
+		AccessScope: auth.AccessScopeAll, CreatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opHash, _ := auth.HashPassword("op-secret-123")
+	op, err := authStore.CreateUser(ctx, auth.User{
+		Username: "p0-mcp-op", PasswordHash: opHash, Role: auth.RoleOperator,
+		AccessScope: auth.AccessScopeAll, CreatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var s1, s2, grpID int64
+	if err := db.QueryRowContext(ctx, `INSERT INTO servers (name, hostname, port, username, auth_method) VALUES ('p0-s1','10.79.0.1',22,'ops','ssh_key') RETURNING id`).Scan(&s1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `INSERT INTO servers (name, hostname, port, username, auth_method, jit_approval_required, jit_enforce_for_admins) VALUES ('p0-s2-jit','10.79.0.2',22,'ops','ssh_key',TRUE,TRUE) RETURNING id`).Scan(&s2); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `INSERT INTO server_groups (name, name_key, created_at, updated_at) VALUES ('p0-grp','p0-grp',NOW(),NOW()) RETURNING id`).Scan(&grpID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO server_group_members (server_id, group_id) VALUES ($1,$2)`, s1, grpID); err != nil {
+		t.Fatal(err)
+	}
+
+	rbStub := &stubRunbooksGuardrailProvider{
+		rbs: map[int64]runbooks.Runbook{
+			100: {ID: 100, Name: "Require Approval RB", Script: "echo v1", Interpreter: "sh", DefaultScopeType: runbooks.ScopeGroup, DefaultScopeID: &grpID, MCPAllowed: true, RequireApproval: true},
+			101: {ID: 101, Name: "Normal RB", Script: "echo normal", Interpreter: "sh", DefaultScopeType: runbooks.ScopeServer, DefaultScopeID: &s2, MCPAllowed: true, RequireApproval: false},
+		},
+	}
+
+	svc := NewService(Options{
+		DB:           db,
+		AuthStore:    authStore,
+		Audit:        auditStore,
+		Enabled:      true,
+		RateLimitRPM: 120,
+		Runbooks:     rbStub,
+		Approvals:    approvalsStore,
+		Cipher:       vault.New(bytes.Repeat([]byte{0x77}, 32)),
+	})
+
+	// 1. HIGH-02 / T1: Non-admin operator CANNOT create mutating/exec token with approval_mode="none" or max_blast_radius > 5.
+	if _, err := svc.CreateToken(ctx, op.ToIdentity(), CreateTokenInput{
+		Name: "op-bypass-none", ExpiresInDays: 7,
+		Scopes:       []string{ScopeRunbooksExecute},
+		ApprovalMode: approvals.ApprovalModeNone,
+	}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("operator CreateToken(none on exec) err = %v, want ErrForbidden", err)
+	}
+	highBlast := 10
+	if _, err := svc.CreateToken(ctx, op.ToIdentity(), CreateTokenInput{
+		Name: "op-bypass-blast", ExpiresInDays: 7,
+		Scopes:         []string{ScopeRunbooksExecute},
+		MaxBlastRadius: &highBlast,
+	}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("operator CreateToken(max_blast_radius=10) err = %v, want ErrForbidden", err)
+	}
+	// Operator creating default token succeeds, tightening succeeds, relaxing fails with ErrForbidden.
+	opTok, err := svc.CreateToken(ctx, op.ToIdentity(), CreateTokenInput{
+		Name: "op-normal", ExpiresInDays: 7,
+		Scopes: []string{ScopeRunbooksExecute},
+	})
+	if err != nil {
+		t.Fatalf("operator default CreateToken: %v", err)
+	}
+	allExecMode := approvals.ApprovalModeAllExec
+	if _, err := svc.UpdateTokenPolicy(ctx, op.ToIdentity(), opTok.TokenInfo.ID, UpdateTokenPolicyInput{
+		ApprovalMode: &allExecMode,
+	}); err != nil {
+		t.Fatalf("operator tightening policy should succeed: %v", err)
+	}
+	noneMode := approvals.ApprovalModeNone
+	if _, err := svc.UpdateTokenPolicy(ctx, op.ToIdentity(), opTok.TokenInfo.ID, UpdateTokenPolicyInput{
+		ApprovalMode: &noneMode,
+	}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("operator relaxing policy to none err = %v, want ErrForbidden", err)
+	}
+	ten := 10
+	if _, err := svc.UpdateTokenPolicy(ctx, op.ToIdentity(), opTok.TokenInfo.ID, UpdateTokenPolicyInput{
+		MaxBlastRadius: &ten,
+	}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("operator raising max_blast_radius>5 err = %v, want ErrForbidden", err)
+	}
+
+	// 2. HIGH-02 / T1: Admin token with approval_mode="none" STILL queues pending_approval for require_approval=true AND JIT server!
+	adminNoneTok, err := svc.CreateToken(ctx, admin.ToIdentity(), CreateTokenInput{
+		Name: "admin-none", ExpiresInDays: 7,
+		Scopes:       []string{ScopeRunbooksExecute},
+		ApprovalMode: approvals.ApprovalModeNone,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminNoneAuth, err := svc.AuthenticateToken(ctx, adminNoneTok.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resApp, err := svc.CallTool(ctx, adminNoneAuth, "execute_runbook", json.RawMessage(`{"runbook_id":100}`), "127.0.0.1")
+	if err != nil || resApp.(map[string]any)["status"] != "pending_approval" {
+		t.Fatalf("execute_runbook(require_approval=true, mode=none) = (%v, %v), want pending_approval", resApp, err)
+	}
+	if len(rbStub.executed) != 0 {
+		t.Fatal("require_approval=true runbook must NOT bypass approval even with approval_mode=none")
+	}
+	reqAppID := resApp.(map[string]any)["request_id"].(int64)
+
+	resJIT, err := svc.CallTool(ctx, adminNoneAuth, "execute_runbook", json.RawMessage(`{"runbook_id":101}`), "127.0.0.1")
+	if err != nil || resJIT.(map[string]any)["status"] != "pending_approval" {
+		t.Fatalf("execute_runbook(JIT server, mode=none) = (%v, %v), want pending_approval", resJIT, err)
+	}
+	if len(rbStub.executed) != 0 {
+		t.Fatal("JIT server runbook must NOT bypass approval even with approval_mode=none")
+	}
+
+	// 3. HIGH-07 / T5: Anti-TOCTOU on MCP execute_runbook script change + locked TargetServerIDs even when group grows!
+	storedApp, err := approvalsStore.GetRequest(ctx, reqAppID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Mutate script -> VerifyApprovedActionDigest and ExecuteApprovedAction must fail with ErrPayloadModified!
+	rbStub.rbs[100] = runbooks.Runbook{ID: 100, Name: "Require Approval RB", Script: "echo tampered", Interpreter: "sh", DefaultScopeType: runbooks.ScopeGroup, DefaultScopeID: &grpID, MCPAllowed: true, RequireApproval: true}
+	if _, err := svc.VerifyApprovedActionDigest(ctx, storedApp); !errors.Is(err, approvals.ErrPayloadModified) {
+		t.Fatalf("VerifyApprovedActionDigest after script change err = %v, want ErrPayloadModified", err)
+	}
+	// Restore original script; add s2 to grpID AFTER approval request was created -> execution must STILL lock to [s1] only!
+	rbStub.rbs[100] = runbooks.Runbook{ID: 100, Name: "Require Approval RB", Script: "echo v1", Interpreter: "sh", DefaultScopeType: runbooks.ScopeGroup, DefaultScopeID: &grpID, MCPAllowed: true, RequireApproval: true}
+	if _, err := db.ExecContext(ctx, `INSERT INTO server_group_members (server_id, group_id) VALUES ($1,$2)`, s2, grpID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.ExecuteApprovedAction(ctx, storedApp); err != nil {
+		t.Fatalf("ExecuteApprovedAction clean runbook: %v", err)
+	}
+	if len(rbStub.reqs) != 1 || rbStub.reqs[0].ScopeType != runbooks.ScopeCustom || len(rbStub.reqs[0].ServerIDs) != 1 || rbStub.reqs[0].ServerIDs[0] != s1 {
+		t.Fatalf("ExecuteApprovedAction must lock to original target [%d], got %+v", s1, rbStub.reqs)
+	}
+
+	// 4. HIGH-07 / T3: ExecuteApprovedAction re-validates MCP enabled flag and live owner role!
+	disabledSvc := NewService(Options{
+		DB: db, AuthStore: authStore, Audit: auditStore, Enabled: false,
+		Runbooks: rbStub, Approvals: approvalsStore, Cipher: vault.New(bytes.Repeat([]byte{0x77}, 32)),
+	})
+	if _, _, err := disabledSvc.ExecuteApprovedAction(ctx, storedApp); !errors.Is(err, ErrMCPDisabled) {
+		t.Fatalf("ExecuteApprovedAction when MCP disabled err = %v, want ErrMCPDisabled", err)
+	}
+
+	// Demote token owner to viewer -> ExecuteApprovedAction must fail with ErrForbidden!
+	if _, err := db.ExecContext(ctx, `UPDATE users SET role = 'viewer' WHERE id = $1`, admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.ExecuteApprovedAction(ctx, storedApp); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("ExecuteApprovedAction after owner demoted to viewer err = %v, want ErrForbidden", err)
+	}
 }

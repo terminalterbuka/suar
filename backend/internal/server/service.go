@@ -11,6 +11,7 @@ import (
 	cryptossh "golang.org/x/crypto/ssh"
 
 	"suar/internal/audit"
+	"suar/internal/auth"
 )
 
 // Sentinel errors with their HTTP meaning documented here so the
@@ -56,6 +57,8 @@ var (
 	// ErrSoloAdminLockout rejects enabling jit_enforce_for_admins when fewer
 	// than 2 active administrator accounts exist.
 	ErrSoloAdminLockout = errors.New("cannot enforce JIT approvals for admins with fewer than 2 active administrators")
+	// ErrForbidden rejects operations restricted to higher-privileged roles.
+	ErrForbidden = errors.New("insufficient permissions")
 )
 
 const (
@@ -321,6 +324,7 @@ type CreateInput struct {
 	JITMaxDurationMinutes int
 	JITEnforceForAdmins   bool
 	ActorUserID           *int64
+	ActorRole             string
 	Credential            CredentialInput
 }
 
@@ -345,6 +349,7 @@ type UpdateInput struct {
 	JITMaxDurationMinutes *int
 	JITEnforceForAdmins   *bool
 	ActorUserID           *int64
+	ActorRole             string
 	Credential            *CredentialInput
 }
 
@@ -448,6 +453,11 @@ func (svc *Service) Create(ctx context.Context, in CreateInput) (Server, error) 
 	jitMaxMins := in.JITMaxDurationMinutes
 	if jitMaxMins == 0 {
 		jitMaxMins = DefaultJITMaxDurationMinutes
+	}
+	if in.ActorRole != "" && auth.Role(in.ActorRole) != auth.RoleAdmin {
+		if in.JITApprovalRequired || in.JITEnforceForAdmins || jitMaxMins != DefaultJITMaxDurationMinutes {
+			return Server{}, fmt.Errorf("%w: only administrators may configure server JIT approval policy", ErrForbidden)
+		}
 	}
 	if jitMaxMins < MinJITMaxDurationMinutes || jitMaxMins > MaxJITMaxDurationMinutes {
 		return Server{}, fmt.Errorf("%w: jit_max_duration_minutes must be between %d and %d", ErrInvalid, MinJITMaxDurationMinutes, MaxJITMaxDurationMinutes)
@@ -654,9 +664,26 @@ func (svc *Service) CredentialStatus(s Server) string {
 	return CredentialOK
 }
 
+// ExistingServerIDs batch-checks which server IDs currently exist in storage.
+func (svc *Service) ExistingServerIDs(ctx context.Context, ids []int64) (map[int64]bool, error) {
+	return svc.store.ExistingServerIDs(ctx, ids)
+}
+
 // Get returns one server with credential and host-key material stripped;
 // callers compute status labels via CredentialStatus separately.
+// Enforces auth.ScopeFilterFrom(ctx) as defense-in-depth (returning ErrNoServer
+// for servers outside the caller's AccessScope).
 func (svc *Service) Get(ctx context.Context, id int64) (Server, error) {
+	filter := auth.ScopeFilterFrom(ctx)
+	if !filter.Unrestricted {
+		allowed, err := svc.store.CanAccessServer(ctx, filter, id)
+		if err != nil {
+			return Server{}, err
+		}
+		if !allowed {
+			return Server{}, ErrNoServer
+		}
+	}
 	s, err := svc.store.GetByID(ctx, id)
 	if err != nil {
 		return Server{}, err
@@ -783,6 +810,14 @@ func (svc *Service) Update(ctx context.Context, id int64, in UpdateInput) (Serve
 	}
 	if in.HiddenFromFleet != nil && *in.HiddenFromFleet != current.HiddenFromFleet {
 		fields.HiddenFromFleet = in.HiddenFromFleet
+	}
+	if in.ActorRole != "" && auth.Role(in.ActorRole) != auth.RoleAdmin {
+		jitChanged := (in.JITApprovalRequired != nil && *in.JITApprovalRequired != current.JITApprovalRequired) ||
+			(in.JITMaxDurationMinutes != nil && *in.JITMaxDurationMinutes != current.JITMaxDurationMinutes) ||
+			(in.JITEnforceForAdmins != nil && *in.JITEnforceForAdmins != current.JITEnforceForAdmins)
+		if jitChanged {
+			return Server{}, fmt.Errorf("%w: only administrators may modify server JIT approval policy", ErrForbidden)
+		}
 	}
 	if in.JITApprovalRequired != nil && *in.JITApprovalRequired != current.JITApprovalRequired {
 		fields.JITApprovalRequired = in.JITApprovalRequired

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -82,6 +83,38 @@ func TestValidPassword(t *testing.T) {
 	}
 	if !ValidPassword("long-enough-passphrase") {
 		t.Error("reasonable password rejected")
+	}
+	if !ValidPassword(strings.Repeat("a", MaxPasswordLength)) {
+		t.Error("password at MaxPasswordLength rejected")
+	}
+	overlong := strings.Repeat("a", MaxPasswordLength+1)
+	if ValidPassword(overlong) {
+		t.Error("password exceeding MaxPasswordLength accepted")
+	}
+	if _, err := HashPassword(overlong); !errors.Is(err, ErrPasswordTooLong) {
+		t.Fatalf("HashPassword(overlong) = %v, want ErrPasswordTooLong", err)
+	}
+	hash, err := HashPassword("valid-secret-pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyPassword(overlong, hash); !errors.Is(err, ErrInvalidPassword) {
+		t.Fatalf("VerifyPassword(overlong) = %v, want ErrInvalidPassword", err)
+	}
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	// Fill semaphore slots so acquireArgon2 must select on ctx.Done().
+	held := cap(argon2Sem)
+	for i := 0; i < held; i++ {
+		argon2Sem <- struct{}{}
+	}
+	_, ctxErr := HashPasswordContext(canceled, "valid-secret-pw")
+	for i := 0; i < held; i++ {
+		<-argon2Sem
+	}
+	if !errors.Is(ctxErr, context.Canceled) {
+		t.Fatalf("HashPasswordContext(canceled) = %v, want context.Canceled", ctxErr)
 	}
 }
 

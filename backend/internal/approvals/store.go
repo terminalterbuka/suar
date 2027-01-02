@@ -27,17 +27,18 @@ const (
 			reason,
 			payload_summary,
 			payload_digest,
+			payload_enc,
 			requested_duration_minutes,
 			pending_expires_at,
 			created_at,
 			updated_at
 		) VALUES (
 			$1, 'pending', $2, $3,
-			$4::jsonb, $5::jsonb, $6, $7::jsonb, $8, $9, $10, $11, $11
+			$4::jsonb, $5::jsonb, $6, $7::jsonb, $8, $9, $10, $11, $12, $12
 		)
 		RETURNING
 			id, kind, status, requester_user_id, requester_mcp_token_id,
-			target_server_ids, capabilities, reason, payload_summary, payload_digest,
+			target_server_ids, capabilities, reason, payload_summary, payload_digest, payload_enc,
 			requested_duration_minutes, pending_expires_at,
 			decided_by, decided_at, decision_note, grant_expires_at,
 			revoked_by, revoked_at, execution_ref_id, created_at, updated_at`
@@ -45,7 +46,7 @@ const (
 	sqlGetApprovalRequest = `
 		SELECT
 			id, kind, status, requester_user_id, requester_mcp_token_id,
-			target_server_ids, capabilities, reason, payload_summary, payload_digest,
+			target_server_ids, capabilities, reason, payload_summary, payload_digest, payload_enc,
 			requested_duration_minutes, pending_expires_at,
 			decided_by, decided_at, decision_note, grant_expires_at,
 			revoked_by, revoked_at, execution_ref_id, created_at, updated_at
@@ -55,7 +56,7 @@ const (
 	sqlGetApprovalRequestForUpdate = `
 		SELECT
 			id, kind, status, requester_user_id, requester_mcp_token_id,
-			target_server_ids, capabilities, reason, payload_summary, payload_digest,
+			target_server_ids, capabilities, reason, payload_summary, payload_digest, payload_enc,
 			requested_duration_minutes, pending_expires_at,
 			decided_by, decided_at, decision_note, grant_expires_at,
 			revoked_by, revoked_at, execution_ref_id, created_at, updated_at
@@ -66,7 +67,7 @@ const (
 	sqlListApprovalRequestsUnrestricted = `
 		SELECT
 			id, kind, status, requester_user_id, requester_mcp_token_id,
-			target_server_ids, capabilities, reason, payload_summary, payload_digest,
+			target_server_ids, capabilities, reason, payload_summary, payload_digest, NULL::text,
 			requested_duration_minutes, pending_expires_at,
 			decided_by, decided_at, decision_note, grant_expires_at,
 			revoked_by, revoked_at, execution_ref_id, created_at, updated_at
@@ -82,7 +83,7 @@ const (
 	sqlListApprovalRequestsScoped = `
 		SELECT
 			id, kind, status, requester_user_id, requester_mcp_token_id,
-			target_server_ids, capabilities, reason, payload_summary, payload_digest,
+			target_server_ids, capabilities, reason, payload_summary, payload_digest, NULL::text,
 			requested_duration_minutes, pending_expires_at,
 			decided_by, decided_at, decision_note, grant_expires_at,
 			revoked_by, revoked_at, execution_ref_id, created_at, updated_at
@@ -101,9 +102,29 @@ const (
 		ORDER BY created_at DESC, id DESC
 		LIMIT $8 OFFSET $9`
 
+	sqlCountApprovalSummaryUnrestricted = `
+		SELECT
+			COUNT(*) FILTER (WHERE status = 'pending' AND pending_expires_at > $2)::int,
+			COUNT(*) FILTER (WHERE kind = 'jit_access' AND status = 'approved' AND revoked_at IS NULL AND grant_expires_at > $2)::int
+		FROM approval_requests
+		WHERE ($1::bigint IS NULL OR requester_user_id = $1)`
+
+	sqlCountApprovalSummaryScoped = `
+		SELECT
+			COUNT(*) FILTER (WHERE status = 'pending' AND pending_expires_at > $2)::int,
+			COUNT(*) FILTER (WHERE kind = 'jit_access' AND status = 'approved' AND revoked_at IS NULL AND grant_expires_at > $2)::int
+		FROM approval_requests
+		WHERE ($1::bigint IS NULL OR requester_user_id = $1)
+		  AND jsonb_array_length(target_server_ids) > 0
+		  AND NOT EXISTS (
+		      SELECT 1
+		      FROM jsonb_array_elements_text(target_server_ids) AS elem(val)
+		      WHERE NOT (elem.val::bigint = ANY($3::bigint[]))
+		  )`
+
 	sqlMarkApprovalExpired = `
 		UPDATE approval_requests
-		SET status = 'expired', updated_at = $1
+		SET status = 'expired', payload_enc = NULL, updated_at = $1
 		WHERE id = $2 AND status = 'pending'`
 
 	sqlApproveApprovalRequest = `
@@ -115,11 +136,12 @@ const (
 			decision_note    = $3,
 			grant_expires_at = $4,
 			execution_ref_id = $5,
+			payload_enc      = NULL,
 			updated_at       = $2
 		WHERE id = $6
 		RETURNING
 			id, kind, status, requester_user_id, requester_mcp_token_id,
-			target_server_ids, capabilities, reason, payload_summary, payload_digest,
+			target_server_ids, capabilities, reason, payload_summary, payload_digest, payload_enc,
 			requested_duration_minutes, pending_expires_at,
 			decided_by, decided_at, decision_note, grant_expires_at,
 			revoked_by, revoked_at, execution_ref_id, created_at, updated_at`
@@ -131,11 +153,12 @@ const (
 			decided_by    = $1,
 			decided_at    = $2,
 			decision_note = $3,
+			payload_enc   = NULL,
 			updated_at    = $2
 		WHERE id = $4
 		RETURNING
 			id, kind, status, requester_user_id, requester_mcp_token_id,
-			target_server_ids, capabilities, reason, payload_summary, payload_digest,
+			target_server_ids, capabilities, reason, payload_summary, payload_digest, payload_enc,
 			requested_duration_minutes, pending_expires_at,
 			decided_by, decided_at, decision_note, grant_expires_at,
 			revoked_by, revoked_at, execution_ref_id, created_at, updated_at`
@@ -143,12 +166,13 @@ const (
 	sqlCancelApprovalRequest = `
 		UPDATE approval_requests
 		SET
-			status     = 'cancelled',
-			updated_at = $1
+			status      = 'cancelled',
+			payload_enc = NULL,
+			updated_at  = $1
 		WHERE id = $2
 		RETURNING
 			id, kind, status, requester_user_id, requester_mcp_token_id,
-			target_server_ids, capabilities, reason, payload_summary, payload_digest,
+			target_server_ids, capabilities, reason, payload_summary, payload_digest, payload_enc,
 			requested_duration_minutes, pending_expires_at,
 			decided_by, decided_at, decision_note, grant_expires_at,
 			revoked_by, revoked_at, execution_ref_id, created_at, updated_at`
@@ -160,11 +184,12 @@ const (
 			revoked_by    = $1,
 			revoked_at    = $2,
 			decision_note = CASE WHEN $3::text <> '' THEN $3 ELSE decision_note END,
+			payload_enc   = NULL,
 			updated_at    = $2
 		WHERE id = $4
 		RETURNING
 			id, kind, status, requester_user_id, requester_mcp_token_id,
-			target_server_ids, capabilities, reason, payload_summary, payload_digest,
+			target_server_ids, capabilities, reason, payload_summary, payload_digest, payload_enc,
 			requested_duration_minutes, pending_expires_at,
 			decided_by, decided_at, decision_note, grant_expires_at,
 			revoked_by, revoked_at, execution_ref_id, created_at, updated_at`
@@ -172,7 +197,7 @@ const (
 	sqlHasActiveJITGrant = `
 		SELECT
 			id, kind, status, requester_user_id, requester_mcp_token_id,
-			target_server_ids, capabilities, reason, payload_summary, payload_digest,
+			target_server_ids, capabilities, reason, payload_summary, payload_digest, NULL::text,
 			requested_duration_minutes, pending_expires_at,
 			decided_by, decided_at, decision_note, grant_expires_at,
 			revoked_by, revoked_at, execution_ref_id, created_at, updated_at
@@ -189,7 +214,7 @@ const (
 
 	sqlExpireStaleApprovalRequests = `
 		UPDATE approval_requests
-		SET status = 'expired', updated_at = $1
+		SET status = 'expired', payload_enc = NULL, updated_at = $1
 		WHERE status = 'pending'
 		  AND pending_expires_at <= $1`
 
@@ -208,7 +233,7 @@ const (
 		WHERE id = $4
 		RETURNING
 			id, kind, status, requester_user_id, requester_mcp_token_id,
-			target_server_ids, capabilities, reason, payload_summary, payload_digest,
+			target_server_ids, capabilities, reason, payload_summary, payload_digest, payload_enc,
 			requested_duration_minutes, pending_expires_at,
 			decided_by, decided_at, decision_note, grant_expires_at,
 			revoked_by, revoked_at, execution_ref_id, created_at, updated_at`
@@ -342,12 +367,15 @@ func CreateRequestTx(ctx context.Context, tx *sql.Tx, in CreateRequestInput, now
 		return ApprovalRequest{}, fmt.Errorf("marshal payload_summary: %w", err)
 	}
 
-	var reqUserArg, reqMCPArg any
+	var reqUserArg, reqMCPArg, payloadEncArg any
 	if in.RequesterUserID != nil && *in.RequesterUserID > 0 {
 		reqUserArg = *in.RequesterUserID
 	}
 	if in.RequesterMCPTokenID != nil && *in.RequesterMCPTokenID > 0 {
 		reqMCPArg = *in.RequesterMCPTokenID
+	}
+	if strings.TrimSpace(in.PayloadEnc) != "" {
+		payloadEncArg = in.PayloadEnc
 	}
 
 	row := tx.QueryRowContext(
@@ -361,6 +389,7 @@ func CreateRequestTx(ctx context.Context, tx *sql.Tx, in CreateRequestInput, now
 		reason,
 		string(summaryJSON),
 		digest,
+		payloadEncArg,
 		durationMins,
 		pendingExpiresAt,
 		now,
@@ -469,6 +498,33 @@ func (s *Store) ListRequests(ctx context.Context, filter ListFilter) ([]Approval
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate approval_requests: %w", err)
+	}
+	return out, nil
+}
+
+// CountSummary computes exact scoped pending and active JIT grant counts using
+// a lightweight aggregate query without loading JSONB request payloads.
+func (s *Store) CountSummary(ctx context.Context, filter ListFilter) (SummaryCounts, error) {
+	if filter.AllowedServerIDs != nil && len(filter.AllowedServerIDs) == 0 {
+		return SummaryCounts{}, nil
+	}
+	now := s.clock()
+	var reqUserArg any
+	if filter.RequesterOnlyUserID != nil && *filter.RequesterOnlyUserID > 0 {
+		reqUserArg = *filter.RequesterOnlyUserID
+	}
+
+	var out SummaryCounts
+	var err error
+	if filter.AllowedServerIDs == nil {
+		err = s.db.QueryRowContext(ctx, sqlCountApprovalSummaryUnrestricted, reqUserArg, now).
+			Scan(&out.PendingCount, &out.ActiveGrantsCount)
+	} else {
+		err = s.db.QueryRowContext(ctx, sqlCountApprovalSummaryScoped, reqUserArg, now, filter.AllowedServerIDs).
+			Scan(&out.PendingCount, &out.ActiveGrantsCount)
+	}
+	if err != nil {
+		return SummaryCounts{}, fmt.Errorf("count approval_requests summary: %w", err)
 	}
 	return out, nil
 }
@@ -868,6 +924,7 @@ func scanApprovalRowRaw(row rowScanner) (ApprovalRequest, error) {
 		targetsRaw     []byte
 		capsRaw        []byte
 		summaryRaw     []byte
+		payloadEnc     sql.NullString
 		decidedBy      sql.NullInt64
 		decidedAt      sql.NullTime
 		grantExpiresAt sql.NullTime
@@ -885,6 +942,7 @@ func scanApprovalRowRaw(row rowScanner) (ApprovalRequest, error) {
 		&req.Reason,
 		&summaryRaw,
 		&req.PayloadDigest,
+		&payloadEnc,
 		&req.RequestedDurationMinutes,
 		&req.PendingExpiresAt,
 		&decidedBy,
@@ -898,6 +956,9 @@ func scanApprovalRowRaw(row rowScanner) (ApprovalRequest, error) {
 		&req.UpdatedAt,
 	); err != nil {
 		return ApprovalRequest{}, err
+	}
+	if payloadEnc.Valid {
+		req.PayloadEnc = payloadEnc.String
 	}
 
 	if reqUserID.Valid {

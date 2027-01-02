@@ -84,6 +84,42 @@ const (
 	channelAADPrefix = "suar:alert_channel:v1:"
 )
 
+// IsValidCondition reports whether cond is one of Suar's 25 supported alert
+// rule conditions. Callers (such as backup validation) must use this single
+// source of truth rather than maintaining separate hardcoded lists.
+func IsValidCondition(cond string) bool {
+	switch cond {
+	case ConditionServerOffline,
+		ConditionServiceDown,
+		ConditionServerDegraded,
+		ConditionCPUHigh,
+		ConditionMemoryHigh,
+		ConditionDiskHigh,
+		ConditionDiskInode,
+		ConditionNetRXHigh,
+		ConditionNetTXHigh,
+		ConditionTempHigh,
+		ConditionProbeDown,
+		ConditionTLSExpiring,
+		ConditionProbeSecurityDrift,
+		ConditionProbeTLSWeak,
+		ConditionZFSDegraded,
+		ConditionRAIDDegraded,
+		ConditionSMARTFailing,
+		ConditionPublicPortDrift,
+		ConditionFirewallInactive,
+		ConditionServerSecurityPostureLow,
+		ConditionServerSecurityPatchesDue,
+		ConditionServerSecurityDrift,
+		ConditionServerPersistenceChanged,
+		ConditionServerAuthAnomaly,
+		ConditionServerAuthFailedSpike:
+		return true
+	default:
+		return false
+	}
+}
+
 // ChannelSecretConfig holds the encrypted channel configuration stored in
 // alert_channels.encrypted_config. It must never be returned in API responses,
 // logs, errors, or audit metadata.

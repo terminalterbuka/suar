@@ -177,9 +177,7 @@
 	const currentUser = $derived(
 		(page.data?.user as CurrentUserWithPermissions | null | undefined) ?? null
 	);
-	const canManageSettings = $derived(
-		currentUser === null || hasPermission(currentUser, 'settings.manage')
-	);
+	const canManageSettings = $derived(hasPermission(currentUser, 'settings.manage'));
 	const isUnrestrictedAdmin = $derived(
 		currentUser !== null &&
 			currentUser.role === 'admin' &&
@@ -618,6 +616,7 @@
 			{:else if activeSectionId === 'mcp'}
 				<McpAccessCard
 					reloadSignal={twoFactorReloadSignal}
+					canRelaxPolicy={isUnrestrictedAdmin}
 					onUnauthorized={() => goto('/login?reason=expired')}
 				/>
 			{:else if activeSectionId === 'oidc' && isUnrestrictedAdmin}

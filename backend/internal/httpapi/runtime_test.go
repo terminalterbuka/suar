@@ -171,7 +171,7 @@ func TestRuntimeRBACAndAuth(t *testing.T) {
 		}
 	})
 
-	t.Run("viewer can read overview and logs but cannot run actions", func(t *testing.T) {
+	t.Run("viewer can read overview but cannot read container logs or run actions", func(t *testing.T) {
 		env := newRuntimeTestEnv(t, auth.RoleViewer)
 
 		rec := doRuntimeReq(env.handler, http.MethodGet, "/api/v1/servers/1/runtime/overview", "", true, "")
@@ -179,9 +179,10 @@ func TestRuntimeRBACAndAuth(t *testing.T) {
 			t.Fatalf("viewer overview: code = %d body = %s", rec.Code, rec.Body.String())
 		}
 
+		// HIGH-05: container logs require logs.read (viewer denied 403).
 		rec = doRuntimeReq(env.handler, http.MethodGet, "/api/v1/servers/1/runtime/containers/docker/web/logs", "", true, "")
-		if rec.Code != http.StatusOK {
-			t.Fatalf("viewer logs: code = %d body = %s", rec.Code, rec.Body.String())
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("viewer logs: code = %d, want 403 (body=%s)", rec.Code, rec.Body.String())
 		}
 
 		rec = doRuntimeReq(env.handler, http.MethodPost, "/api/v1/servers/1/runtime/services/action", `{"unit":"nginx.service","action":"restart"}`, true, "")
@@ -224,6 +225,15 @@ func TestRuntimeRBACAndAuth(t *testing.T) {
 			}
 			if !logsRes.Truncated || len(logsRes.Lines) != 1 || logsRes.Tail != 200 {
 				t.Fatalf("logsRes = %+v", logsRes)
+			}
+			var sawLogsAudit bool
+			for _, ev := range env.audit.events {
+				if ev.Action == audit.ActionLogsSnapshotRead && ev.Outcome == audit.OutcomeSuccess {
+					sawLogsAudit = true
+				}
+			}
+			if !sawLogsAudit {
+				t.Fatalf("expected logs.snapshot.read audit event for %s, got %+v", role, env.audit.events)
 			}
 		})
 	}
@@ -274,6 +284,15 @@ func TestRuntimeCSRFAuditAndErrorMapping(t *testing.T) {
 		}
 		if code, _ := errorBody(t, rec); code != "audit_unavailable" {
 			t.Fatalf("code = %q, want audit_unavailable", code)
+		}
+
+		// HIGH-05: container logs fail closed with 503 audit_unavailable when audit fails.
+		logsRec := doRuntimeReq(env.handler, http.MethodGet, "/api/v1/servers/1/runtime/containers/docker/web/logs", "", true, "")
+		if logsRec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("container logs audit failure code = %d, want 503", logsRec.Code)
+		}
+		if code, _ := errorBody(t, logsRec); code != "audit_unavailable" {
+			t.Fatalf("container logs code = %q, want audit_unavailable", code)
 		}
 	})
 

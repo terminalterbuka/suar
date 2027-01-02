@@ -5,6 +5,6 @@
 
 	onMount(() => {
 		const search = page.url?.search ?? '';
-		void goto(`/probes${search}`, { replaceState: true });
+		void goto(`/probes${search}`, { replace: true });
 	});
 </script>

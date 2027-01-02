@@ -830,6 +830,7 @@ func (s *Store) preflightExecute(ctx context.Context, runbookID int64, req Execu
 		ScopeType:      v.ScopeType,
 		ScopeID:        v.ScopeID,
 		Targets:        targets,
+		ExecEnv:        v.ExecEnv,
 		RedactedParams: v.RedactedParams,
 	}, nil
 }
@@ -839,6 +840,15 @@ type runTargetInsert struct {
 	ServerID   int64
 	ServerName string
 }
+
+const sqlSelectRunbookByIDForShare = `
+	SELECT
+		id, name, description, script, interpreter,
+		timeout_seconds, max_concurrency, default_scope_type, default_scope_id,
+		parameters, mcp_allowed, require_approval, created_by, updated_by, created_at, updated_at
+	FROM runbooks
+	WHERE id = $1
+	FOR SHARE`
 
 func (s *Store) createRunForExecution(ctx context.Context, actor Actor, runbookID int64, req ExecuteRequest) (RunbookRun, []runTargetInsert, map[string]string, error) {
 	if runbookID <= 0 {
@@ -852,15 +862,18 @@ func (s *Store) createRunForExecution(ctx context.Context, actor Actor, runbookI
 	)
 
 	err := s.runTx(ctx, func(tx *sql.Tx) error {
-		rb, err := scanRunbook(tx.QueryRowContext(ctx, `
-			SELECT `+runbookSelectCols+`
-			FROM runbooks
-			WHERE id = $1`, runbookID))
+		rb, err := scanRunbook(tx.QueryRowContext(ctx, sqlSelectRunbookByIDForShare, runbookID))
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrNotFound
 			}
 			return err
+		}
+		if req.ExpectedScript != nil && rb.Script != *req.ExpectedScript {
+			return ErrPayloadModified
+		}
+		if req.ExpectedInterpreter != nil && rb.Interpreter != *req.ExpectedInterpreter {
+			return ErrPayloadModified
 		}
 
 		v, err := validateExecuteRequest(rb, req)
@@ -1018,7 +1031,7 @@ func (s *Store) finalizeRun(ctx context.Context, runID int64, forceCanceled bool
 			return err
 		}
 
-		finalStatus := RunStatusCompleted
+		var finalStatus string
 		switch {
 		case forceCanceled || curStatus == RunStatusCanceled || canc > 0:
 			finalStatus = RunStatusCanceled

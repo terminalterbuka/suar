@@ -353,6 +353,9 @@ func previewTargetExists(sn *existingSnapshot, scopeType, targetName string) boo
 // transaction, re-encrypting every secret with the destination vault and writing
 // a fail-closed audit event.
 func (s *Store) Restore(ctx context.Context, rawBundle []byte, passphrase string, mode ConflictMode, actor Actor) (*RestoreResult, error) {
+	if s.audit == nil {
+		return nil, ErrAuditUnavailable
+	}
 	if err := ValidateConflictMode(mode); err != nil {
 		return nil, err
 	}
@@ -490,25 +493,23 @@ func (s *Store) Restore(ctx context.Context, rawBundle []byte, passphrase string
 	}
 
 	// 9. Fail-closed transactional audit event (no secrets/passphrases).
-	if s.audit != nil {
-		if err := s.audit.InsertTx(ctx, tx, audit.Event{
-			UserID:        actor.UserID,
-			Action:        ActionBackupRestored,
-			ResourceType:  ResourceTypeBackup,
-			Outcome:       audit.OutcomeSuccess,
-			CorrelationID: actor.CorrelationID,
-			Source:        sourceOrDefault(actor.Source),
-			Metadata: map[string]any{
-				"mode":     mode,
-				"created":  res.Created,
-				"updated":  res.Updated,
-				"skipped":  res.Skipped,
-				"warnings": len(res.Warnings),
-			},
-			CreatedAt: now,
-		}); err != nil {
-			return nil, fmt.Errorf("record restore audit event: %w", err)
-		}
+	if err := s.audit.InsertTx(ctx, tx, audit.Event{
+		UserID:        actor.UserID,
+		Action:        ActionBackupRestored,
+		ResourceType:  ResourceTypeBackup,
+		Outcome:       audit.OutcomeSuccess,
+		CorrelationID: actor.CorrelationID,
+		Source:        sourceOrDefault(actor.Source),
+		Metadata: map[string]any{
+			"mode":     mode,
+			"created":  res.Created,
+			"updated":  res.Updated,
+			"skipped":  res.Skipped,
+			"warnings": len(res.Warnings),
+		},
+		CreatedAt: now,
+	}); err != nil {
+		return nil, fmt.Errorf("%w: record restore audit event: %v", ErrAuditUnavailable, err)
 	}
 
 	if err := tx.Commit(); err != nil {

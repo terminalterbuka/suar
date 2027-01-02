@@ -147,9 +147,10 @@ const (
 	ActionOIDCLoginSucceeded = "oidc.login.succeeded"
 	ActionOIDCLoginDenied    = "oidc.login.denied"
 
-	ActionMCPTokenCreate = "mcp.token.create"
-	ActionMCPTokenRevoke = "mcp.token.revoke"
-	ActionMCPToolCall    = "mcp.tool.call"
+	ActionMCPTokenCreate       = "mcp.token.create"
+	ActionMCPTokenPolicyUpdate = "mcp.token.policy_update"
+	ActionMCPTokenRevoke       = "mcp.token.revoke"
+	ActionMCPToolCall          = "mcp.tool.call"
 
 	ActionApprovalRequested = "approval.requested"
 	ActionApprovalApproved  = "approval.approved"
@@ -164,6 +165,7 @@ const (
 	// OutcomeInterrupted marks a synthetic close for a session whose
 	// backend died before it could close it normally.
 	OutcomeInterrupted = "interrupted"
+	OutcomeAttempted   = "attempted"
 	OutcomeSuccess     = "success"
 	OutcomeFailed      = "failed"
 	OutcomeDenied      = "denied"

@@ -364,6 +364,31 @@ func TestUsersErrorMappingAndBodyValidation(t *testing.T) {
 		t.Fatalf("DELETE /users/1 = %d, want 409: %s", protRec.Code, protRec.Body.String())
 	}
 
+	// HIGH-03: ResetPassword, ResetTwoFactor, RevokeSessions targeting primary admin return 403 primary_admin_protected.
+	primSvc := &fakeUsersService{
+		resetErr:    auth.ErrPrimaryAdminProtected,
+		revokeErr:   auth.ErrPrimaryAdminProtected,
+		reset2FAErr: auth.ErrPrimaryAdminProtected,
+	}
+	primH := newUsersAuditHandler(auth.RoleAdmin, primSvc, nil, nil, nil)
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{"/api/v1/users/1/reset-password", `{"password":"newpassword123"}`},
+		{"/api/v1/users/1/reset-2fa", ""},
+		{"/api/v1/users/1/revoke-sessions", ""},
+	} {
+		r := doAuthReq(primH, http.MethodPost, tc.path, tc.body, "", true)
+		if r.Code != http.StatusForbidden {
+			t.Fatalf("POST %s primary protected = %d, want 403: %s", tc.path, r.Code, r.Body.String())
+		}
+		var eb ErrorBody
+		if err := json.Unmarshal(r.Body.Bytes(), &eb); err != nil || eb.Error.Code != "primary_admin_protected" {
+			t.Fatalf("POST %s body = %s, want primary_admin_protected", tc.path, r.Body.String())
+		}
+	}
+
 	// Unknown JSON field rejected.
 	h := newUsersAuditHandler(auth.RoleAdmin, &fakeUsersService{}, nil, nil, nil)
 	rec := doAuthReq(h, http.MethodPost, "/api/v1/users", `{"username":"bob","password":"password123","role":"viewer","extra":1}`, "", true)

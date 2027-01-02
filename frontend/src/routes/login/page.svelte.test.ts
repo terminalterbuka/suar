@@ -79,7 +79,7 @@ describe('login page', () => {
 			expect(vi.mocked(login)).toHaveBeenCalledWith('admin', 'secret');
 		});
 		await waitFor(() => {
-			expect(vi.mocked(goto)).toHaveBeenCalledWith('/', { replaceState: true });
+			expect(vi.mocked(goto)).toHaveBeenCalledWith('/', { replace: true });
 			expect(sessionStorage.getItem('suar:had-session')).toBe('1');
 		});
 	});
@@ -178,7 +178,7 @@ describe('login page', () => {
 			expect(vi.mocked(loginTwoFactor)).toHaveBeenCalledWith('chal-123', '123456');
 		});
 		await waitFor(() => {
-			expect(vi.mocked(goto)).toHaveBeenCalledWith('/', { replaceState: true });
+			expect(vi.mocked(goto)).toHaveBeenCalledWith('/', { replace: true });
 			expect(sessionStorage.getItem('suar:had-session')).toBe('1');
 		});
 	});
@@ -292,7 +292,7 @@ describe('login bootstrap error classification', () => {
 		fill(/username/i, 'admin');
 		fill(/password/i, 'secret');
 		fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
-		await waitFor(() => expect(vi.mocked(goto)).toHaveBeenCalledWith('/', { replaceState: true }));
+		await waitFor(() => expect(vi.mocked(goto)).toHaveBeenCalledWith('/', { replace: true }));
 		expect(sessionStorage.getItem('suar:had-session')).toBe('1');
 		expect(screen.queryByTestId('bootstrap-error')).toBeNull();
 		view.unmount();
