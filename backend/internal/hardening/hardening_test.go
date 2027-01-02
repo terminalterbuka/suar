@@ -574,10 +574,16 @@ func TestHardeningAuthorizedKeysNoSubshellTruncatedAndRestricted(t *testing.T) {
 
 	home2 := filepath.Join(tmpDir, "bob")
 	ssh2 := filepath.Join(home2, ".ssh")
-	if err := os.MkdirAll(ssh2, 0o000); err != nil {
+	if err := os.MkdirAll(ssh2, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = os.Chmod(ssh2, 0o700) }()
+	if err := os.WriteFile(filepath.Join(ssh2, "authorized_keys"), []byte("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBobKey bob@host\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(ssh2, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(ssh2, 0o700) })
 
 	passwdFile := filepath.Join(tmpDir, "passwd")
 	passwdContent := fmt.Sprintf("alice:x:1001:1001::%s:/bin/bash\nbob:x:1002:1002::%s:/bin/sh\n", home1, home2)
