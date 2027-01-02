@@ -193,6 +193,18 @@ describe('approvals API client', () => {
 		expect(formatRemainingTime('2027-01-02T00:45:00Z', nowMs)).toBe('45m left');
 		expect(formatRemainingTime('2027-01-02T02:30:00Z', nowMs)).toBe('2h 30m left');
 		expect(formatRemainingTime('2027-01-01T23:00:00Z', nowMs)).toBe('Expired');
+		expect(formatRemainingTime('2027-01-02T02:00:00Z', nowMs)).toBe('2h left');
+		expect(formatRemainingTime(null, nowMs)).toBe('—');
+		expect(formatRemainingTime('not-a-date', nowMs)).toBe('—');
+		expect(formatCapabilityLabel('custom_cap')).toBe('custom_cap');
+
+		expect(formatApprovalApiError(new ApiError(409, 'not_pending', 'x'), 'fb')).toContain('no longer pending');
+		expect(formatApprovalApiError(new ApiError(409, 'not_revocable', 'x'), 'fb')).toContain('cannot be revoked');
+		expect(formatApprovalApiError(new ApiError(403, 'self_approval_forbidden', 'x'), 'fb')).toContain('Four-Eyes');
+		expect(formatApprovalApiError(new ApiError(404, 'not_found', 'x'), 'fb')).toContain('outside your server scope');
+		expect(formatApprovalApiError(new ApiError(400, 'other', 'Custom message'), 'fb')).toBe('Custom message');
+		expect(formatApprovalApiError(new ApiError(500, 'internal', 'HTTP 500'), 'fb')).toBe('fb');
+		expect(formatApprovalApiError(new Error('plain'), 'fb')).toBe('fb');
 
 		expect(
 			isActiveJITGrant(
@@ -204,6 +216,16 @@ describe('approvals API client', () => {
 				nowMs
 			)
 		).toBe(true);
+		expect(
+			isActiveJITGrant(
+				{
+					...sampleRequest,
+					status: 'approved',
+					grant_expires_at: null
+				},
+				nowMs
+			)
+		).toBe(false);
 		expect(
 			isActiveJITGrant(
 				{

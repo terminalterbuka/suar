@@ -582,3 +582,627 @@ func TestApprovalsSoloAdminJITRunbooksMCPGuardrailAndRBAC(t *testing.T) {
 	}
 	_ = admin1
 }
+
+type failingMCPExecutor struct {
+	verifyErr error
+	execErr   error
+}
+
+func (f failingMCPExecutor) Enabled() bool { return true }
+func (f failingMCPExecutor) Status(auth.Identity) mcp.StatusInfo {
+	return mcp.StatusInfo{Enabled: true}
+}
+func (f failingMCPExecutor) CreateToken(context.Context, auth.Identity, mcp.CreateTokenInput) (mcp.CreateTokenResult, error) {
+	return mcp.CreateTokenResult{}, nil
+}
+func (f failingMCPExecutor) ListTokens(context.Context, auth.Identity) ([]mcp.Token, error) {
+	return nil, nil
+}
+func (f failingMCPExecutor) RevokeToken(context.Context, auth.Identity, int64) error { return nil }
+func (f failingMCPExecutor) VerifyApprovedActionDigest(req approvals.ApprovalRequest) (string, error) {
+	if f.verifyErr != nil {
+		return "", f.verifyErr
+	}
+	return req.PayloadDigest, nil
+}
+func (f failingMCPExecutor) ExecuteApprovedAction(context.Context, approvals.ApprovalRequest) (string, map[string]any, error) {
+	if f.execErr != nil {
+		return "", nil, f.execErr
+	}
+	return "mcp:ok", map[string]any{"status": "executed"}, nil
+}
+
+func TestApprovalsValidationErrorPathsAndEdgeCases(t *testing.T) {
+	ctx := context.Background()
+	db := database.OpenTestDB(t)
+	testLog := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	authStore := auth.NewStore(db)
+	authSvc := auth.NewService(authStore, time.Hour, testLog)
+	auditStore := audit.NewStore(db)
+	serverStore := server.NewStore(db)
+	serverSvc := server.NewService(serverStore, nil, nil, nil)
+	approvalsStore := approvals.NewStore(db)
+	notifStore := notifications.NewStore(db)
+	notifHub := notifications.NewHub(notifications.HubOptions{})
+	defer notifHub.Close()
+
+	scriptRunner := &recordingScriptRunner{}
+	rbSvc := runbooks.NewService(runbooks.ServiceOptions{
+		DB:       db,
+		Audit:    auditStore,
+		Resolver: noopRunbookResolver{},
+		Runner:   scriptRunner,
+		Log:      testLog,
+	})
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = rbSvc.Shutdown(shutCtx)
+	}()
+
+	filesStub := &stubApprovalFilesService{}
+	notifDeps := &NotificationsDeps{DB: db, Store: notifStore, Hub: notifHub}
+	mcpSvc := mcp.NewService(mcp.Options{
+		DB:           db,
+		AuthStore:    authStore,
+		Audit:        auditStore,
+		Enabled:      true,
+		RateLimitRPM: 60,
+		Runbooks:     rbSvc,
+		Approvals:    approvalsStore,
+	})
+
+	fixedNow := time.Now().UTC()
+	h := NewHandler(Deps{
+		Log:           testLog,
+		Auth:          authSvc,
+		Servers:       serverSvc,
+		ScopeChecker:  serverStore,
+		Files:         filesStub,
+		Runbooks:      rbSvc,
+		MCP:           mcpSvc,
+		Notifications: notifDeps,
+		Approvals: &ApprovalsDeps{
+			DB:    db,
+			Store: approvalsStore,
+			Audit: auditStore,
+			Now:   func() time.Time { return fixedNow },
+		},
+		SessionTTL: time.Hour,
+	})
+
+	createUser := func(username, password string, role auth.Role) auth.User {
+		hash, err := auth.HashPassword(password)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := authStore.CreateUser(ctx, auth.User{
+			Username: username, PasswordHash: hash, Role: role,
+			AccessScope: auth.AccessScopeAll, CreatedAt: fixedNow,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+
+	login := func(username, password string) *http.Cookie {
+		b, _ := json.Marshal(map[string]string{"username": username, "password": password})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == auth.SessionCookieName {
+				return c
+			}
+		}
+		t.Fatalf("login %s failed: %d", username, rec.Code)
+		return nil
+	}
+
+	doReq := func(method, path string, cookie *http.Cookie, body string, extraHeaders map[string]string) *httptest.ResponseRecorder {
+		var rdr io.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, path, rdr)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		for k, v := range extraHeaders {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	admin1 := createUser("cov-admin1", "admin1-secret-123", auth.RoleAdmin)
+	_ = createUser("cov-admin2", "admin2-secret-123", auth.RoleAdmin)
+	op1 := createUser("cov-op1", "op1-secret-123", auth.RoleOperator)
+	admin1Cookie := login("cov-admin1", "admin1-secret-123")
+	admin2Cookie := login("cov-admin2", "admin2-secret-123")
+	op1Cookie := login("cov-op1", "op1-secret-123")
+
+	// Create JIT-required server.
+	srvRec := doReq(http.MethodPost, "/api/v1/servers", admin1Cookie, `{
+		"name":"jit-edge","hostname":"10.89.0.1","port":22,"username":"ops","authMethod":"ssh_key",
+		"jit_approval_required":true,"jit_max_duration_minutes":45,"jit_enforce_for_admins":false
+	}`, nil)
+	if srvRec.Code != http.StatusCreated {
+		t.Fatalf("create server = %d %s", srvRec.Code, srvRec.Body.String())
+	}
+	var srvDTO serverResponse
+	_ = json.Unmarshal(srvRec.Body.Bytes(), &srvDTO)
+	srvIDStr := strconv.FormatInt(srvDTO.ID, 10)
+
+	// 1. SFTP Write mutations (Upload, Mkdir, Rename) all blocked by JIT with 403 jit_approval_required.
+	for _, tc := range []struct {
+		method, path, body string
+	}{
+		{http.MethodPost, "/api/v1/servers/" + srvIDStr + "/files/upload", ""},
+		{http.MethodPost, "/api/v1/servers/" + srvIDStr + "/files/mkdir", `{"path":"/tmp/newdir"}`},
+		{http.MethodPost, "/api/v1/servers/" + srvIDStr + "/files/rename", `{"from":"/tmp/a","to":"/tmp/b"}`},
+	} {
+		rec := doReq(tc.method, tc.path, op1Cookie, tc.body, nil)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"jit_approval_required"`) {
+			t.Fatalf("%s %s without JIT = %d %s, want 403 jit_approval_required", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 2. Runbook WITHOUT require_approval targeting a JIT-required server escalates to 202 pending_approval!
+	rbRec := doReq(http.MethodPost, "/api/v1/runbooks", admin1Cookie, `{
+		"name":"Inspect Logs","description":"Read logs","script":"echo logs","interpreter":"sh",
+		"timeoutSeconds":30,"maxConcurrency":1,"defaultScopeType":"server","defaultScopeId":`+srvIDStr+`,
+		"parameters":[],"mcp_allowed":false,"require_approval":false
+	}`, nil)
+	if rbRec.Code != http.StatusCreated {
+		t.Fatalf("create runbook = %d %s", rbRec.Code, rbRec.Body.String())
+	}
+	var rb runbooks.Runbook
+	_ = json.Unmarshal(rbRec.Body.Bytes(), &rb)
+	rbIDStr := strconv.FormatInt(rb.ID, 10)
+
+	// Short approval_reason rejected with 400.
+	shortReason := doReq(http.MethodPost, "/api/v1/runbooks/"+rbIDStr+"/execute", op1Cookie, `{"scopeType":"server","scopeId":`+srvIDStr+`,"approval_reason":"hi"}`, nil)
+	if shortReason.Code != http.StatusBadRequest {
+		t.Fatalf("short runbook approval_reason = %d, want 400", shortReason.Code)
+	}
+	// Default generated reason succeeds with 202 Accepted.
+	jitRBExec := doReq(http.MethodPost, "/api/v1/runbooks/"+rbIDStr+"/execute", op1Cookie, `{"scopeType":"server","scopeId":`+srvIDStr+`}`, nil)
+	if jitRBExec.Code != http.StatusAccepted {
+		t.Fatalf("JIT-escalated runbook execute = %d %s, want 202", jitRBExec.Code, jitRBExec.Body.String())
+	}
+
+	// 3. GET /api/v1/approvals query parameter validation & happy filters.
+	for _, badQuery := range []string{
+		"?status=bogus",
+		"?kind=bogus",
+		"?server_id=0",
+		"?server_id=abc",
+		"?active_grants=notabool",
+		"?limit=0",
+		"?limit=201",
+		"?offset=-1",
+	} {
+		rec := doReq(http.MethodGet, "/api/v1/approvals"+badQuery, admin1Cookie, "", nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("GET /approvals%s = %d, want 400", badQuery, rec.Code)
+		}
+	}
+	validQuery := "/api/v1/approvals?status=pending&kind=runbook_exec&server_id=" + srvIDStr + "&active_grants=false&limit=10&offset=0"
+	if rec := doReq(http.MethodGet, validQuery, admin1Cookie, "", nil); rec.Code != http.StatusOK {
+		t.Fatalf("GET %s = %d %s", validQuery, rec.Code, rec.Body.String())
+	}
+
+	// 4. GET /api/v1/approvals/{id} bad ID & 404.
+	if rec := doReq(http.MethodGet, "/api/v1/approvals/notanid", admin1Cookie, "", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("GET /approvals/notanid = %d, want 404", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/approvals/999999", admin1Cookie, "", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("GET /approvals/999999 = %d, want 404", rec.Code)
+	}
+
+	// 5. POST /api/v1/approvals/jit validation errors.
+	for _, tc := range []struct {
+		name string
+		body string
+		want int
+	}{
+		{"invalid_json", `{bad`, http.StatusBadRequest},
+		{"non_positive_server", `{"server_id":0,"capabilities":["webssh"],"duration_minutes":15,"reason":"Valid reason text here"}`, http.StatusBadRequest},
+		{"missing_server", `{"server_id":999999,"capabilities":["webssh"],"duration_minutes":15,"reason":"Valid reason text here"}`, http.StatusNotFound},
+		{"duration_too_low", `{"server_id":` + srvIDStr + `,"capabilities":["webssh"],"duration_minutes":2,"reason":"Valid reason text here"}`, http.StatusBadRequest},
+		{"duration_above_max", `{"server_id":` + srvIDStr + `,"capabilities":["webssh"],"duration_minutes":60,"reason":"Valid reason text here"}`, http.StatusBadRequest},
+		{"invalid_capability", `{"server_id":` + srvIDStr + `,"capabilities":["bogus"],"duration_minutes":15,"reason":"Valid reason text here"}`, http.StatusBadRequest},
+		{"short_reason", `{"server_id":` + srvIDStr + `,"capabilities":["webssh"],"duration_minutes":15,"reason":"short"}`, http.StatusBadRequest},
+	} {
+		rec := doReq(http.MethodPost, "/api/v1/approvals/jit", op1Cookie, tc.body, nil)
+		if rec.Code != tc.want {
+			t.Fatalf("POST /approvals/jit (%s) = %d %s, want %d", tc.name, rec.Code, rec.Body.String(), tc.want)
+		}
+	}
+
+	// Create one valid JIT request to test decision endpoints thoroughly.
+	jitRec := doReq(http.MethodPost, "/api/v1/approvals/jit", op1Cookie, `{
+		"server_id":`+srvIDStr+`,"capabilities":["webssh"],"duration_minutes":15,"reason":"Testing decision validation paths"
+	}`, nil)
+	if jitRec.Code != http.StatusCreated {
+		t.Fatalf("create JIT = %d %s", jitRec.Code, jitRec.Body.String())
+	}
+	var jitCreated approvalSingleResponse
+	_ = json.Unmarshal(jitRec.Body.Bytes(), &jitCreated)
+	jitIDStr := strconv.FormatInt(jitCreated.Request.ID, 10)
+
+	// Admin GET /api/v1/approvals/{id} -> 200 OK.
+	if rec := doReq(http.MethodGet, "/api/v1/approvals/"+jitIDStr, admin1Cookie, "", nil); rec.Code != http.StatusOK {
+		t.Fatalf("admin GET /approvals/%s = %d", jitIDStr, rec.Code)
+	}
+
+	// 6. requireHumanSessionOnly blocks X-API-Key, generic Bearer token, and suar_mcp_ session cookie!
+	if rec := doReq(http.MethodPost, "/api/v1/approvals/"+jitIDStr+"/approve", admin1Cookie, `{}`, map[string]string{"X-API-Key": "k1"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("X-API-Key approve = %d, want 403", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/approvals/"+jitIDStr+"/approve", admin1Cookie, `{}`, map[string]string{"Authorization": "Bearer any-token"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("Bearer approve = %d, want 403", rec.Code)
+	}
+	mcpCookie := &http.Cookie{Name: auth.SessionCookieName, Value: "suar_mcp_spoofed"}
+	if rec := doReq(http.MethodPost, "/api/v1/approvals/"+jitIDStr+"/approve", mcpCookie, `{}`, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("suar_mcp_ cookie approve = %d, want 403", rec.Code)
+	}
+
+	// 7. decodeOptionalDecisionBody edge cases (malformed, unknown field, trailing JSON, >500 chars, >16KiB).
+	for _, tc := range []struct {
+		name string
+		body string
+		want int
+	}{
+		{"malformed", `{bad`, http.StatusBadRequest},
+		{"unknown_field", `{"unknown":true}`, http.StatusBadRequest},
+		{"trailing_json", `{"decision_note":"ok"}{"extra":1}`, http.StatusBadRequest},
+		{"note_too_long", `{"decision_note":"` + strings.Repeat("a", 505) + `"}`, http.StatusBadRequest},
+		{"body_too_large", `{"decision_note":"` + strings.Repeat("a", 20000) + `"}`, http.StatusRequestEntityTooLarge},
+	} {
+		rec := doReq(http.MethodPost, "/api/v1/approvals/"+jitIDStr+"/approve", admin1Cookie, tc.body, nil)
+		if rec.Code != tc.want {
+			t.Fatalf("decision body (%s) = %d %s, want %d", tc.name, rec.Code, rec.Body.String(), tc.want)
+		}
+	}
+
+	// 8. Approve, Reject, Cancel, Revoke error paths (non-admin 403, bad id 400, not found 404, not_revocable 409).
+	for _, action := range []string{"approve", "reject", "revoke"} {
+		if rec := doReq(http.MethodPost, "/api/v1/approvals/"+jitIDStr+"/"+action, op1Cookie, `{}`, nil); rec.Code != http.StatusForbidden {
+			t.Fatalf("operator %s = %d, want 403", action, rec.Code)
+		}
+		if rec := doReq(http.MethodPost, "/api/v1/approvals/bad/"+action, admin1Cookie, `{}`, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("bad id %s = %d, want 404", action, rec.Code)
+		}
+		if rec := doReq(http.MethodPost, "/api/v1/approvals/999999/"+action, admin1Cookie, `{}`, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("missing id %s = %d, want 404", action, rec.Code)
+		}
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/approvals/bad/cancel", op1Cookie, `{}`, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("bad id cancel = %d, want 404", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/approvals/999999/cancel", op1Cookie, `{}`, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing id cancel = %d, want 404", rec.Code)
+	}
+	// Revoking a still-pending request -> 409 not_revocable.
+	if rec := doReq(http.MethodPost, "/api/v1/approvals/"+jitIDStr+"/revoke", admin1Cookie, `{}`, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("revoke pending = %d, want 409", rec.Code)
+	}
+	// Approve with empty body (no body) -> 200 OK; second approve -> 409 not_pending; reject after approve -> 409 not_pending.
+	if rec := doReq(http.MethodPost, "/api/v1/approvals/"+jitIDStr+"/approve", admin1Cookie, "", nil); rec.Code != http.StatusOK {
+		t.Fatalf("approve empty body = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/approvals/"+jitIDStr+"/approve", admin2Cookie, `{}`, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("double approve = %d, want 409", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/approvals/"+jitIDStr+"/reject", admin2Cookie, `{}`, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("reject already approved = %d, want 409", rec.Code)
+	}
+
+	// 9. Approve runbook_exec when payload_summary is malformed or runbook was deleted -> 409 payload_modified.
+	badRBReq, err := approvalsStore.CreateRequest(ctx, approvals.CreateRequestInput{
+		Kind:            approvals.KindRunbookExec,
+		RequesterUserID: &op1.ID,
+		TargetServerIDs: []int64{srvDTO.ID},
+		Capabilities:    []string{approvals.CapabilityRunbook},
+		Reason:          "Malformed runbook summary test",
+		PayloadSummary:  map[string]any{"no_runbook_id": true},
+		PayloadDigest:   "abc",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/approvals/"+strconv.FormatInt(badRBReq.ID, 10)+"/approve", admin1Cookie, `{}`, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("approve malformed runbook summary = %d, want 409", rec.Code)
+	}
+	deletedRBReq, err := approvalsStore.CreateRequest(ctx, approvals.CreateRequestInput{
+		Kind:            approvals.KindRunbookExec,
+		RequesterUserID: &op1.ID,
+		TargetServerIDs: []int64{srvDTO.ID},
+		Capabilities:    []string{approvals.CapabilityRunbook},
+		Reason:          "Deleted runbook test case",
+		PayloadSummary:  map[string]any{"runbook_id": int64(999999)},
+		PayloadDigest:   "abc",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/approvals/"+strconv.FormatInt(deletedRBReq.ID, 10)+"/approve", admin1Cookie, `{}`, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("approve deleted runbook = %d, want 409", rec.Code)
+	}
+
+	// 10. MCP action approval when execution fails -> records failed outcome cleanly (200 OK).
+	mcpFailH := NewHandler(Deps{
+		Log:  testLog,
+		Auth: authSvc,
+		MCP:  failingMCPExecutor{execErr: io.ErrUnexpectedEOF},
+		Approvals: &ApprovalsDeps{
+			DB:    db,
+			Store: approvalsStore,
+			Audit: auditStore,
+			Now:   func() time.Time { return fixedNow },
+		},
+	})
+	mcpReq, err := approvalsStore.CreateRequest(ctx, approvals.CreateRequestInput{
+		Kind:            approvals.KindMCPAction,
+		TargetServerIDs: []int64{srvDTO.ID},
+		Reason:          "MCP failing execution recording test",
+		PayloadSummary:  map[string]any{"tool_name": "snooze_alert"},
+		PayloadDigest:   "0123456789abcdef",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failApproveReq := httptest.NewRequest(http.MethodPost, "/api/v1/approvals/"+strconv.FormatInt(mcpReq.ID, 10)+"/approve", strings.NewReader(`{}`))
+	failApproveReq.Header.Set("Content-Type", "application/json")
+	failApproveReq.AddCookie(admin1Cookie)
+	failApproveRec := httptest.NewRecorder()
+	mcpFailH.ServeHTTP(failApproveRec, failApproveReq)
+	if failApproveRec.Code != http.StatusOK || !strings.Contains(failApproveRec.Body.String(), `"status":"failed"`) {
+		t.Fatalf("approve with failing mcp exec = %d %s", failApproveRec.Code, failApproveRec.Body.String())
+	}
+
+	// 11. Unavailable Approvals/Audit dependencies return 503.
+	noStoreH := NewHandler(Deps{Log: testLog, Auth: authSvc, Approvals: &ApprovalsDeps{}})
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/approvals"},
+		{http.MethodGet, "/api/v1/approvals/1"},
+		{http.MethodPost, "/api/v1/approvals/jit"},
+		{http.MethodPost, "/api/v1/approvals/1/approve"},
+		{http.MethodPost, "/api/v1/approvals/1/reject"},
+		{http.MethodPost, "/api/v1/approvals/1/cancel"},
+		{http.MethodPost, "/api/v1/approvals/1/revoke"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{}`))
+		req.AddCookie(admin1Cookie)
+		rec := httptest.NewRecorder()
+		noStoreH.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("no-store %s %s = %d, want 503", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// 12. PATCH /api/mcp/tokens/{id} validation & error mapping (httpapi/mcp_tokens.go).
+	for _, tc := range []struct {
+		path, body string
+		want       int
+	}{
+		{"/api/mcp/tokens/bad", `{"approval_mode":"none"}`, http.StatusBadRequest},
+		{"/api/mcp/tokens/0", `{"approval_mode":"none"}`, http.StatusBadRequest},
+		{"/api/mcp/tokens/999999", `{"unknown":1}`, http.StatusBadRequest},
+		{"/api/mcp/tokens/999999", `{"approval_mode":"none"}`, http.StatusNotFound},
+	} {
+		rec := doReq(http.MethodPatch, tc.path, admin1Cookie, tc.body, nil)
+		if rec.Code != tc.want {
+			t.Fatalf("PATCH %s %s = %d %s, want %d", tc.path, tc.body, rec.Code, rec.Body.String(), tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{
+		{mcp.ErrMCPDisabled, http.StatusForbidden},
+		{mcp.ErrInvalidInput, http.StatusBadRequest},
+		{mcp.ErrForbidden, http.StatusForbidden},
+		{mcp.ErrTokenNotFound, http.StatusNotFound},
+		{mcp.ErrUnauthorized, http.StatusUnauthorized},
+		{mcp.ErrAuditUnavailable, http.StatusServiceUnavailable},
+		{io.ErrUnexpectedEOF, http.StatusInternalServerError},
+	} {
+		rec := httptest.NewRecorder()
+		if !writeMCPTokenError(rec, Deps{Log: testLog}, tc.err) || rec.Code != tc.want {
+			t.Fatalf("writeMCPTokenError(%v) = %d, want %d", tc.err, rec.Code, tc.want)
+		}
+	}
+
+	// 13. Helper coverage: PublishApprovalNotification (all kinds + nil) & parseRunbookApprovalSummary.
+	PublishApprovalNotification(ctx, Deps{}, approvals.ApprovalRequest{ID: 1})
+	for _, kind := range []string{approvals.KindJITAccess, approvals.KindRunbookExec, approvals.KindMCPAction} {
+		PublishApprovalNotification(ctx, Deps{Log: testLog, Notifications: notifDeps}, approvals.ApprovalRequest{
+			ID: 50, Kind: kind, Reason: "Test notification", TargetServerIDs: []int64{srvDTO.ID},
+		})
+	}
+	if _, _, ok := parseRunbookApprovalSummary(nil); ok {
+		t.Fatal("nil summary should fail")
+	}
+	if id, params, ok := parseRunbookApprovalSummary(map[string]any{
+		"runbook_id": int(7),
+		"parameters": map[string]any{"env": "prod"},
+	}); !ok || id != 7 || params["env"] != "prod" {
+		t.Fatalf("parseRunbookApprovalSummary int = (%d, %v, %v)", id, params, ok)
+	}
+	if id, _, ok := parseRunbookApprovalSummary(map[string]any{"runbook_id": float64(9)}); !ok || id != 9 {
+		t.Fatalf("parseRunbookApprovalSummary float64 = (%d, %v)", id, ok)
+	}
+
+	// Direct checkServerJITAccess fail-closed when Audit == nil.
+	recNoAudit := httptest.NewRecorder()
+	reqNoAudit := httptest.NewRequest(http.MethodPut, "/", nil).WithContext(context.WithValue(ctx, identityKey{}, op1.ToIdentity()))
+	if _, ok := checkServerJITAccess(recNoAudit, reqNoAudit, Deps{Approvals: &ApprovalsDeps{DB: db}}, srvDTO.ID, approvals.CapabilitySFTPWrite); ok || recNoAudit.Code != http.StatusServiceUnavailable {
+		t.Fatalf("checkServerJITAccess without audit = (%v, %d), want (false, 503)", ok, recNoAudit.Code)
+	}
+	// checkServerJITAccess for missing server returns true (handler returns 404).
+	recMissing := httptest.NewRecorder()
+	if _, ok := checkServerJITAccess(recMissing, reqNoAudit, Deps{Approvals: &ApprovalsDeps{DB: db, Audit: auditStore}}, 999999, approvals.CapabilitySFTPWrite); !ok {
+		t.Fatal("missing server should fall through to handler 404")
+	}
+
+	// 14. Fail-closed 503 audit_unavailable when DB is wired but Audit == nil.
+	noAuditH := NewHandler(Deps{Log: testLog, Auth: authSvc, Approvals: &ApprovalsDeps{DB: db, Store: approvalsStore}})
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodPost, "/api/v1/approvals/jit", `{}`},
+		{http.MethodPost, "/api/v1/approvals/1/approve", `{}`},
+		{http.MethodPost, "/api/v1/approvals/1/reject", `{}`},
+		{http.MethodPost, "/api/v1/approvals/1/cancel", `{}`},
+		{http.MethodPost, "/api/v1/approvals/1/revoke", `{}`},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.AddCookie(admin1Cookie)
+		rec := httptest.NewRecorder()
+		noAuditH.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("no-audit %s %s = %d, want 503", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// 15. Defense-in-depth restricted ScopeFilter anti-enumeration (404) across GET, approve, reject, revoke.
+	var otherGrpID int64
+	if err := db.QueryRowContext(ctx, `INSERT INTO server_groups (name, name_key, created_at, updated_at) VALUES ('iso-grp', 'iso-grp', NOW(), NOW()) RETURNING id`).Scan(&otherGrpID); err != nil {
+		t.Fatal(err)
+	}
+	pendForScope, err := approvalsStore.CreateRequest(ctx, approvals.CreateRequestInput{
+		Kind:                     approvals.KindJITAccess,
+		RequesterUserID:          &op1.ID,
+		TargetServerIDs:          []int64{srvDTO.ID},
+		Capabilities:             []string{approvals.CapabilityWebSSH},
+		RequestedDurationMinutes: 30,
+		Reason:                   "Scope boundary enforcement test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pendScopeID := strconv.FormatInt(pendForScope.ID, 10)
+	scopedAdminCtx := context.WithValue(
+		auth.WithScopeFilter(ctx, auth.AccessScopeFilter{Unrestricted: false, GroupIDs: []int64{otherGrpID}}),
+		identityKey{},
+		admin1.ToIdentity(),
+	)
+	baseScopedDeps := Deps{Log: testLog, Approvals: &ApprovalsDeps{DB: db, Store: approvalsStore, Audit: auditStore}}
+	{
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/approvals", nil).WithContext(scopedAdminCtx)
+		rec := httptest.NewRecorder()
+		handleListApprovals(baseScopedDeps)(rec, r)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("scoped admin GET /approvals = %d", rec.Code)
+		}
+	}
+	for name, fn := range map[string]http.HandlerFunc{
+		"get":     handleGetApproval(baseScopedDeps),
+		"approve": handleApproveRequest(baseScopedDeps),
+		"reject":  handleRejectRequest(baseScopedDeps),
+		"revoke":  handleRevokeGrant(baseScopedDeps),
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/approvals/"+pendScopeID, strings.NewReader(`{}`)).WithContext(scopedAdminCtx)
+		r.SetPathValue("id", pendScopeID)
+		rec := httptest.NewRecorder()
+		fn(rec, r)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("scoped admin %s out-of-scope = %d, want 404", name, rec.Code)
+		}
+	}
+
+	// 16. Missing Runbooks / MCP service or tampered MCP digest on approve.
+	noSubH := NewHandler(Deps{Log: testLog, Auth: authSvc, Approvals: &ApprovalsDeps{DB: db, Store: approvalsStore, Audit: auditStore}})
+	rbPend, err := approvalsStore.CreateRequest(ctx, approvals.CreateRequestInput{
+		Kind:            approvals.KindRunbookExec,
+		RequesterUserID: &op1.ID,
+		TargetServerIDs: []int64{srvDTO.ID},
+		Capabilities:    []string{approvals.CapabilityRunbook},
+		Reason:          "No runbooks service wired test",
+		PayloadSummary:  map[string]any{"runbook_id": rb.ID},
+		PayloadDigest:   "abc",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rbNoSvcReq := httptest.NewRequest(http.MethodPost, "/api/v1/approvals/"+strconv.FormatInt(rbPend.ID, 10)+"/approve", strings.NewReader(`{}`))
+	rbNoSvcReq.AddCookie(admin1Cookie)
+	rbNoSvcRec := httptest.NewRecorder()
+	noSubH.ServeHTTP(rbNoSvcRec, rbNoSvcReq)
+	if rbNoSvcRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("approve runbook with nil Runbooks = %d, want 503", rbNoSvcRec.Code)
+	}
+
+	mcpPend, err := approvalsStore.CreateRequest(ctx, approvals.CreateRequestInput{
+		Kind:            approvals.KindMCPAction,
+		TargetServerIDs: []int64{srvDTO.ID},
+		Reason:          "MCP missing/tampered digest test",
+		PayloadSummary:  map[string]any{"tool_name": "snooze_alert"},
+		PayloadDigest:   "abc",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcpNoSvcReq := httptest.NewRequest(http.MethodPost, "/api/v1/approvals/"+strconv.FormatInt(mcpPend.ID, 10)+"/approve", strings.NewReader(`{}`))
+	mcpNoSvcReq.AddCookie(admin1Cookie)
+	mcpNoSvcRec := httptest.NewRecorder()
+	noSubH.ServeHTTP(mcpNoSvcRec, mcpNoSvcReq)
+	if mcpNoSvcRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("approve mcp with nil MCP = %d, want 503", mcpNoSvcRec.Code)
+	}
+
+	mcpTamperH := NewHandler(Deps{
+		Log:       testLog,
+		Auth:      authSvc,
+		MCP:       failingMCPExecutor{verifyErr: approvals.ErrPayloadModified},
+		Approvals: &ApprovalsDeps{DB: db, Store: approvalsStore, Audit: auditStore},
+	})
+	mcpTamperReq := httptest.NewRequest(http.MethodPost, "/api/v1/approvals/"+strconv.FormatInt(mcpPend.ID, 10)+"/approve", strings.NewReader(`{}`))
+	mcpTamperReq.AddCookie(admin1Cookie)
+	mcpTamperRec := httptest.NewRecorder()
+	mcpTamperH.ServeHTTP(mcpTamperRec, mcpTamperReq)
+	if mcpTamperRec.Code != http.StatusConflict {
+		t.Fatalf("approve mcp tampered digest = %d, want 409", mcpTamperRec.Code)
+	}
+
+	// 17. Direct handler identity-missing (401) guards & nil ApprovalsDeps defaults.
+	var nilDeps *ApprovalsDeps
+	if nilDeps.store() != nil || nilDeps.clock().IsZero() {
+		t.Fatal("nil ApprovalsDeps store/clock failed")
+	}
+	if (&ApprovalsDeps{DB: db}).store() == nil {
+		t.Fatal("lazy ApprovalsDeps store creation failed")
+	}
+	baseDeps := Deps{Log: testLog, Approvals: &ApprovalsDeps{DB: db, Store: approvalsStore, Audit: auditStore}}
+	for _, fn := range []http.HandlerFunc{
+		handleListApprovals(baseDeps),
+		handleGetApproval(baseDeps),
+		handleRequestJITApproval(baseDeps),
+		handleApproveRequest(baseDeps),
+		handleRejectRequest(baseDeps),
+		handleCancelRequest(baseDeps),
+		handleRevokeGrant(baseDeps),
+	} {
+		rec := httptest.NewRecorder()
+		fn(rec, httptest.NewRequest(http.MethodPost, "/api/v1/approvals/1", nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated direct handler = %d, want 401", rec.Code)
+		}
+	}
+	recUnauthJIT := httptest.NewRecorder()
+	if _, ok := checkServerJITAccess(recUnauthJIT, httptest.NewRequest(http.MethodPut, "/", nil), baseDeps, srvDTO.ID, approvals.CapabilitySFTPWrite); ok || recUnauthJIT.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth checkServerJITAccess = (%v, %d), want (false, 401)", ok, recUnauthJIT.Code)
+	}
+	if _, ok := checkServerJITAccess(httptest.NewRecorder(), httptest.NewRequest(http.MethodPut, "/", nil), Deps{}, srvDTO.ID, approvals.CapabilitySFTPWrite); !ok {
+		t.Fatal("nil Approvals checkServerJITAccess should pass through")
+	}
+	_ = admin1
+}

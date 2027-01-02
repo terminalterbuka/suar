@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import TerminalPage from './+page.svelte';
 import { getServer, type ServerResponse } from '$lib/api/client';
+import { listApprovals } from '$lib/api/approvals';
 import { goto } from '$app/navigation';
 
 const mockUser = {
@@ -27,6 +28,11 @@ vi.mock('$app/state', () => ({
 vi.mock('$lib/api/client', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('$lib/api/client')>();
 	return { ...actual, getServer: vi.fn() };
+});
+
+vi.mock('$lib/api/approvals', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/api/approvals')>();
+	return { ...actual, listApprovals: vi.fn() };
 });
 
 vi.mock('$lib/terminal/TerminalTabs.svelte', async () => ({
@@ -56,6 +62,9 @@ const sampleServer: ServerResponse = {
 beforeEach(() => {
 	vi.mocked(goto).mockReset();
 	vi.mocked(getServer).mockReset().mockResolvedValue(sampleServer);
+	vi.mocked(listApprovals)
+		.mockReset()
+		.mockResolvedValue({ requests: [], summary: { pending_count: 0, active_grants_count: 0 } });
 });
 
 describe('terminal page', () => {
@@ -111,5 +120,58 @@ describe('terminal page', () => {
 		expect(notice.textContent).toContain('Credentials unavailable');
 		expect(notice.textContent).toContain('vault encryption key');
 		expect(screen.queryByTestId('terminal-tabs')).toBeNull();
+	});
+
+	it('shows JIT Approval Required banner when enforced for admin without grant and opens RequestJITModal', async () => {
+		vi.mocked(getServer).mockResolvedValue({
+			...sampleServer,
+			jit_approval_required: true,
+			jit_max_duration_minutes: 45,
+			jit_enforce_for_admins: true
+		});
+		render(TerminalPage);
+
+		const banner = await screen.findByTestId('terminal-jit-required-banner');
+		expect(banner).toHaveTextContent('up to 45 minutes');
+		expect(screen.queryByTestId('terminal-tabs')).toBeNull();
+
+		await fireEvent.click(screen.getByTestId('terminal-request-jit-btn'));
+		expect(await screen.findByTestId('request-jit-modal')).toBeTruthy();
+	});
+
+	it('unlocks terminal when an active webssh JIT grant exists for the current user', async () => {
+		vi.mocked(getServer).mockResolvedValue({
+			...sampleServer,
+			jit_approval_required: true,
+			jit_max_duration_minutes: 60,
+			jit_enforce_for_admins: true
+		});
+		vi.mocked(listApprovals).mockResolvedValue({
+			requests: [
+				{
+					id: 88,
+					kind: 'jit_access',
+					status: 'approved',
+					requester_user_id: 1,
+					target_server_ids: [42],
+					capabilities: ['webssh'],
+					reason: 'Approved break-glass',
+					payload_summary: {},
+					payload_digest: '',
+					requested_duration_minutes: 30,
+					pending_expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
+					grant_expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
+					created_at: new Date().toISOString(),
+					updated_at: new Date().toISOString()
+				}
+			],
+			summary: { pending_count: 0, active_grants_count: 1 }
+		});
+		render(TerminalPage);
+
+		await waitFor(() => {
+			expect(screen.getByTestId('terminal-tabs')).toHaveAttribute('data-server-id', '42');
+		});
+		expect(screen.queryByTestId('terminal-jit-required-banner')).toBeNull();
 	});
 });
